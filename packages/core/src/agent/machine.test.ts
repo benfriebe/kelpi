@@ -400,6 +400,13 @@ describe('arming a resume (#483)', () => {
         });
     });
 
+    it('a later notification with no session (a plugin\'s agents.notify) keeps the session already armed', () => {
+        expect(withTurn(withStatus('waitingForInput'), notification(), ARMED).turn.resumeArmed).toEqual({ sessionID: SESSION });
+        expect(
+            withTurn(withStatus('waitingForInput'), notification('permission_prompt', { sessionID: 'next' }), ARMED).turn.resumeArmed
+        ).toEqual({ sessionID: 'next' });
+    });
+
     it.each([['idle_prompt'], ['auth_success'], ['agent_needs_input']])('a %s notification does not arm it', (type) => {
         const { turn } = withTurn(withStatus('waitingForInput'), notification(type, { sessionID: SESSION }), EMPTY_AGENT_TURN);
         expect(turn.resumeArmed).toBeNull();

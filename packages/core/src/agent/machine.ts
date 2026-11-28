@@ -178,8 +178,11 @@ export function reduceAgentEvent(
             // Every other type, and an `idle_prompt` on a running pane (its Stop was missed, so
             // this is the turn's end), takes the stop transition as it always has.
             const next = applyStop(state, event.backgroundTaskCount, now);
+            // A line with no session of its own (a plugin's `agents.notify`, a manual `kelpi event
+            // notification`) keeps the session already armed: it must not strand the resume the
+            // hook's own prompt is waiting for.
             const resumeArmed = notificationArmsResume(event.notificationType)
-                ? { sessionID: event.sessionID ?? null }
+                ? { sessionID: event.sessionID ?? turn.resumeArmed?.sessionID ?? null }
                 : idlePrompt
                   ? null
                   : turn.resumeArmed;

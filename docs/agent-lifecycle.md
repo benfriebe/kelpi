@@ -530,7 +530,7 @@ background-aware rule applies identically. Additionally posts the agent's own
 message as a desktop notification per §7.2.
 
 `notificationType` is Claude's `notification_type`, absent from an older CLI and from Codex
-(`packages/core/src/agent/machine.ts:164-197`):
+(`packages/core/src/agent/machine.ts:164-200`):
 
 - **`idle_prompt` on a pane that is not `running`** (#472) changes nothing: no status, no
   persist, no indicator refresh. Claude sends it about 60 s after a turn ended, so it
@@ -717,15 +717,17 @@ the WS status verbs both apply events through `dispatchAgentEvent`, which previe
 the same transition with the same memory, and stores the result.
 
 **`resumeArmed`.** Armed by a `notification` whose type is `permission_prompt`, `elicitation_*`
-or absent, for the line's own `session_id` (null when it carried none;
-`notificationArmsResume`, `machine.ts:55-61`). Disarmed by `start`, `stop`, `error`,
+or absent, for the line's own `session_id` (`notificationArmsResume`, `machine.ts:55-61`). A
+line with no session of its own (a plugin's `agents.notify`, a manual
+`kelpi event notification`) keeps the session already armed, or arms for none, so it cannot
+strand the resume a hook's prompt is waiting for. Disarmed by `start`, `stop`, `error`,
 `session-end`, a `session-start` for another session, an `idle_prompt` that ends a running
 turn, an applied resume, and a manual status override (§5.7). Kept by the focus dwell's
 `clearPaneStatus` (§5.8), by any other notification type, and by the arming line's own §4.2
 dual-fire, which binds the very session it armed for. A non-shell `setPaneStatus` is a total
 no-op and keeps it too.
 
-**`agentResumed`** (`machine.ts:198-210`) applies only when the pane is armed, its status is
+**`agentResumed`** (`machine.ts:201-213`) applies only when the pane is armed, its status is
 not `running`, and the resume's `session_id` equals the armed one (absent matches only an
 arming line that carried none). Then:
 

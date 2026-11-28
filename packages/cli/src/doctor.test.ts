@@ -310,7 +310,9 @@ describe('hooks', () => {
             SessionStart: [{ hooks: [{ type: 'command', command: 'kelpi event session-start' }] }],
             SessionEnd: [{ hooks: [{ type: 'command', command: 'kelpi event session-end' }] }],
             UserPromptSubmit: [{ hooks: [{ type: 'command', command: 'kelpi event start' }] }],
-            PermissionRequest: [{ hooks: [{ type: 'command', command: 'kelpi event permission-request', timeout: 5 }] }]
+            PermissionRequest: [{ hooks: [{ type: 'command', command: 'kelpi event permission-request', timeout: 5 }] }],
+            PostToolUse: [{ hooks: [{ type: 'command', command: 'kelpi event resume', async: true }] }],
+            PostToolUseFailure: [{ hooks: [{ type: 'command', command: 'kelpi event resume', async: true }] }]
         }
     });
 
@@ -363,6 +365,27 @@ describe('hooks', () => {
         expect(check.repair).toContain('kelpi install-hooks');
     });
 
+    it('warns on an install from before the resume hooks (#483), naming both and the repair', () => {
+        const before = JSON.parse(wired) as { hooks: Record<string, unknown> };
+        delete before.hooks['PostToolUse'];
+        delete before.hooks['PostToolUseFailure'];
+        const check = claudeHooksCheck(fsWith({ '/Users/t/.claude/settings.json': JSON.stringify(before) }), '/Users/t');
+        expect(check.status).toBe('WARN');
+        expect(check.detail).toContain(
+            'missing hook(s): PostToolUse → `kelpi event resume`, PostToolUseFailure → `kelpi event resume`'
+        );
+        expect(check.repair).toContain('kelpi install-hooks');
+    });
+
+    it('counts a resume hook wired in either event only for that event', () => {
+        const half = JSON.parse(wired) as { hooks: Record<string, unknown> };
+        delete half.hooks['PostToolUseFailure'];
+        const check = claudeHooksCheck(fsWith({ '/Users/t/.claude/settings.json': JSON.stringify(half) }), '/Users/t');
+        expect(check.status).toBe('WARN');
+        expect(check.detail).toContain('missing hook(s): PostToolUseFailure → `kelpi event resume`');
+        expect(check.detail).not.toContain('PostToolUse →');
+    });
+
     it('flags disableAllHooks, taking the LAST file that defines it', () => {
         const check = claudeHooksCheck(
             fsWith({
@@ -380,7 +403,7 @@ describe('hooks', () => {
         expect(check.detail).toContain('not valid JSON: settings.json');
     });
 
-    it('checks the four codex hooks in ~/.codex/hooks.json', () => {
+    it('checks the five codex hooks in ~/.codex/hooks.json', () => {
         expect(codexHooksCheck(fsWith({}), '/Users/t')).toMatchObject({ status: 'SKIP' });
         expect(codexHooksCheck(fsWith({}, ['/Users/t/.codex']), '/Users/t').detail).toContain('no hooks.json');
 
@@ -389,7 +412,8 @@ describe('hooks', () => {
                 Stop: [{ hooks: [{ type: 'command', command: 'kelpi event stop --agent codex' }] }],
                 PermissionRequest: [{ hooks: [{ type: 'command', command: 'kelpi event notification --agent codex' }] }],
                 SessionStart: [{ hooks: [{ type: 'command', command: 'kelpi event session-start --agent codex' }] }],
-                UserPromptSubmit: [{ hooks: [{ type: 'command', command: 'kelpi event start --agent codex' }] }]
+                UserPromptSubmit: [{ hooks: [{ type: 'command', command: 'kelpi event start --agent codex' }] }],
+                PostToolUse: [{ hooks: [{ type: 'command', command: 'kelpi event resume --agent codex', timeout: 5 }] }]
             }
         });
         const check = codexHooksCheck(
@@ -398,6 +422,17 @@ describe('hooks', () => {
         );
         expect(check.status).toBe('PASS');
         expect(check.detail).toContain('trust state not verifiable');
+
+        // #483: an install from before the resume hook is drift, with the re-trust repair.
+        const before = JSON.parse(codex) as { hooks: Record<string, unknown> };
+        delete before.hooks['PostToolUse'];
+        const old = codexHooksCheck(
+            fsWith({ '/Users/t/.codex/hooks.json': JSON.stringify(before) }, ['/Users/t/.codex']),
+            '/Users/t'
+        );
+        expect(old.status).toBe('WARN');
+        expect(old.detail).toContain('missing hook(s): PostToolUse → `kelpi event resume --agent codex`');
+        expect(old.repair).toContain('/hooks inside codex');
 
         const partial = codexHooksCheck(
             fsWith({ '/Users/t/.codex/hooks.json': '{"hooks":{}}' }, ['/Users/t/.codex']),
@@ -414,7 +449,8 @@ describe('hooks', () => {
                 Stop: [{ hooks: [{ type: 'command', command: '/opt/kelpi/dist/kelpi.js event stop --agent codex' }] }],
                 PermissionRequest: [{ hooks: [{ type: 'command', command: '/opt/kelpi/dist/kelpi.js event notification --agent codex' }] }],
                 SessionStart: [{ hooks: [{ type: 'command', command: '/opt/kelpi/dist/kelpi.js event session-start --agent codex' }] }],
-                UserPromptSubmit: [{ hooks: [{ type: 'command', command: '/opt/kelpi/dist/kelpi.js event start --agent codex' }] }]
+                UserPromptSubmit: [{ hooks: [{ type: 'command', command: '/opt/kelpi/dist/kelpi.js event start --agent codex' }] }],
+                PostToolUse: [{ hooks: [{ type: 'command', command: '/opt/kelpi/dist/kelpi.js event resume --agent codex' }] }]
             }
         });
         const check = codexHooksCheck(fsWith({ '/Users/t/.codex/hooks.json': codex }, ['/Users/t/.codex']), '/Users/t');

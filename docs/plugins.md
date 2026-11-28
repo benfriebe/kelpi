@@ -626,7 +626,9 @@ muted workspaces, which `agents.waiting` leaves out.
 `agent.event` is one event per agent hook Kelpi handles (`kelpi event start`, `stop`,
 `notification`, `error`, `session-start`, `session-end` and, one per permission decision,
 `permission-request`; agent-lifecycle.md §7.7), so a plugin
-can react to an agent without reading its screen. It fires whether or not a desktop
+can react to an agent without reading its screen. `kelpi event resume`, which fires after every
+tool call, publishes none: when it puts a pane back to running after an answered prompt, the
+change arrives as `state.changed`'s `agent-status-changed`, like any status change. It fires whether or not a desktop
 notification is shown: for the focused pane of an active window, in a muted workspace, and
 when the pane's status did not change. It is published after Kelpi applied the hook, so
 `panes.list` already agrees with it. `api.agents.onEvent(listener)` subscribes to it and passes

@@ -264,6 +264,9 @@ function decodeCommand(
             const notificationType = fields.nonEmpty('notification_type');
             const transcriptPath = fields.nonEmpty('transcript_path');
             const toolName = fields.nonEmpty('tool_name');
+            // #483: the session a permission prompt arms `resume` for. The dual-fire still reads
+            // it off the hook record, so it is carried here as well rather than moved.
+            const sessionId = fields.nonEmpty('session_id');
             return {
                 command,
                 pane_id: paneId as string,
@@ -272,8 +275,15 @@ function decodeCommand(
                 background_tasks: fields.int('background_tasks') ?? 0,
                 ...(notificationType !== undefined ? { notification_type: notificationType } : {}),
                 ...(transcriptPath !== undefined ? { transcript_path: transcriptPath } : {}),
-                ...(toolName !== undefined ? { tool_name: toolName } : {})
+                ...(toolName !== undefined ? { tool_name: toolName } : {}),
+                ...(sessionId !== undefined ? { session_id: sessionId } : {})
             };
+        }
+        case 'resume': {
+            // #483: fire-and-forget like the other lifecycle verbs; whether it applies is the
+            // daemon's call (agent-lifecycle.md §5.11), so there is nothing to guard here.
+            const sessionId = fields.nonEmpty('session_id');
+            return { command, pane_id: paneId as string, ...(sessionId !== undefined ? { session_id: sessionId } : {}) };
         }
         case 'session-start': {
             const sessionId = fields.nonEmpty('session_id');

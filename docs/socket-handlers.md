@@ -281,6 +281,14 @@ included) and silently drop the event when no workspace owns the pane. The handl
 
 Each line the store applies also publishes one `agent.event` to plugin backends and views, after
 the state change and whether or not a notification is broadcast (agent-lifecycle.md §7.7).
+`resume` (§3.8) is the exception and publishes none.
+
+Every one of them applies its event through `dispatchAgentEvent`
+(`packages/daemon/src/handlers/app/agent-turns.ts:60-73`) with the pane's transient turn memory
+(agent-lifecycle.md §5.11): it previews the transition, dispatches the same one with the same
+memory, and keeps the memory it left. The memory never reaches the pane record or a client.
+After a `notification` broadcast that a window can show (not a muted one), the handler records
+that a banner went out for the pane (`events.ts:85-89`).
 
 Pane status values: `"idle" | "running" | "waitingForInput"`.
 
@@ -345,6 +353,15 @@ rule applies (a Notification arriving mid-background-work keeps the pane `runnin
    `title`/`body`. Unlike the synthetic stop-path notification this one is *not* suppressed
    by background work — it may be an actionable permission prompt.
 
+The handler also passes the line's `notification_type` and its own `session_id`
+(`events.ts:138-153`; wire-protocol.md §6.1), which change two things (agent-lifecycle.md §5.3):
+
+- `idle_prompt` on a pane that is not `running` (#472) skips steps 1 and 2 entirely, and
+  step 3 is reached only when the pane is `waitingForInput` and no banner went out for it since
+  it last ran.
+- `permission_prompt`, an `elicitation_*` type, or no type arms a resume (§3.8) for that
+  session.
+
 ### 3.5 `session-start` → sessionStarted(paneID, sessionID, agent)
 
 Forward to the workspace (binds `agentSessionID`, updates `agentKind`) and refresh
@@ -392,6 +409,26 @@ The one agent hook verb with a reply (#388, wire-protocol.md §6.1.1), in
 7. Publish one `agent.event` of type `permission-request` through `deps.emitAgentEvent`
    (agent-lifecycle.md §7.7), unless the pane's agent events are muted by then or the pane is
    gone. Steps 1 and 2 publish none.
+
+### 3.8 `resume` → agentResumed(paneID, sessionID) (#483)
+
+Fire-and-forget, from Claude Code's `PostToolUse` / `PostToolUseFailure` and Codex's
+`PostToolUse` (agent-lifecycle.md §2.1, §2.2). `events.ts:154-164`:
+
+1. Publish any `agent.event` an earlier line left held, as every other verb does first.
+2. Apply `agentResumed(paneID, session_id)` like the other verbs, with the same early returns
+   (muted for restart, unknown or unowned pane). The machine sets the pane `running`, keeping
+   `agentStartedAt` and `backgroundTaskCount`, only when a permission or elicitation
+   notification armed it for that session and it is not running already; otherwise nothing
+   changes and nothing is persisted (agent-lifecycle.md §5.11).
+3. No notification, no attention request, no `agent.event` and no dual-fire (the decoder
+   excludes `resume` from it, wire-protocol.md §3.1).
+
+The WS-only `set-pane-status` (§5.7 of agent-lifecycle.md) applies its override through the same
+turn memory and so disarms a pending resume (`packages/daemon/src/ws/sync.ts:919-945`);
+`clear-pane-status`, the focus dwell, leaves it armed. Boot hands both the same `AgentTurns`
+(`packages/daemon/src/boot/compose.ts:1274-1287`). A daemon older than the verb drops it as an
+unknown command.
 
 ---
 

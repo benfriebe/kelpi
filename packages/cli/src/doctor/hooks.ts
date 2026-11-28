@@ -23,14 +23,19 @@ export const expectedHooks: readonly (readonly [string, string])[] = [
     ['SessionStart', 'kelpi event session-start'],
     ['SessionEnd', 'kelpi event session-end'],
     ['UserPromptSubmit', 'kelpi event start'],
-    ['PermissionRequest', 'kelpi event permission-request']
+    ['PermissionRequest', 'kelpi event permission-request'],
+    // #483: without these a pane whose permission prompt was answered reads "awaiting input"
+    // (or idle, once the focus dwell clears it) until the turn's Stop.
+    ['PostToolUse', 'kelpi event resume'],
+    ['PostToolUseFailure', 'kelpi event resume']
 ];
 
 export const expectedCodexHooks: readonly (readonly [string, string])[] = [
     ['Stop', 'kelpi event stop --agent codex'],
     ['PermissionRequest', 'kelpi event notification --agent codex'],
     ['SessionStart', 'kelpi event session-start --agent codex'],
-    ['UserPromptSubmit', 'kelpi event start --agent codex']
+    ['UserPromptSubmit', 'kelpi event start --agent codex'],
+    ['PostToolUse', 'kelpi event resume --agent codex']
 ];
 
 export const sessionStartSources: readonly string[] = ['startup', 'resume', 'clear', 'compact'];

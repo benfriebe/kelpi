@@ -34,6 +34,16 @@
  * both directions. With a bare command prefix the two sets are identical and the behaviour is
  * byte-for-byte the Python's.
  *
+ * Second port deviation (#472), opt-in through `MergeOptions.keepsUserMatcher`: the Python
+ * dropped the group a kelpi command was swept from once it emptied, and appended a matcher-less
+ * one, so a user's own matcher on kelpi's hook (the `Notification` matcher people add to filter
+ * Claude's `idle_prompt`) vanished on every re-run. When the sweep empties exactly one group that
+ * held only kelpi's hook and carried a matcher, the incoming hook now goes back into that group,
+ * matcher and position kept. `SessionStart` is never offered this: its stale `"startup"` matcher
+ * is the #181 bug the sweep exists to heal. A group that also holds the user's own hooks still
+ * loses kelpi's (it moves to the matcher-less group), as before. Without the option the merge is
+ * the Python's byte for byte, which is what the goldens check.
+ *
  * Everything here is pure: JSON in, JSON out, no filesystem. `./hooks.ts` owns the IO.
  */
 
@@ -121,6 +131,14 @@ export function nexEventCommands(settings: JsonObject): string[] {
     return found;
 }
 
+export interface MergeOptions {
+    /**
+     * The events whose matcher on kelpi's own hook belongs to the user (#472, the header's second
+     * deviation). Absent = none, the Python's behaviour.
+     */
+    readonly keepsUserMatcher?: ((event: string) => boolean) | undefined;
+}
+
 /**
  * Merge `newHooks` (an event → groups map) into `settings`, in place, and return `settings`.
  *
@@ -131,7 +149,8 @@ export function nexEventCommands(settings: JsonObject): string[] {
 export function mergeHooks(
     settings: JsonObject,
     newHooks: JsonObject,
-    extraBases: readonly string[] = []
+    extraBases: readonly string[] = [],
+    options: MergeOptions = {}
 ): JsonObject {
     const existingHooks = settings['hooks'];
     const hooks: JsonObject = isObject(existingHooks) ? existingHooks : {};
@@ -168,21 +187,33 @@ export function mergeHooks(
             // Sweep every group of this event, then drop the ones that emptied. A group entry
             // that is not an object is left untouched: the Python would have raised on it, so
             // there is no behaviour to match, and preserving unknown data beats deleting it.
+            const sweptFrom: JsonObject[] = [];
             for (const group of groups) {
                 if (!isObject(group)) continue;
-                const inner = group['hooks'];
-                group['hooks'] = (Array.isArray(inner) ? inner : []).filter(
-                    (hook) => !isKelpiManaged(commandOf(hook))
-                );
+                const inner = Array.isArray(group['hooks']) ? group['hooks'] : [];
+                const left = inner.filter((hook) => !isKelpiManaged(commandOf(hook)));
+                if (left.length < inner.length) sweptFrom.push(group);
+                group['hooks'] = left;
             }
+            // The header's second deviation: the one group kelpi's hook came out of, emptied by
+            // it and carrying a matcher the incoming group does not, is the user's to keep.
+            const only = sweptFrom.length === 1 ? sweptFrom[0] : undefined;
+            const home =
+                only !== undefined &&
+                options.keepsUserMatcher?.(event) === true &&
+                (only['hooks'] as JsonValue[]).length === 0 &&
+                !sameMatcher(only['matcher'], newMatcher)
+                    ? only
+                    : undefined;
             const kept = groups.filter((group) => {
-                if (!isObject(group)) return true;
+                if (!isObject(group) || group === home) return true;
                 const inner = group['hooks'];
                 return Array.isArray(inner) && inner.length > 0;
             });
             groups.splice(0, groups.length, ...kept);
 
-            const target = groups.find((group) => isObject(group) && sameMatcher(group['matcher'], newMatcher));
+            const target =
+                home ?? groups.find((group) => isObject(group) && sameMatcher(group['matcher'], newMatcher));
             if (target !== undefined && isObject(target) && Array.isArray(target['hooks'])) {
                 (target['hooks'] as JsonValue[]).push(...clone(newInner));
             } else {

@@ -5,6 +5,7 @@ export type {
     AgentEventEffects,
     AgentEventResult,
     AgentKind,
+    AgentTurnMemory,
     PaneAgentState,
     PaneKind,
     PaneStatus,
@@ -13,11 +14,12 @@ export type {
 } from './types.js';
 export {
     DEFAULT_ERROR_MESSAGE,
+    EMPTY_AGENT_TURN,
     ERROR_NOTIFICATION_TITLE,
     WAITING_NOTIFICATION_BODY,
     initialPaneAgentState
 } from './types.js';
-export { reduceAgentEvent } from './machine.js';
+export { IDLE_PROMPT_NOTIFICATION_TYPE, notificationArmsResume, reduceAgentEvent } from './machine.js';
 export type { AgentEventContext } from './machine.js';
 export {
     summarizeAgentPanes,

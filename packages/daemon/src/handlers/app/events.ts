@@ -1,26 +1,31 @@
 /**
  * Agent lifecycle events (socket-handlers.md §3, agent-lifecycle.md §5 + §7).
  *
- * All six are fire-and-forget. Routing uses the parked-INCLUSIVE pane lookup (a `kelpi open
+ * All seven are fire-and-forget. Routing uses the parked-INCLUSIVE pane lookup (a `kelpi open
  * --here` source shell keeps running its agent), and an event for a pane no workspace owns is
  * a total no-op.
  *
  * The state transition itself lives in `@kelpi/core/agent` (the store delegates to it); this
- * module owns the *daemon* half: persistence triggers and the notification/attention matrix.
- * `notification` deliberately routes through the agent-stopped transition, so a permission
- * prompt arriving mid-background-work keeps the pane `running` while still notifying
- * (`agentNotification` is not background-suppressed; the synthetic stop notification is).
+ * module owns the *daemon* half: persistence triggers, the notification/attention matrix, and
+ * keeping the pane's turn memory (`./agent-turns.ts`, §5.11). `notification` deliberately routes
+ * through the agent-stopped transition, so a permission prompt arriving mid-background-work
+ * keeps the pane `running` while still notifying (`agentNotification` is not
+ * background-suppressed; the synthetic stop notification is). Claude's `idle_prompt` is the
+ * exception (#472): it changes no status, and the machine only lets it remind once.
  *
  * #387: every hook line the store applies also publishes one `agent.event` to plugins
- * (`./agent-events.ts`), whether or not a desktop notification is shown.
+ * (`./agent-events.ts`), whether or not a desktop notification is shown. `resume` (#483) is the
+ * exception: it fires on every tool call and is the same turn carrying on, so it publishes none;
+ * plugins see the status it changes as `state.changed`'s `agent-status-changed`.
  */
 
 import { notificationDecision, type AgentEvent } from '@kelpi/core/agent';
 import type { WsNotificationKind } from '@kelpi/protocol';
 
 import { dualFirePrimary, isDualFire } from '../../control/dual-fire.js';
-import { findPaneAnywhere, previewAgentEvent, workspaceByID } from '../../store/index.js';
+import { findPaneAnywhere, workspaceByID } from '../../store/index.js';
 import { createAgentHookQueue, type AgentHookMessage } from './agent-events.js';
+import { dispatchAgentEvent } from './agent-turns.js';
 import { forCommand } from './common.js';
 import type { AppContext, AppDeps, AppHandler } from './context.js';
 
@@ -53,15 +58,7 @@ export function applyAgentEvent(
     const workspace = workspaceByID(state, location.workspaceID);
     if (workspace === null) return false;
 
-    const now = deps.now();
-    const preview = previewAgentEvent(state, paneID, event, now);
-    ctx.store.dispatch({
-        type: 'pane-agent-event',
-        paneID,
-        event,
-        now,
-        workspaceID: workspace.id
-    });
+    const preview = dispatchAgentEvent(ctx.store, deps.agentTurns, paneID, event, deps.now(), workspace.id);
     if (preview === null) return true;
     const { effects } = preview;
 
@@ -86,6 +83,10 @@ export function applyAgentEvent(
     const audience = decision.observersOnly ? { muted: true } : {};
 
     if (decision.shouldNotify) {
+        // #472: a banner a window can show is the one `idle_prompt` must not repeat. One the
+        // matrix suppressed (the user was looking) or a muted workspace's does not count, so
+        // the reminder still comes once they walk away.
+        if (!decision.observersOnly) deps.agentTurns.bannerPosted(paneID);
         ctx.broadcast({
             type: 'notification',
             kind: NOTIFICATION_KIND[pending.source],
@@ -141,9 +142,24 @@ export function eventHandlerEntries(deps: AppDeps): readonly (readonly [string, 
                     type: 'notification',
                     title: msg.title,
                     body: msg.body,
-                    backgroundTaskCount: msg.background_tasks
+                    backgroundTaskCount: msg.background_tasks,
+                    // #472/#483: the type decides idle_prompt's no-op and which prompts arm a
+                    // resume; the session is the one a resume must then name.
+                    ...(msg.notification_type !== undefined ? { notificationType: msg.notification_type } : {}),
+                    ...(msg.session_id !== undefined ? { sessionID: msg.session_id } : {})
                 },
                 ctx
+            );
+        }),
+        forCommand('resume', (msg, ctx) => {
+            // #483: no `agent.event` (see the header), and no dual-fire to wait for: the decoder
+            // excludes `resume` from it. An earlier line's held event still goes out first.
+            hookEvents.flush();
+            applyAgentEvent(
+                msg.pane_id,
+                { type: 'agentResumed', ...(msg.session_id !== undefined ? { sessionID: msg.session_id } : {}) },
+                ctx,
+                deps
             );
         }),
         forCommand('session-start', (msg, ctx) => {

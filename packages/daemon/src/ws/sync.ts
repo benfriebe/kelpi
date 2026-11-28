@@ -95,6 +95,7 @@ import type { ContentMode, ContentPaneState, ContentSubscription } from '../cont
 import type { CsvChannel, CsvSubscription } from '../content/csv/channel.js';
 import { renderReleaseNotes } from '../content/markdown.js';
 import { dualFireMessage } from '../control/server.js';
+import { dispatchAgentEvent, type AgentTurns } from '../handlers/app/agent-turns.js';
 import { promoteRepo } from '../git/registry.js';
 import type { ControlDispatchItem, ControlDispatcher, DomainStore, ReplyHandle } from '../seams.js';
 import {
@@ -298,6 +299,12 @@ export interface SyncHubOptions {
     /** Handshake deadline; defaults to `DEFAULT_HELLO_TIMEOUT_MS`. `0` disables it. */
     readonly helloTimeoutMs?: number | undefined;
     readonly now?: (() => number) | undefined;
+    /**
+     * The per-pane turn memory the hook handlers keep (`handlers/app/agent-turns.ts`), so
+     * `set-pane-status` can disarm a resume (agent-lifecycle.md §5.11). Boot passes the same
+     * instance it gives `createAppHandlers`; absent = the override clears nothing.
+     */
+    readonly agentTurns?: AgentTurns | undefined;
     readonly newClientID?: (() => string) | undefined;
     readonly onError?: ((error: Error, context: string) => void) | undefined;
 }
@@ -595,6 +602,12 @@ function presetsReply(store: KelpiDomainStore, extra: JsonObject): JsonObject {
 export interface WsOnlyCommandOptions {
     /** Epoch-ms clock for the actions that stamp one (`clear-pane-status`). */
     readonly now?: (() => number) | undefined;
+    /**
+     * The daemon's per-pane turn memory (agent-lifecycle.md §5.11), shared with the hook
+     * handlers, so `set-pane-status` disarms a resume a permission prompt armed. Absent = the
+     * override still applies and simply has no memory to clear.
+     */
+    readonly agentTurns?: AgentTurns | undefined;
     /** Id source for the verbs that mint one (`create-group-for-workspaces`); tests inject. */
     readonly uuid?: (() => string) | undefined;
 }
@@ -885,6 +898,8 @@ export function handleWsOnlyCommand(
         if (found === null) return failure(`no pane matches '${paneID}'`);
         // The 600 ms focus-dwell acknowledgment (agent-lifecycle.md §5.8): the timer is a
         // client concern, the mutation is not, so the client reports and the daemon decides.
+        // It leaves the turn memory alone on purpose (§5.11): clicking into the pane is how the
+        // user answers a permission prompt, and the resume that prompt armed must survive it.
         store.dispatch({
             type: 'pane-agent-event',
             paneID,
@@ -914,14 +929,15 @@ export function handleWsOnlyCommand(
         // rule — shell-only, the elapsed clock arms only on a FRESH transition into running,
         // and the background count is zeroed so no stale "N running" lingers — lives in
         // `core/src/agent/machine.ts`; this is pure routing, and a non-shell pane is a complete
-        // no-op there rather than an error here.
-        store.dispatch({
-            type: 'pane-agent-event',
-            paneID,
-            event: { type: 'setPaneStatus', status },
-            now: (options.now ?? Date.now)(),
-            workspaceID: found.workspaceID
-        });
+        // no-op there rather than an error here. The machine also disarms a pending resume
+        // (§5.11): a tool result landing after the user picked a status must not undo it.
+        const event = { type: 'setPaneStatus', status } as const;
+        const now = (options.now ?? Date.now)();
+        if (options.agentTurns !== undefined) {
+            dispatchAgentEvent(store, options.agentTurns, paneID, event, now, found.workspaceID);
+        } else {
+            store.dispatch({ type: 'pane-agent-event', paneID, event, now, workspaceID: found.workspaceID });
+        }
         const after = findPaneAnywhere(store.getState(), paneID);
         return {
             ok: true,
@@ -2775,7 +2791,7 @@ export function createSyncHub(options: SyncHubOptions): SyncHub {
                 if (name !== undefined && isWsOnlyCommand(name)) {
                     let reply: JsonObject;
                     try {
-                        reply = handleWsOnlyCommand(store, name, payload, { now });
+                        reply = handleWsOnlyCommand(store, name, payload, { now, agentTurns: options.agentTurns });
                     } catch (error) {
                         report(error, `ws-command ${name}`);
                         reply = { ...errorReply('handler failed') };

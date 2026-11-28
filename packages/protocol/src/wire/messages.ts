@@ -66,6 +66,26 @@ export interface AgentNotificationMessage {
     transcript_path?: string | undefined;
     /** #387: the tool a Codex PermissionRequest asks about, non-empty. Optional. */
     tool_name?: string | undefined;
+    /**
+     * #483: the hook's own session id, non-empty, when the line carried one. A permission or
+     * elicitation notification arms `resume` for this session (agent-lifecycle.md §5.11); its
+     * §3.1 dual-fire still binds it to the pane, as on every other verb.
+     */
+    session_id?: string | undefined;
+}
+
+/**
+ * #483: a tool finished inside the agent's turn (Claude's PostToolUse / PostToolUseFailure,
+ * Codex's PostToolUse). Puts a pane back to running after an answered permission prompt, and
+ * only then: the daemon drops it unless a prompt for the same session armed it. Excluded from
+ * the §3.1 dual-fire, whose synthetic session-start would zero the background count a resume
+ * keeps.
+ */
+export interface AgentResumeMessage {
+    command: 'resume';
+    pane_id: string;
+    /** The hook's session id, non-empty; absent only for a line with no stdin payload. */
+    session_id?: string | undefined;
 }
 
 export interface SessionStartMessage {
@@ -1069,6 +1089,7 @@ export type WireMessage =
     | AgentStopMessage
     | AgentErrorMessage
     | AgentNotificationMessage
+    | AgentResumeMessage
     | SessionStartMessage
     | SessionEndMessage
     | PermissionRequestMessage
@@ -1268,6 +1289,7 @@ export const PANE_ID_REQUIRED_COMMANDS: ReadonlySet<WireCommandName> = new Set([
     'stop',
     'error',
     'notification',
+    'resume',
     'session-start',
     'session-end',
     'permission-request',

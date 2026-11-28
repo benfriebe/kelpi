@@ -70,6 +70,12 @@ describe('session_id dual-fire', () => {
         ).toBeUndefined();
     });
 
+    it('never fires for resume (#483), whose synthetic session-start would zero the background count', () => {
+        const line = decoded({ command: 'resume', pane_id: PANE, session_id: 's1', agent: 'codex', profile: 'work' });
+        expect(synthesizeSessionStart(line)).toBeUndefined();
+        expect(dispatchSequence(line)).toHaveLength(1);
+    });
+
     it('needs a valid pane id and a non-empty session id', () => {
         expect(synthesizeSessionStart(decoded({ command: 'stop', pane_id: PANE, session_id: '' }))).toBeUndefined();
         expect(synthesizeSessionStart(decoded({ command: 'stop', pane_id: PANE }))).toBeUndefined();

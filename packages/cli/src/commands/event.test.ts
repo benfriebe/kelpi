@@ -174,6 +174,56 @@ describe('kelpi event: Codex hook fields (#387)', () => {
     });
 });
 
+describe('kelpi event resume (#483)', () => {
+    /** The shape Claude Code pipes to a PostToolUse hook, trimmed to what matters here. */
+    const postToolUse = {
+        session_id: SESSION,
+        transcript_path: TRANSCRIPT,
+        cwd: '/work/app',
+        hook_event_name: 'PostToolUse',
+        tool_name: 'Bash',
+        tool_input: { command: 'pnpm test' },
+        tool_response: { stdout: 'ok' },
+        tool_use_id: 'toolu_01'
+    };
+
+    it('sends one resume line with the session and nothing else from stdin', async () => {
+        setEnv({ KELPI_PANE_ID: PANE, KELPI_PROFILE: 'work' });
+        expect(await run(['resume'], postToolUse)).toEqual({ command: 'resume', pane_id: PANE, session_id: SESSION });
+        expect(sent).toHaveLength(1);
+    });
+
+    it('never stands in for start: the verb on the wire is resume, whatever the payload', async () => {
+        await run(['resume'], { ...postToolUse, hook_event_name: 'PostToolUseFailure', error: 'Exit code 1', is_interrupt: false });
+        expect(sent.map((payload) => payload['command'])).toEqual(['resume']);
+    });
+
+    it('still sends for a subagent\'s tool, whose answered prompt may be the one that blocked the turn', async () => {
+        expect(await run(['resume'], { ...postToolUse, agent_id: 'agent-7', agent_type: 'general-purpose' })).toEqual({
+            command: 'resume',
+            pane_id: PANE,
+            session_id: SESSION
+        });
+    });
+
+    it('carries --agent codex, and works with no stdin at all', async () => {
+        expect(await run(['resume', '--agent', 'codex'], { session_id: SESSION, turn_id: 't1', tool_name: 'Bash' })).toEqual({
+            command: 'resume',
+            pane_id: PANE,
+            session_id: SESSION,
+            agent: 'codex'
+        });
+        expect(await run(['resume'], null)).toEqual({ command: 'resume', pane_id: PANE });
+    });
+
+    it('is silent outside a pane, like every other verb', async () => {
+        setEnv({});
+        stdin(postToolUse);
+        await expect(handleEvent(['resume'])).rejects.toMatchObject({ name: 'ExitError', code: 0 });
+        expect(sent).toHaveLength(0);
+    });
+});
+
 describe('kelpi event permission-request (#388)', () => {
     /**
      * The stdin a real Claude Code 2.1.296 piped to a PermissionRequest hook (the #388 spike),

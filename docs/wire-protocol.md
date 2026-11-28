@@ -327,7 +327,7 @@ Every request carries `"command": "<verb>"`. Parsing happens in three stages:
 `session_id` is a common field on all Claude Code / Codex hook stdin JSON, and the CLI
 forwards it on every `kelpi event` message. After a line parses successfully, if:
 
-- the command is **not** `session-start` and **not** `session-end`, and
+- the command is **not** `session-start`, `session-end` or `resume`, and
 - the line carries a valid `pane_id` UUID, and
 - the line carries a non-empty `session_id`,
 
@@ -338,7 +338,11 @@ its `profile` field (the CLI's effective `KELPI_PROFILE`, non-empty; used to reb
 the session's environment on resume — agent-lifecycle.md §6.1). This is how e.g. a bare
 `stop` hook keeps the pane's tracked session id fresh. `session-end` is excluded because
 its whole purpose is to *drop* the id — a dual-fire would immediately re-attach it (and
-it clears the recorded profile beside the id, agent-lifecycle.md §5.6).
+it clears the recorded profile beside the id, agent-lifecycle.md §5.6). `resume` (#483) is
+excluded because the synthetic session-start zeroes the pane's background-task count, and a
+resume is the same turn carrying on, which keeps it; the session it names only has to match
+the one its permission prompt armed (agent-lifecycle.md §5.11;
+`packages/protocol/src/dualfire.ts:32-37`).
 
 The synthesized event is tagged with the **original wire command name** for allowlist
 purposes but never receives a reply handle, even when the primary command is allowlisted:
@@ -382,7 +386,7 @@ web-exec
 ```
 
 Everything else is **fire-and-forget**: `start`, `stop`, `error`, `notification`,
-`session-start`, `session-end`, `pane-move`, `pane-move-to-workspace`,
+`resume`, `session-start`, `session-end`, `pane-move`, `pane-move-to-workspace`,
 `workspace-move`, `workspace-profile`, `group-create`, `group-rename`, `group-delete`,
 `group-move`, `layout-cycle`, `layout-select`, `open`, `diff`. For these the wire
 behavior is byte-identical to the pre-request/response protocol: the server reads, acts,
@@ -535,6 +539,7 @@ carry `"command"`.
 | `stop` | F&F | `pane_id` | `background_tasks`, `session_id`†, `agent`†, `profile`† |
 | `error` | F&F | `pane_id` | `message`, `session_id`†, `agent`†, `profile`† |
 | `notification` | F&F | `pane_id` | `title`, `body`, `background_tasks`, `session_id`†, `agent`†, `profile`† |
+| `resume` | F&F | `pane_id` | `session_id`, `agent` |
 | `session-start` | F&F | `pane_id`, `session_id` | `agent`, `profile` |
 | `session-end` | F&F | `pane_id`, `session_id` | — |
 | `permission-request` | R/R | `pane_id`, `tool_name` (non-empty) | `tool_input`, `mcp_server`, `cwd`, `permission_mode`, `session_id`†, `agent`†, `profile`† |
@@ -691,6 +696,26 @@ Optional on `notification` (#387): `notification_type` (string, Claude's
 ```json
 {"command":"notification","pane_id":"1B4E…","title":"Claude Code","body":"Claude needs your permission to use Bash","notification_type":"permission_prompt","transcript_path":"/Users/me/.claude/projects/-work-app/abc-123.jsonl"}
 {"command":"notification","pane_id":"1B4E…","title":"Codex","body":"Approval requested: Bash","agent":"codex","tool_name":"Bash"}
+```
+
+The daemon reads two of these itself (#472, #483; agent-lifecycle.md §5.3, §5.11):
+`notification_type`, where `idle_prompt` changes no status and a permission prompt, an
+elicitation or an absent type arms a `resume`; and the line's `session_id`, which the decoder
+also keeps on the message (`packages/protocol/src/wire/decode.ts:263-281`) as the session that
+resume must name. The dual-fire still binds it, as on every other verb.
+
+**`resume`** (#483): a tool finished inside the agent's turn (Claude's `PostToolUse` and
+`PostToolUseFailure`, Codex's `PostToolUse`). It puts a pane back to `running` after an
+answered permission prompt, keeping the turn's elapsed clock and background count, and only
+then: the daemon drops it silently unless a permission or elicitation `notification` for the
+same `session_id` armed the pane, and the pane is not already running (agent-lifecycle.md
+§5.11). `session_id` (string, empty treated as absent) is the hook's; `agent` is accepted and
+ignored. Never dual-fires (§3.1). A daemon older than the verb drops the unknown command
+silently (§3), which is the intended degradation: the pane keeps today's behavior.
+
+```json
+{"command":"resume","pane_id":"1B4E…","session_id":"abc-123"}
+{"command":"resume","pane_id":"1B4E…","session_id":"abc-123","agent":"codex"}
 ```
 
 **`session-start`** — bind an agent session id to the pane. `session_id` required

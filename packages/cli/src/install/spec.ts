@@ -8,15 +8,16 @@
  * command prefix). `tests/install-hooks.test.ts` asserts exactly that against fixtures generated
  * by running the real `scripts/install-hooks.sh` / `merge_hooks.py`.
  *
- * The one exception is Claude's `PermissionRequest` group (#388): it is new to this installer,
- * has no counterpart in the shell script, and is appended after the script's five so those
- * keep their order. Its goldens were extended by hand.
+ * The exceptions are the groups new to this installer, with no counterpart in the shell script:
+ * Claude's `PermissionRequest` (#388), then its `PostToolUse` and `PostToolUseFailure` and
+ * Codex's `PostToolUse` (#483). They are appended after the script's hooks so those keep their
+ * order, and their goldens were extended by hand.
  *
- * Codex differences are not omissions: Codex CLI has **no** `SessionEnd` and **no**
- * `Notification` event, so it gets four hooks and `PermissionRequest` — its "waiting on
- * approval" signal — carries the notification. Every Codex command takes `--agent codex`, which
- * is what makes `Pane.agentKind` label the badge "codex" and pick `codex resume` over
- * `claude --resume` (issue #101).
+ * Codex differences are not omissions: the Codex CLI hooks Kelpi was built against had **no**
+ * `SessionEnd` and **no** `Notification` event, so it gets its own set and `PermissionRequest`,
+ * its "waiting on approval" signal, carries the notification. Every Codex command takes
+ * `--agent codex`, which is what makes `Pane.agentKind` label the badge "codex" and pick
+ * `codex resume` over `claude --resume` (issue #101).
  */
 
 import type { JsonObject, JsonValue } from '../json.js';
@@ -30,9 +31,17 @@ export interface HookWiring {
     readonly agent?: 'codex';
     /** The agent's per-hook `timeout` in seconds; absent keeps the agent's default. */
     readonly timeout?: number;
+    /**
+     * Run the hook in the background (`"async": true`), so the agent never waits on it. Only
+     * where the agent documents it and every version Kelpi supports honours it.
+     */
+    readonly async?: true;
 }
 
-/** The six Claude Code hooks: `install-hooks.sh`'s five in its order, then PermissionRequest. */
+/**
+ * The eight Claude Code hooks: `install-hooks.sh`'s five in its order, then PermissionRequest,
+ * then the two that resume a pane after an answered prompt.
+ */
 export const CLAUDE_HOOK_WIRINGS: readonly HookWiring[] = [
     { event: 'Stop', verb: 'stop' },
     { event: 'Notification', verb: 'notification' },
@@ -41,15 +50,26 @@ export const CLAUDE_HOOK_WIRINGS: readonly HookWiring[] = [
     { event: 'UserPromptSubmit', verb: 'start' },
     // #388: just over the CLI's own 3.5 s ceiling, so a stuck CLI can never approve long
     // after Claude's prompt appeared. Never `onFailure: block`: that turns a timeout into a deny.
-    { event: 'PermissionRequest', verb: 'permission-request', timeout: 5 }
+    { event: 'PermissionRequest', verb: 'permission-request', timeout: 5 },
+    // #483: every tool call fires these, so they run in the background (Claude Code's documented
+    // `async`, already honoured by 2.1.23): a tool result is never held up by Kelpi, and a
+    // `timeout` would not apply to an async hook. A failed tool still carries the turn on, hence
+    // the second one; a denied prompt fires neither, which is right, since the turn then waits.
+    { event: 'PostToolUse', verb: 'resume', async: true },
+    { event: 'PostToolUseFailure', verb: 'resume', async: true }
 ];
 
-/** The four Codex CLI hooks, in `install-hooks.sh`'s order. */
+/** The Codex CLI hooks: `install-hooks.sh`'s four in its order, then PostToolUse (#483). */
 export const CODEX_HOOK_WIRINGS: readonly HookWiring[] = [
     { event: 'Stop', verb: 'stop', agent: 'codex' },
     { event: 'PermissionRequest', verb: 'notification', agent: 'codex' },
     { event: 'SessionStart', verb: 'session-start', agent: 'codex' },
-    { event: 'UserPromptSubmit', verb: 'start', agent: 'codex' }
+    { event: 'UserPromptSubmit', verb: 'start', agent: 'codex' },
+    // #483: synchronous, with a short timeout, NOT `async`: Codex 0.142, the oldest Kelpi
+    // supports, skips an async hook outright ("async hooks are not supported yet"), so the
+    // resume would silently never run there. Codex has no PostToolUseFailure; its PostToolUse
+    // also runs after a shell command exits non-zero.
+    { event: 'PostToolUse', verb: 'resume', agent: 'codex', timeout: 5 }
 ];
 
 /** `<prefix> event stop [--agent codex]`. */
@@ -70,6 +90,7 @@ export function hookPayload(wirings: readonly HookWiring[], commandPrefix: strin
     for (const wiring of wirings) {
         const hook: JsonObject = { type: 'command', command: hookCommand(wiring, commandPrefix) };
         if (wiring.timeout !== undefined) hook['timeout'] = wiring.timeout;
+        if (wiring.async === true) hook['async'] = true;
         const group: JsonValue = { hooks: [hook] };
         const existing = payload[wiring.event];
         if (Array.isArray(existing)) existing.push(group);
@@ -79,11 +100,20 @@ export function hookPayload(wirings: readonly HookWiring[], commandPrefix: strin
 }
 
 /**
+ * Whether a matcher the user put on kelpi's hook for `event` survives a re-run (#472,
+ * `./merge.ts`'s second deviation). Every event but `SessionStart`, whose only matcher kelpi ever
+ * met was the stale `"startup"` an old installer wrote (issue #181), so it is always normalised.
+ */
+export function keepsUserMatcher(event: string): boolean {
+    return event !== 'SessionStart';
+}
+
+/**
  * The bare `kelpi event <verb>` bases, handed to the merge as `extraBases`.
  *
  * They are what lets an install whose command prefix is an absolute path still sweep the bare
  * `kelpi event stop` an older installer wrote (and vice versa) — see `./merge.ts`'s note.
  */
 export function canonicalBases(wirings: readonly HookWiring[]): string[] {
-    return wirings.map((wiring) => `kelpi event ${wiring.verb}`);
+    return [...new Set(wirings.map((wiring) => `kelpi event ${wiring.verb}`))];
 }

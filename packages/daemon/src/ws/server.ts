@@ -116,6 +116,8 @@ export interface WsServerOptions {
     readonly remote?: RemoteChannel | undefined;
     /** Phone push (`push/service.ts`): the `push-*` verbs and the notification fan-out. */
     readonly push?: SyncHubOptions['push'];
+    /** The hook handlers' per-pane turn memory, so `set-pane-status` disarms a resume (#483). */
+    readonly agentTurns?: SyncHubOptions['agentTurns'];
     /** M9 workspace inspector: the repo registry + association verbs (`ws/repos.ts`). */
     readonly repos?: RepoChannel | undefined;
     /** The inspector's graft toggle + orphan banner verbs (`ws/graft.ts`). */
@@ -358,6 +360,7 @@ export function createWsServer(options: WsServerOptions): WsServer {
         agents: options.agents,
         remote: options.remote,
         push: options.push,
+        agentTurns: options.agentTurns,
         repos: options.repos,
         graftUi: options.graftUi,
         oldTerminalHosts: options.oldTerminalHosts,

@@ -13,6 +13,7 @@ import { WS_PROTOCOL_VERSION, type JsonObject } from '@kelpi/protocol';
 import { describe, expect, it } from 'vitest';
 
 import type { ControlDispatcher } from '../seams.js';
+import { createAgentTurns } from '../handlers/app/agent-turns.js';
 import { harness as storeHarness, id, seededState, W1 } from '../store/testing.js';
 import type { TerminalMatch } from '../term/search.js';
 import { createPaneLifecycleChannel, type PaneLifecycleChannel } from './panes.js';
@@ -132,6 +133,30 @@ describe('set-pane-status', () => {
         const { session, transport } = f.connect();
         ask(session, transport, { command: 'set-pane-status', pane_id: PANE, status: 'idle' });
         expect(f.store.state().workspaces[0]?.panes[0]?.backgroundTaskCount).toBe(0);
+    });
+
+    it('disarms a resume a permission prompt armed (#483), while the focus dwell clear does not', () => {
+        const store = storeHarness(seededState(W1, PANE));
+        const agentTurns = createAgentTurns();
+        const hub = createSyncHub({ store: store.store, dispatcher: noopDispatcher, daemon: DAEMON, now: () => 1, agentTurns });
+        try {
+            const transport = recordingTransport();
+            const session = hub.createSession(transport);
+            session.handleMessage(
+                JSON.stringify({ type: 'hello', protocolVersion: WS_PROTOCOL_VERSION, client: { kind: 'browser' } })
+            );
+            const armed = { resumeArmed: { sessionID: 's1' }, bannerSinceRun: false };
+
+            agentTurns.set(PANE, armed);
+            ask(session, transport, { command: 'clear-pane-status', pane_id: PANE });
+            expect(agentTurns.get(PANE)).toEqual(armed);
+
+            ask(session, transport, { command: 'set-pane-status', pane_id: PANE, status: 'waitingForInput' });
+            expect(agentTurns.get(PANE).resumeArmed).toBeNull();
+            expect(store.state().workspaces[0]?.panes[0]?.status).toBe('waitingForInput');
+        } finally {
+            hub.close();
+        }
     });
 
     it('refuses an unknown status and an unknown pane', () => {

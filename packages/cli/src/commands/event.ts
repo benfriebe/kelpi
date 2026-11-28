@@ -15,6 +15,10 @@
  *
  * `permission-request` (#388) is the one verb that waits for a reply and prints to stdout;
  * the invariants above still hold for it, and it adds a 3.5 s ceiling on its own runtime.
+ *
+ * `resume` (#483) runs after every tool call, so it sends one line and nothing else: whether it
+ * applies is the daemon's decision (agent-lifecycle.md §5.11), and an older daemon drops the
+ * unknown verb silently. It never stands in for `start`, which would restart the turn's clock.
  */
 
 import fs from 'node:fs';
@@ -35,6 +39,7 @@ const VALID_EVENTS = new Set([
     'start',
     'error',
     'notification',
+    'resume',
     'session-start',
     'session-end',
     'permission-request'
@@ -280,13 +285,13 @@ export async function handleEvent(args: string[]): Promise<void> {
     const eventType = args.shift();
     if (eventType === undefined) {
         errLine(
-            'Usage: kelpi event stop|start|error|notification|session-start|session-end|permission-request [--agent claude|codex] [--message ...] [--title ...] [--body ...]'
+            'Usage: kelpi event stop|start|error|notification|resume|session-start|session-end|permission-request [--agent claude|codex] [--message ...] [--title ...] [--body ...]'
         );
         exit(1);
     }
     if (!VALID_EVENTS.has(eventType)) {
         errLine(`Unknown event type: ${eventType}`);
-        errLine('Valid events: stop, start, error, notification, session-start, session-end, permission-request');
+        errLine('Valid events: stop, start, error, notification, resume, session-start, session-end, permission-request');
         exit(1);
     }
 
@@ -331,6 +336,8 @@ export async function handleEvent(args: string[]): Promise<void> {
     }
 
     // Sub-agent lifecycle must not touch the pane indicator (the root agent omits agent_id).
+    // `resume` is deliberately not in the list: a subagent's tool can be the one whose prompt
+    // was answered, and the daemon drops a resume nothing armed.
     const agentID = stdinJSON === null ? undefined : asString(stdinJSON['agent_id']);
     if (agentID !== undefined && agentID.length > 0 && (eventType === 'stop' || eventType === 'start')) {
         return;
@@ -350,8 +357,9 @@ export async function handleEvent(args: string[]): Promise<void> {
     if (sessionID !== undefined) payload['session_id'] = sessionID;
     // Whenever a session id is being bound (directly or via the dual-fire), report the
     // profile this hook is running under, so a later resume rebuilds the same environment.
-    // `session-end` drops the id, so the profile would be dead weight there.
-    if (sessionID !== undefined && eventType !== 'session-end') {
+    // `session-end` drops the id, so the profile would be dead weight there, and so would it be
+    // on `resume`, which binds nothing (the daemon excludes it from the dual-fire).
+    if (sessionID !== undefined && eventType !== 'session-end' && eventType !== 'resume') {
         const profile = profileName();
         if (profile !== undefined) payload['profile'] = profile;
     }

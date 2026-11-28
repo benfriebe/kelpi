@@ -39,6 +39,7 @@ import { createWebPaneService, type WebPaneService } from '../../webpane/service
 import { INERT_RUNNING_SCANNER, type RunningScanner } from '../../running/scanner.js';
 import { INERT_RUNNING_STOPPER, type RunningStopper } from '../../running/stop.js';
 import type { AgentHookEvent } from './agent-events.js';
+import { createAgentTurns, type AgentTurns } from './agent-turns.js';
 import { BUNDLED_PERMISSIONS_PROVIDER } from '../../plugins/permissions-service.js';
 
 export type AppContext = HandlerContext<DaemonState, DomainAction, DomainEvent>;
@@ -173,6 +174,12 @@ export interface AppHandlerOptions {
      */
     readonly agentEventsMuted?: ((paneID: string) => boolean) | undefined;
     /**
+     * #472/#483: the per-pane turn memory (agent-lifecycle.md §5.11). Boot shares one instance
+     * with the sync hub, so the WS status override disarms what a hook armed. Defaults to a
+     * private one, which is all a handler test needs.
+     */
+    readonly agentTurns?: AgentTurns | undefined;
+    /**
      * #387: publish one `agent.event` to plugins (agent-lifecycle.md §7.7). Boot hands it to the
      * plugin service's event bus. It is not a daemon broadcast (never `daemon.agent-event`): it
      * rides the `plugin-event` frame every window session receives, like every plugin event, and
@@ -225,6 +232,7 @@ export interface AppDeps {
     readonly isAppActive: () => boolean;
     readonly isPaneFocused: ((paneID: string, workspaceID: string) => boolean) | null;
     readonly agentEventsMuted: (paneID: string) => boolean;
+    readonly agentTurns: AgentTurns;
     readonly emitAgentEvent: (event: AgentHookEvent) => void;
     readonly decidePermission: (args: JsonObject, signal: AbortSignal) => PermissionDecisionCall;
     readonly log: (message: string) => void;
@@ -298,6 +306,7 @@ export function resolveAppDeps(options: AppHandlerOptions = {}): AppDeps {
         isAppActive: options.isAppActive ?? (() => false),
         isPaneFocused: options.isPaneFocused ?? null,
         agentEventsMuted: options.agentEventsMuted ?? (() => false),
+        agentTurns: options.agentTurns ?? createAgentTurns(),
         emitAgentEvent: options.emitAgentEvent ?? noop,
         decidePermission:
             options.decidePermission ??

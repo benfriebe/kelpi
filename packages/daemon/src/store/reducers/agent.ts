@@ -6,7 +6,7 @@
  * lives in @kelpi/core/agent — this module only routes and applies it).
  */
 
-import { reduceAgentEvent, type AgentEvent, type AgentEventResult } from '@kelpi/core/agent';
+import { reduceAgentEvent, type AgentEvent, type AgentEventResult, type AgentTurnMemory } from '@kelpi/core/agent';
 import type { Pane } from '@kelpi/core/layout';
 import type { DaemonState, DomainAction, WorkspaceState } from '../types.js';
 import { findPane, mutatePane, seconds, updateWorkspace } from './helpers.js';
@@ -37,24 +37,28 @@ export function previewAgentEvent(
     state: DaemonState,
     paneID: string,
     event: AgentEvent,
-    now: number
+    now: number,
+    turn?: AgentTurnMemory | undefined
 ): AgentEventResult | null {
     const workspaceID = workspaceIDForPane(state, paneID, undefined);
     if (workspaceID === undefined) return null;
     const workspace = state.workspaces.find((candidate) => candidate.id === workspaceID);
     const pane = workspace === undefined ? null : findPane(workspace, paneID);
     if (pane === null) return null;
-    return reduceAgentEvent(pane, event, { now, paneKind: pane.type });
+    return reduceAgentEvent(pane, event, { now, paneKind: pane.type, turn });
 }
 
 function applyAgentEvent(
     workspace: WorkspaceState,
     paneID: string,
     event: AgentEvent,
-    now: number
+    now: number,
+    turn: AgentTurnMemory | undefined
 ): WorkspaceState {
     return mutatePane(workspace, paneID, (pane) => {
-        const result = reduceAgentEvent(pane, event, { now, paneKind: pane.type });
+        // The turn memory is the caller's to store (`handlers/app/agent-turns.ts`); the pane
+        // record never holds it, so a change to it alone sends no delta to any client.
+        const result = reduceAgentEvent(pane, event, { now, paneKind: pane.type, turn });
         if (!result.effects.changed) return pane;
         const next: Pane = { ...pane, ...result.state };
         return next;
@@ -67,7 +71,7 @@ export function reduceAgentAction(state: DaemonState, action: DomainAction): Dae
             const workspaceID = workspaceIDForPane(state, action.paneID, action.workspaceID);
             if (workspaceID === undefined) return state;
             return updateWorkspace(state, workspaceID, (workspace) =>
-                applyAgentEvent(workspace, action.paneID, action.event, action.now)
+                applyAgentEvent(workspace, action.paneID, action.event, action.now, action.turn)
             );
         }
         case 'pane-agent-state-restored': {

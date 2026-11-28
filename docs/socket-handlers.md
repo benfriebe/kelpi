@@ -308,8 +308,9 @@ Pane status values: `"idle" | "running" | "waitingForInput"`.
 `backgroundTaskCount` defaults to 0 when the wire field is absent.
 
 ```
-isFocused        = (activeWorkspaceID == ws.id) && (ws.focusedPaneID == paneID)
-isAppActive      = <is any attached client window visible?>   // deps.isAppActive, boot/compose.ts:1099
+isFocused        = <does a visible client whose window has focus show this pane focused
+                    in its active workspace?>   // deps.isPaneFocused, boot/compose.ts:1780
+isAppActive      = <is any attached client window visible?>   // deps.isAppActive, boot/compose.ts:1779
 hasBackgroundWork = backgroundTaskCount > 0
 shouldNotify     = (!isFocused || !isAppActive) && !hasBackgroundWork
 shouldBounce     = !isAppActive && !hasBackgroundWork
@@ -2291,9 +2292,10 @@ hook scripts and saved state keep working; each explains why the code does somet
    no-op-when-unchanged rules are unchanged.
 7. **App-active / dock bounce.** The stop/notification suppression logic depends on "is the
    app frontmost" and "is this pane focused in the active workspace". In the daemon+client
-   world `isAppActive` is "any attached client window is visible" (`boot/compose.ts:1099`),
+   world `isAppActive` is "any attached client window is visible" (`boot/compose.ts:1779`),
    `isFocused` comes from the client-aware `deps.isPaneFocused` when one is wired (else the
-   daemon's last-active workspace + focused pane), the attention request is broadcast to the
+   daemon's last-active workspace + focused pane); since #472 a client that reports its window
+   unfocused attends nothing (agent-lifecycle.md §7.1), the attention request is broadcast to the
    attached clients and the Electron shell bounces the dock, and desktop notifications are
    broadcast to whichever client(s) can display them. The background-task suppression rule
    is kept exactly: count > 0 ⇒ pane stays `running`, no synthetic notification, no bounce.

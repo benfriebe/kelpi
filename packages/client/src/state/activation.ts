@@ -61,3 +61,32 @@ export function activationAppliesHere(report: ShellActivationReport, shellWindow
 export function isAppActive(state: { readonly appActive: boolean; readonly documentVisible: boolean }): boolean {
     return state.appActive && state.documentVisible;
 }
+
+/**
+ * #472: the `windowFocused` this client puts on its visibility report, which the daemon's
+ * "is this pane being looked at?" requires (agent-lifecycle.md §7.1). Undefined sends none,
+ * and the daemon then keeps its old rule.
+ *
+ * Which signal, and why:
+ *
+ *   - **inside the Electron shell**, `appActive`: the relayed `shell-activation`, which is the OS
+ *     window focus (`BrowserWindow` focus and blur). DOM focus is not usable there. A native web
+ *     pane is a sibling `WebContentsView`, so clicking into one blurs this page (and
+ *     `document.hasFocus()` turns false) while the window, and the user, never left Kelpi. The
+ *     keyless test-lane window, which never gets OS focus, reports itself active on every connect
+ *     (`shell/src/audit-window.ts` ▸ `auditWindowReportsActive`), so the lanes keep today's rule;
+ *   - **in a plain browser**, the page's own window focus (`./window-focus.ts`, which counts
+ *     focus inside one of the page's frames as still focused), and `appActive` too, which there
+ *     only an untargeted `shell-activation` (a harness standing in for a shell) can clear;
+ *   - **on a phone**, nothing: a phone's focus events say little about whether it is being looked
+ *     at, and its visibility already answers that.
+ */
+export function reportedWindowFocus(input: {
+    readonly ui: { readonly appActive: boolean; readonly documentFocused: boolean };
+    readonly inShell: boolean;
+    readonly phone: boolean;
+}): boolean | undefined {
+    if (input.phone) return undefined;
+    if (input.inShell) return input.ui.appActive;
+    return input.ui.appActive && input.ui.documentFocused;
+}

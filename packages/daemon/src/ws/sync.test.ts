@@ -1031,6 +1031,78 @@ describe('broadcast', () => {
         expect(other.transport.ofType('notification')).toHaveLength(1);
     });
 
+    describe('window focus on the visibility report (#472)', () => {
+        function attending(windowFocused?: boolean) {
+            const f = fixture();
+            const client = f.connect();
+            client.session.handleMessage(hello());
+            client.session.handleMessage(JSON.stringify({ type: 'focus-report', workspaceID: W1, paneID: f.paneID }));
+            const report = (focused?: boolean): void =>
+                client.session.handleMessage(
+                    JSON.stringify({
+                        type: 'visibility-report',
+                        workspaceID: W1,
+                        visiblePaneIDs: [f.paneID],
+                        documentVisible: true,
+                        ...(focused === undefined ? {} : { windowFocused: focused })
+                    })
+                );
+            report(windowFocused);
+            return { f, client, report };
+        }
+
+        it('keeps the old rule when the report carries none (an older client, a phone)', () => {
+            const { f, client } = attending();
+            expect(client.session.windowFocused).toBeNull();
+            expect(f.hub.isPaneAttended(W1, f.paneID)).toBe(true);
+        });
+
+        it('attends while the window has focus', () => {
+            const { f, client } = attending(true);
+            expect(client.session.windowFocused).toBe(true);
+            expect(f.hub.isPaneAttended(W1, f.paneID)).toBe(true);
+        });
+
+        it('does not attend a visible window the user switched away from, and lets its banner through', () => {
+            const { f, client } = attending(false);
+            expect(f.hub.isPaneAttended(W1, f.paneID)).toBe(false);
+            // Visibility is untouched: presence (the bounce rule's input) still counts it.
+            expect(f.hub.presence().anyVisible).toBe(true);
+            f.hub.broadcast({
+                type: 'notification',
+                kind: 'agent-waiting',
+                paneID: f.paneID,
+                workspaceID: W1,
+                title: 'dev',
+                body: 'Agent is waiting for input',
+                dedupeKey: `kelpi-${f.paneID}`
+            });
+            expect(client.transport.ofType('notification')).toHaveLength(1);
+        });
+
+        it('follows each report, and a later one without the field reads as unknown again', () => {
+            const { f, report } = attending(false);
+            report(true);
+            expect(f.hub.isPaneAttended(W1, f.paneID)).toBe(true);
+            report(false);
+            expect(f.hub.isPaneAttended(W1, f.paneID)).toBe(false);
+            report(undefined);
+            expect(f.hub.isPaneAttended(W1, f.paneID)).toBe(true);
+        });
+
+        it('ignores a value that is not a boolean', () => {
+            const f = fixture();
+            const client = f.connect();
+            client.session.handleMessage(hello());
+            client.session.handleMessage(JSON.stringify({ type: 'focus-report', workspaceID: W1, paneID: f.paneID }));
+            client.session.handleMessage(
+                JSON.stringify({ type: 'visibility-report', workspaceID: W1, visiblePaneIDs: [f.paneID], documentVisible: true, windowFocused: 'no' })
+            );
+            expect(client.session.windowFocused).toBeNull();
+            expect(f.hub.isPaneAttended(W1, f.paneID)).toBe(true);
+        });
+    });
+
     it('hands a muted workspace\'s notification and attention request to plugins only', () => {
         const observed: Record<string, unknown>[] = [];
         const hub = createSyncHub({

@@ -199,6 +199,11 @@ export interface SyncSession {
     readonly focusedPaneID: string | null;
     readonly visiblePaneIDs: ReadonlySet<string>;
     readonly documentVisible: boolean;
+    /**
+     * #472: the window focus the client last reported; null when its reports carry none (an
+     * older client, a phone). Only `false` makes `attends` refuse.
+     */
+    readonly windowFocused: boolean | null;
     /** One text frame from the client. */
     handleMessage(raw: string): void;
     /** Peer went away (or we are shutting down): release everything this connection held. */
@@ -1823,6 +1828,7 @@ export function createSyncHub(options: SyncHubOptions): SyncHub {
         focusedPaneID: string | null = null;
         visiblePaneIDs: ReadonlySet<string> = new Set<string>();
         documentVisible = false;
+        windowFocused: boolean | null = null;
         /**
          * The push subscription this connection's phone registered (`push-subscribe`, sent on
          * every connect). While the phone says it is looking at Kelpi and the connection is alive,
@@ -2449,6 +2455,10 @@ export function createSyncHub(options: SyncHubOptions): SyncHub {
             const visible = Array.isArray(raw) ? raw.filter((entry): entry is string => typeof entry === 'string') : [];
             this.visiblePaneIDs = new Set(visible);
             this.documentVisible = message['documentVisible'] === true;
+            // #472: each report states it afresh, so a report without it (an older client, a
+            // phone) is "unknown", never a stale answer from an earlier one.
+            const focused = message['windowFocused'];
+            this.windowFocused = typeof focused === 'boolean' ? focused : null;
             // A backgrounded tab must not claim the active workspace back from a visible one.
             if (workspaceID !== undefined && this.documentVisible) this.setActiveWorkspace(workspaceID);
         }
@@ -3803,6 +3813,9 @@ export function createSyncHub(options: SyncHubOptions): SyncHub {
         /** Suppression rule for pane notifications (agent-lifecycle.md §7.1/§7.4). */
         attends(workspaceID: string, paneID: string): boolean {
             if (!this.ready || !this.documentVisible) return false;
+            // #472: a visible window the user switched away from is not being looked at. Only an
+            // explicit `false` counts; a client that never reports focus keeps the old rule.
+            if (this.windowFocused === false) return false;
             if (this.activeWorkspaceID !== workspaceID) return false;
             if (this.focusedPaneID !== paneID) return false;
             // workspace-feature.md §12: a pane in a background tab is not being looked at, whatever

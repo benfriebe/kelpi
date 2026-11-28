@@ -43,7 +43,8 @@ import type {
     PredefinedLayout,
     SplitDirection,
     SyncAction,
-    WorkspaceColor
+    WorkspaceColor,
+    WsVisibilityReportMessage
 } from '@kelpi/protocol';
 import {
     CHOOSE_FOLDER_DIALOG_ACTION,
@@ -275,6 +276,19 @@ interface ReportedVisibility {
     readonly workspaceID: string;
     readonly visiblePaneIDs: readonly string[];
     readonly documentVisible: boolean;
+    /** #472: absent = this client says nothing about window focus (a phone). */
+    readonly windowFocused?: boolean | undefined;
+}
+
+/** The wire frame for a visibility report; `windowFocused` only when the client knows it. */
+function visibilityFrame(visibility: ReportedVisibility): WsVisibilityReportMessage {
+    return {
+        type: 'visibility-report',
+        workspaceID: visibility.workspaceID,
+        visiblePaneIDs: [...visibility.visiblePaneIDs],
+        documentVisible: visibility.documentVisible,
+        ...(visibility.windowFocused === undefined ? {} : { windowFocused: visibility.windowFocused })
+    };
 }
 
 /** Recheck local state synchronously after every asynchronous preparation has finished. */
@@ -294,6 +308,8 @@ export class CommandClient {
     private readonly timeoutMs: number;
     private lastFocus: ReportedFocus | null = null;
     private lastVisibility: ReportedVisibility | null = null;
+    /** #472: rides on every visibility report; set by `reportWindowFocus`. */
+    private windowFocused: boolean | undefined = undefined;
     private disposed = false;
 
     constructor(
@@ -531,17 +547,30 @@ export class CommandClient {
         documentVisible: boolean,
         options: { force?: boolean } = {}
     ): void {
-        const next: ReportedVisibility = { workspaceID, visiblePaneIDs: [...visiblePaneIDs], documentVisible };
+        const next: ReportedVisibility = {
+            workspaceID,
+            visiblePaneIDs: [...visiblePaneIDs],
+            documentVisible,
+            ...(this.windowFocused === undefined ? {} : { windowFocused: this.windowFocused })
+        };
         if (options.force !== true && this.lastVisibility !== null && sameVisibility(this.lastVisibility, next)) {
             return;
         }
         this.lastVisibility = next;
-        this.connection.send({
-            type: 'visibility-report',
-            workspaceID,
-            visiblePaneIDs: next.visiblePaneIDs,
-            documentVisible
-        });
+        this.connection.send(visibilityFrame(next));
+    }
+
+    /**
+     * #472: whether this client's window has focus (`state/activation.ts` ▸ `reportedWindowFocus`),
+     * undefined to say nothing. It rides on the visibility report, so a change re-sends the last
+     * one; before the first report there is nothing to re-send, and the first carries it.
+     */
+    reportWindowFocus(focused: boolean | undefined): void {
+        if (focused === this.windowFocused) return;
+        this.windowFocused = focused;
+        const last = this.lastVisibility;
+        if (last === null) return;
+        this.reportVisibility(last.workspaceID, last.visiblePaneIDs, last.documentVisible);
     }
 
     /**
@@ -2189,14 +2218,7 @@ export class CommandClient {
     private replayReports(): void {
         const focus = this.lastFocus;
         const visibility = this.lastVisibility;
-        if (visibility !== null) {
-            this.connection.send({
-                type: 'visibility-report',
-                workspaceID: visibility.workspaceID,
-                visiblePaneIDs: visibility.visiblePaneIDs,
-                documentVisible: visibility.documentVisible
-            });
-        }
+        if (visibility !== null) this.connection.send(visibilityFrame(visibility));
         if (focus !== null) {
             // `replay`: the daemon records it for this connection but moves nobody's focus, since
             // the report predates this connection's snapshot (workspace-feature.md §12.6).
@@ -2207,6 +2229,7 @@ export class CommandClient {
 
 function sameVisibility(a: ReportedVisibility, b: ReportedVisibility): boolean {
     if (a.workspaceID !== b.workspaceID || a.documentVisible !== b.documentVisible) return false;
+    if (a.windowFocused !== b.windowFocused) return false;
     if (a.visiblePaneIDs.length !== b.visiblePaneIDs.length) return false;
     return a.visiblePaneIDs.every((id, index) => id === b.visiblePaneIDs[index]);
 }

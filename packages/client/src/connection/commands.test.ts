@@ -342,6 +342,30 @@ describe('CommandClient reports', () => {
         ]);
     });
 
+    it('carries the window focus on every visibility report once it is known (#472)', () => {
+        const h = harness();
+        // Before any report there is nothing to re-send; the first one carries it.
+        h.client.reportWindowFocus(true);
+        expect(reports(h.socket(), 'visibility-report')).toEqual([]);
+        h.client.reportVisibility('W1', [PANE], true);
+        h.client.reportWindowFocus(false);
+        h.client.reportWindowFocus(false);
+        h.client.reportVisibility('W1', [PANE], true);
+        h.client.reportWindowFocus(undefined);
+
+        expect(reports(h.socket(), 'visibility-report')).toEqual([
+            { type: 'visibility-report', workspaceID: 'W1', visiblePaneIDs: [PANE], documentVisible: true, windowFocused: true },
+            { type: 'visibility-report', workspaceID: 'W1', visiblePaneIDs: [PANE], documentVisible: true, windowFocused: false },
+            // Back to unknown: the next report says nothing, which the daemon reads as the old rule.
+            { type: 'visibility-report', workspaceID: 'W1', visiblePaneIDs: [PANE], documentVisible: true }
+        ]);
+
+        h.redial();
+        expect(reports(h.socket(), 'visibility-report')).toEqual([
+            { type: 'visibility-report', workspaceID: 'W1', visiblePaneIDs: [PANE], documentVisible: true }
+        ]);
+    });
+
     it('re-asserts focus and visibility after a reconnect', () => {
         const h = harness();
         h.client.reportVisibility('W1', [PANE], true);

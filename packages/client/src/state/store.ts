@@ -333,6 +333,13 @@ export interface UiSlice {
      * user is looking at, and the 600 ms status-clear cares about the latter.
      */
     readonly appActive: boolean;
+    /**
+     * #472: does this page's window have focus, as a plain browser tab can tell
+     * (`./window-focus.ts`)? True until something says otherwise. Read only outside the
+     * Electron shell, where `appActive` is the OS window focus and DOM focus is not (a native
+     * web pane takes it without the window losing focus).
+     */
+    readonly documentFocused: boolean;
     readonly palette: { readonly open: boolean; readonly query: string };
     readonly sidebarFilter: string;
     readonly toasts: readonly Toast[];
@@ -382,6 +389,7 @@ export interface KelpiActions {
     setDocumentVisible(visible: boolean): void;
     /** §AGNT-056: a relayed `shell-activation` for this window. */
     setAppActive(active: boolean): void;
+    setDocumentFocused(focused: boolean): void;
 
     /**
       * `ui.palette` is the command palette's storage, and `interaction/surface.ts` is its ONLY
@@ -817,6 +825,7 @@ function initialUiSlice(): UiSlice {
         focusEcho: null,
         documentVisible: true,
         appActive: true,
+        documentFocused: true,
         palette: { open: false, query: '' },
         sidebarFilter: '',
         toasts: []
@@ -1008,6 +1017,12 @@ export function kelpiStateCreator(set: SetState, get: GetState): KelpiState {
             const ui = get().ui;
             if (ui.appActive === active) return;
             set({ ui: { ...ui, appActive: active } });
+        },
+
+        setDocumentFocused(focused) {
+            const ui = get().ui;
+            if (ui.documentFocused === focused) return;
+            set({ ui: { ...ui, documentFocused: focused } });
         },
 
         setPaletteOpen(open) {

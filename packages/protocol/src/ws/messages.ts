@@ -149,6 +149,14 @@ export interface WsVisibilityReportMessage {
     readonly workspaceID: string;
     readonly visiblePaneIDs: readonly string[];
     readonly documentVisible: boolean;
+    /**
+     * #472: whether the window this client runs in has focus, so a pane only counts as watched
+     * while the user is in that window (agent-lifecycle.md §7.1). A visible document is not
+     * enough: Chromium keeps `visibilityState` visible after an app switch unless the next app
+     * covers the window completely. Additive and optional: absent (an older client, a phone)
+     * keeps the old rule, so it needs no protocol bump.
+     */
+    readonly windowFocused?: boolean;
 }
 
 /** A control-protocol request object (the same verbs), answered by `command-reply`. */

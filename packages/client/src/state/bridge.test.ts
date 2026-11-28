@@ -411,7 +411,7 @@ describe('kelpi runtime', () => {
         vi.useRealTimers();
     });
 
-    function runtimeHarness() {
+    function runtimeHarness(extra: Partial<Parameters<typeof createKelpiRuntime>[0]> = {}) {
         const sockets = createFakeSocketFactory();
         const store = createKelpiStore();
         const runtime = createKelpiRuntime({
@@ -420,7 +420,8 @@ describe('kelpi runtime', () => {
             socketFactory: sockets.factory,
             heartbeatIntervalMs: 0,
             store,
-            notifications: null
+            notifications: null,
+            ...extra
         });
         runtime.connect();
         completeHandshake(sockets.last(), { state: snapshotState() as never });
@@ -442,7 +443,7 @@ describe('kelpi runtime', () => {
 
         expect(h.store.getState().ui.activeWorkspaceID).toBe(W1);
         expect(reports(h.sockets.last(), 'visibility-report')).toEqual([
-            { type: 'visibility-report', workspaceID: W1, visiblePaneIDs: [P1], documentVisible: true }
+            { type: 'visibility-report', workspaceID: W1, visiblePaneIDs: [P1], documentVisible: true, windowFocused: true }
         ]);
     });
 
@@ -456,8 +457,8 @@ describe('kelpi runtime', () => {
         h.runtime.activateWorkspace(W1);
 
         expect(reports(h.sockets.last(), 'visibility-report')).toEqual([
-            { type: 'visibility-report', workspaceID: W1, visiblePaneIDs: [P1], documentVisible: true },
-            { type: 'visibility-report', workspaceID: W1, visiblePaneIDs: [P1], documentVisible: true }
+            { type: 'visibility-report', workspaceID: W1, visiblePaneIDs: [P1], documentVisible: true, windowFocused: true },
+            { type: 'visibility-report', workspaceID: W1, visiblePaneIDs: [P1], documentVisible: true, windowFocused: true }
         ]);
     });
 
@@ -570,7 +571,79 @@ describe('kelpi runtime', () => {
             type: 'visibility-report',
             workspaceID: W1,
             visiblePaneIDs: [P1],
-            documentVisible: false
+            documentVisible: false,
+            windowFocused: true
+        });
+    });
+
+    /**
+     * #472: a pane only counts as watched while the user is in its window, so the visibility
+     * report carries the window focus (`activation.ts` ▸ `reportedWindowFocus` has the signal).
+     */
+    describe('window focus (#472)', () => {
+        const lastVisibility = (h: ReturnType<typeof runtimeHarness>) =>
+            reports(h.sockets.last(), 'visibility-report').at(-1);
+
+        it('in a browser tab follows the page\'s own focus, re-reporting on each change', () => {
+            const h = runtimeHarness({ shellWindowID: null });
+            h.runtime.activateWorkspace(W1);
+            expect(lastVisibility(h)).toMatchObject({ windowFocused: true });
+
+            h.runtime.setDocumentFocused(false);
+            expect(lastVisibility(h)).toEqual({
+                type: 'visibility-report',
+                workspaceID: W1,
+                visiblePaneIDs: [P1],
+                documentVisible: true,
+                windowFocused: false
+            });
+            const sent = reports(h.sockets.last(), 'visibility-report').length;
+            h.runtime.setDocumentFocused(false);
+            expect(reports(h.sockets.last(), 'visibility-report')).toHaveLength(sent);
+            h.runtime.setDocumentFocused(true);
+            expect(lastVisibility(h)).toMatchObject({ windowFocused: true });
+        });
+
+        it('in the shell follows the relayed shell-activation and ignores DOM focus (a web pane takes it)', () => {
+            const h = runtimeHarness({ shellWindowID: 'win-1' });
+            h.runtime.activateWorkspace(W1);
+            h.runtime.setDocumentFocused(false);
+            expect(lastVisibility(h)).toMatchObject({ windowFocused: true });
+
+            h.sockets.last().emit({ type: 'shell-activation', active: false, windowID: 'win-1' });
+            expect(lastVisibility(h)).toMatchObject({ windowFocused: false });
+            // Another window losing focus says nothing about this one.
+            h.sockets.last().emit({ type: 'shell-activation', active: true, windowID: 'win-1' });
+            h.sockets.last().emit({ type: 'shell-activation', active: false, windowID: 'win-2' });
+            expect(lastVisibility(h)).toMatchObject({ windowFocused: true });
+        });
+
+        it('says nothing on a phone, which keeps the old rule', () => {
+            const phone = {
+                innerWidth: 390,
+                innerHeight: 844,
+                matchMedia: () => ({ matches: true })
+            };
+            const h = runtimeHarness({ shellWindowID: null, formFactorWindow: phone });
+            h.runtime.activateWorkspace(W1);
+            h.runtime.setDocumentFocused(false);
+            for (const report of reports(h.sockets.last(), 'visibility-report')) {
+                expect(report).not.toHaveProperty('windowFocused');
+            }
+        });
+
+        it('replays the last focus with the visibility after a reconnect', () => {
+            const h = runtimeHarness({ shellWindowID: null });
+            h.runtime.activateWorkspace(W1);
+            h.runtime.setDocumentFocused(false);
+            const first = h.sockets.last();
+            first.serverClose(1006, 'gone');
+            vi.advanceTimersByTime(60_000);
+            expect(h.sockets.last()).not.toBe(first);
+            completeHandshake(h.sockets.last(), { state: snapshotState() as never });
+            expect(reports(h.sockets.last(), 'visibility-report')).toEqual([
+                { type: 'visibility-report', workspaceID: W1, visiblePaneIDs: [P1], documentVisible: true, windowFocused: false }
+            ]);
         });
     });
 

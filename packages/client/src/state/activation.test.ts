@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { KelpiConnection, completeHandshake, createFakeSocketFactory } from '../connection';
-import { activationAppliesHere, isAppActive, parseShellActivation } from './activation';
+import { activationAppliesHere, isAppActive, parseShellActivation, reportedWindowFocus } from './activation';
 import { connectStore } from './bridge';
 import { createKelpiStore } from './store';
 
@@ -93,5 +93,25 @@ describe('the bridge applies a relayed activation', () => {
         h.sockets.last().emit({ type: 'shell-activation', active: false } as never);
         expect(h.store.getState().ui.appActive).toBe(false);
         h.dispose();
+    });
+});
+
+describe('reportedWindowFocus (#472)', () => {
+    const ui = (appActive: boolean, documentFocused: boolean) => ({ appActive, documentFocused });
+
+    it('is the relayed OS window focus inside the shell, whatever the DOM says', () => {
+        expect(reportedWindowFocus({ ui: ui(true, false), inShell: true, phone: false })).toBe(true);
+        expect(reportedWindowFocus({ ui: ui(false, true), inShell: true, phone: false })).toBe(false);
+    });
+
+    it('is the page\'s own focus in a browser, and an untargeted inactive report clears it too', () => {
+        expect(reportedWindowFocus({ ui: ui(true, true), inShell: false, phone: false })).toBe(true);
+        expect(reportedWindowFocus({ ui: ui(true, false), inShell: false, phone: false })).toBe(false);
+        expect(reportedWindowFocus({ ui: ui(false, true), inShell: false, phone: false })).toBe(false);
+    });
+
+    it('is not reported on a phone, in a browser or in the shell', () => {
+        expect(reportedWindowFocus({ ui: ui(false, false), inShell: false, phone: true })).toBeUndefined();
+        expect(reportedWindowFocus({ ui: ui(false, false), inShell: true, phone: true })).toBeUndefined();
     });
 });

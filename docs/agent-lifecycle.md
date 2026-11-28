@@ -1145,8 +1145,9 @@ daemon that crashes reports nothing.
 On `agentStopped`, compute:
 
 ```
-isFocused   = (pane's workspace is the active workspace) AND (pane is that
-              workspace's focused pane)
+isFocused   = some client attends the pane: its document is visible, its WINDOW
+              HAS FOCUS (#472, below), the pane's workspace is its active workspace,
+              the pane is that workspace's focused pane, and the pane is on screen
 isAppActive = any connected client is visible/focused     // multi-client rule,
                                                           // Compatibility rationale 2
 hasBackgroundWork = backgroundTaskCount > 0
@@ -1155,6 +1156,36 @@ shouldNotify = (!isFocused || !isAppActive) && !hasBackgroundWork
 shouldBounce = !isAppActive && !hasBackgroundWork
 ```
 
+- **Attended means the window has focus** (#472). A visible document is not enough: Chromium
+  flips `visibilityState` only on minimize, hide or full occlusion, so right after the user
+  switches apps the Kelpi window still reads visible unless the next app covers it completely,
+  and the `Stop` banner was skipped for exactly the turns that ended while they were gone. Each
+  client now reports `windowFocused` on its visibility report, the daemon keeps it per session,
+  and `attends()` refuses a session that reported `false`
+  (`packages/daemon/src/ws/sync.ts:2458-2461`, `:3814-3827`). An absent field (an older client,
+  a phone) is today's rule, so there is no protocol bump. The client's signal
+  (`reportedWindowFocus`, `packages/client/src/state/activation.ts:65-92`):
+  - **Inside the Electron shell**, the relayed `shell-activation` for that window, which is the
+    OS window focus (`BrowserWindow` focus and blur, `packages/shell/src/main.ts:888-913`). DOM
+    focus would be wrong there: a native web pane is a sibling `WebContentsView`, so clicking
+    into one blurs the page and turns `document.hasFocus()` false while the user never left
+    Kelpi. The keyless test-lane window, which never gets OS focus, reports itself active on
+    every connect (`packages/shell/src/audit-window.ts` ▸ `auditWindowReportsActive`), so the
+    scenario and audit lanes keep today's rule; `harness.blur()` changes nothing here, and the
+    lanes make a pane unattended by hiding the app or by focusing another pane, as before.
+  - **In a plain browser**, the page's window focus: `focus` / `blur`, read back through
+    `document.hasFocus()` a task after a blur, so focus moving into one of the page's frames (a
+    plugin view) still counts as focused; while it sits there `hasFocus()` is polled every
+    second, since the page hears nothing when the user then leaves
+    (`packages/client/src/state/window-focus.ts`). An untargeted `shell-activation` (a harness
+    standing in for a shell) can also clear it.
+  - **On a phone**, nothing: its visibility already says whether it is looked at.
+
+  `isAppActive` and the bounce are unchanged: a visible but unfocused window still counts as
+  an active app, so the dock does not bounce for it. Known gap: the daemon relays
+  `shell-activation` without remembering it, so a page that connects after its shell already
+  stated the window's activation (a reload while the window is in the background) assumes it
+  is focused until the next focus or blur, which is the rule before #472.
 - If `shouldNotify`: post a notification with **title = pane title ?? workspace
   name**, **body = "Agent is waiting for input"**, tagged with (paneID, workspaceID).
 - If `shouldBounce`: request user attention (macOS dock bounce, informational —
@@ -1193,7 +1224,7 @@ the wire `message` (`"Unknown error"` default).
 
 A separate entry point (terminal escape sequences from any program in the pane;
 `packages/daemon/src/handlers/app/osc-notifications.ts`). Suppressed only when the pane
-is focused in the active workspace AND the app is active; otherwise posted with the
+is attended (§7.1's `isFocused`, window focus included) AND the app is active; otherwise posted with the
 OSC-provided title (falling back to `pane.title ?? workspace name`; OSC 9 carries no
 title of its own) and body, tagged with both paneID and workspaceID and the
 `kelpi-<paneID>` dedup key (`osc-notifications.ts:54-63`), so clicking it navigates
@@ -1802,6 +1833,8 @@ interface SystemStats {
      only, marked `muted: true`; no `notification` / `attention-request` message reaches a
      window session (plugin views see it as a `plugin-event` and must honour `muted`).
      Errors included.
+   - "Focused" is §7.1's attended rule: a visible client whose window has focus (when it
+     reports one), showing the pane focused in its active workspace.
 7. `sessionEnded` only clears a *matching* id — plus the `agentProfileName`
    recorded beside it (out-of-order `/clear` safety) — and always persists
    immediately.
@@ -1842,6 +1875,8 @@ interface SystemStats {
     override, an applied resume). It sets `running` and keeps `agentStartedAt` and
     `backgroundTaskCount`; otherwise it is a silent no-op. The turn memory is never persisted
     or sent.
+21. A client that reports `windowFocused: false` attends no pane (§7.1, #472); one that reports
+    none keeps the pre-#472 rule. `isAppActive` and the dock bounce do not read it.
 
 ---
 
@@ -1862,9 +1897,9 @@ working:
 2. **"App active" and "pane focused" have a multi-client definition.** The legacy app
    had exactly one window; Kelpi has N web clients + an Electron shell. The rule
    (`packages/core/src/agent/notifications.ts`, wired in
-   `packages/daemon/src/boot/compose.ts:1098-1099`): `isAppActive` = any connected
-   client is visible/focused; `isFocused` = that pane is the focused pane of the active
-   workspace in a focused client. The daemon computes notification suppression from
+   `packages/daemon/src/boot/compose.ts:1779-1780`): `isAppActive` = any connected
+   client is visible; `isFocused` = that pane is the focused pane of the active
+   workspace in a visible client whose window has focus (§7.1; the focus half since #472). The daemon computes notification suppression from
    client focus/visibility reports, and both default to "not active" when no client is
    attached (so notifications fire for headless operation).
 3. **Desktop notifications are per-platform.** Electron native notifications in the

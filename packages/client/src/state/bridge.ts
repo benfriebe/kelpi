@@ -20,8 +20,9 @@ import type { WsRejectedMessage } from '@kelpi/protocol';
 
 import { forgetStoredToken, type StorageLike } from '../app/config';
 import { CommandClient, KelpiConnection, PtyClient, type KelpiConnectionOptions } from '../connection';
+import { currentFormFactor, type FormFactorWindow } from '../chrome/form-factor';
 import { readShellWindowID } from '../webpane/shell-window';
-import { activationAppliesHere, parseShellActivation } from './activation';
+import { activationAppliesHere, parseShellActivation, reportedWindowFocus } from './activation';
 import { createAgentLaunchHandler, type AgentLaunchHandlerOptions } from './agent-launch';
 import { createClipboardWriteHandler, type ClipboardWriteHandlerOptions } from './clipboard';
 import { createNotificationManager, type NotificationManager } from './notifications';
@@ -345,6 +346,8 @@ export interface KelpiRuntimeOptions extends KelpiConnectionOptions {
     readonly clipboard?: StoreBridgeOptions['clipboard'];
     /** wire-protocol.md §6.3: see `StoreBridgeOptions.agentLaunch`. */
     readonly agentLaunch?: StoreBridgeOptions['agentLaunch'];
+    /** #472: what decides "phone" for the window-focus report; defaults to the page's window. */
+    readonly formFactorWindow?: FormFactorWindow | undefined;
 }
 
 export interface KelpiRuntime {
@@ -369,6 +372,8 @@ export interface KelpiRuntime {
     /** Which panes this client renders right now (drives suppression + PTY fan-out). */
     reportVisiblePanes(workspaceID: string, visiblePaneIDs: readonly string[]): void;
     setDocumentVisible(visible: boolean): void;
+    /** #472: a plain browser tab's own window focus (`./window-focus.ts`); unused in the shell. */
+    setDocumentFocused(focused: boolean): void;
     dispose(): void;
 }
 
@@ -406,6 +411,25 @@ export function createKelpiRuntime(options: KelpiRuntimeOptions = {}): KelpiRunt
         ...(options.shellWindowID !== undefined ? { shellWindowID: options.shellWindowID } : {}),
         ...(options.clipboard !== undefined ? { clipboard: options.clipboard } : {}),
         ...(options.agentLaunch !== undefined ? { agentLaunch: options.agentLaunch } : {})
+    });
+
+    /*
+     * #472: the window focus this client reports beside its visibility, so a pane only counts as
+     * watched while the user is in this window (`./activation.ts` ▸ `reportedWindowFocus` says
+     * which signal, and why). Re-reported whenever either input moves; the phone decision is
+     * read each time, since a window can change form factor.
+     */
+    const inShell = (options.shellWindowID === undefined ? readShellWindowID() : options.shellWindowID) !== null;
+    const windowFocus = (): boolean | undefined =>
+        reportedWindowFocus({
+            ui: store.getState().ui,
+            inShell,
+            phone: currentFormFactor(options.formFactorWindow) === 'phone'
+        });
+    commands.reportWindowFocus(windowFocus());
+    const offWindowFocus = store.subscribe((state, previous) => {
+        if (state.ui.appActive === previous.ui.appActive && state.ui.documentFocused === previous.ui.documentFocused) return;
+        commands.reportWindowFocus(windowFocus());
     });
 
     const visiblePanesFor = (workspaceID: string): readonly string[] => {
@@ -492,9 +516,15 @@ export function createKelpiRuntime(options: KelpiRuntimeOptions = {}): KelpiRunt
             commands.reportVisibility(workspaceID, visiblePanesFor(workspaceID), visible);
         },
 
+        setDocumentFocused(focused): void {
+            // The store subscription above turns the change into a report.
+            store.getState().setDocumentFocused(focused);
+        },
+
         dispose(): void {
             // Order matters: detach panes while the socket is still open, close it so the
             // store records the final status, and only then stop mirroring.
+            offWindowFocus();
             pty.dispose();
             commands.dispose();
             connection.close();

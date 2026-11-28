@@ -7,7 +7,9 @@
  *   `bridge.ts`        — subscribes the store to a `KelpiConnection`, and `createKelpiRuntime`,
  *                        the assembled connection + commands + PTY + store object
  *   `activation.ts`    — §AGNT-056's "is anybody looking?", from the shell's relayed
- *                        `shell-activation` plus the document's own visibility
+ *                        `shell-activation` plus the document's own visibility, and #472's
+ *                        window-focus report built from the same facts
+ *   `window-focus.ts`  - #472: a plain browser tab's own window focus
  *   `clipboard.ts`     — §TERM-046's client end: a daemon `clipboard-write` (an OSC 52 the
  *                        `clipboard-write` setting allowed) onto THIS machine's clipboard
  *   `agent-launch.ts`  - wire-protocol.md §6.3's `agent-launch`: a prompt the daemon could not
@@ -19,8 +21,11 @@ export {
     activationAppliesHere,
     isAppActive,
     parseShellActivation,
+    reportedWindowFocus,
     type ShellActivationReport
 } from './activation';
+
+export { FRAME_FOCUS_POLL_MS, watchDocumentFocus } from './window-focus';
 
 export {
     AGENT_CREATE_FAILED_TOAST_ID,

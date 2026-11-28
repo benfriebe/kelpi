@@ -276,6 +276,7 @@ import {
 import {
     activateToast,
     isAppActive,
+    watchDocumentFocus,
     selectActiveWorkspace,
     selectActiveWorkspaceID,
     selectAgentSummary,
@@ -912,6 +913,17 @@ function Shell(props: AppProps): ReactElement {
      * Read once — the marker cannot change without a reload.
      */
     const shellWindowID = useMemo(() => readShellWindowID(), []);
+    /*
+     * #472: a plain browser tab reports its own window focus, so a pane only counts as watched
+     * while the user is in this window. Not inside the shell: there the OS window focus already
+     * arrives as `shell-activation`, and DOM focus is the wrong signal, because a native web
+     * pane takes it without the window losing focus (`state/activation.ts` ▸
+     * `reportedWindowFocus`).
+     */
+    useEffect(() => {
+        if (shellWindowID !== null || typeof window === 'undefined' || typeof document === 'undefined') return;
+        return watchDocumentFocus(window, document, (focused) => runtime.setDocumentFocused(focused));
+    }, [runtime, shellWindowID]);
     /**
      * §APP-046: how much leading room the title bar must keep clear for the window's traffic
      * lights. The shell says so with `?trafficLightInset=` — like `shellWindow` and

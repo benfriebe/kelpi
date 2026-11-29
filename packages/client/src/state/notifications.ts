@@ -1,6 +1,11 @@
 /**
  * The client half of desktop notifications (agent-lifecycle.md §7, port notes 2–3).
  *
+ * **Browser only.** Inside the Electron shell the page runs without this manager (`main.tsx`
+ * passes `notifications: null`): the shell's main process is that window's one presenter
+ * (`shell/src/status.ts`), and a second, Web Notification copy of every banner is what #363
+ * removed.
+ *
  * **Suppression is the daemon's decision, not ours.** The daemon runs the whole matrix
  * (focused? app active? background work?) using this client's focus/visibility reports and
  * simply does not broadcast a notification we should not show (`ws/sync.ts` `broadcast` +
@@ -17,8 +22,9 @@
  *     presenter withdraws on its own trigger. This client's is the focus report: `bridge.ts`
  *     `focusPane` calls `clear(paneID)` the moment the user focuses the pane, unconditionally
  *     and before the dwell, dropping the delivered notification AND its toast so no stale
- *     "waiting" banner survives. (The Electron shell's native toast withdraws on a different
- *     trigger, the pane leaving the waiting set: `shell/src/status.ts`.)
+ *     "waiting" banner survives. (Inside the Electron shell, where this manager is off, the
+ *     shell's native toast withdraws on a different trigger, the pane leaving the waiting set:
+ *     `shell/src/status.ts`.)
  *
  * Permission is never requested on import: browsers only grant it from a user gesture, so the
  * host (`App.tsx`) calls `request()` from the first `pointerdown` in the window, once, and

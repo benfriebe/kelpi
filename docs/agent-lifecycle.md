@@ -1350,6 +1350,15 @@ like an agent notification. Unknown pane → ignored.
   suppression is decided at the call sites above, not by the presenter.
 - **Open / default click**: requires both `paneID` and `workspaceID` in the
   payload; activates the app, switches to that workspace, and focuses that pane.
+- **One presenter per client** (#363): inside the Electron shell, its main process posts
+  every notification natively from its own status connection
+  (`packages/shell/src/status.ts`), and the page in the shell window runs without a
+  notification manager (`packages/client/src/main.tsx`, `notifications: null`). The shell
+  grants that page the `notifications` permission, so before #363 the renderer posted a
+  Web Notification for the same broadcast and macOS showed two banners for every waiting,
+  agent and OSC notification. A browser tab keeps its manager, since there it is the only
+  presenter. The cost: while the shell's status connection is reconnecting, the shell
+  window posts nothing.
 - **Removal**: Kelpi never sends a retraction message: the daemon publishes a
   notification and nothing else (`packages/shell/src/agents.ts:443-452`). The two
   presenters withdraw on different triggers. The Electron shell closes the native

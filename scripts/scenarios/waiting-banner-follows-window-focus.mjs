@@ -53,7 +53,9 @@ export const covers = [
     'packages/client/src/connection/commands.ts',
     'packages/daemon/src/ws/sync.ts',
     'packages/daemon/src/handlers/app/events.ts',
-    'packages/core/src/agent/machine.ts'
+    'packages/core/src/agent/machine.ts',
+    'packages/client/src/main.tsx',
+    'packages/client/src/state/notifications.ts'
 ];
 
 const SESSION = 'focus-scenario-0000-0001';
@@ -111,6 +113,25 @@ export default async function ({ page, harness, cli, rec, d, sleep, sandbox }) {
      * not `harness.blur()`). An own `hasFocus` shadows `Document.prototype.hasFocus` until it is
      * deleted again.
      */
+    /**
+     * #363: count the Web Notifications the page itself creates. The renderer's manager keeps the
+     * constructor it found at startup, so the spy sits on `Notification.prototype.onclick`, which
+     * the manager sets on every banner it creates, and passes the value on to the real setter.
+     */
+    const spyOnPageNotifications = () =>
+        page.eval(`(() => {
+            if (window.__kelpiWebNotifications !== undefined) { window.__kelpiWebNotifications.length = 0; return true; }
+            window.__kelpiWebNotifications = [];
+            const real = Object.getOwnPropertyDescriptor(Notification.prototype, 'onclick');
+            Object.defineProperty(Notification.prototype, 'onclick', {
+                configurable: true,
+                enumerable: real.enumerable,
+                get() { return real.get.call(this); },
+                set(value) { window.__kelpiWebNotifications.push(this.tag); real.set.call(this, value); }
+            });
+            return true;
+        })()`);
+    const pageNotifications = async () => JSON.parse(String(await page.eval('JSON.stringify(window.__kelpiWebNotifications ?? null)')));
     const pageBlur = async () => {
         await page.eval(`(() => { Object.defineProperty(document, 'hasFocus', { configurable: true, value: () => false }); window.dispatchEvent(new FocusEvent('blur')); return true; })()`);
         await sleep(300);
@@ -182,8 +203,17 @@ export default async function ({ page, harness, cli, rec, d, sleep, sandbox }) {
         await pageFocus();
 
         await activate(false);
+        await spyOnPageNotifications();
         const unfocused = await turnBanners(paneID, { expectBanner: true });
         rec.check('shell, window visible but unfocused: the same Stop posts the waiting banner', unfocused === 1, `banners: ${String(unfocused)}`);
+        // #363: the shell's native banner is the only one. The page inside the shell window posts
+        // no Web Notification copy of it, which macOS would show as a second banner.
+        const shellPageCopies = await pageNotifications();
+        rec.check(
+            'shell: the page in the shell window posts no second, Web Notification copy of that banner',
+            Array.isArray(shellPageCopies) && shellPageCopies.length === 0,
+            JSON.stringify(shellPageCopies)
+        );
         rec.check('shell, and the pane is waiting', (await paneStatus(paneID)) === 'waitingForInput');
 
         await activate(true);
@@ -253,8 +283,16 @@ export default async function ({ page, harness, cli, rec, d, sleep, sandbox }) {
 
         await pageBlur();
         rec.check('browser: the page reads unfocused while still visible', (await page.eval('!document.hasFocus() && document.visibilityState === "visible"')) === true);
+        await spyOnPageNotifications();
         const browserBanner = await turnBanners(paneID, { expectBanner: true });
         rec.check('browser, page visible but unfocused: the Stop posts the waiting banner', browserBanner === 1, `banners: ${String(browserBanner)}`);
+        // A browser tab has no shell to post for it, so there the page's own manager is the presenter.
+        const browserPageCopies = await pageNotifications();
+        rec.check(
+            'browser: the page posts the banner itself, as a Web Notification',
+            Array.isArray(browserPageCopies) && browserPageCopies.length === 1,
+            JSON.stringify(browserPageCopies)
+        );
         rec.check('browser: the collapsed group stayed collapsed across that blur', collapsed(), JSON.stringify(groups.get(groupID)));
 
         await pageFocus();

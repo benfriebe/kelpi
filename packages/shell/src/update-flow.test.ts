@@ -298,13 +298,27 @@ describe('the update flow: downloading and restarting', () => {
         expect(h.order).toEqual(['allowQuit', 'quitAndInstall']);
     });
 
-    it('Later on an offer goes back to idle; the next check offers it again', async () => {
+    it('Later on an offer keeps it available (the title bar keeps it), presents nothing, and a check still offers it', async () => {
+        const h = harness();
+        await h.flow.check('manual');
+        const before = h.presented.length;
+        h.flow.act('later');
+        expect(h.flow.phase).toBe('available');
+        expect(h.flow.view).toMatchObject({ phase: 'available', version: '0.2.3' });
+        expect(h.presented.length).toBe(before);
+        expect(h.logs.some((line) => line.includes('0.2.3 deferred ("Later"); the title bar keeps offering it'))).toBe(true);
+        // …and Update Now is still one click away, from the pill's sheet.
+        h.flow.act('update-now');
+        expect(h.flow.phase).toBe('downloading');
+    });
+
+    it('a manual check after Later checks again and reveals the answer', async () => {
         const h = harness();
         await h.flow.check('manual');
         h.flow.act('later');
-        expect(h.flow.phase).toBe('idle');
         await h.flow.check('manual');
         expect(h.flow.phase).toBe('available');
+        expect(h.last()).toMatchObject({ view: { phase: 'available' }, reveal: true });
     });
 
     it('buttons that do not fit the state do nothing', async () => {
@@ -474,5 +488,233 @@ describe('the update flow: review fixes (#286)', () => {
         h.flow.show();
         expect(h.last().reveal).toBe(true);
         expect(h.prompts.at(-1)).toBe(true);
+    });
+});
+
+describe('the update flow: the title bar pill', () => {
+    it('"show" (a click on the pill) reveals the current state as prompted', async () => {
+        const h = harness();
+        await h.flow.check('manual');
+        h.flow.act('later');
+        const before = h.presented.length;
+        h.flow.act('show');
+        expect(h.presented.length).toBe(before + 1);
+        expect(h.last()).toMatchObject({ view: { phase: 'available', version: '0.2.3' }, reveal: true });
+        expect(h.prompts[h.prompts.length - 1]).toBe(true);
+    });
+
+    it('"show" while idle shows nothing, and "sync" is never the flow\'s business', () => {
+        const h = harness();
+        h.flow.act('show');
+        h.flow.act('sync');
+        expect(h.presented).toEqual([]);
+        expect(h.flow.phase).toBe('idle');
+    });
+});
+
+describe('the update flow: the periodic check', () => {
+    it('from idle finds an offer and shows it UNREVEALED, so no sheet opens over the user\'s work', async () => {
+        const h = harness();
+        await h.flow.check('periodic');
+        expect(h.presented.map((entry) => [entry.view.phase, entry.reveal])).toEqual([
+            ['checking', false],
+            ['available', false]
+        ]);
+        expect(h.prompts).toEqual([true, false]);
+        expect(h.logs).toContain('auto-update: checking -> available 0.2.3 (periodic check)');
+    });
+
+    it('from idle with nothing newer stays idle and silent', async () => {
+        const h = harness();
+        h.reply = { kind: 'none' };
+        await h.flow.check('periodic');
+        expect(h.flow.phase).toBe('idle');
+        expect(h.presented.every((entry) => !entry.reveal)).toBe(true);
+    });
+
+    it('a failed periodic check goes back to idle without a word to the user', async () => {
+        const h = harness();
+        h.reply = { kind: 'error', message: 'offline' };
+        await h.flow.check('periodic');
+        expect(h.flow.phase).toBe('idle');
+        expect(h.presented.every((entry) => !entry.reveal)).toBe(true);
+        expect(h.logs.some((line) => line.includes('periodic check failed: offline'))).toBe(true);
+    });
+
+    it('is skipped while a download runs, an update is ready, or a failure is showing', async () => {
+        const h = harness();
+        await toReady(h);
+        const before = h.presented.length;
+        await h.flow.check('periodic');
+        expect(h.presented.length).toBe(before);
+        expect(h.flow.phase).toBe('ready');
+        expect(h.logs).toContain('auto-update: periodic check skipped while ready');
+
+        const failing = harness();
+        await failing.flow.check('manual');
+        failing.flow.act('update-now');
+        failing.installer.emit('error', new Error('no network'));
+        await settle();
+        expect(failing.flow.phase).toBe('failed');
+        const shown = failing.presented.length;
+        await failing.flow.check('periodic');
+        expect(failing.presented.length).toBe(shown);
+        expect(failing.flow.view).toMatchObject({ phase: 'failed', retry: 'download' });
+    });
+
+    it('while an offer is put off: the same version again changes nothing, and never passes through "checking"', async () => {
+        const h = harness();
+        await h.flow.check('manual');
+        h.flow.act('later');
+        const before = h.presented.length;
+        await h.flow.check('periodic');
+        expect(h.presented.length).toBe(before);
+        expect(h.flow.view).toMatchObject({ phase: 'available', version: '0.2.3' });
+        expect(h.logs).toContain('auto-update: periodic check: still offering 0.2.3');
+    });
+
+    it('while an offer is put off: a newer release replaces it, unrevealed', async () => {
+        const h = harness();
+        await h.flow.check('manual');
+        h.flow.act('later');
+        h.reply = { kind: 'available', update: { version: '0.2.4', notes: '', feed: FEED } };
+        await h.flow.check('periodic');
+        expect(h.last()).toMatchObject({ view: { phase: 'available', version: '0.2.4' }, reveal: false });
+        expect(h.presented.slice(-1).some((entry) => entry.view.phase === 'checking')).toBe(false);
+    });
+
+    it('while an offer is put off: a feed that no longer offers it clears the pill; an error keeps it', async () => {
+        const h = harness();
+        await h.flow.check('manual');
+        h.flow.act('later');
+        h.reply = { kind: 'error', message: 'offline' };
+        await h.flow.check('periodic');
+        expect(h.flow.phase).toBe('available');
+        h.reply = { kind: 'none' };
+        await h.flow.check('periodic');
+        expect(h.last()).toMatchObject({ view: { phase: 'idle' }, reveal: false });
+    });
+
+    it('a refresh whose answer arrives after Update Now changes nothing', async () => {
+        // The feed answers only when the test says so.
+        let answer: (reply: FeedReply) => void = () => undefined;
+        const h = harness({ fetchUpdate: () => new Promise<FeedReply>((resolve) => (answer = resolve)) });
+        const first = h.flow.check('manual');
+        answer(OFFER);
+        await first;
+        h.flow.act('later');
+        const refresh = h.flow.check('periodic');
+        h.flow.act('update-now');
+        answer({ kind: 'none' });
+        await refresh;
+        expect(h.flow.phase).toBe('downloading');
+    });
+
+    it('a manual check that joins a running periodic check is answered, revealed', async () => {
+        let answer: (reply: FeedReply) => void = () => undefined;
+        const h = harness({ fetchUpdate: () => new Promise<FeedReply>((resolve) => (answer = resolve)) });
+        const periodic = h.flow.check('periodic');
+        await h.flow.check('manual');
+        answer(OFFER);
+        await periodic;
+        expect(h.last()).toMatchObject({ view: { phase: 'available' }, reveal: true });
+        expect(h.prompts[h.prompts.length - 1]).toBe(true);
+    });
+});
+
+describe('the update flow: review fixes', () => {
+    const NEWER: FeedReply = { kind: 'available', update: { version: '0.2.4', notes: '', feed: FEED } };
+
+    it('a periodic check leaves an offer still waiting for an answer alone, even with a newer release out', async () => {
+        const h = harness();
+        await h.flow.check('launch'); // revealed, unanswered: a sheet or a native dialog is up
+        h.reply = NEWER;
+        const before = h.presented.length;
+        await h.flow.check('periodic');
+        expect(h.presented.length).toBe(before);
+        expect(h.flow.view).toMatchObject({ phase: 'available', version: '0.2.3' });
+        expect(h.logs).toContain('auto-update: periodic check skipped while an offer is waiting for an answer');
+    });
+
+    it('a click on the pill makes a put-off offer an open question again, so a periodic check leaves it alone', async () => {
+        const h = harness();
+        await h.flow.check('manual');
+        h.flow.act('later');
+        h.flow.act('show');
+        h.reply = NEWER;
+        const before = h.presented.length;
+        await h.flow.check('periodic');
+        expect(h.presented.length).toBe(before);
+        // Put off again, it is refreshed.
+        h.flow.act('later');
+        await h.flow.check('periodic');
+        expect(h.flow.view).toMatchObject({ phase: 'available', version: '0.2.4' });
+    });
+
+    it('a refresh that lands after the pill was clicked changes nothing', async () => {
+        let answer: (reply: FeedReply) => void = () => undefined;
+        const h = harness({ fetchUpdate: () => new Promise<FeedReply>((resolve) => (answer = resolve)) });
+        const first = h.flow.check('manual');
+        answer(OFFER);
+        await first;
+        h.flow.act('later');
+        const refresh = h.flow.check('periodic');
+        h.flow.act('show');
+        const before = h.presented.length;
+        answer({ kind: 'none' });
+        await refresh;
+        expect(h.presented.length).toBe(before);
+        expect(h.flow.view).toMatchObject({ phase: 'available', version: '0.2.3' });
+    });
+
+    it('a manual check that fails keeps the offer it started from: closing the failure goes back to it', async () => {
+        const h = harness();
+        await h.flow.check('manual');
+        h.flow.act('later');
+        h.reply = { kind: 'error', message: 'offline' };
+        await h.flow.check('manual');
+        expect(h.last()).toMatchObject({ view: { phase: 'failed', retry: 'check' }, reveal: true });
+        h.flow.act('dismiss');
+        expect(h.last()).toMatchObject({ view: { phase: 'available', version: '0.2.3' }, reveal: false });
+        // …put off, so the pill shows it and a periodic check may refresh it.
+        h.reply = NEWER;
+        await h.flow.check('periodic');
+        expect(h.flow.view).toMatchObject({ phase: 'available', version: '0.2.4' });
+    });
+
+    it('Retry on a failed check goes straight back to checking (no idle in between) and still keeps the offer', async () => {
+        const h = harness();
+        await h.flow.check('manual');
+        h.flow.act('later');
+        h.reply = { kind: 'error', message: 'offline' };
+        await h.flow.check('manual');
+        const before = h.presented.length;
+        h.flow.act('retry');
+        await settle();
+        expect(h.presented.slice(before).map((entry) => entry.view.phase)).toEqual(['checking', 'failed']);
+        h.flow.act('dismiss');
+        expect(h.flow.view).toMatchObject({ phase: 'available', version: '0.2.3' });
+    });
+
+    it('a failed check with no offer behind it still closes to idle', async () => {
+        const h = harness();
+        h.reply = { kind: 'error', message: 'offline' };
+        await h.flow.check('manual');
+        h.flow.act('dismiss');
+        expect(h.flow.phase).toBe('idle');
+    });
+
+    it('closing a failed download goes back to the offer, put off, and Update Now still works', async () => {
+        const h = harness();
+        await h.flow.check('manual');
+        h.flow.act('update-now');
+        h.installer.emit('error', new Error('no network'));
+        await settle();
+        expect(h.flow.view).toMatchObject({ phase: 'failed', retry: 'download' });
+        h.flow.act('dismiss');
+        expect(h.last()).toMatchObject({ view: { phase: 'available', version: '0.2.3' }, reveal: false });
+        expect(h.logs.some((line) => line.includes('the failed download of 0.2.3 was dismissed; still offering it'))).toBe(true);
+        h.flow.act('update-now');
+        expect(h.flow.phase).toBe('downloading');
     });
 });

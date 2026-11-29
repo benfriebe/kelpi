@@ -87,7 +87,7 @@ import { renderRegisteredView } from './plugins/renderers';
 
 import { canonicalTriggerForPlatform, chordKeyIdentity, parseKeyTrigger, type KelpiAction } from '@kelpi/core/config';
 import { MIN_PANE_EXTENT_PX, isUsingExternalEditor, wireEdgeForDropZone, type DropZone, type SplitDirection } from '@kelpi/core/layout';
-import { CHOOSE_FOLDER_DIALOG_ACTION, UPDATE_ACTION_SHELL_ACTION, type JsonObject, type RunningServiceEntry, type RunningServicePort, type RunningStopResult, type WsOldTerminalHost } from '@kelpi/protocol';
+import { CHOOSE_FOLDER_DIALOG_ACTION, UPDATE_ACTION_SHELL_ACTION, type JsonObject, type RunningServiceEntry, type RunningServicePort, type RunningStopResult, type UpdateView, type WsOldTerminalHost } from '@kelpi/protocol';
 import {
     workspaceAgentSummary,
     layoutPaneOrder,
@@ -219,7 +219,7 @@ import {
 } from './app/file-menu';
 import { createFrameTick, type FrameTick } from './app/frame-tick';
 import { createFolderChooser } from './app/folder-chooser';
-import { createUpdateSheetController, type UpdateSheetState } from './app/update-sheet';
+import { createUpdateSheetController, updateBadge, type UpdateSheetState } from './app/update-sheet';
 import { UpdateSheet } from './chrome/UpdateSheet';
 import { oldHostKey, readLaterOldHosts, writeLaterOldHosts } from './chrome/OldTerminalHostNotice';
 import { ToastStack } from './chrome/ToastStack';
@@ -1342,8 +1342,14 @@ function Shell(props: AppProps): ReactElement {
      * it cannot reach the shell, the shell falls back to its native dialog on its own. `shown` is
      * sent once the sheet has painted (`UpdateSheet` ▸ `onShown`), and every button carries the
      * `seq` of the view it was pressed on, so the shell can ignore a press on a stale state.
+     *
+     * The same frames drive the title bar's update pill (`updateBadge`), sheet open or not. A
+     * click on it is `show`; every time this page's connection comes up it sends `sync`, so a
+     * reload or a reconnect gets the pill back (the daemon keeps no update state to replay).
+     * `sync` is quiet like `shown`: refused, it only means no update-capable shell is attached.
      */
     const [updateSheet, setUpdateSheet] = useState<UpdateSheetState | null>(null);
+    const [updateView, setUpdateView] = useState<UpdateView | null>(null);
     const updateSheetController = useMemo(
         () =>
             shellWindowID === null
@@ -1351,7 +1357,7 @@ function Shell(props: AppProps): ReactElement {
                 : createUpdateSheetController({
                       windowID: shellWindowID,
                       send: (action, seq) => {
-                          const quiet = action === 'shown';
+                          const quiet = action === 'shown' || action === 'sync';
                           void commands
                               .shellAction({
                                   action: UPDATE_ACTION_SHELL_ACTION,
@@ -1368,16 +1374,30 @@ function Shell(props: AppProps): ReactElement {
                                   }
                               );
                       },
-                      onChange: setUpdateSheet
+                      onChange: setUpdateSheet,
+                      onView: setUpdateView
                   }),
         [commands, notifyFailure, shellWindowID]
     );
     useEffect(() => {
         if (updateSheetController === null) return;
-        return runtime.connection.on('message', (message) => {
+        const offMessage = runtime.connection.on('message', (message) => {
             updateSheetController.handleMessage(message);
         });
+        const offStatus = runtime.connection.on('status', (status) => {
+            if (status === 'connected') updateSheetController.sync();
+        });
+        if (runtime.connection.status === 'connected') updateSheetController.sync();
+        return () => {
+            offMessage();
+            offStatus();
+        };
     }, [runtime, updateSheetController]);
+    const topBarUpdate = useMemo(() => {
+        const badge = updateBadge(updateView);
+        if (badge === null || updateSheetController === null) return undefined;
+        return { ...badge, onClick: () => updateSheetController.show() };
+    }, [updateSheetController, updateView]);
 
     /**
      * #288: the paths behind a drop from Finder onto a terminal pane.
@@ -5356,7 +5376,7 @@ function Shell(props: AppProps): ReactElement {
                     runningStats: daemon.runningStats, workspaces: daemon.state.workspaces,
                     // #283: Add Repository ▸ Choose…, desktop app only (see `browseForFolder`).
                     ...(browseForFolder === undefined ? {} : { onBrowseForFolder: browseForFolder }) }),
-                bindToolbarFeature({ model: chromeModel, presentation: { panes, bucket, connectionError: ui.connectionError, dragRegion: shellWindowID !== null, tabs: tabBar, leadWidth: tabLeadWidth, leadAnimated: tabLeadAnimated },
+                bindToolbarFeature({ model: chromeModel, presentation: { panes, bucket, connectionError: ui.connectionError, dragRegion: shellWindowID !== null, tabs: tabBar, leadWidth: tabLeadWidth, leadAnimated: tabLeadAnimated, update: topBarUpdate },
                     contributions: contributionItems('workspace.header'), execute: executeChrome }),
                 bindStatusbarFeature({ model: statusModel, presentation: { bucket }, contributions: contributionItems('statusbar'),
                     contributionsKey: JSON.stringify(pluginCommands.items('statusbar')), selectPane: (workspaceID, paneID) => executeChrome('kelpi.pane.focus', { workspaceID, paneID }),

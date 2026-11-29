@@ -270,3 +270,51 @@ describe('where a view goes', () => {
         expect(h.closes).toBe(2);
     });
 });
+
+describe('sync: the page asks for the current state (the title bar pill)', () => {
+    it('sends the view unrevealed, with a newer seq, and closes no native dialog', () => {
+        const h = surfaceHarness();
+        const surface = createUpdateSurface(h.deps);
+        surface.present(AVAILABLE, false);
+        const closes = h.closes;
+        surface.sync(AVAILABLE);
+        expect(h.sent).toHaveLength(2);
+        expect(h.sent[1]).toMatchObject({ reveal: false, view: { phase: 'available' } });
+        expect(h.sent[1]?.seq).toBeGreaterThan(h.sent[0]?.seq ?? Infinity);
+        expect(h.closes).toBe(closes);
+        expect(h.raised).toEqual([]);
+    });
+
+    it('keeps a pending acknowledgement: the native fallback still follows a silent page', () => {
+        const h = surfaceHarness();
+        const surface = createUpdateSurface(h.deps);
+        surface.present(AVAILABLE, true);
+        surface.sync(AVAILABLE);
+        expect(h.timers).toHaveLength(1);
+        h.timers[0]?.();
+        expect(h.native).toHaveLength(1);
+    });
+
+    it('does not make a press on the same question stale', () => {
+        const h = surfaceHarness();
+        const surface = createUpdateSurface(h.deps);
+        surface.present(AVAILABLE, true);
+        const pressedOn = h.sent[0]?.seq;
+        surface.sync(AVAILABLE);
+        expect(surface.isCurrent(pressedOn)).toBe(true);
+    });
+
+    it('sends nothing with no window', () => {
+        const none = surfaceHarness(null);
+        createUpdateSurface(none.deps).sync(AVAILABLE);
+        expect(none.sent).toEqual([]);
+    });
+
+    it('answers a page whose document is still loading: the page that asked is alive', () => {
+        const loading = surfaceHarness();
+        loading.pageUp = false; // `isLoading()`: a reload connects before its fonts and images finish
+        createUpdateSurface(loading.deps).sync(AVAILABLE);
+        expect(loading.sent).toHaveLength(1);
+        expect(loading.sent[0]).toMatchObject({ reveal: false, view: { phase: 'available' } });
+    });
+});

@@ -35,6 +35,7 @@ import {
     dialog,
     globalShortcut,
     nativeTheme,
+    powerMonitor,
     screen,
     session,
     shell
@@ -140,6 +141,8 @@ import {
 } from './stopped-page.js';
 import {
     LAUNCH_CHECK_DELAY_MS,
+    PERIODIC_TICK_MS,
+    RESUME_CHECK_DELAY_MS,
     UPDATE_FEED_ENV,
     bundlePathFromExe,
     feedURL,
@@ -147,16 +150,18 @@ import {
     installLocation,
     launchLogLine,
     launchVersionLogLine,
+    periodicCheckDue,
     repoFromPackage,
     reportUpdateError,
     shouldCheckAtLaunch,
+    shouldCheckPeriodically,
     updateSupport,
     type DirectoryAccess,
     type InstallLocation,
     type Installer,
     type UpdateHost
 } from './updater.js';
-import { createUpdateFlow, type UpdateFlow } from './update-flow.js';
+import { createUpdateFlow, type UpdateFlow, type UpdateTrigger } from './update-flow.js';
 import { createUpdateSurface, dialogParent, nativeUpdateDialog, updateMenuRow } from './update-surface.js';
 import {
     AUDIT_REPO,
@@ -245,6 +250,8 @@ let startingDaemon = false;
 const shownWindows = new WeakSet<BrowserWindow>();
 /** The launch check has been decided for this process (it runs at most once). */
 let launchUpdateDecided = false;
+/** When an update check last started (any trigger), by the wall clock; null before the first. */
+let lastUpdateCheckAt: number | null = null;
 /**
  * Files handed to us by Finder before the daemon was ready live in `openFiles` (declared with
  * the rest of the Finder route below, because it needs `showWindow`).
@@ -1564,7 +1571,8 @@ function updateFlow(): UpdateFlow {
  * owns what happens; a manual check while a check, a download or a restart is pending shows that
  * state instead of checking again.
  */
-async function checkForUpdates(trigger: 'launch' | 'manual'): Promise<void> {
+async function checkForUpdates(trigger: UpdateTrigger): Promise<void> {
+    lastUpdateCheckAt = Date.now();
     try {
         await updateFlow().check(trigger);
     } catch (error) {
@@ -1589,7 +1597,11 @@ function recordLaunchVersion(): void {
     }
 }
 
-/** The launch half: once per process, after the daemon has said what the setting is. */
+/**
+ * The launch half: once per process, after the daemon has said what the setting is. It also
+ * starts the periodic re-check, whose every tick reads the setting afresh, so turning it on or off
+ * mid-run takes effect by the next tick and Kelpi with it off still makes no update request.
+ */
 function decideLaunchUpdateCheck(): void {
     if (launchUpdateDecided) return;
     const autoUpdate = status?.daemonSettings.autoUpdate ?? null;
@@ -1597,6 +1609,19 @@ function decideLaunchUpdateCheck(): void {
     launchUpdateDecided = true;
     const host = updateHost();
     log(launchLogLine(autoUpdate, host));
+    if (updateSupport(host).ok) {
+        // Wall-clock, not a six-hour interval: libuv's timers stop while the Mac sleeps
+        // (`updater.ts` ▸ `PERIODIC_TICK_MS`).
+        const tick = (): void => {
+            if (!shouldCheckPeriodically(status?.daemonSettings.autoUpdate ?? null, updateHost())) return;
+            if (!periodicCheckDue(lastUpdateCheckAt, Date.now())) return;
+            void checkForUpdates('periodic');
+        };
+        setInterval(tick, PERIODIC_TICK_MS).unref();
+        powerMonitor.on('resume', () => {
+            setTimeout(tick, RESUME_CHECK_DELAY_MS).unref();
+        });
+    }
     if (!shouldCheckAtLaunch(autoUpdate, host)) return;
     setTimeout(() => void checkForUpdates('launch'), LAUNCH_CHECK_DELAY_MS).unref();
 }
@@ -2016,6 +2041,9 @@ function startStatusController(): void {
                 daemonSettingsReady: () => {
                     // #272: the handshake is the first moment the `auto-update` setting is known.
                     decideLaunchUpdateCheck();
+                    // The status connection came back (a daemon handoff, a reconnect): frames sent
+                    // while it was down were lost, so the page's title-bar pill is told again.
+                    if (theUpdateFlow !== null) updateSurface.sync(theUpdateFlow.view);
                     // #47 / §7.1: the launch menu was built on the shipped defaults; the
                     // handshake is the first moment the user's `keybind` lines are known.
                     refreshMenuAccelerators();
@@ -2041,6 +2069,13 @@ function startStatusController(): void {
                 updateAction: (action, seq) => {
                     if (action === 'shown') {
                         updateSurface.acknowledge(seq ?? undefined);
+                    } else if (action === 'sync') {
+                        // A page that has just connected asks what to draw in its title bar. No
+                        // flow yet means nothing has happened: idle, and nothing to send.
+                        if (theUpdateFlow !== null) updateSurface.sync(theUpdateFlow.view);
+                    } else if (action === 'show') {
+                        // The title bar's pill: whatever state it named, shown now.
+                        updateFlow().show();
                     } else if (!updateSurface.isCurrent(seq ?? undefined)) {
                         // Pressed on a view the state has moved on from (Close on a stale failure
                         // must not dismiss a fresh offer).

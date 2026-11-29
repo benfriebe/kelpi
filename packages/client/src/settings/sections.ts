@@ -837,7 +837,7 @@ export const SETTINGS_FIELD_DEFINITIONS: readonly SettingsFieldDefinition[] = Ob
         groupID: 'general-updates',
         kind: 'toggle',
         label: 'Check for updates automatically',
-        detail: 'Desktop app only: at launch, Kelpi asks before installing a new release (Update Now or Later). Off, it makes no update request at all; Kelpi ▸ Check for Updates… still works any time.',
+        detail: 'Desktop app only: at launch and every 6 hours while Kelpi is open, Kelpi checks for a new release and shows it in the title bar; it asks before installing (Update Now or Later). Off, it makes no update request at all; Kelpi ▸ Check for Updates… still works any time.',
         testID: 'auto-update-toggle',
         rowTestID: 'auto-update-row',
         target: { file: 'kelpi', key: 'auto-update' },

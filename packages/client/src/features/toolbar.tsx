@@ -34,7 +34,7 @@ export function createToolbarActions(host: ToolbarActionHost) {
 }
 export interface ToolbarFeatureInput {
     readonly model: ChromeSnapshot;
-    readonly presentation: Pick<TopBarProps, 'panes' | 'bucket' | 'connectionError' | 'dragRegion' | 'tabs' | 'leadWidth' | 'leadAnimated'>;
+    readonly presentation: Pick<TopBarProps, 'panes' | 'bucket' | 'connectionError' | 'dragRegion' | 'tabs' | 'leadWidth' | 'leadAnimated' | 'update'>;
     readonly contributions: ReactNode;
     readonly execute: (id: string) => void;
 }

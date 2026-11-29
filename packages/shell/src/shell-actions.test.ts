@@ -151,6 +151,9 @@ describe('parseShellAction', () => {
             seq: null
         });
         expect(parseShellAction({ action: 'update-action', windowID: 'w1', updateAction: 'shown', seq: 3 })?.seq).toBe(3);
+        // The title bar's pill: a click (`show`) and a freshly connected page (`sync`).
+        expect(parseShellAction({ action: 'update-action', windowID: 'w1', updateAction: 'show', seq: 4 })?.updateAction).toBe('show');
+        expect(parseShellAction({ action: 'update-action', windowID: 'w1', updateAction: 'sync' })?.updateAction).toBe('sync');
     });
 
     it('refuses an update-sheet button with an unknown verb, or no window (#286)', () => {

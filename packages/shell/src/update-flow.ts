@@ -51,6 +51,21 @@
  * How a state is SHOWN (the in-app sheet, or a native dialog parented to the window when no page
  * answers) is `./update-surface.ts` and `main.ts`; this module only says what to show and whether
  * to bring it to the front (`reveal`).
+ *
+ * The title bar's update pill (`client/src/chrome/TopBar.tsx`) draws every view the page is sent,
+ * revealed or not, so a known update stays in sight after its sheet closes:
+ *
+ *   - Later on an offer keeps it `available` and marks it `deferred` (it used to drop back to
+ *     `idle`, and the offer was gone until the next launch); the sheet closes and the pill stays;
+ *   - a click on the pill is `show`, which reveals the current state as a clicked notification
+ *     does, and makes the offer an open question again (no longer `deferred`);
+ *   - the `periodic` check (every few hours while Kelpi runs, with the setting on) runs only from
+ *     `idle`, shows what it finds in the pill without revealing it, and, while an offer is
+ *     `deferred`, only looks for a newer one (`refreshOffer`). An offer still on screen waiting for
+ *     an answer is left alone, so a sheet or native dialog is never swapped or closed under the user;
+ *   - nothing the user already had is lost to a failure: a manual check started from an offer
+ *     `kept` it, so closing a failed check goes back to it, and closing a failed download goes
+ *     back to the offer. Only a failed install clears (it installs on the next quit anyway).
  */
 
 import type { UpdateLocationNote, UpdatePhase, UpdateUserAction, UpdateView } from '@kelpi/protocol';
@@ -65,7 +80,13 @@ import {
     type UpdateSupport
 } from './updater.js';
 
-export type UpdateTrigger = 'launch' | 'manual';
+/**
+ * What started a check. `periodic` is the re-check while Kelpi stays open (`main.ts`, every
+ * `PERIODIC_CHECK_INTERVAL_MS` with the setting on): it only ever runs from `idle`, or refreshes
+ * an offer the user put off, and what it finds is shown in the title bar's pill, never as a sheet
+ * over whatever the user is doing.
+ */
+export type UpdateTrigger = 'launch' | 'manual' | 'periodic';
 
 /**
  * How long Restart Now may leave the flow in `restarting` before it calls the restart failed.
@@ -109,11 +130,11 @@ export interface UpdateFlowDeps {
 }
 
 export interface UpdateFlow {
-    /** Kelpi ▸ Check for Updates… (`manual`), or the launch check with the setting on. */
+    /** Kelpi ▸ Check for Updates… (`manual`), or the launch and periodic checks with the setting on. */
     check(trigger: UpdateTrigger): Promise<void>;
     /** A button in the sheet or a native dialog. `shown` is the surface's business, not ours. */
     act(action: UpdateUserAction): void;
-    /** Show the current state again, as something the user asked for (a clicked notification). */
+    /** Show the current state again, as something the user asked for (a clicked notification or pill). */
     show(): void;
     /**
      * Squirrel reported an error (a standing listener, so it arrives whatever the flow is
@@ -141,9 +162,21 @@ interface State {
     readonly location: InstallLocation | null;
     /** `downloading` past its expected time. */
     readonly slow: boolean;
+    /**
+     * `available` that the user put off (Later, or closing its sheet): only the title bar's pill
+     * shows it. A periodic check may refresh only such an offer, never one still on screen
+     * waiting for an answer (a sheet or native dialog the refresh would swap or close).
+     */
+    readonly deferred: boolean;
+    /**
+     * The offer a manual check started from (`checking`, and a `failed` check after it), so a
+     * check that fails does not lose an offer the user already had: closing the failure goes
+     * back to it.
+     */
+    readonly kept: { readonly update: AvailableUpdate; readonly location: InstallLocation | null } | null;
 }
 
-const IDLE: State = { phase: 'idle', update: null, message: null, stage: null, location: null, slow: false };
+const IDLE: State = { phase: 'idle', update: null, message: null, stage: null, location: null, slow: false, deferred: false, kept: null };
 
 /** The phases in which a manual check shows what is happening instead of checking again. */
 const BUSY_PHASES: readonly UpdatePhase[] = ['checking', 'downloading', 'ready', 'restarting'];
@@ -315,9 +348,54 @@ export function createUpdateFlow(deps: UpdateFlowDeps): UpdateFlow {
         }
     };
 
+    /**
+     * A periodic check while an offer the user put off is showing: look for something newer, and
+     * change nothing the user can see unless there is. Never through `checking`, so the pill does
+     * not blink off for the length of a request, and never revealed.
+     */
+    const refreshOffer = async (): Promise<void> => {
+        const offered = state.update;
+        let reply: FeedReply;
+        try {
+            reply = await deps.fetchUpdate();
+        } catch (error) {
+            reply = { kind: 'error', message: errorText(error) };
+        }
+        // Update Now, a manual check or a click on the pill moved the flow on while the feed answered.
+        if (state.phase !== 'available' || state.update !== offered || !state.deferred) return;
+        const still = offered?.version ?? 'the update';
+        if (reply.kind === 'error') {
+            deps.log(`auto-update: periodic check failed: ${reply.message}; still offering ${still}`);
+            return;
+        }
+        if (reply.kind === 'none') {
+            enter(IDLE, false, `periodic check: the feed no longer offers ${still}`);
+            return;
+        }
+        if (offered !== null && reply.update.version === offered.version) {
+            deps.log(`auto-update: periodic check: still offering ${still}`);
+            return;
+        }
+        const location = deps.location();
+        deps.log(installLocationLogLine(location));
+        enter({ ...IDLE, phase: 'available', update: reply.update, location, deferred: true }, false, `periodic check found ${reply.update.version}`, false);
+    };
+
     const flow: UpdateFlow = {
         async check(trigger: UpdateTrigger): Promise<void> {
             const manual = trigger === 'manual';
+            if (trigger === 'periodic' && state.phase !== 'idle') {
+                // A re-check never interrupts a state the user is in: a download, a ready update, a
+                // failure or answer still on screen, an offer still waiting for an answer. An offer
+                // they put off is only refreshed.
+                if (state.phase === 'available' && state.deferred) {
+                    await refreshOffer();
+                    return;
+                }
+                const why = state.phase === 'available' ? 'an offer is waiting for an answer' : state.phase;
+                deps.log(`auto-update: periodic check skipped while ${why}`);
+                return;
+            }
             if (state.phase === 'checking' && manual) {
                 // A manual check joining a running (launch) check: the answer is now for someone
                 // who is waiting, so it is revealed whatever it turns out to be.
@@ -340,9 +418,16 @@ export function createUpdateFlow(deps: UpdateFlowDeps): UpdateFlow {
                 if (manual) enter({ ...IDLE, phase: 'unsupported', message: support.reason }, true, 'this build cannot update');
                 return;
             }
-            // A launch check stays silent until it has something to offer, as it always has.
+            // A launch or periodic check stays silent until it has something to offer.
             manualWaiting = manual;
-            enter({ ...IDLE, phase: 'checking' }, manual, `${trigger} check`);
+            // The offer this check starts from, so a failed check does not lose it.
+            const kept =
+                state.phase === 'available' && state.update !== null
+                    ? { update: state.update, location: state.location }
+                    : state.phase === 'failed' && state.stage === 'check'
+                      ? state.kept
+                      : null;
+            enter({ ...IDLE, phase: 'checking', kept }, manual, `${trigger} check`);
             let reply: FeedReply;
             try {
                 reply = await deps.fetchUpdate();
@@ -352,12 +437,12 @@ export function createUpdateFlow(deps: UpdateFlowDeps): UpdateFlow {
             if (state.phase !== 'checking') return; // a newer transition won (it cannot today; cheap to guard)
             const answer = manualWaiting;
             manualWaiting = false;
-            const asked = answer ? 'manual' : 'launch';
+            const asked = answer ? 'manual' : trigger;
             if (reply.kind === 'error') {
                 if (answer) {
-                    enter({ ...IDLE, phase: 'failed', stage: 'check', message: reply.message }, true, `check failed: ${reply.message}`);
+                    enter({ ...IDLE, phase: 'failed', stage: 'check', message: reply.message, kept: state.kept }, true, `check failed: ${reply.message}`);
                 } else {
-                    enter(IDLE, false, `launch check failed: ${reply.message}`);
+                    enter(IDLE, false, `${trigger} check failed: ${reply.message}`);
                 }
                 return;
             }
@@ -367,8 +452,11 @@ export function createUpdateFlow(deps: UpdateFlowDeps): UpdateFlow {
             }
             const location = deps.location();
             deps.log(installLocationLogLine(location));
-            // A launch-check offer is revealed but unprompted: nobody is waiting on it.
-            enter({ ...IDLE, phase: 'available', update: reply.update, location }, true, `${asked} check`, answer);
+            // A launch-check offer is revealed but unprompted: nobody is waiting on it. A periodic
+            // one is not revealed at all: Kelpi has been open for hours and the user is working,
+            // so the title bar's pill says it and the sheet waits for a click.
+            const reveal = answer || trigger === 'launch';
+            enter({ ...IDLE, phase: 'available', update: reply.update, location }, reveal, `${asked} check`, answer);
         },
 
         act(action: UpdateUserAction): void {
@@ -376,6 +464,11 @@ export function createUpdateFlow(deps: UpdateFlowDeps): UpdateFlow {
             deps.log(`auto-update: "${action}" while ${phase}`);
             switch (action) {
                 case 'shown':
+                case 'sync':
+                    // The surface's business (`update-surface.ts`), not a change of state.
+                    return;
+                case 'show':
+                    flow.show();
                     return;
                 case 'update-now':
                     if (phase === 'available' && state.update !== null) startDownload(state.update);
@@ -391,7 +484,9 @@ export function createUpdateFlow(deps: UpdateFlowDeps): UpdateFlow {
                     }
                     // A failed install is not retried in place: its state offers Quit instead.
                     if (state.stage === 'install') return;
-                    enter(IDLE, false, 'retrying the check');
+                    // Straight back to `checking`, not through `idle`: the open sheet follows, and
+                    // an offer the failed check started from is still kept (`check` reads it).
+                    deps.log('auto-update: retrying the check');
                     void flow.check('manual');
                     return;
                 case 'quit':
@@ -403,12 +498,29 @@ export function createUpdateFlow(deps: UpdateFlowDeps): UpdateFlow {
                 case 'later':
                 case 'dismiss':
                     if (phase === 'available') {
-                        enter(IDLE, false, `${state.update?.version ?? 'the update'} deferred ("Later"); the next check offers it again`);
+                        // Stays available: the sheet closes, and the title bar's pill keeps the
+                        // offer one click away for the rest of this run.
+                        state = { ...state, deferred: true };
+                        deps.log(`auto-update: ${state.update?.version ?? 'the update'} deferred ("Later"); the title bar keeps offering it`);
                     } else if (phase === 'ready') {
                         // Stays ready: the menu keeps offering Restart to Update, and Squirrel
                         // installs the download when Kelpi next quits.
                         deps.log(
                             `auto-update: restart deferred ("Later"); ${state.update?.version ?? 'the update'} installs when Kelpi next quits`
+                        );
+                    } else if (phase === 'failed' && state.stage === 'download' && state.update !== null) {
+                        // The release is still there to install: back to the offer, put off, so the
+                        // pill says "Update to X" and Update Now is one click away.
+                        enter(
+                            { ...IDLE, phase: 'available', update: state.update, location: deps.location(), deferred: true },
+                            false,
+                            `the failed download of ${state.update.version} was dismissed; still offering it`
+                        );
+                    } else if (phase === 'failed' && state.stage === 'check' && state.kept !== null) {
+                        enter(
+                            { ...IDLE, phase: 'available', update: state.kept.update, location: state.kept.location, deferred: true },
+                            false,
+                            `the failed check was dismissed; still offering ${state.kept.update.version}`
                         );
                     } else if (phase === 'up-to-date' || phase === 'failed' || phase === 'unsupported') {
                         enter(IDLE, false, 'dismissed');
@@ -421,6 +533,9 @@ export function createUpdateFlow(deps: UpdateFlowDeps): UpdateFlow {
 
         show(): void {
             if (state.phase === 'idle') return;
+            // On screen again, waiting for an answer: a periodic check leaves it alone until it
+            // is put off again.
+            if (state.deferred) state = { ...state, deferred: false };
             deps.present(view(), true, true);
         },
 

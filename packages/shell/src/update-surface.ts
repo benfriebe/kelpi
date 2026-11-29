@@ -229,6 +229,13 @@ export interface UpdateSurfaceDeps {
 
 export interface UpdateSurface {
     present(view: UpdateView, reveal: boolean, prompted?: boolean): void;
+    /**
+     * Send `view` to the page again, unrevealed: a page that has just connected (`update-action`
+     * `sync`) or a status connection that came back. The page keeps its title-bar pill from it.
+     * Unlike `present` it closes no native dialog and drops no pending acknowledgement: nothing
+     * about the question on screen has changed, only who can see it.
+     */
+    sync(view: UpdateView): void;
     /** The page drew the revealed view `seq` (`update-action` `shown`). */
     acknowledge(seq: number | undefined): void;
     /**
@@ -302,6 +309,17 @@ export function createUpdateSurface(deps: UpdateSurfaceDeps): UpdateSurface {
                     deps.showNative(view);
                 }, ackMs)
             };
+        },
+        sync(view: UpdateView): void {
+            // Not gated on `pageReady`: the page that asked is alive by definition, even while its
+            // document is still loading (a reload connects before fonts and images finish), and a
+            // frame for a page that is not there reaches nobody.
+            if (deps.windowID === undefined) return;
+            seq += 1;
+            if (lastView === null || !sameQuestion(lastView, view)) questionSeq = seq;
+            lastView = view;
+            const frame = updateStateFrame(deps.windowID, seq, false, view);
+            if (frame !== null) deps.send(frame);
         },
         acknowledge(shown: number | undefined): void {
             if (awaiting === null) return;

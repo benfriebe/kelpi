@@ -79,7 +79,8 @@ export interface WsGeneralSettings {
      */
     readonly confirmQuitWhenActive: boolean;
     /**
-     * `auto-update` (default false): check for a new release at launch and offer to install it.
+     * `auto-update` (default false): check for a new release at launch and every few hours while
+     * Kelpi runs, and offer to install it (the title bar's update pill).
      * The Electron shell reads it off its status WS, as it does `confirmQuitWhenActive`.
      */
     readonly autoUpdate: boolean;

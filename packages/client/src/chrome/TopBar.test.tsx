@@ -300,3 +300,65 @@ describe('size control (terminal-surface.md §5.1)', () => {
         expect(screen.queryByTestId('take-size-control')).toBeNull();
     });
 });
+
+describe('the update pill', () => {
+    const offer = {
+        label: 'Update to 0.3.1',
+        title: 'Kelpi 0.3.1 is available. Click to see what is new and update.',
+        tone: 'offer',
+        icon: 'arrow-up'
+    } as const;
+
+    it('is absent with nothing to say', () => {
+        render(<TopBar workspaceName="alpha" panes={[]} connection="connected" />);
+        expect(screen.queryByTestId('update-pill')).toBeNull();
+    });
+
+    it('names the update, explains itself in its tooltip, and sits just before the connection pill', () => {
+        render(<TopBar workspaceName="alpha" panes={[]} connection="connected" update={{ ...offer, onClick: () => undefined }} />);
+        const pill = screen.getByTestId('update-pill');
+        expect(pill.tagName).toBe('BUTTON');
+        expect(pill.textContent).toBe('Update to 0.3.1');
+        expect(pill.getAttribute('title')).toBe(offer.title);
+        expect(pill.getAttribute('data-tone')).toBe('offer');
+        expect(pill.querySelector('[data-icon="arrow-up"]')).not.toBeNull();
+        expect(pill.nextElementSibling?.getAttribute('data-testid')).toBe('connection-pill');
+        // Its accessible name is what it says, the same words a sighted user reads.
+        expect(screen.getByRole('button', { name: 'Update to 0.3.1' })).toBe(pill);
+    });
+
+    it('calls back when clicked', () => {
+        const onClick = vi.fn();
+        render(<TopBar workspaceName="alpha" panes={[]} connection="connected" update={{ ...offer, onClick }} />);
+        fireEvent.click(screen.getByTestId('update-pill'));
+        expect(onClick).toHaveBeenCalledTimes(1);
+    });
+
+    it('a ready update speaks louder than an offer, and a failure takes the amber', () => {
+        const view = render(<TopBar workspaceName="alpha" panes={[]} connection="connected" update={{ ...offer, onClick: () => undefined }} />);
+        const quiet = screen.getByTestId('update-pill').style;
+        expect(quiet.color).toContain('--kelpi-accent');
+        expect(quiet.fontWeight).toBe('500');
+        view.rerender(
+            <TopBar
+                workspaceName="alpha"
+                panes={[]}
+                connection="connected"
+                update={{ label: 'Restart to update', title: 'ready', tone: 'ready', icon: 'restart', onClick: () => undefined }}
+            />
+        );
+        const ready = screen.getByTestId('update-pill');
+        expect(ready.getAttribute('data-tone')).toBe('ready');
+        expect(ready.style.color).toContain('--kelpi-fg');
+        expect(ready.style.fontWeight).toBe('600');
+        view.rerender(
+            <TopBar
+                workspaceName="alpha"
+                panes={[]}
+                connection="connected"
+                update={{ label: 'Update did not finish', title: 'failed', tone: 'warning', icon: 'warning', onClick: () => undefined }}
+            />
+        );
+        expect(screen.getByTestId('update-pill').style.color).toContain('--kelpi-active-agent');
+    });
+});

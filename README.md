@@ -662,8 +662,14 @@ Two things about the build worth knowing:
 **Updates** come from GitHub Releases through `update.electronjs.org`, and they are **off by
 default**: with Settings ▸ General ▸ Updates "Check for updates automatically" (`auto-update` in
 `~/.config/kelpi/config`) off, the app makes no update request at all. On, it checks at launch
-and asks **Update Now** or **Later**; nothing downloads until the answer is Update Now. Kelpi ▸
-Check for Updates… asks the same question any time, whatever the setting. The whole flow is a
+and asks **Update Now** or **Later**, then checks again every 6 hours while Kelpi stays open;
+nothing downloads until the answer is Update Now. Kelpi ▸ Check for Updates… asks the same question
+any time, whatever the setting. A release Kelpi knows about stays in the title bar as a pill
+("Update to X", then "Downloading X…", then "Restart to update") until it is installed, so Later
+never loses it, and a click on the pill reopens the sheet. Closing a failed download goes back to
+"Update to X"; closing a failed install clears the pill, since the update then installs on the next
+quit or is offered again at the next launch. A periodic check that finds a release
+only shows the pill; it never opens a sheet over your work. The whole flow is a
 sheet centred in the Kelpi window, with the release notes rendered as markdown: the download shows
 as in progress, and when it finishes Kelpi asks **Restart Now** or **Later** rather than quitting
 by itself (Later installs it the next time you quit, and the Kelpi menu offers "Restart to

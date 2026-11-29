@@ -61,7 +61,10 @@ function setup(shellWindow: string | null): Harness {
             .last()
             .messages()
             .filter((message) => message['type'] === 'command')
-            .filter((message) => (message['payload'] as Record<string, unknown>)['command'] === name);
+            .filter((message) => (message['payload'] as Record<string, unknown>)['command'] === name)
+            // A desktop page also asks its shell for the update state on connecting (the title
+            // bar's pill, `App.update-sheet.test.tsx`); that traffic is not what these tests count.
+            .filter((message) => (message['payload'] as Record<string, unknown>)['action'] !== 'update-action');
     const frameID = (name: string): unknown => frames(name).at(-1)?.['id'];
     return {
         socket: () => sockets.last(),

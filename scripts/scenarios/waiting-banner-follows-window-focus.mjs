@@ -21,11 +21,17 @@
  *      native notification seam, counted by `harness.counters()`.
  *   2. IN A PLAIN BROWSER (the same window's page navigated to the daemon URL without
  *      `?shellWindow=`, as `plugin-browser-features` does), the signal is DOM focus.
- *      SIMULATED: the OS taking the window's focus away. `harness.blur()` / `harness.focus()` turn
- *      CDP focus emulation off and on and blur the web view (`packages/shell/src/window-present.ts`,
- *      `scripts/ui-audit/lib/driver.mjs` ▸ `setPageFocusEmulation`).
- *      REAL from there on: the page's `blur` / `focus` events and `document.hasFocus()`,
- *      `watchDocumentFocus` (`state/window-focus.ts`), and everything after it as in 1.
+ *      SIMULATED: the OS taking the window's focus away, IN THE PAGE (`pageBlur` / `pageFocus`
+ *      below): `document.hasFocus()` reads false and the window hears `blur`, which is what a real
+ *      blur gives a page, and the reverse. `harness.blur()` cannot stand in here. It blurs the web
+ *      view, and on the lane's keyless window Chromium then reports the page HIDDEN as well
+ *      (measured: `visibilityState` 'hidden' within 400 ms, both with and without `?shellWindow=`),
+ *      which a real window losing focus never does. A hidden page is unattended for its own reason,
+ *      so every check below would pass or fail on visibility, not focus, and the page coming back
+ *      re-asserts its active workspace, which opens the collapsed group by design (§WS-112).
+ *      Turning CDP focus emulation off alone changes nothing: the web view keeps its focus.
+ *      REAL from there on: the page's `blur` / `focus` listeners and its `document.hasFocus()`
+ *      reads, `watchDocumentFocus` (`state/window-focus.ts`), and everything after it as in 1.
  *
  * The agent itself is the real CLI on the pane route: `kelpi event start` / `stop` /
  * `permission-request` / `notification` / `resume`, with the hook payloads on stdin.
@@ -100,6 +106,19 @@ export default async function ({ page, harness, cli, rec, d, sleep, sandbox }) {
             });
             socket.send(JSON.stringify({ type: 'command', id, payload }));
         });
+    /**
+     * The page losing and regaining its own focus while it stays on screen (see the header for why
+     * not `harness.blur()`). An own `hasFocus` shadows `Document.prototype.hasFocus` until it is
+     * deleted again.
+     */
+    const pageBlur = async () => {
+        await page.eval(`(() => { Object.defineProperty(document, 'hasFocus', { configurable: true, value: () => false }); window.dispatchEvent(new FocusEvent('blur')); return true; })()`);
+        await sleep(300);
+    };
+    const pageFocus = async () => {
+        await page.eval(`(() => { delete document.hasFocus; window.dispatchEvent(new FocusEvent('focus')); return true; })()`);
+        await sleep(300);
+    };
     /** The shell's `shell-activation`, sent by the stand-in; the page's report follows within a frame or two. */
     const activate = async (active) => {
         socket.send(JSON.stringify({ type: 'shell-activation', active }));
@@ -155,12 +174,12 @@ export default async function ({ page, harness, cli, rec, d, sleep, sandbox }) {
 
         // DOM focus leaving the page is NOT the window losing focus inside the shell: clicking into
         // a native web pane does exactly this while the user never left Kelpi.
-        await harness.blur();
+        await pageBlur();
         rec.check(
             'shell, page blurred but the window still active: still no banner (DOM focus is not the signal here)',
             (await turnBanners(paneID, { expectBanner: false })) === 0
         );
-        await harness.focus();
+        await pageFocus();
 
         await activate(false);
         const unfocused = await turnBanners(paneID, { expectBanner: true });
@@ -232,15 +251,13 @@ export default async function ({ page, harness, cli, rec, d, sleep, sandbox }) {
         rec.check('browser precondition: the group is collapsed again, and stays so on its own', collapsed(), JSON.stringify(groups.get(groupID)));
         rec.check('browser, page focused: a Stop on the focused pane posts no banner', (await turnBanners(paneID, { expectBanner: false })) === 0);
 
-        await harness.blur();
-        await sleep(300);
+        await pageBlur();
         rec.check('browser: the page reads unfocused while still visible', (await page.eval('!document.hasFocus() && document.visibilityState === "visible"')) === true);
         const browserBanner = await turnBanners(paneID, { expectBanner: true });
         rec.check('browser, page visible but unfocused: the Stop posts the waiting banner', browserBanner === 1, `banners: ${String(browserBanner)}`);
         rec.check('browser: the collapsed group stayed collapsed across that blur', collapsed(), JSON.stringify(groups.get(groupID)));
 
-        await harness.focus();
-        await sleep(300);
+        await pageFocus();
         rec.check('browser, page focused again: no banner again', (await turnBanners(paneID, { expectBanner: false })) === 0);
         rec.check('browser: and the group is still collapsed after the focus', collapsed(), JSON.stringify(groups.get(groupID)));
     } finally {
@@ -261,7 +278,10 @@ export default async function ({ page, harness, cli, rec, d, sleep, sandbox }) {
         await safely('the window reads active again', async () => {
             if (socket.readyState === WebSocket.OPEN) await activate(true);
         });
-        await safely('the page has focus again', () => harness.focus());
+        await safely('the page has focus again', async () => {
+            await page.eval(`(() => { delete document.hasFocus; return true; })()`);
+            await harness.focus();
+        });
         if (workspaceID !== null) await safely('the workspace is deleted', () => cli.run(['workspace', 'delete', workspaceID, '--force']));
         if (groupName !== null) await safely('the group is deleted', () => cli.run(['group', 'delete', groupName]));
         socket.close();

@@ -27,7 +27,10 @@ export const expectedHooks: readonly (readonly [string, string])[] = [
     // #483: without these a pane whose permission prompt was answered reads "awaiting input"
     // (or idle, once the focus dwell clears it) until the turn's Stop.
     ['PostToolUse', 'kelpi event resume'],
-    ['PostToolUseFailure', 'kelpi event resume']
+    ['PostToolUseFailure', 'kelpi event resume'],
+    // Without it a turn that died on an API error (StopFailure runs instead of Stop) leaves the
+    // pane reading `running` until the next prompt.
+    ['StopFailure', 'kelpi event error']
 ];
 
 export const expectedCodexHooks: readonly (readonly [string, string])[] = [

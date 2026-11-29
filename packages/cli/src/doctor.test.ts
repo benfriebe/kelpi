@@ -312,7 +312,8 @@ describe('hooks', () => {
             UserPromptSubmit: [{ hooks: [{ type: 'command', command: 'kelpi event start' }] }],
             PermissionRequest: [{ hooks: [{ type: 'command', command: 'kelpi event permission-request', timeout: 5 }] }],
             PostToolUse: [{ hooks: [{ type: 'command', command: 'kelpi event resume', async: true }] }],
-            PostToolUseFailure: [{ hooks: [{ type: 'command', command: 'kelpi event resume', async: true }] }]
+            PostToolUseFailure: [{ hooks: [{ type: 'command', command: 'kelpi event resume', async: true }] }],
+            StopFailure: [{ hooks: [{ type: 'command', command: 'kelpi event error' }] }]
         }
     });
 
@@ -340,6 +341,14 @@ describe('hooks', () => {
     it('accepts the CLI invoked by its entry file — kelpi.js fires the same hooks', () => {
         const byEntryFile = wired.replace(/kelpi event/g, '/Users/t/code/kelpi/packages/cli/dist/kelpi.js event');
         expect(claudeHooksCheck(fsWith({ '/Users/t/.claude/settings.json': byEntryFile }), '/Users/t').status).toBe('PASS');
+    });
+
+    it('warns when the StopFailure hook is missing, naming it', () => {
+        const settings = JSON.parse(wired) as { hooks: Record<string, unknown> };
+        delete settings.hooks['StopFailure'];
+        const check = claudeHooksCheck(fsWith({ '/Users/t/.claude/settings.json': JSON.stringify(settings) }), '/Users/t');
+        expect(check.status).toBe('WARN');
+        expect(check.detail).toContain('StopFailure');
     });
 
     it('reports missing hooks and a stale SessionStart matcher', () => {

@@ -117,6 +117,7 @@ describe('kelpi install-hooks', () => {
         delete fiveHooks.hooks['PermissionRequest'];
         delete fiveHooks.hooks['PostToolUse'];
         delete fiveHooks.hooks['PostToolUseFailure'];
+        delete fiveHooks.hooks['StopFailure'];
         fs.writeFileSync(d.settings, `${JSON.stringify(fiveHooks, null, 2)}\n`, 'utf8');
 
         const result = await runCLI(['install-hooks', '--command', 'kelpi'], { cwd: d.home });
@@ -132,6 +133,7 @@ describe('kelpi install-hooks', () => {
         const sixHooks = JSON.parse(golden('expected-claude-fresh.json')) as { hooks: Record<string, unknown> };
         delete sixHooks.hooks['PostToolUse'];
         delete sixHooks.hooks['PostToolUseFailure'];
+        delete sixHooks.hooks['StopFailure'];
         fs.writeFileSync(d.settings, `${JSON.stringify(sixHooks, null, 2)}\n`, 'utf8');
         const fourCodex = JSON.parse(golden('expected-codex-fresh.json')) as { hooks: Record<string, unknown> };
         delete fourCodex.hooks['PostToolUse'];

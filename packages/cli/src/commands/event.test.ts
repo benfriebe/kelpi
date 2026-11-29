@@ -32,9 +32,12 @@ import {
     ASSISTANT_MESSAGE_MAX_BYTES,
     PERMISSION_GUARD_MS,
     RESUME_CONNECT_MS,
+    STOP_FAILURE_LABELS,
+    STOP_FAILURE_MESSAGE_MAX_BYTES,
     capAssistantMessage,
     handleEvent,
-    hookPromptKey
+    hookPromptKey,
+    stopFailureMessage
 } from './event.js';
 
 const PANE = '1B4E4E5A-9F2B-4C58-8D1F-2A81D9A3E111';
@@ -458,6 +461,70 @@ describe('kelpi event permission-request (#388)', () => {
         expect(vi.getTimerCount()).toBe(0);
         expect(await decide(null)).toBe(0);
         expect(vi.getTimerCount()).toBe(0);
+    });
+});
+
+describe('kelpi event error from Claude\'s StopFailure hook', () => {
+    /** The hooks reference's own example: a turn that ended on a rate limit. */
+    const rateLimited = {
+        session_id: SESSION,
+        transcript_path: TRANSCRIPT,
+        cwd: '/work/app',
+        hook_event_name: 'StopFailure',
+        error: 'rate_limit',
+        error_details: '429 Too Many Requests',
+        last_assistant_message: 'API Error: Rate limit reached'
+    };
+
+    it('sends the error with Claude\'s own last line as the banner text', async () => {
+        expect(await run(['error'], rateLimited)).toEqual({
+            command: 'error',
+            pane_id: PANE,
+            message: 'API Error: Rate limit reached',
+            session_id: SESSION
+        });
+    });
+
+    it('falls back to the details, then to a readable name for the error type', () => {
+        const { last_assistant_message: _last, ...noLast } = rateLimited;
+        expect(stopFailureMessage(noLast)).toBe('429 Too Many Requests');
+        const { error_details: _details, ...typeOnly } = noLast;
+        expect(stopFailureMessage(typeOnly)).toBe(STOP_FAILURE_LABELS['rate_limit']);
+        expect(stopFailureMessage({ ...typeOnly, error: 'authentication_failed' })).toBe('Claude is not logged in');
+        expect(stopFailureMessage({ ...typeOnly, error: 'brand_new_kind' })).toBe('API error: brand_new_kind');
+        expect(stopFailureMessage({ ...typeOnly, error: '  ', last_assistant_message: '' })).toBeNull();
+    });
+
+    it('names every error type the hooks reference lists', () => {
+        for (const type of [
+            'rate_limit',
+            'authentication_failed',
+            'oauth_org_not_allowed',
+            'account_on_hold',
+            'billing_error',
+            'invalid_request',
+            'model_not_found',
+            'server_error',
+            'max_output_tokens',
+            'cloud_credential_error',
+            'unknown'
+        ]) {
+            expect(STOP_FAILURE_LABELS[type]).toBeTruthy();
+        }
+    });
+
+    it('keeps a banner to a sentence, marking a cut', () => {
+        const long = stopFailureMessage({ ...rateLimited, last_assistant_message: 'x'.repeat(STOP_FAILURE_MESSAGE_MAX_BYTES + 50) });
+        expect(long).toBe(`${'x'.repeat(STOP_FAILURE_MESSAGE_MAX_BYTES)}…`);
+    });
+
+    it('lets an explicit --message win, and leaves any other stdin without one', async () => {
+        expect(await run(['error', '--message', 'from the flag'], rateLimited)).toMatchObject({ message: 'from the flag' });
+        expect(await run(['error'], { session_id: SESSION, last_assistant_message: 'not a StopFailure' })).toEqual({
+            command: 'error',
+            pane_id: PANE,
+            session_id: SESSION
+        });
     });
 });
 

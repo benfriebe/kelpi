@@ -108,6 +108,16 @@
           }
         ]
       }
+    ],
+    "StopFailure": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "kelpi event error"
+          }
+        ]
+      }
     ]
   }
 }

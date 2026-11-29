@@ -534,7 +534,7 @@ The count is attached to the payload as `background_tasks` (a JSON **number**) o
 {
   "command": "stop",                    // the event type verbatim
   "pane_id": "<KELPI_PANE_ID>",
-  "message": "...",                     // only if --message given
+  "message": "...",                     // --message, else (error only) the StopFailure reason from stdin
   "title": "...",                       // only if resolved (flag or defaulting rules)
   "body": "...",                        // only if resolved
   "session_id": "...",                  // only if stdin carried one
@@ -550,6 +550,13 @@ carries it as a non-empty string: `notification_type` and `transcript_path` on
 with `"last_assistant_message_truncated": true` only when cut) and `transcript_path` on
 `stop`; `transcript_path` on `session-start`; and `tool_name` on `notification --agent codex`
 (agent-lifecycle.md §3, wire-protocol.md §6.1).
+
+`error` with no `--message` and a Claude `StopFailure` payload on stdin (`hook_event_name:
+"StopFailure"`) sends a `message` built from it (`stopFailureMessage`,
+`packages/cli/src/commands/event.ts`): `last_assistant_message`, else `error_details`, else a
+readable name for the `error` type (`STOP_FAILURE_LABELS`, which names every type the hooks
+reference lists; an unknown one reads `API error: <type>`), cut to 512 bytes of UTF-8 with a
+trailing `…` when cut. Any other stdin sends no `message`, so the daemon's default applies.
 
 The command label used for warning attribution is `kelpi event <type>`.
 
@@ -2449,6 +2456,7 @@ const expectedHooks: Array<[event: string, command: string]> = [
   ["PermissionRequest", "kelpi event permission-request"],
   ["PostToolUse",       "kelpi event resume"],     // #483
   ["PostToolUseFailure", "kelpi event resume"],    // #483
+  ["StopFailure",       "kelpi event error"],      // a turn that died on an API error
 ];
 const sessionStartSources = ["startup", "resume", "clear", "compact"];
 ```
@@ -2619,6 +2627,8 @@ Steps, in order:
    re-run. The two resume hooks (#483, section 8.8), `PostToolUse` and `PostToolUseFailure`,
    come last and carry `"async": true`: they fire on every tool call, and Claude Code runs an
    async hook in the background without waiting on it (an async hook has no `timeout`).
+   `StopFailure` (a turn that ended on an API error, which runs instead of `Stop`) comes after
+   them, synchronous, as `kelpi event error`; it needs Claude Code 2.1.78 or later.
    **The `Notification` matcher trade-off.** The group is written matcher-less so every
    notification type reaches the daemon, which reads `notification_type` itself
    (agent-lifecycle.md §5.3): `idle_prompt` no longer doubles up with the `Stop` banner or

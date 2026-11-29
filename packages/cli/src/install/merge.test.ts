@@ -96,7 +96,8 @@ describe('against the Python goldens', () => {
             'SessionEnd',
             'PermissionRequest',
             'PostToolUse',
-            'PostToolUseFailure'
+            'PostToolUseFailure',
+            'StopFailure'
         ]);
     });
 
@@ -114,7 +115,7 @@ describe('the PermissionRequest hook (#388)', () => {
     /** A fresh install from before #388: the first five groups, none of the later ones. */
     function fiveHookInstall(): JsonObject {
         const settings = parse('expected-claude-fresh.json');
-        for (const event of ['PermissionRequest', 'PostToolUse', 'PostToolUseFailure']) {
+        for (const event of ['PermissionRequest', 'PostToolUse', 'PostToolUseFailure', 'StopFailure']) {
             delete (settings['hooks'] as JsonObject)[event];
         }
         return settings;
@@ -155,9 +156,9 @@ describe('the PermissionRequest hook (#388)', () => {
 });
 
 describe('the resume hooks (#483)', () => {
-    it('are written last, in the background, for both of Claude\'s tool-result events', () => {
+    it('are written after PermissionRequest, in the background, for both of Claude\'s tool-result events', () => {
         const hooks = JSON.parse(installClaude({})).hooks as Record<string, unknown>;
-        expect(Object.keys(hooks).slice(-2)).toEqual(['PostToolUse', 'PostToolUseFailure']);
+        expect(Object.keys(hooks).slice(-3, -1)).toEqual(['PostToolUse', 'PostToolUseFailure']);
         for (const event of ['PostToolUse', 'PostToolUseFailure']) {
             expect(hooks[event]).toEqual([{ hooks: [{ type: 'command', command: 'kelpi event resume', async: true }] }]);
         }
@@ -180,6 +181,32 @@ describe('the resume hooks (#483)', () => {
 
     it('share one canonical base, listed once', () => {
         expect(claudeBases.filter((base) => base === 'kelpi event resume')).toHaveLength(1);
+    });
+});
+
+describe('the StopFailure hook', () => {
+    it('is written last, synchronously, as `kelpi event error`', () => {
+        const hooks = JSON.parse(installClaude({})).hooks as Record<string, unknown>;
+        expect(Object.keys(hooks).at(-1)).toBe('StopFailure');
+        expect(hooks['StopFailure']).toEqual([{ hooks: [{ type: 'command', command: 'kelpi event error' }] }]);
+    });
+
+    it('is added to an install from before it, once', () => {
+        const settings = parse('expected-claude-fresh.json');
+        delete (settings['hooks'] as JsonObject)['StopFailure'];
+        expect(installClaude(settings)).toBe(fixture('expected-claude-fresh.json'));
+        expect(installClaude(parse('expected-claude-fresh.json'))).toBe(fixture('expected-claude-fresh.json'));
+    });
+
+    it('joins, and never replaces, a StopFailure hook of another tool', () => {
+        const own = { matcher: '*', hooks: [{ type: 'command', command: '~/bin/agent-hook.sh StopFailure' }] };
+        const merged = JSON.parse(installClaude({ hooks: { StopFailure: [own] } })).hooks.StopFailure;
+        expect(merged).toEqual([own, { hooks: [{ type: 'command', command: 'kelpi event error' }] }]);
+    });
+
+    it('is not written for Codex, which has no StopFailure event', () => {
+        const hooks = JSON.parse(renderHookFile(mergeHooks({}, codexPayload, codexBases))).hooks as Record<string, unknown>;
+        expect(hooks['StopFailure']).toBeUndefined();
     });
 });
 

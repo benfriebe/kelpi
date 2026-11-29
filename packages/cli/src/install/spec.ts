@@ -10,8 +10,8 @@
  *
  * The exceptions are the groups new to this installer, with no counterpart in the shell script:
  * Claude's `PermissionRequest` (#388), then its `PostToolUse` and `PostToolUseFailure` and
- * Codex's `PostToolUse` (#483). They are appended after the script's hooks so those keep their
- * order, and their goldens were extended by hand.
+ * Codex's `PostToolUse` (#483), then Claude's `StopFailure`. They are appended after the script's
+ * hooks so those keep their order, and their goldens were extended by hand.
  *
  * Codex differences are not omissions: the Codex CLI hooks Kelpi was built against had **no**
  * `SessionEnd` and **no** `Notification` event, so it gets its own set and `PermissionRequest`,
@@ -39,8 +39,8 @@ export interface HookWiring {
 }
 
 /**
- * The eight Claude Code hooks: `install-hooks.sh`'s five in its order, then PermissionRequest,
- * then the two that resume a pane after an answered prompt.
+ * The nine Claude Code hooks: `install-hooks.sh`'s five in its order, then PermissionRequest,
+ * then the two that resume a pane after an answered prompt, then StopFailure.
  */
 export const CLAUDE_HOOK_WIRINGS: readonly HookWiring[] = [
     { event: 'Stop', verb: 'stop' },
@@ -56,7 +56,13 @@ export const CLAUDE_HOOK_WIRINGS: readonly HookWiring[] = [
     // `timeout` would not apply to an async hook. A failed tool still carries the turn on, hence
     // the second one; a denied prompt fires neither, which is right, since the turn then waits.
     { event: 'PostToolUse', verb: 'resume', async: true },
-    { event: 'PostToolUseFailure', verb: 'resume', async: true }
+    { event: 'PostToolUseFailure', verb: 'resume', async: true },
+    // A turn that ends on an API error (a rate limit, an expired login, a server error) fires
+    // StopFailure INSTEAD of Stop, so without it the pane reads `running` after the turn died.
+    // `kelpi event error` gives it the waiting status and the error banner, with the reason
+    // from stdin (`stopFailureMessage`). Added in Claude Code 2.1.78; an older Claude shows a
+    // dialog at start for a hook event it does not know.
+    { event: 'StopFailure', verb: 'error' }
 ];
 
 /** The Codex CLI hooks: `install-hooks.sh`'s four in its order, then PostToolUse (#483). */

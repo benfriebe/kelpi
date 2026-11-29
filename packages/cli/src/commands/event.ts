@@ -91,6 +91,50 @@ export function countBackgroundTasks(value: JsonValue | undefined): number {
 }
 
 /**
+ * Readable names for Claude Code's StopFailure `error` types (its hooks reference lists exactly
+ * these), for a payload that carries neither a last assistant line nor details.
+ */
+export const STOP_FAILURE_LABELS: Readonly<Record<string, string>> = {
+    rate_limit: 'Rate limit reached',
+    authentication_failed: 'Claude is not logged in',
+    oauth_org_not_allowed: 'This organization is not allowed to use Claude Code',
+    account_on_hold: 'The account is on hold',
+    billing_error: 'Billing error',
+    invalid_request: 'Invalid request',
+    model_not_found: 'Model not found',
+    server_error: 'Claude API server error',
+    max_output_tokens: 'The reply hit the output token limit',
+    cloud_credential_error: 'Cloud credential error',
+    unknown: 'API error'
+};
+
+/** A banner body has room for a sentence, not a transcript. */
+export const STOP_FAILURE_MESSAGE_MAX_BYTES = 512;
+
+/**
+ * The `kelpi event error` message for Claude Code's StopFailure hook, or null for any other
+ * stdin. StopFailure runs INSTEAD of Stop when a turn ends on an API error (a rate limit, an
+ * expired login, a server error), so without it the pane keeps reading `running` after the turn
+ * died. The message is the first of: Claude's own last line ("API Error: Rate limit reached"),
+ * the error's details ("429 Too Many Requests"), or a readable name for its `error` type.
+ */
+export function stopFailureMessage(json: JsonObject): string | null {
+    if (json['hook_event_name'] !== 'StopFailure') return null;
+    const text = (key: string): string | undefined => {
+        const value = json[key];
+        return typeof value === 'string' && value.trim().length > 0 ? value.trim() : undefined;
+    };
+    const type = text('error');
+    const message =
+        text('last_assistant_message') ??
+        text('error_details') ??
+        (type === undefined ? undefined : (STOP_FAILURE_LABELS[type] ?? `API error: ${type}`));
+    if (message === undefined) return null;
+    const capped = capAssistantMessage(message, STOP_FAILURE_MESSAGE_MAX_BYTES);
+    return capped.truncated ? `${capped.text}…` : capped.text;
+}
+
+/**
  * The `last_assistant_message` cap (#387), in UTF-8 bytes. Even escaped six-fold as JSON it
  * stays far below the 64 MB request line limit (wire-protocol.md §2.1).
  */
@@ -327,7 +371,7 @@ export async function handleEvent(args: string[]): Promise<void> {
 
     const paneID = requirePaneID();
 
-    const message = parseFlag('--message', args);
+    let message = parseFlag('--message', args);
     let title = parseFlag('--title', args);
     let body = parseFlag('--body', args);
     const agent = parseFlag('--agent', args);
@@ -342,6 +386,10 @@ export async function handleEvent(args: string[]): Promise<void> {
     }
 
     const stdinJSON = readStdinJSON();
+
+    // Claude's StopFailure hook (a turn that died on an API error) says why on stdin; an explicit
+    // `--message` still wins, and a manual `kelpi event error` keeps the daemon's default.
+    if (eventType === 'error' && message === null && stdinJSON !== null) message = stopFailureMessage(stdinJSON);
 
     if (eventType === 'notification') {
         if (agent === 'codex') {

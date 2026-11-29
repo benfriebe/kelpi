@@ -151,6 +151,7 @@ Installed by `kelpi install-hooks` (§2.3). Expected set (the doctor's `expected
 | `PermissionRequest`    | `kelpi event permission-request` (hook `"timeout": 5`) | ask the selected permissions provider; print Claude's allow/deny, or nothing so Claude shows its prompt (#388, §3); also opens the prompt a `resume` must answer (#483, §5.11) |
 | `PostToolUse`          | `kelpi event resume` (hook `"async": true`) | a tool finished; a pane whose permission prompt was answered goes back to `running` (#483, §5.11) |
 | `PostToolUseFailure`   | `kelpi event resume` (hook `"async": true`) | the same for a tool that failed, which also carries the turn on |
+| `StopFailure`          | `kelpi event error`           | the turn ended on an API error (a rate limit, an expired login, a server error); it runs **instead of** `Stop`, so without it the pane reads `running` after the turn died → `waitingForInput` plus the error banner (§5.4, §7.3), its text from stdin (cli.md §8.6) |
 
 - The `SessionStart` entry is written **matcher-less** so it fires for every source
   (`startup`, `resume`, `clear`, `compact`). A stale pre-v0.19 `"matcher": "startup"`
@@ -266,6 +267,9 @@ path doctor names. Behavior:
   `Unknown event type: resume` (exit 1): hidden on Claude, whose async hook output shows only
   in verbose mode, and a per-call hook error on Codex. Re-running `kelpi install-hooks` with the
   current CLI repairs it.
+- So is Claude's `StopFailure` group, after the resume groups, wired to the existing `error`
+  verb. A re-run adds it, and doctor WARNs until it does. Claude Code added the event in
+  2.1.78, and an older Claude shows a dialog at start for a hook event it does not know.
 - **A matcher the user put on kelpi's own hook survives a re-run** (#472), with two limits
   (`packages/cli/src/install/merge.ts:187-221`). When the sweep empties exactly one group, that
   group held nothing but kelpi's hook, and it carries a matcher, the incoming hook goes back
@@ -585,6 +589,12 @@ backgroundTaskCount = 0
 
 There is no distinct "error" pane status — errors surface as waiting-for-input plus
 an always-fired desktop notification (§7.3).
+
+Claude's `StopFailure` hook is the one installed source: a turn that ends on an API error
+fires it instead of `Stop`, wired to `kelpi event error`, which sends Claude's own last line
+("API Error: Rate limit reached"), else the error's details, else a readable name for its
+`error` type as the `message` (`stopFailureMessage`, `packages/cli/src/commands/event.ts`).
+Like any `agentError` it disarms a pending resume (§5.11).
 
 ### 5.5 `sessionStarted(paneID, sessionID, agent, profileName?)`
 

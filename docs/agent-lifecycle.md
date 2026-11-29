@@ -549,7 +549,7 @@ background-aware rule applies identically. Additionally posts the agent's own
 message as a desktop notification per §7.2.
 
 `notificationType` is Claude's `notification_type`, absent from an older CLI and from Codex
-(`packages/core/src/agent/machine.ts:240-280`). The type names are the Claude Code hooks
+(`packages/core/src/agent/machine.ts:248-288`). The type names are the Claude Code hooks
 reference's ("Notification"):
 
 - **`permission_prompt`, `elicitation_dialog`, `elicitation_url_dialog`, or no type** take the
@@ -670,7 +670,7 @@ swallow "waiting" badges, and so the user visibly sees what they're acknowledgin
 
 Client-side the timer is `useFocusDwell` (`packages/client/src/grid/FocusRing.tsx:65-84`);
 the mutation is the daemon's `clear-pane-status` verb
-(`packages/daemon/src/ws/sync.ts:705-724`, `packages/core/src/agent/machine.ts:395-410`).
+(`packages/daemon/src/ws/sync.ts:705-724`, `packages/core/src/agent/machine.ts:403-418`).
 Two refinements to the triggers above:
 
 - The effect is keyed on the focused pane's id and the activation gate below, **not** on
@@ -779,21 +779,25 @@ for none, so it cannot strand the resume a hook's prompt is waiting for. Disarme
 events that close the prompts, and by an applied resume. Kept by the focus dwell's
 `clearPaneStatus` (§5.8), by any other notification type, and by every hook line's §4.2
 dual-fire, which re-binds the session already bound (a `session-start` only counts as a new
-session when another one was bound: `machine.ts:323-352`). A non-shell `setPaneStatus` is a
+session when another one was bound: `machine.ts:331-360`). A non-shell `setPaneStatus` is a
 total no-op and keeps it too.
 
-**`agentResumed`** (`machine.ts:281-304`). A resume carries its `prompt_key` and, beside it, the
+**`agentResumed`** (`machine.ts:289-312`). A resume carries its `prompt_key` and, beside it, the
 result's `agent_id` (absent on the main thread) and `tool_name`.
 
-1. **Which prompt it answers** (`answeredPrompt`, `machine.ts:106-125`): the open prompt with the
-   exact key, else the **oldest** open prompt of the same agent and tool. The fallback exists
-   because Claude can change a tool's input between its prompt and its result: AskUserQuestion's
-   result adds the `answers`, ExitPlanMode's the plan and its file, and an `updatedInput` decision
-   (another hook's; Kelpi's own provider never returns one) or a PreToolUse hook rewrites it.
-   The oldest, because one agent's prompts are answered in the order they were asked. If neither
-   matches (another agent's tool, a parallel call of a tool that never prompted, a prompt the
-   daemon never saw, or a resume naming no tool) the resume is ignored entirely.
-2. **What it closes** (`afterAnswer`, `machine.ts:127-136`): the answered prompt, and every
+1. **Which prompt it answers** (`answeredPrompt`, `machine.ts:114-133`): the open prompt with the
+   exact key. Failing that, and only for a tool in `INPUT_CHANGING_TOOLS` (`machine.ts:106-113`),
+   the **oldest** open prompt of the same agent and tool. Those are the tools whose input Claude
+   itself changes between the prompt and the result: AskUserQuestion's result adds the `answers`,
+   ExitPlanMode's the plan and its file. The oldest, because one agent's prompts are answered in
+   the order they were asked. The fallback is not open to every tool, because then a parallel
+   call that never prompted (an allowed `npm test` finishing beside a prompted `rm`) would answer
+   the open prompt and mark the pane running while it is still on screen. If nothing matches
+   (another agent's tool, a parallel call, a prompt the daemon never saw, an input another hook
+   rewrote with `updatedInput` or PreToolUse, or a resume naming no tool) the resume is ignored
+   entirely, which fails safe to the pane waiting until the turn's Stop. Kelpi's own provider
+   never returns `updatedInput`.
+2. **What it closes** (`afterAnswer`, `machine.ts:135-144`): the answered prompt, and every
    prompt the **same agent** asked before it. An agent that carried on past a prompt was never
    going to report it: a background subagent's prompt declined with Esc (the tool is denied and
    the subagent goes on), a PermissionRequest for an auto-deny, a declined Codex approval. Kept,
@@ -842,7 +846,7 @@ tool *finishes*, so an approved long command reads "awaiting input" (or idle) un
 `waitingForInput` (`packages/daemon/src/handlers/app/events.ts:85-90`): one the §7 matrix
 suppressed because the user was looking does not count, nor does a muted workspace's (§7.6), nor
 one posted while the pane runs (a sign-in notice, a prompt during background work). Cleared
-whenever the pane enters `running` (`turnAfter`, `machine.ts:168-181`): a `start`, an applied
+whenever the pane enters `running` (`turnAfter`, `machine.ts:176-189`): a `start`, an applied
 resume, a background-work `stop` on a pane that was not running, a manual Running. It is what
 lets `idle_prompt` remind exactly once about a turn nobody was shown a banner for (§5.3, §7.2).
 

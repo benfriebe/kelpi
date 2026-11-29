@@ -812,11 +812,20 @@ describe('resume (#483)', () => {
         expect(paneOf(h, P1)?.status).toBe('waitingForInput');
     });
 
-    it('answers a prompt whose input was rewritten (an updatedInput decision) by its agent and tool', () => {
+    it('ignores a parallel call of the prompted tool that never prompted (an allowed npm test beside a prompted rm)', () => {
+        const h = harness({ initial: seeded(1) });
+        prompted(h);
+        h.send(resumeFor({ name: 'Bash', input: { command: 'npm test' } }));
+        expect(paneOf(h, P1)?.status).toBe('waitingForInput');
+        h.send(resumeFor(BASH));
+        expect(paneOf(h, P1)?.status).toBe('running');
+    });
+
+    it('fails safe for a prompt whose input another hook rewrote (an updatedInput decision): the pane waits for Stop', () => {
         const h = harness({ initial: seeded(1) });
         prompted(h);
         h.send(resumeFor({ name: 'Bash', input: { command: 'rm -rf build/cache' } }));
-        expect(paneOf(h, P1)?.status).toBe('running');
+        expect(paneOf(h, P1)?.status).toBe('waitingForInput');
     });
 
     it('fails safe for a rewritten input from a resume that names no tool (an older CLI)', () => {

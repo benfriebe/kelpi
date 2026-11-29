@@ -104,12 +104,20 @@ export function withoutPendingPrompt(turn: AgentTurnMemory, key: string): AgentT
 }
 
 /**
- * #483: which open prompt a tool result answers, or -1. The exact key first. Failing that, the
- * OLDEST open prompt of the same agent and tool: Claude can change a tool's input between its
- * prompt and its result (AskUserQuestion adds the `answers`, ExitPlanMode the plan and its file,
- * an `updatedInput` decision rewrites it), and the agent and tool are what stay put. Prompts
- * answer in the order they were asked, which is why the oldest. Another agent's or another
- * tool's result never matches.
+ * #483: the tools whose input Claude itself changes between the prompt and the result:
+ * AskUserQuestion's result adds the `answers`, ExitPlanMode's the plan and its file. Only these
+ * may fall back from the exact key to "the same agent and tool". For any other tool that fallback
+ * would let a parallel call that never prompted (an allowed `npm test` finishing beside a
+ * prompted `rm`) answer the open prompt, and mark the pane running while it is still on screen.
+ */
+export const INPUT_CHANGING_TOOLS: ReadonlySet<string> = new Set(['AskUserQuestion', 'ExitPlanMode']);
+
+/**
+ * #483: which open prompt a tool result answers, or -1. The exact key first. Failing that, and
+ * only for an `INPUT_CHANGING_TOOLS` tool, the OLDEST open prompt of the same agent and tool:
+ * prompts answer in the order they were asked. Any other mismatch (another agent's result, a
+ * parallel call that never prompted, an input another hook rewrote with `updatedInput`) answers
+ * nothing, which fails safe to the pane waiting until the turn's Stop.
  */
 export function answeredPrompt(
     pending: readonly PendingPrompt[],
@@ -119,7 +127,7 @@ export function answeredPrompt(
         const exact = pending.findIndex((open) => open.key === result.promptKey);
         if (exact >= 0) return exact;
     }
-    if (result.toolName === undefined) return -1;
+    if (result.toolName === undefined || !INPUT_CHANGING_TOOLS.has(result.toolName)) return -1;
     const agentID = result.agentID ?? null;
     return pending.findIndex((open) => open.agentID === agentID && open.toolName === result.toolName);
 }

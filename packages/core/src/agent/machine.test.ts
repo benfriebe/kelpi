@@ -528,15 +528,27 @@ describe('pending prompts (#483)', () => {
         expect(withoutPendingPrompt(turn, 'p1:unknown')).toBe(turn);
     });
 
-    it('match a tool result by exact key, else the oldest open prompt of the same agent and tool', () => {
+    it('match a tool result by exact key, else, for a tool Claude changes the input of, the oldest open prompt of the same agent and tool', () => {
         const sub = (key: string, toolName: string, agentID: string | null): PendingPrompt => ({ key, agentID, toolName });
-        const pending = [sub('p1:1', 'Bash', 'x'), sub('p1:2', 'Bash', null), sub('p1:3', 'Bash', null), sub('p1:4', 'Edit', null)];
-        expect(answeredPrompt(pending, { promptKey: 'p1:3', toolName: 'Bash' })).toBe(2);
-        // A rewritten input: the oldest main-thread Bash prompt, never subagent x's.
-        expect(answeredPrompt(pending, { promptKey: 'p1:changed', toolName: 'Bash' })).toBe(1);
-        expect(answeredPrompt(pending, { promptKey: 'p1:changed', toolName: 'Bash', agentID: 'x' })).toBe(0);
+        const pending = [
+            sub('p1:1', 'AskUserQuestion', 'x'),
+            sub('p1:2', 'AskUserQuestion', null),
+            sub('p1:3', 'AskUserQuestion', null),
+            sub('p1:4', 'Bash', null),
+            sub('p1:5', 'ExitPlanMode', null)
+        ];
+        expect(answeredPrompt(pending, { promptKey: 'p1:3', toolName: 'AskUserQuestion' })).toBe(2);
+        expect(answeredPrompt(pending, { promptKey: 'p1:4', toolName: 'Bash' })).toBe(3);
+        // Claude added the answers or the plan: the oldest main-thread prompt of that tool, never
+        // subagent x's.
+        expect(answeredPrompt(pending, { promptKey: 'p1:changed', toolName: 'AskUserQuestion' })).toBe(1);
+        expect(answeredPrompt(pending, { promptKey: 'p1:changed', toolName: 'AskUserQuestion', agentID: 'x' })).toBe(0);
+        expect(answeredPrompt(pending, { promptKey: 'p1:changed', toolName: 'ExitPlanMode' })).toBe(4);
+        // Any other tool must match exactly: a Bash call that never prompted is not the open
+        // Bash prompt.
+        expect(answeredPrompt(pending, { promptKey: 'p1:changed', toolName: 'Bash' })).toBe(-1);
         // Another agent, another tool, or no tool named: nothing.
-        expect(answeredPrompt(pending, { promptKey: 'p1:changed', toolName: 'Bash', agentID: 'y' })).toBe(-1);
+        expect(answeredPrompt(pending, { promptKey: 'p1:changed', toolName: 'AskUserQuestion', agentID: 'y' })).toBe(-1);
         expect(answeredPrompt(pending, { promptKey: 'p1:changed', toolName: 'Read' })).toBe(-1);
         expect(answeredPrompt(pending, { promptKey: 'p1:changed' })).toBe(-1);
         expect(answeredPrompt(pending, {})).toBe(-1);
@@ -550,6 +562,17 @@ describe('agentResumed (#483)', () => {
         expect(state).toEqual({ ...before, status: 'running', agentStartedAt: T0, backgroundTaskCount: 2 });
         expect(effects).toMatchObject({ changed: true, persist: true, refreshIndicators: true, notification: null });
         expect(turn).toEqual(EMPTY_AGENT_TURN);
+    });
+
+    it('ignores a parallel call of the prompted tool that never prompted, while the prompt is still open', () => {
+        // An allowed `npm test` finishing beside a prompted `rm`: same agent, same tool, another
+        // input. Only the prompted call's own result may answer the prompt.
+        const before = withStatus('waitingForInput');
+        const parallel = withTurn(before, resume('p1:npm-test', SESSION, { toolName: 'Bash' }), PROMPTED);
+        expect(parallel.state).toEqual(before);
+        expect(parallel.turn).toBe(PROMPTED);
+        const answered = withTurn(parallel.state, resume(KEY_A, SESSION, { toolName: 'Bash' }), parallel.turn);
+        expect(answered.state.status).toBe('running');
     });
 
     it('resumes a pane the focus dwell already cleared to idle (answering means clicking in)', () => {
@@ -577,10 +600,22 @@ describe('agentResumed (#483)', () => {
         expect(second.state.status).toBe('running');
     });
 
-    it('answers a prompt whose input changed by agent and tool, and resumes', () => {
-        const { state, turn } = withTurn(withStatus('waitingForInput'), resume('p1:rewritten', SESSION, { toolName: 'Bash' }), PROMPTED);
+    it('answers a prompt whose input Claude changed (ExitPlanMode adds the plan) by agent and tool, and resumes', () => {
+        const plan: AgentTurnMemory = { ...PROMPTED, pendingPrompts: [{ key: 'p1:plan', agentID: null, toolName: 'ExitPlanMode' }] };
+        const { state, turn } = withTurn(
+            withStatus('waitingForInput'),
+            resume('p1:plan-with-file', SESSION, { toolName: 'ExitPlanMode' }),
+            plan
+        );
         expect(state.status).toBe('running');
         expect(turn.pendingPrompts).toEqual([]);
+    });
+
+    it('fails safe for any other tool whose input changed: the pane waits for the turn\'s Stop', () => {
+        const before = withStatus('waitingForInput');
+        const { state, turn } = withTurn(before, resume('p1:rewritten', SESSION, { toolName: 'Bash' }), PROMPTED);
+        expect(state).toEqual(before);
+        expect(turn).toBe(PROMPTED);
     });
 
     it('drops the agent\'s older prompts it carried on past, and keeps other agents\'', () => {

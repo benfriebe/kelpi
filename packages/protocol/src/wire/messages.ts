@@ -101,8 +101,9 @@ export interface AgentResumeMessage {
     prompt_key?: string | undefined;
     /**
      * The hook's `agent_id` (absent on the main thread) and `tool_name`, both non-empty. When the
-     * key matches nothing (the input changed between prompt and result), the daemon answers the
-     * oldest open prompt of this agent and tool instead (agent-lifecycle.md §5.11).
+     * key matches nothing because Claude changed the input between prompt and result
+     * (AskUserQuestion, ExitPlanMode), the daemon answers the oldest open prompt of this agent and
+     * tool instead (agent-lifecycle.md §5.11).
      */
     agent_id?: string | undefined;
     tool_name?: string | undefined;

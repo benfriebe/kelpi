@@ -715,8 +715,8 @@ the pane, and the pane must not be running already (agent-lifecycle.md §5.11). 
 dropped silently. `prompt_key` is `agentPromptKey` over the hook's `agent_id`, `tool_name` and
 `tool_input` (`packages/protocol/src/agent-prompt.ts`), so the tool input never travels.
 `agent_id` (absent on the main thread) and `tool_name` ride beside it, both strings: when the key
-names no open prompt because the input changed between prompt and result, the daemon answers the
-oldest open prompt of that agent and tool instead.
+names no open prompt because Claude changed the input between prompt and result (AskUserQuestion
+and ExitPlanMode only), the daemon answers the oldest open prompt of that agent and tool instead.
 `session_id` (string, empty treated as absent) is the hook's; `agent` is accepted and ignored. Never dual-fires (§3.1). A daemon older than the verb drops the unknown command
 silently (§3), which is the intended degradation: the pane keeps today's behavior.
 

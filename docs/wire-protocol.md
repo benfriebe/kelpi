@@ -327,7 +327,7 @@ Every request carries `"command": "<verb>"`. Parsing happens in three stages:
 `session_id` is a common field on all Claude Code / Codex hook stdin JSON, and the CLI
 forwards it on every `kelpi event` message. After a line parses successfully, if:
 
-- the command is **not** `session-start` and **not** `session-end`, and
+- the command is **not** `session-start`, `session-end` or `resume`, and
 - the line carries a valid `pane_id` UUID, and
 - the line carries a non-empty `session_id`,
 
@@ -338,7 +338,11 @@ its `profile` field (the CLI's effective `KELPI_PROFILE`, non-empty; used to reb
 the session's environment on resume — agent-lifecycle.md §6.1). This is how e.g. a bare
 `stop` hook keeps the pane's tracked session id fresh. `session-end` is excluded because
 its whole purpose is to *drop* the id — a dual-fire would immediately re-attach it (and
-it clears the recorded profile beside the id, agent-lifecycle.md §5.6).
+it clears the recorded profile beside the id, agent-lifecycle.md §5.6). `resume` (#483) is
+excluded because the synthetic session-start zeroes the pane's background-task count, and a
+resume is the same turn carrying on, which keeps it; the session it names only has to match
+the one its permission prompt armed (agent-lifecycle.md §5.11;
+`packages/protocol/src/dualfire.ts:32-37`).
 
 The synthesized event is tagged with the **original wire command name** for allowlist
 purposes but never receives a reply handle, even when the primary command is allowlisted:
@@ -382,7 +386,7 @@ web-exec
 ```
 
 Everything else is **fire-and-forget**: `start`, `stop`, `error`, `notification`,
-`session-start`, `session-end`, `pane-move`, `pane-move-to-workspace`,
+`resume`, `session-start`, `session-end`, `pane-move`, `pane-move-to-workspace`,
 `workspace-move`, `workspace-profile`, `group-create`, `group-rename`, `group-delete`,
 `group-move`, `layout-cycle`, `layout-select`, `open`, `diff`. For these the wire
 behavior is byte-identical to the pre-request/response protocol: the server reads, acts,
@@ -535,9 +539,10 @@ carry `"command"`.
 | `stop` | F&F | `pane_id` | `background_tasks`, `session_id`†, `agent`†, `profile`† |
 | `error` | F&F | `pane_id` | `message`, `session_id`†, `agent`†, `profile`† |
 | `notification` | F&F | `pane_id` | `title`, `body`, `background_tasks`, `session_id`†, `agent`†, `profile`† |
+| `resume` | F&F | `pane_id` | `session_id`, `prompt_key`, `agent_id`, `tool_name`, `agent` |
 | `session-start` | F&F | `pane_id`, `session_id` | `agent`, `profile` |
 | `session-end` | F&F | `pane_id`, `session_id` | — |
-| `permission-request` | R/R | `pane_id`, `tool_name` (non-empty) | `tool_input`, `mcp_server`, `cwd`, `permission_mode`, `session_id`†, `agent`†, `profile`† |
+| `permission-request` | R/R | `pane_id`, `tool_name` (non-empty) | `tool_input`, `mcp_server`, `cwd`, `permission_mode`, `agent_id`, `session_id`†, `agent`†, `profile`† |
 | `pane-split` | R/R | one of `pane_id`/`target`/`workspace` | `direction`, `path`, `name` |
 | `pane-create` | R/R | one of `pane_id`/`target`/`workspace` | `path`, `name` |
 | `pane-close` | R/R | one of `pane_id`/`target` | `workspace` |
@@ -693,6 +698,33 @@ Optional on `notification` (#387): `notification_type` (string, Claude's
 {"command":"notification","pane_id":"1B4E…","title":"Codex","body":"Approval requested: Bash","agent":"codex","tool_name":"Bash"}
 ```
 
+The daemon reads three of these itself (#472, #483; agent-lifecycle.md §5.3, §5.11):
+`notification_type`, where `idle_prompt` and the types that wait on nobody change no status and
+`permission_prompt`, `elicitation_dialog`, `elicitation_url_dialog` or an absent type arm a
+`resume`; the line's `session_id`, which the decoder also keeps on the message
+(`packages/protocol/src/wire/decode.ts:263-283`) as the session that resume must name (the
+dual-fire still binds it, as on every other verb); and `prompt_key` (string, sent with
+`agent:"codex"`), the prompt a Codex PermissionRequest opens.
+
+**`resume`** (#483): a tool finished inside the agent's turn (Claude's `PostToolUse` and
+`PostToolUseFailure`, Codex's `PostToolUse`). It puts a pane back to `running` after an
+answered permission prompt, keeping the turn's elapsed clock and background count, and only
+then: `prompt_key` (string) must name a prompt open in the pane's turn, no other prompt may be
+left open, a permission or elicitation `notification` for the same `session_id` must have armed
+the pane, and the pane must not be running already (agent-lifecycle.md §5.11). Anything else is
+dropped silently. `prompt_key` is `agentPromptKey` over the hook's `agent_id`, `tool_name` and
+`tool_input` (`packages/protocol/src/agent-prompt.ts`), so the tool input never travels.
+`agent_id` (absent on the main thread) and `tool_name` ride beside it, both strings: when the key
+names no open prompt because Claude changed the input between prompt and result (AskUserQuestion
+and ExitPlanMode only), the daemon answers the oldest open prompt of that agent and tool instead.
+`session_id` (string, empty treated as absent) is the hook's; `agent` is accepted and ignored. Never dual-fires (§3.1). A daemon older than the verb drops the unknown command
+silently (§3), which is the intended degradation: the pane keeps today's behavior.
+
+```json
+{"command":"resume","pane_id":"1B4E…","session_id":"abc-123","prompt_key":"p1:3c5ab7c1f2e8d094"}
+{"command":"resume","pane_id":"1B4E…","session_id":"abc-123","agent":"codex","prompt_key":"p1:9f00a1d2b3c4e5f6"}
+```
+
 **`session-start`** — bind an agent session id to the pane. `session_id` required
 non-empty; `agent` optional (§5.1); `profile` optional (the CLI's effective
 `KELPI_PROFILE`, empty treated as absent — recorded so a resume can rebuild the
@@ -738,6 +770,7 @@ dropped.
 | `mcp_server` | string | opt | MCP tools only |
 | `cwd` | string | opt | the hook's working directory |
 | `permission_mode` | string | opt | Claude's permission mode (`default`, `acceptEdits`, …) |
+| `agent_id` | string | opt | #483: the hook's subagent or teammate; absent on the main thread. With `tool_name` and `tool_input` it names the prompt (`agentPromptKey`) the daemon holds open until a `resume` answers it, or the provider decides it (agent-lifecycle.md §5.11) |
 | `session_id` | string | opt | the hook's session id; the provider is told this one, and the pane's bound session only when it is absent |
 
 The optional strings read an empty string as absent. `session_id`, `agent` and `profile` ride
@@ -2369,9 +2402,11 @@ other key is ignored. (A known key with the wrong type poisons the whole message
 | `last_assistant_message` | string | `stop` (#387, Claude-only, at most 64 KiB of UTF-8) |
 | `last_assistant_message_truncated` | bool | `stop` (#387, `true` only when the CLI cut the message) |
 | `transcript_path` | string | `notification`, `stop`, `session-start` (#387) |
-| `tool_name` | string | `notification` (#387, Codex PermissionRequest), `permission-request` (#388, required) |
+| `tool_name` | string | `notification` (#387, Codex PermissionRequest), `permission-request` (#388, required), `resume` (#483) |
 | `tool_input` | object | `permission-request` (#388) |
 | `mcp_server`, `cwd`, `permission_mode` | string | `permission-request` (#388) |
+| `agent_id` | string | `permission-request`, `resume`, `notification` with `agent:"codex"` (#483, the hook's subagent or teammate; part of the prompt identity) |
+| `prompt_key` | string | `resume`, `notification` with `agent:"codex"` (#483, `agentPromptKey`, `packages/protocol/src/agent-prompt.ts`) |
 | `direction` | string | `pane-split`, `pane-move`, `web-open` (GUI split anchor) |
 | `path` | string | `pane-split`, `pane-create`, `workspace-create`, `open` |
 | `name` | string | `pane-split`/`pane-create` (label), `pane-name` (new label), `workspace-*` (name-or-id or new name), `group-*` (name-or-id), `layout-select` (layout name), `pane-move-to-workspace` (dest ws), `web-cookies-delete` (cookie name), `workspace-tab-new`/`workspace-tab-rename` (the tab's name) |

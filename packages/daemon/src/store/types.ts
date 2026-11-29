@@ -16,7 +16,7 @@
  * contract declared by @kelpi/core/agent.
  */
 
-import type { AgentEvent, AgentKind } from '@kelpi/core/agent';
+import type { AgentEvent, AgentKind, AgentTurnMemory } from '@kelpi/core/agent';
 import type { IconRef, SidebarID, WebTab } from '@kelpi/core/codec';
 import type { PullRequestState, WorkspacePullRequest } from '@kelpi/core/git';
 import type {
@@ -946,6 +946,12 @@ export type DomainAction =
           readonly event: AgentEvent;
           readonly now: number;
           readonly workspaceID?: string | undefined;
+          /**
+           * The pane's turn memory (agent-lifecycle.md §5.11), the same one the caller's
+           * `previewAgentEvent` read, so the reducer takes the transition the preview decided.
+           * Absent reads as empty, which only a `resume` would notice.
+           */
+          readonly turn?: AgentTurnMemory | undefined;
       }
     | {
           /**

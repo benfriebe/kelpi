@@ -110,11 +110,14 @@ describe('kelpi install-hooks', () => {
         expect(fs.readFileSync(`${d.settings}.kelpi-backup`, 'utf8')).toBe(golden('input-claude-stale.json'));
     });
 
-    it('adds the PermissionRequest hook to a five-hook install from before #388', async () => {
+    it('adds the PermissionRequest and resume hooks to a five-hook install from before #388', async () => {
         const d = dirs();
         fs.mkdirSync(d.claude, { recursive: true });
         const fiveHooks = JSON.parse(golden('expected-claude-fresh.json')) as { hooks: Record<string, unknown> };
         delete fiveHooks.hooks['PermissionRequest'];
+        delete fiveHooks.hooks['PostToolUse'];
+        delete fiveHooks.hooks['PostToolUseFailure'];
+        delete fiveHooks.hooks['StopFailure'];
         fs.writeFileSync(d.settings, `${JSON.stringify(fiveHooks, null, 2)}\n`, 'utf8');
 
         const result = await runCLI(['install-hooks', '--command', 'kelpi'], { cwd: d.home });
@@ -122,6 +125,24 @@ describe('kelpi install-hooks', () => {
         expect(fs.readFileSync(d.settings, 'utf8')).toBe(golden('expected-claude-fresh.json'));
         const again = await runCLI(['install-hooks', '--command', 'kelpi'], { cwd: d.home });
         expect(again.stdout).toContain('already up to date');
+    });
+
+    it('adds the resume hooks to a six-hook install from before #483, Claude and Codex alike', async () => {
+        const d = dirs({ codex: true });
+        fs.mkdirSync(d.claude, { recursive: true });
+        const sixHooks = JSON.parse(golden('expected-claude-fresh.json')) as { hooks: Record<string, unknown> };
+        delete sixHooks.hooks['PostToolUse'];
+        delete sixHooks.hooks['PostToolUseFailure'];
+        delete sixHooks.hooks['StopFailure'];
+        fs.writeFileSync(d.settings, `${JSON.stringify(sixHooks, null, 2)}\n`, 'utf8');
+        const fourCodex = JSON.parse(golden('expected-codex-fresh.json')) as { hooks: Record<string, unknown> };
+        delete fourCodex.hooks['PostToolUse'];
+        fs.writeFileSync(d.codexHooks, `${JSON.stringify(fourCodex, null, 2)}\n`, 'utf8');
+
+        const result = await runCLI(['install-hooks', '--command', 'kelpi'], { cwd: d.home });
+        expect(result.code).toBe(0);
+        expect(fs.readFileSync(d.settings, 'utf8')).toBe(golden('expected-claude-fresh.json'));
+        expect(fs.readFileSync(d.codexHooks, 'utf8')).toBe(golden('expected-codex-fresh.json'));
     });
 
     it('refuses a malformed settings.json — exit 1, file untouched, error on stderr', async () => {

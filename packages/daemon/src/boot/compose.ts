@@ -87,6 +87,7 @@ import {
 } from '../graft/index.js';
 import { createGhRunner, createPullRequestGit, createPullRequestPoller } from '../github/index.js';
 import { createAppHandlers, listedWorkspaceIDs, type WorktreeCreator } from '../handlers/app/index.js';
+import { createAgentTurns } from '../handlers/app/agent-turns.js';
 import {
     buildScanContext,
     createContainerStats,
@@ -1270,8 +1271,21 @@ export function createDaemon(options: DaemonOptions = {}): Daemon {
         persistence.saveNow(toSnapshot(store.getState()));
     };
 
+    /*
+     * #472/#483: the per-pane turn memory (agent-lifecycle.md §5.11), one for the daemon. The hook
+     * handlers and the sync hub's `set-pane-status` share it, and it is dropped with the pane. A
+     * pane can go two ways: `pane-removed`, or with its whole workspace, which emits only
+     * `workspace-removed`. Either one prunes every memory whose pane is in no workspace any more,
+     * so a `pane-removed` that is really a move between workspaces keeps its memory.
+     */
+    const agentTurns = createAgentTurns();
+
     const unsubscribe = store.subscribe((events) => {
         persist();
+        if (events.some((event) => event.kind === 'pane-removed' || event.kind === 'workspace-removed')) {
+            const state = store.getState();
+            agentTurns.prune((paneID) => findPaneAnywhere(state, paneID) !== null);
+        }
         /*
          * workspace-feature.md §12.6: the PTY layer's broadcast group follows the derived one on
          * EVERY dispatch that moves it. Handlers still refresh it themselves, but with tabs a lot of
@@ -1720,6 +1734,7 @@ export function createDaemon(options: DaemonOptions = {}): Daemon {
         persistNow,
         // A restart of old terminals (#372): the dying agent's hooks must not touch the pane.
         agentEventsMuted: (paneID) => mutedAgentPanes.has(paneID),
+        agentTurns,
         // #387: one `agent.event` per hook line, onto the plugin event bus (plugins only).
         emitAgentEvent: (event) => {
             pluginHost?.emitDaemonEvent('agent.event', event as unknown as JsonValue);
@@ -2139,6 +2154,8 @@ export function createDaemon(options: DaemonOptions = {}): Daemon {
         for (const paneID of paneIDs) {
             const pane = findPaneAnywhere(state, paneID)?.pane;
             if (pane === undefined) continue;
+            // Its turn went with it: nothing it armed can carry on, and no banner it had counts.
+            agentTurns.forget(paneID);
             if (pane.status === 'idle' && pane.agentStartedAt === null && pane.backgroundTaskCount === 0) continue;
             const agent: RestoredAgentState = {
                 status: 'idle',
@@ -2800,6 +2817,8 @@ export function createDaemon(options: DaemonOptions = {}): Daemon {
                 // every notification to the phones not looking at Kelpi (`push/service.ts`).
                 // Built once per daemon, not per bind attempt, so a port fallback keeps them.
                 push: pushService(token),
+                // The same turn memory the hook handlers keep, for `set-pane-status` (#483).
+                agentTurns,
                 // ⇧⌘T reopen-closed-pane, ⇧⌘N scratchpad, and the context menu's Open in
                 // Finder. All three need the pane handler context (a PTY to spawn into, a
                 // `TerminalInput` for the reopened agent's resume command, the broadcast seam),

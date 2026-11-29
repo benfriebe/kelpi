@@ -442,17 +442,17 @@ most `web` verbs, `md`/`open` after the first positional).
 ## 8. `kelpi event` (hook entrypoint)
 
 ```
-kelpi event stop|start|error|notification|session-start|session-end|permission-request
+kelpi event stop|start|error|notification|resume|session-start|session-end|permission-request
           [--agent claude|codex] [--message ...] [--title ...] [--body ...]
 ```
 
-Fire-and-forget, except `permission-request` (section 8.7). Warnings auto-suppressed unless
+Fire-and-forget, except `permission-request` (section 8.7). `resume` is section 8.8. Warnings auto-suppressed unless
 `KELPI_VERBOSE_HOOKS` is set.
 
 Parsing/validation order:
 
 1. Missing event type: usage line to stderr, exit 1.
-2. Event type not in `{stop, start, error, notification, session-start, session-end, permission-request}`:
+2. Event type not in `{stop, start, error, notification, resume, session-start, session-end, permission-request}`:
    `Unknown event type: <x>` + `Valid events: ...` to stderr, exit 1.
 3. `requirePaneID()`: silently exit 0 when `KELPI_PANE_ID` is unset.
 4. Parse `--message`, `--title`, `--body`, `--agent`.
@@ -492,7 +492,7 @@ gaps.
 If `stdinJSON.agent_id` is a **non-empty string** (Claude Code sets it on hooks fired by
 sub-agents; the root agent omits it) AND the event is `stop` or `start`: return without
 sending anything (exit 0). Sub-agent lifecycle must not toggle the pane indicator. All
-other events pass through regardless of `agent_id`.
+other events pass through regardless of `agent_id`, `resume` included (section 8.8).
 
 ### 8.4 `session_id`
 
@@ -534,11 +534,11 @@ The count is attached to the payload as `background_tasks` (a JSON **number**) o
 {
   "command": "stop",                    // the event type verbatim
   "pane_id": "<KELPI_PANE_ID>",
-  "message": "...",                     // only if --message given
+  "message": "...",                     // --message, else (error only) the StopFailure reason from stdin
   "title": "...",                       // only if resolved (flag or defaulting rules)
   "body": "...",                        // only if resolved
   "session_id": "...",                  // only if stdin carried one
-  "profile": "work",                    // only when session_id is present, the event is not session-end, and KELPI_PROFILE is non-empty (section 4; event.ts:159)
+  "profile": "work",                    // only when session_id is present, the event is neither session-end nor resume, and KELPI_PROFILE is non-empty (section 4; event.ts:362)
   "agent": "codex",                     // only if --agent was passed (absent = claude)
   "background_tasks": 2                 // only if count > 0
 }
@@ -550,6 +550,13 @@ carries it as a non-empty string: `notification_type` and `transcript_path` on
 with `"last_assistant_message_truncated": true` only when cut) and `transcript_path` on
 `stop`; `transcript_path` on `session-start`; and `tool_name` on `notification --agent codex`
 (agent-lifecycle.md §3, wire-protocol.md §6.1).
+
+`error` with no `--message` and a Claude `StopFailure` payload on stdin (`hook_event_name:
+"StopFailure"`) sends a `message` built from it (`stopFailureMessage`,
+`packages/cli/src/commands/event.ts`): `last_assistant_message`, else `error_details`, else a
+readable name for the `error` type (`STOP_FAILURE_LABELS`, which names every type the hooks
+reference lists; an unknown one reads `API error: <type>`), cut to 512 bytes of UTF-8 with a
+trailing `…` when cut. Any other stdin sends no `message`, so the daemon's default applies.
 
 The command label used for warning attribution is `kelpi event <type>`.
 
@@ -578,6 +585,7 @@ After steps 1 to 5 of section 8 (so outside Kelpi, with no `KELPI_PANE_ID`, the 
   "cwd": "/work/app",                  // only when non-empty
   "permission_mode": "default",        // only when non-empty
   "session_id": "...",                 // only when non-empty
+  "agent_id": "...",                   // #483: only when non-empty (a subagent or teammate)
   "profile": "work"                    // only beside session_id, when KELPI_PROFILE is non-empty
 }
 ```
@@ -616,6 +624,41 @@ Fail open: a silent exit 0 is "no decision" to Claude, which shows its normal pe
 prompt. Every failure therefore ends at the prompt, never at "allow". Transport failures exit
 0 through the section 5.6 path; `ok:false`, empty and invalid replies and the guard print a
 `Warning:` line to stderr only under `KELPI_VERBOSE_HOOKS`.
+
+### 8.8 `kelpi event resume` (#483)
+
+Run by Claude Code's `PostToolUse` and `PostToolUseFailure` hooks (installed with
+`"async": true`) and Codex's `PostToolUse` (installed with `"timeout": 5`, section 17), so it
+fires after every tool call. It sends one line and nothing else:
+
+```json
+{"command":"resume","pane_id":"<KELPI_PANE_ID>","session_id":"<stdin session_id>","prompt_key":"p1:<16 hex>","agent_id":"<stdin agent_id>","tool_name":"Bash","agent":"codex"}
+```
+
+`session_id` only when stdin carried one, `agent` only with `--agent`, `prompt_key` only when
+stdin names a tool: `agentPromptKey` over stdin's `agent_id`, `tool_name` and `tool_input` (a
+non-object input reads as `{}`, as `permission-request` sends it), so the tool input itself
+never travels (`hookPromptKey`, `packages/cli/src/commands/event.ts:122-142`). Beside the key,
+`agent_id` (only when stdin has a non-empty one) and `tool_name` (beside `prompt_key` only), for
+the daemon's match when the input changed between prompt and result. No `profile` (the
+daemon never dual-fires a resume, so it would bind nothing) and none of the #387 hook fields. A
+subagent's tool (stdin `agent_id`) still sends, keyed to that subagent. Whether the line changes
+anything is the daemon's decision (agent-lifecycle.md §5.11): only when it answers the pane's
+last open prompt, which that pane's `permission-request` (or, for Codex, its `notification`)
+opened, after a permission or elicitation notification armed it for the same session.
+
+It fails fast: one dial, bounded at 500 ms (`RESUME_CONNECT_MS`), and none of the section 5
+pane-route retry that waits up to 5 s for a daemon handoff. It runs after every tool call, and
+on Codex synchronously, so waiting out a handoff would stall each one; a lost resume only means
+the pane reads "awaiting input" until the turn's Stop, as before.
+
+`notification --agent codex` sends `prompt_key` the same way from its PermissionRequest stdin,
+which is the prompt the Codex PostToolUse later answers.
+
+Against a daemon older than the verb the line is an unknown command, which the daemon drops
+silently, and the pane keeps the old behavior. The CLI never sends `start` in its place: that
+would restart the turn's elapsed clock and background count on every tool call. The usual
+`kelpi event` rules hold: exit 0 outside a pane and on any transport failure.
 
 ---
 
@@ -2397,7 +2440,7 @@ Neither WARN changes the exit code.
 ### 16.6 Check 6: `hooks` (Claude Code, local filesystem only)
 
 Expected hook set (kept in lockstep with `kelpi install-hooks`, whose table is
-`packages/cli/src/install/spec.ts:30`; the check lives in `packages/cli/src/doctor/hooks.ts:114`;
+`packages/cli/src/install/spec.ts:45`; the check lives in `packages/cli/src/doctor/hooks.ts:120`;
 substring matching over the
 accepted CLI spellings — `kelpi`, the pre-rename `nex`, and the entry-file forms `kelpi.js` /
 `nex.js` — so absolute paths, a hook that runs `/…/dist/kelpi.js event stop`, and extra flags
@@ -2411,9 +2454,20 @@ const expectedHooks: Array<[event: string, command: string]> = [
   ["SessionEnd",       "kelpi event session-end"],
   ["UserPromptSubmit", "kelpi event start"],
   ["PermissionRequest", "kelpi event permission-request"],
+  ["PostToolUse",       "kelpi event resume"],     // #483
+  ["PostToolUseFailure", "kelpi event resume"],    // #483
+  ["StopFailure",       "kelpi event error"],      // a turn that died on an API error
 ];
 const sessionStartSources = ["startup", "resume", "clear", "compact"];
 ```
+
+An install from before #483 lacks the last two and is drift (WARN, with the usual repair):
+without them a pane whose permission prompt was answered reads "awaiting input" until the
+turn's `Stop`. Not checked: whether the CLI a hook runs knows `resume`. That would mean running
+the configured command; a hook left pointing at an older CLI fails with `Unknown event type:
+resume` (exit 1), hidden on Claude's async hooks and a per-call hook error on Codex, and
+re-running `kelpi install-hooks` with the current CLI repairs it. A user's own matcher on any kelpi hook is not checked, so the `Notification`
+matcher trade-off (section 17) is the user's to weigh.
 
 Procedure (dir = `~/.claude` resolved through `$HOME`, passwd fallback):
 
@@ -2446,7 +2500,7 @@ Procedure (dir = `~/.claude` resolved through `$HOME`, passwd fallback):
    `hook config drift in ~/.claude (checked <files>; project-level settings scopes not checked): <problems joined with "; ">`,
    repair
    `Run the installer (safe to re-run — it merges, dedupes, and normalises kelpi-managed hooks): kelpi install-hooks`
-   (`packages/cli/src/doctor/hooks.ts:46`; the installer is the subcommand of section 17, no
+   (`packages/cli/src/doctor/hooks.ts:52`; the installer is the subcommand of section 17, no
    shell script ships).
 
 Drift is always WARN, never FAIL: IPC is healthy; only agent tracking degrades.
@@ -2474,11 +2528,12 @@ const expectedCodexHooks = [
   ["PermissionRequest", "kelpi event notification --agent codex"],
   ["SessionStart",      "kelpi event session-start --agent codex"],
   ["UserPromptSubmit",  "kelpi event start --agent codex"],
+  ["PostToolUse",       "kelpi event resume --agent codex"],   // #483
 ];
 ```
 
-(Codex has no SessionEnd or Notification event; PermissionRequest is the
-"waiting on approval" signal.)
+(Codex has no Notification event; PermissionRequest is the "waiting on approval" signal, and
+PostToolUse the "approved tool finished" one. Kelpi does not wire a Codex SessionEnd.)
 
 Procedure (dir = `~/.codex`):
 
@@ -2490,7 +2545,7 @@ Procedure (dir = `~/.codex`):
   `all kelpi Codex hooks wired in ~/.codex/hooks.json (trust state not verifiable — run /hooks inside codex if they don't fire; inline [hooks] in config.toml not checked)`.
   Missing: WARN
   `Codex hook config drift in ~/.codex/hooks.json (inline [hooks] in config.toml not checked): missing hook(s): <list>`.
-- Repair for all WARNs (`packages/cli/src/doctor/hooks.ts:48`):
+- Repair for all WARNs (`packages/cli/src/doctor/hooks.ts:54`):
   `Run `kelpi install-hooks`, then run /hooks inside codex once to trust the kelpi hooks.`
 
 Documented limitations: inline `[hooks]` tables in codex's `config.toml` are not parsed
@@ -2560,15 +2615,29 @@ Steps, in order:
    is unknowable). Hooks run in the agent's non-interactive shell, so a bare `kelpi` is only
    written when `PATH` really resolves it.
 3. **Claude Code hooks** into `<claude-dir>/settings.json`
-   (`packages/cli/src/install/hooks.ts:100`): the six `expectedHooks` events, each as one
+   (`packages/cli/src/install/hooks.ts:100`): the eight `expectedHooks` events, each as one
    matcher-less group with one `{"type":"command","command":"<prefix> event <x>"}` hook
    (matcher-less SessionStart fires for all sources: startup/resume/clear/compact), merged per
    section 18. Absent file => created (directory `mkdir -p`'d); existing file => copied to
    `<file>.kelpi-backup` then rewritten, or reported `already up to date` when the merged
    bytes are identical (no write, no backup); not valid JSON => `failed` with
    `<file> is not valid JSON — refusing to overwrite it. Fix or move the file, then re-run.`,
-   nothing written. The `PermissionRequest` hook (#388, section 8.7) comes last and also
-   carries `"timeout": 5` (seconds); an install from before it gains it on a re-run.
+   nothing written. The `PermissionRequest` hook (#388, section 8.7) comes after the original
+   five and also carries `"timeout": 5` (seconds); an install from before it gains it on a
+   re-run. The two resume hooks (#483, section 8.8), `PostToolUse` and `PostToolUseFailure`,
+   come last and carry `"async": true`: they fire on every tool call, and Claude Code runs an
+   async hook in the background without waiting on it (an async hook has no `timeout`).
+   `StopFailure` (a turn that ended on an API error, which runs instead of `Stop`) comes after
+   them, synchronous, as `kelpi event error`; it needs Claude Code 2.1.78 or later.
+   **The `Notification` matcher trade-off.** The group is written matcher-less so every
+   notification type reaches the daemon, which reads `notification_type` itself
+   (agent-lifecycle.md §5.3): `idle_prompt` no longer doubles up with the `Stop` banner or
+   raises an acknowledged pane, so no filter is needed. A user who adds a matcher anyway loses,
+   for each type left out: `idle_prompt`, the one reminder for a turn whose `Stop` banner was
+   suppressed because they were looking; `permission_prompt` or `elicitation_*`, the prompt's
+   banner and the arming of `resume`, so an answered prompt reads "awaiting input" until the
+   turn ends. A re-run keeps such a matcher when the group holds only kelpi's hook (section 18);
+   when it also holds the user's own hooks, kelpi's moves to a new matcher-less group.
 4. **Skill install** (`packages/cli/src/install/skill.ts:81`): `SKILL.md` copied to
    `<claude-dir>/skills/kelpi-agentic/SKILL.md` from `--skill-source` (exclusive when given),
    else `<bundle dir>/skills/kelpi-agentic`, else `<bundle dir>/../resources/skills/kelpi-agentic`
@@ -2576,8 +2645,9 @@ Steps, in order:
    identical contents => `  kelpi-agentic skill already up to date (<path>)`; else
    `  installed the kelpi-agentic skill to <path>`. A copy failure is a warning, never fatal.
 5. **Codex hooks** into `<codex-dir>/hooks.json`, only when the directory exists (else
-   `Skipping Codex CLI hooks (no <dir> — Codex CLI not detected).`): the four
-   `expectedCodexHooks` commands (each carrying `--agent codex`), same
+   `Skipping Codex CLI hooks (no <dir> — Codex CLI not detected).`): the five
+   `expectedCodexHooks` commands (each carrying `--agent codex`; `PostToolUse` → `resume` with
+   `"timeout": 5` and NOT `async`, because Codex 0.142 skips an async hook outright), same
    create/merge/backup/unchanged/refuse rules as step 3. A failure is the warning
    `could not write Codex hooks (<reason>). Skipping Codex hooks — the Claude Code hooks above are unaffected.`;
    success adds the trust note, printed as
@@ -2608,10 +2678,10 @@ Steps, in order:
 ## 18. `merge_hooks.py`
 
 The hook merge is a pure JSON-in/JSON-out port of `merge_hooks.py`
-(`mergeHooks`, `packages/cli/src/install/merge.ts:106`), applied by `kelpi install-hooks` to
+(`mergeHooks`, `packages/cli/src/install/merge.ts:149`), applied by `kelpi install-hooks` to
 both Claude's `settings.json` and Codex's `hooks.json` (they share the same three-level
 `hooks` shape, so one merger serves both). Output is `JSON.stringify(settings, null, 2)` plus
-a trailing newline, byte-identical to the Python's write (`renderHookFile`, `merge.ts:173`). A
+a trailing newline, byte-identical to the Python's write (`renderHookFile`, `merge.ts:229`). A
 settings file that is not valid JSON is refused before the merge
 (`packages/cli/src/install/hooks.ts:107`): nothing is written and the outcome is `failed`
 (fatal for Claude, a warning for Codex); no exception propagates. The heading keeps the
@@ -2636,13 +2706,13 @@ for (event, new_groups) in incoming.hooks:
                       for h in new_group.hooks
                       if h.type == "command" and h.command }
                     # extraBases = the canonical bare "kelpi event <verb>" bases of the
-                    # incoming set (canonicalBases, spec.ts:78), so an install whose
+                    # incoming set (canonicalBases, spec.ts:117), so an install whose
                     # prefix is an absolute path still sweeps a bare install and vice versa
         patterns  = for each base in new_bases ending in "event <verb>":
                       /(^|[\s\/'"])(?:kelpi|nex)(\.[cm]?js)?['"]?\s+event\s+<verb>$/
                     # a token whose basename is kelpi or nex (optionally .js/.mjs/.cjs,
                     # optionally quoted) followed by "event <verb>" at the END of the base
-                    # (kelpiInvocationPattern, merge.ts:67)
+                    # (kelpiInvocationPattern, merge.ts:77)
         is_kelpi_managed(cmd) = cmd != null and (
               any(base in cmd for base in new_bases)              # SUBSTRING containment
            or any(p.test(base_command(cmd)) for p in patterns))   # structural, in UNION
@@ -2659,6 +2729,9 @@ for (event, new_groups) in incoming.hooks:
         existing = [g for g in existing if g.hooks]
         # 3. Insert: find an existing group whose matcher == new_group.matcher
         #    (null == null counts); extend its hooks, else append new_group.
+        #    EXCEPT (#472, opt-in via keepsUserMatcher): when step 1 took kelpi's hook out
+        #    of exactly one group, emptied it, and that group's matcher differs from
+        #    new_group's, that group is kept through step 2 and is where the hooks go.
 ```
 
 The structural pattern exists because this CLI may write an absolute path
@@ -2681,14 +2754,19 @@ Consequences (pinned by `packages/cli/src/install/merge.test.ts` and
   absolute-path install.
 - A stale `SessionStart` group with `"matcher": "startup"` collapses into the incoming
   matcher-less group, fixing issue #181 on re-run.
+- A user's own matcher on a group holding only kelpi's hook (a `Notification` group filtered
+  to `permission_prompt|elicitation_dialog`, say) survives a re-run, in place (#472). The
+  installer passes `keepsUserMatcher` (`packages/cli/src/install/spec.ts:107`), which is true
+  for every event but `SessionStart`, so the #181 migration above is unchanged. Without the
+  option (as the golden tests call it) the merge drops that group like the Python did.
 - Non-kelpi hooks in shared groups survive; groups only die when the sweep empties them.
 
 ---
 
 ## 19. Consolidated wire-command inventory (client -> server)
 
-Fire-and-forget: `stop`, `start`, `error`, `notification`, `session-start`, `session-end`
-(the event family; command = event name), `pane-move`, `pane-move-to-workspace`,
+Fire-and-forget: `stop`, `start`, `error`, `notification`, `resume`, `session-start`,
+`session-end` (the event family; command = event name), `pane-move`, `pane-move-to-workspace`,
 `workspace-move`, `workspace-profile`, `group-create`, `group-rename`, `group-delete`,
 `group-move`, `layout-cycle`, `layout-select`, `open`, `diff`. (`open` carries `path` and the
 optional `pane_id`, `reuse`, `focus` and, from `kelpi md` only, `as: "markdown"`, which keeps a

@@ -43,7 +43,8 @@ import type {
     PredefinedLayout,
     SplitDirection,
     SyncAction,
-    WorkspaceColor
+    WorkspaceColor,
+    WsVisibilityReportMessage
 } from '@kelpi/protocol';
 import {
     CHOOSE_FOLDER_DIALOG_ACTION,
@@ -277,6 +278,15 @@ interface ReportedVisibility {
     readonly documentVisible: boolean;
 }
 
+function visibilityFrame(visibility: ReportedVisibility): WsVisibilityReportMessage {
+    return {
+        type: 'visibility-report',
+        workspaceID: visibility.workspaceID,
+        visiblePaneIDs: [...visibility.visiblePaneIDs],
+        documentVisible: visibility.documentVisible
+    };
+}
+
 /** Recheck local state synchronously after every asynchronous preparation has finished. */
 type CloseValidation = () => void;
 type CloseGuard = (payload: JsonObject) => Promise<void | CloseValidation> | void;
@@ -294,6 +304,8 @@ export class CommandClient {
     private readonly timeoutMs: number;
     private lastFocus: ReportedFocus | null = null;
     private lastVisibility: ReportedVisibility | null = null;
+    /** #472: the window focus last reported (`reportWindowFocus`); undefined = none. */
+    private windowFocused: boolean | undefined = undefined;
     private disposed = false;
 
     constructor(
@@ -536,12 +548,21 @@ export class CommandClient {
             return;
         }
         this.lastVisibility = next;
-        this.connection.send({
-            type: 'visibility-report',
-            workspaceID,
-            visiblePaneIDs: next.visiblePaneIDs,
-            documentVisible
-        });
+        this.connection.send(visibilityFrame(next));
+    }
+
+    /**
+     * #472: whether this client's window has focus (`state/activation.ts` ▸ `reportedWindowFocus`),
+     * undefined to say nothing. Its own `window-focus-report`, never a visibility report: that one
+     * re-asserts the active workspace, which opens a collapsed parent group, and Cmd-Tab must not.
+     * A daemon that predates the message ignores it silently. Going back to undefined sends
+     * `null`, which takes the earlier answer back; a reconnect replays the last known one.
+     */
+    reportWindowFocus(focused: boolean | undefined): void {
+        if (focused === this.windowFocused) return;
+        this.windowFocused = focused;
+        if (this.connection.status !== 'connected') return;
+        this.connection.send({ type: 'window-focus-report', windowFocused: focused ?? null });
     }
 
     /**
@@ -2189,14 +2210,9 @@ export class CommandClient {
     private replayReports(): void {
         const focus = this.lastFocus;
         const visibility = this.lastVisibility;
-        if (visibility !== null) {
-            this.connection.send({
-                type: 'visibility-report',
-                workspaceID: visibility.workspaceID,
-                visiblePaneIDs: visibility.visiblePaneIDs,
-                documentVisible: visibility.documentVisible
-            });
-        }
+        if (visibility !== null) this.connection.send(visibilityFrame(visibility));
+        // A new connection starts unknown, so only a known focus needs saying again.
+        if (this.windowFocused !== undefined) this.connection.send({ type: 'window-focus-report', windowFocused: this.windowFocused });
         if (focus !== null) {
             // `replay`: the daemon records it for this connection but moves nobody's focus, since
             // the report predates this connection's snapshot (workspace-feature.md §12.6).

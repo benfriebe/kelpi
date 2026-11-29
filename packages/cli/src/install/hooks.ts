@@ -32,7 +32,7 @@ import { parseJsonObject, type JsonObject } from '../json.js';
 import type { InstallFs } from './fs.js';
 import { mergeHooks, nexEventCommands, renderHookFile } from './merge.js';
 import { installSkill, type SkillOutcome } from './skill.js';
-import { CLAUDE_HOOK_WIRINGS, CODEX_HOOK_WIRINGS, canonicalBases, hookPayload } from './spec.js';
+import { CLAUDE_HOOK_WIRINGS, CODEX_HOOK_WIRINGS, canonicalBases, hookPayload, keepsUserMatcher } from './spec.js';
 
 /** Suffix of the pre-write copy. Deterministic on purpose: a timestamped name is unfindable. */
 export const BACKUP_SUFFIX = '.kelpi-backup';
@@ -126,7 +126,7 @@ function installOne(target: WriteTarget, fsys: InstallFs, dryRun: boolean): Targ
     }
 
     const nexBefore = nexEventCommands(settings).length;
-    const merged = mergeHooks(settings, target.payload, target.bases);
+    const merged = mergeHooks(settings, target.payload, target.bases, { keepsUserMatcher });
     const nexReplaced = nexBefore - nexEventCommands(merged).length;
     const contents = renderHookFile(merged);
 

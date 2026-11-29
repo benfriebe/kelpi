@@ -258,8 +258,10 @@ export default async function ({ page, harness, cli, sandbox, rec, d, sleep, dae
         );
         await rec.shot(page, 'footer-waiting-and-muted');
 
-        // The renderer's own notification manager (`state/bridge.ts`) would toast any notification
-        // it received, under the same `kelpi-<pane>` key; none may name the muted child.
+        // Inside the shell the page runs without a notification manager (#363, `client/src/main.tsx`),
+        // so this toast check is a guard: if a manager ever came back, it would toast any
+        // notification it received under the same `kelpi-<pane>` key, and none may name the muted
+        // child. The native count above is the real check.
         const toasts = JSON.parse(
             String(
                 await page.eval(

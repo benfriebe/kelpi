@@ -264,6 +264,11 @@ function decodeCommand(
             const notificationType = fields.nonEmpty('notification_type');
             const transcriptPath = fields.nonEmpty('transcript_path');
             const toolName = fields.nonEmpty('tool_name');
+            // #483: the session a permission prompt arms `resume` for. The dual-fire still reads
+            // it off the hook record, so it is carried here as well rather than moved.
+            const sessionId = fields.nonEmpty('session_id');
+            const promptKey = fields.nonEmpty('prompt_key');
+            const agentId = fields.nonEmpty('agent_id');
             return {
                 command,
                 pane_id: paneId as string,
@@ -272,6 +277,25 @@ function decodeCommand(
                 background_tasks: fields.int('background_tasks') ?? 0,
                 ...(notificationType !== undefined ? { notification_type: notificationType } : {}),
                 ...(transcriptPath !== undefined ? { transcript_path: transcriptPath } : {}),
+                ...(toolName !== undefined ? { tool_name: toolName } : {}),
+                ...(sessionId !== undefined ? { session_id: sessionId } : {}),
+                ...(promptKey !== undefined ? { prompt_key: promptKey } : {}),
+                ...(agentId !== undefined ? { agent_id: agentId } : {})
+            };
+        }
+        case 'resume': {
+            // #483: fire-and-forget like the other lifecycle verbs; whether it applies is the
+            // daemon's call (agent-lifecycle.md §5.11), so there is nothing to guard here.
+            const sessionId = fields.nonEmpty('session_id');
+            const promptKey = fields.nonEmpty('prompt_key');
+            const agentId = fields.nonEmpty('agent_id');
+            const toolName = fields.nonEmpty('tool_name');
+            return {
+                command,
+                pane_id: paneId as string,
+                ...(sessionId !== undefined ? { session_id: sessionId } : {}),
+                ...(promptKey !== undefined ? { prompt_key: promptKey } : {}),
+                ...(agentId !== undefined ? { agent_id: agentId } : {}),
                 ...(toolName !== undefined ? { tool_name: toolName } : {})
             };
         }
@@ -302,6 +326,7 @@ function decodeCommand(
             const cwd = fields.nonEmpty('cwd');
             const permissionMode = fields.nonEmpty('permission_mode');
             const sessionId = fields.nonEmpty('session_id');
+            const agentId = fields.nonEmpty('agent_id');
             return {
                 command,
                 pane_id: paneId as string,
@@ -310,7 +335,8 @@ function decodeCommand(
                 ...(mcpServer !== undefined ? { mcp_server: mcpServer } : {}),
                 ...(cwd !== undefined ? { cwd } : {}),
                 ...(permissionMode !== undefined ? { permission_mode: permissionMode } : {}),
-                ...(sessionId !== undefined ? { session_id: sessionId } : {})
+                ...(sessionId !== undefined ? { session_id: sessionId } : {}),
+                ...(agentId !== undefined ? { agent_id: agentId } : {})
             };
         }
 

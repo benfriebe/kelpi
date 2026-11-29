@@ -39,6 +39,17 @@
           }
         ]
       }
+    ],
+    "PostToolUse": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "kelpi event resume --agent codex",
+            "timeout": 5
+          }
+        ]
+      }
     ]
   }
 }

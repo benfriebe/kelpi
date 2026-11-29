@@ -13,7 +13,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { PROTOCOL_VERSION } from '@kelpi/protocol';
+import { PROTOCOL_VERSION, agentPromptKey } from '@kelpi/protocol';
 
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 
@@ -739,7 +739,9 @@ describe('kelpi event', () => {
             title: 'Codex',
             body: 'Approval requested: Bash',
             agent: 'codex',
-            tool_name: 'Bash'
+            tool_name: 'Bash',
+            // #483: the prompt this approval opens, so the approved tool's resume can answer it.
+            prompt_key: agentPromptKey({ toolName: 'Bash', toolInput: {} })
         });
     });
 

@@ -113,6 +113,8 @@ export const WIRE_FIELD_TYPES = {
     tool_name: 'string',
     tool_input: 'object',
     mcp_server: 'string',
+    agent_id: 'string',
+    prompt_key: 'string',
     cwd: 'string',
     permission_mode: 'string',
     settle_ms: 'int',

@@ -95,6 +95,7 @@ import type { ContentMode, ContentPaneState, ContentSubscription } from '../cont
 import type { CsvChannel, CsvSubscription } from '../content/csv/channel.js';
 import { renderReleaseNotes } from '../content/markdown.js';
 import { dualFireMessage } from '../control/server.js';
+import { dispatchAgentEvent, type AgentTurns } from '../handlers/app/agent-turns.js';
 import { promoteRepo } from '../git/registry.js';
 import type { ControlDispatchItem, ControlDispatcher, DomainStore, ReplyHandle } from '../seams.js';
 import {
@@ -198,6 +199,11 @@ export interface SyncSession {
     readonly focusedPaneID: string | null;
     readonly visiblePaneIDs: ReadonlySet<string>;
     readonly documentVisible: boolean;
+    /**
+     * #472: the window focus the client last reported; null when its reports carry none (an
+     * older client, a phone). Only `false` makes `attends` refuse.
+     */
+    readonly windowFocused: boolean | null;
     /** One text frame from the client. */
     handleMessage(raw: string): void;
     /** Peer went away (or we are shutting down): release everything this connection held. */
@@ -298,6 +304,12 @@ export interface SyncHubOptions {
     /** Handshake deadline; defaults to `DEFAULT_HELLO_TIMEOUT_MS`. `0` disables it. */
     readonly helloTimeoutMs?: number | undefined;
     readonly now?: (() => number) | undefined;
+    /**
+     * The per-pane turn memory the hook handlers keep (`handlers/app/agent-turns.ts`), so
+     * `set-pane-status` can disarm a resume (agent-lifecycle.md §5.11). Boot passes the same
+     * instance it gives `createAppHandlers`; absent = the override clears nothing.
+     */
+    readonly agentTurns?: AgentTurns | undefined;
     readonly newClientID?: (() => string) | undefined;
     readonly onError?: ((error: Error, context: string) => void) | undefined;
 }
@@ -595,6 +607,12 @@ function presetsReply(store: KelpiDomainStore, extra: JsonObject): JsonObject {
 export interface WsOnlyCommandOptions {
     /** Epoch-ms clock for the actions that stamp one (`clear-pane-status`). */
     readonly now?: (() => number) | undefined;
+    /**
+     * The daemon's per-pane turn memory (agent-lifecycle.md §5.11), shared with the hook
+     * handlers, so `set-pane-status` disarms a resume a permission prompt armed. Absent = the
+     * override still applies and simply has no memory to clear.
+     */
+    readonly agentTurns?: AgentTurns | undefined;
     /** Id source for the verbs that mint one (`create-group-for-workspaces`); tests inject. */
     readonly uuid?: (() => string) | undefined;
 }
@@ -885,6 +903,8 @@ export function handleWsOnlyCommand(
         if (found === null) return failure(`no pane matches '${paneID}'`);
         // The 600 ms focus-dwell acknowledgment (agent-lifecycle.md §5.8): the timer is a
         // client concern, the mutation is not, so the client reports and the daemon decides.
+        // It leaves the turn memory alone on purpose (§5.11): clicking into the pane is how the
+        // user answers a permission prompt, and the resume that prompt armed must survive it.
         store.dispatch({
             type: 'pane-agent-event',
             paneID,
@@ -914,14 +934,15 @@ export function handleWsOnlyCommand(
         // rule — shell-only, the elapsed clock arms only on a FRESH transition into running,
         // and the background count is zeroed so no stale "N running" lingers — lives in
         // `core/src/agent/machine.ts`; this is pure routing, and a non-shell pane is a complete
-        // no-op there rather than an error here.
-        store.dispatch({
-            type: 'pane-agent-event',
-            paneID,
-            event: { type: 'setPaneStatus', status },
-            now: (options.now ?? Date.now)(),
-            workspaceID: found.workspaceID
-        });
+        // no-op there rather than an error here. The machine also disarms a pending resume
+        // (§5.11): a tool result landing after the user picked a status must not undo it.
+        const event = { type: 'setPaneStatus', status } as const;
+        const now = (options.now ?? Date.now)();
+        if (options.agentTurns !== undefined) {
+            dispatchAgentEvent(store, options.agentTurns, paneID, event, now, found.workspaceID);
+        } else {
+            store.dispatch({ type: 'pane-agent-event', paneID, event, now, workspaceID: found.workspaceID });
+        }
         const after = findPaneAnywhere(store.getState(), paneID);
         return {
             ok: true,
@@ -1807,6 +1828,7 @@ export function createSyncHub(options: SyncHubOptions): SyncHub {
         focusedPaneID: string | null = null;
         visiblePaneIDs: ReadonlySet<string> = new Set<string>();
         documentVisible = false;
+        windowFocused: boolean | null = null;
         /**
          * The push subscription this connection's phone registered (`push-subscribe`, sent on
          * every connect). While the phone says it is looking at Kelpi and the connection is alive,
@@ -2019,6 +2041,12 @@ export function createSyncHub(options: SyncHubOptions): SyncHub {
                     return;
                 case 'visibility-report':
                     this.visibilityReport(parsed);
+                    return;
+                case 'window-focus-report':
+                    // #472: its own message, so a window focusing or blurring never re-asserts the
+                    // active workspace (a visibility report does, and that opens a collapsed
+                    // parent). A non-boolean (`null` included) takes the answer back to unknown.
+                    this.windowFocused = typeof parsed['windowFocused'] === 'boolean' ? parsed['windowFocused'] : null;
                     return;
                 case 'command':
                     this.command(parsed);
@@ -2775,7 +2803,7 @@ export function createSyncHub(options: SyncHubOptions): SyncHub {
                 if (name !== undefined && isWsOnlyCommand(name)) {
                     let reply: JsonObject;
                     try {
-                        reply = handleWsOnlyCommand(store, name, payload, { now });
+                        reply = handleWsOnlyCommand(store, name, payload, { now, agentTurns: options.agentTurns });
                     } catch (error) {
                         report(error, `ws-command ${name}`);
                         reply = { ...errorReply('handler failed') };
@@ -3787,6 +3815,9 @@ export function createSyncHub(options: SyncHubOptions): SyncHub {
         /** Suppression rule for pane notifications (agent-lifecycle.md §7.1/§7.4). */
         attends(workspaceID: string, paneID: string): boolean {
             if (!this.ready || !this.documentVisible) return false;
+            // #472: a visible window the user switched away from is not being looked at. Only an
+            // explicit `false` counts; a client that never reports focus keeps the old rule.
+            if (this.windowFocused === false) return false;
             if (this.activeWorkspaceID !== workspaceID) return false;
             if (this.focusedPaneID !== paneID) return false;
             // workspace-feature.md §12: a pane in a background tab is not being looked at, whatever

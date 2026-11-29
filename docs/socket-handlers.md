@@ -281,6 +281,15 @@ included) and silently drop the event when no workspace owns the pane. The handl
 
 Each line the store applies also publishes one `agent.event` to plugin backends and views, after
 the state change and whether or not a notification is broadcast (agent-lifecycle.md §7.7).
+`resume` (§3.8) is the exception and publishes none.
+
+Every one of them applies its event through `dispatchAgentEvent`
+(`packages/daemon/src/handlers/app/agent-turns.ts:60-73`) with the pane's transient turn memory
+(agent-lifecycle.md §5.11): it previews the transition, dispatches the same one with the same
+memory, and keeps the memory it left. The memory never reaches the pane record or a client.
+After a `notification` broadcast that a window can show (not a muted one) about a pane the event
+left `waitingForInput`, the handler records that a banner went out for the pane
+(`events.ts:85-90`).
 
 Pane status values: `"idle" | "running" | "waitingForInput"`.
 
@@ -300,8 +309,9 @@ Pane status values: `"idle" | "running" | "waitingForInput"`.
 `backgroundTaskCount` defaults to 0 when the wire field is absent.
 
 ```
-isFocused        = (activeWorkspaceID == ws.id) && (ws.focusedPaneID == paneID)
-isAppActive      = <is any attached client window visible?>   // deps.isAppActive, boot/compose.ts:1099
+isFocused        = <does a visible client whose window has focus show this pane focused
+                    in its active workspace?>   // deps.isPaneFocused, boot/compose.ts:1780
+isAppActive      = <is any attached client window visible?>   // deps.isAppActive, boot/compose.ts:1779
 hasBackgroundWork = backgroundTaskCount > 0
 shouldNotify     = (!isFocused || !isAppActive) && !hasBackgroundWork
 shouldBounce     = !isAppActive && !hasBackgroundWork
@@ -345,6 +355,17 @@ rule applies (a Notification arriving mid-background-work keeps the pane `runnin
    `title`/`body`. Unlike the synthetic stop-path notification this one is *not* suppressed
    by background work — it may be an actionable permission prompt.
 
+The handler also passes the line's `notification_type` and its own `session_id`
+(`events.ts:138-153`; wire-protocol.md §6.1), which change two things (agent-lifecycle.md §5.3):
+
+- `idle_prompt` on a pane that is not `running` (#472) skips steps 1 and 2 entirely, and
+  step 3 is reached only when the pane is `waitingForInput` and no banner went out for it since
+  it last ran.
+- A type that waits on nobody (`auth_success`, `quota_auto_resume_fired`,
+  `plugin_notification`, ...; agent-lifecycle.md §5.3) also skips steps 1 and 2 and keeps step 3.
+- `permission_prompt`, `elicitation_dialog`, `elicitation_url_dialog`, or no type arms a resume
+  (§3.8) for that session. A Codex line's `prompt_key` also opens that prompt.
+
 ### 3.5 `session-start` → sessionStarted(paneID, sessionID, agent)
 
 Forward to the workspace (binds `agentSessionID`, updates `agentKind`) and refresh
@@ -374,6 +395,10 @@ The one agent hook verb with a reply (#388, wire-protocol.md §6.1.1), in
    `{"ok":true,"behavior":"abstain"}` without asking any provider.
 2. Resolve the pane with the same parked-inclusive lookup as §3. No owning workspace:
    `{"ok":false,"error":"unknown pane"}`.
+2a. #483: open the prompt in the pane's turn memory, keyed `agentPromptKey(agent_id, tool_name,
+   tool_input)` (agent-lifecycle.md §5.11), before the provider is asked. A delivered `allow` or
+   `deny` closes it again after the reply (no prompt is shown); an abstain, or a decision the CLI
+   was no longer there for, leaves it open for the tool's `resume` to answer.
 3. Build the `decide` args from the request (`toolName`, `toolInput`, and `mcpServer`, `cwd`,
    `permissionMode` when present) and the pane (`paneID`, `workspaceID`, `agent` = the pane's
    agent kind, default `claude`). `sessionID` is the line's own `session_id` when it carried
@@ -392,6 +417,31 @@ The one agent hook verb with a reply (#388, wire-protocol.md §6.1.1), in
 7. Publish one `agent.event` of type `permission-request` through `deps.emitAgentEvent`
    (agent-lifecycle.md §7.7), unless the pane's agent events are muted by then or the pane is
    gone. Steps 1 and 2 publish none.
+
+### 3.8 `resume` → agentResumed(paneID, sessionID) (#483)
+
+Fire-and-forget, from Claude Code's `PostToolUse` / `PostToolUseFailure` and Codex's
+`PostToolUse` (agent-lifecycle.md §2.1, §2.2). `events.ts:154-164`:
+
+1. Publish any `agent.event` an earlier line left held, as every other verb does first.
+2. Apply `agentResumed(paneID, session_id, prompt_key)` like the other verbs, with the same
+   early returns (muted for restart, unknown or unowned pane). It answers the open prompt with the
+   exact `prompt_key`, else, only for AskUserQuestion and ExitPlanMode (whose input Claude changes
+   between prompt and result), the oldest open prompt of the line's `agent_id` and `tool_name`;
+   a line that answers neither (another agent's tool, a parallel call of any tool, an input
+   another hook rewrote) is ignored entirely. The answered prompt closes, with that agent's older open
+   prompts, and the machine then sets the pane `running`, keeping `agentStartedAt` and
+   `backgroundTaskCount`, only when no prompt is left open, a permission or elicitation
+   notification armed it for that session, and it is not running already; otherwise no status
+   changes and nothing is persisted (agent-lifecycle.md §5.11).
+3. No notification, no attention request, no `agent.event` and no dual-fire (the decoder
+   excludes `resume` from it, wire-protocol.md §3.1).
+
+The WS-only `set-pane-status` (§5.7 of agent-lifecycle.md) applies its override through the same
+turn memory and so disarms a pending resume (`packages/daemon/src/ws/sync.ts:919-945`);
+`clear-pane-status`, the focus dwell, leaves it armed. Boot hands both the same `AgentTurns`
+(`packages/daemon/src/boot/compose.ts:1274-1287`). A daemon older than the verb drops it as an
+unknown command.
 
 ---
 
@@ -2254,9 +2304,10 @@ hook scripts and saved state keep working; each explains why the code does somet
    no-op-when-unchanged rules are unchanged.
 7. **App-active / dock bounce.** The stop/notification suppression logic depends on "is the
    app frontmost" and "is this pane focused in the active workspace". In the daemon+client
-   world `isAppActive` is "any attached client window is visible" (`boot/compose.ts:1099`),
+   world `isAppActive` is "any attached client window is visible" (`boot/compose.ts:1779`),
    `isFocused` comes from the client-aware `deps.isPaneFocused` when one is wired (else the
-   daemon's last-active workspace + focused pane), the attention request is broadcast to the
+   daemon's last-active workspace + focused pane); since #472 a client that reports its window
+   unfocused attends nothing (agent-lifecycle.md §7.1), the attention request is broadcast to the
    attached clients and the Electron shell bounces the dock, and desktop notifications are
    broadcast to whichever client(s) can display them. The background-task suppression rule
    is kept exactly: count > 0 ⇒ pane stays `running`, no synthetic notification, no bounce.

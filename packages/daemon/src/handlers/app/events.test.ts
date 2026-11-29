@@ -1,6 +1,9 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+
+import { agentPromptKey } from '@kelpi/protocol';
 
 import { findPaneAnywhere } from '../../store/index.js';
+import { createAgentTurns } from './agent-turns.js';
 import { harness, id, NOW, seeded } from './testing.js';
 
 const W1 = id('aaaaaaaa', 1);
@@ -572,4 +575,464 @@ describe('agent.event plugin events (#387, agent-lifecycle §7.7)', () => {
             { type: 'session-end', paneID: P1, workspaceID: W1, agent: 'claude', status: 'waitingForInput' }
         ]);
     });
+});
+
+// ── #472 notification_type and #483 resume (agent-lifecycle.md §5.3, §5.11) ──────────
+
+const SESSION = 'abc-123';
+
+function permissionPrompt(extra: Record<string, unknown> = {}): Record<string, unknown> {
+    return {
+        command: 'notification',
+        pane_id: P1,
+        title: 'Claude Code',
+        body: 'Claude needs your permission to use Bash',
+        notification_type: 'permission_prompt',
+        session_id: SESSION,
+        ...extra
+    };
+}
+
+function idlePrompt(extra: Record<string, unknown> = {}): Record<string, unknown> {
+    return {
+        command: 'notification',
+        pane_id: P1,
+        title: 'Claude Code',
+        body: 'Claude is waiting for your input',
+        notification_type: 'idle_prompt',
+        session_id: SESSION,
+        ...extra
+    };
+}
+
+const notifications = (h: ReturnType<typeof harness>) => h.broadcasts.filter((event) => event['type'] === 'notification');
+
+describe('idle_prompt (#472)', () => {
+    it('is silent after the Stop banner for the same turn, and changes no status', () => {
+        const h = harness({ initial: seeded(1) });
+        h.send({ command: 'start', pane_id: P1, session_id: SESSION });
+        h.send({ command: 'stop', pane_id: P1, session_id: SESSION });
+        expect(notifications(h)).toHaveLength(1);
+        const persists = h.persists.length;
+
+        h.send(idlePrompt());
+        expect(notifications(h)).toHaveLength(1);
+        expect(paneOf(h, P1)?.status).toBe('waitingForInput');
+        expect(h.persists.length).toBe(persists + 1); // the dual-fire's session refresh, not the reminder
+    });
+
+    it('reminds once about a turn whose Stop banner was suppressed because the user was looking', () => {
+        let looking = true;
+        const h = harness({ initial: seeded(1), isAppActive: () => looking });
+        h.send({ command: 'start', pane_id: P1, session_id: SESSION });
+        h.send({ command: 'stop', pane_id: P1, session_id: SESSION });
+        expect(notifications(h)).toEqual([]);
+
+        // They walked away without clicking in, so the pane still waits.
+        looking = false;
+        h.send(idlePrompt());
+        expect(notifications(h)).toEqual([
+            expect.objectContaining({ kind: 'agent-notification', paneID: P1, body: 'Claude is waiting for your input' })
+        ]);
+        // And only once: the reminder is a banner too.
+        h.send(idlePrompt());
+        expect(notifications(h)).toHaveLength(1);
+        expect(paneOf(h, P1)?.status).toBe('waitingForInput');
+    });
+
+    it('never raises a pane the user acknowledged back to waiting, and posts nothing for it', () => {
+        const h = harness({ initial: seeded(1), isAppActive: () => true });
+        h.send({ command: 'start', pane_id: P1, session_id: SESSION });
+        h.send({ command: 'stop', pane_id: P1, session_id: SESSION });
+        // The 600 ms focus dwell, as `ws/sync.ts` dispatches it.
+        h.dispatch({ type: 'pane-agent-event', paneID: P1, event: { type: 'clearPaneStatus' }, now: NOW });
+        expect(paneOf(h, P1)?.status).toBe('idle');
+
+        const unattended = harness({ initial: h.state() });
+        unattended.send(idlePrompt());
+        expect(paneOf(unattended, P1)?.status).toBe('idle');
+        expect(unattended.broadcasts).toEqual([]);
+    });
+
+    it('stands in for a missed Stop on a running pane, as it always did', () => {
+        const h = harness({ initial: seeded(1) });
+        h.send({ command: 'start', pane_id: P1, session_id: SESSION });
+        h.send(idlePrompt());
+        expect(paneOf(h, P1)?.status).toBe('waitingForInput');
+        expect(notifications(h)).toEqual([expect.objectContaining({ kind: 'agent-notification' })]);
+    });
+
+    it('a new run clears the banner flag, so its own suppressed Stop is reminded about', () => {
+        let looking = false;
+        const h = harness({ initial: seeded(1), isAppActive: () => looking });
+        h.send({ command: 'start', pane_id: P1, session_id: SESSION });
+        h.send({ command: 'stop', pane_id: P1, session_id: SESSION });
+        expect(notifications(h)).toHaveLength(1);
+
+        looking = true;
+        h.send({ command: 'start', pane_id: P1, session_id: SESSION });
+        h.send({ command: 'stop', pane_id: P1, session_id: SESSION });
+        expect(notifications(h)).toHaveLength(1);
+        looking = false;
+        h.send(idlePrompt());
+        expect(notifications(h)).toHaveLength(2);
+    });
+
+    it('counts an error banner and a permission banner as the turn\'s banner', () => {
+        const errored = harness({ initial: seeded(1) });
+        errored.send({ command: 'error', pane_id: P1, message: 'boom' });
+        errored.send(idlePrompt());
+        expect(notifications(errored).map((event) => event['kind'])).toEqual(['agent-error']);
+
+        const prompted = harness({ initial: seeded(1) });
+        prompted.send({ command: 'start', pane_id: P1, session_id: SESSION });
+        prompted.send(permissionPrompt());
+        prompted.send(idlePrompt());
+        expect(notifications(prompted).map((event) => event['kind'])).toEqual(['agent-notification']);
+    });
+
+    it('does not count a muted workspace\'s banner, which no window showed', () => {
+        const agentTurns = createAgentTurns();
+        const h = harness({ initial: seeded(1), agentTurns });
+        h.dispatch({ type: 'set-workspace-muted', id: W1, muted: true });
+        h.send({ command: 'start', pane_id: P1, session_id: SESSION });
+        h.send({ command: 'stop', pane_id: P1, session_id: SESSION });
+        expect(notifications(h)).toEqual([expect.objectContaining({ muted: true })]);
+        expect(agentTurns.get(P1).bannerSinceRun).toBe(false);
+    });
+});
+
+/** What Claude's PermissionRequest hook sends for one tool (`kelpi event permission-request`). */
+function permissionRequest(tool: { name: string; input: Record<string, unknown>; agent?: string }): Record<string, unknown> {
+    return {
+        command: 'permission-request',
+        pane_id: P1,
+        tool_name: tool.name,
+        tool_input: tool.input,
+        session_id: SESSION,
+        ...(tool.agent === undefined ? {} : { agent_id: tool.agent })
+    };
+}
+
+/** What `kelpi event resume` sends after that tool finished: the identity hashed, and its agent and tool. */
+function resumeFor(tool: { name: string; input: Record<string, unknown>; agent?: string }, session = SESSION): Record<string, unknown> {
+    return {
+        command: 'resume',
+        pane_id: P1,
+        session_id: session,
+        prompt_key: agentPromptKey({ ...(tool.agent === undefined ? {} : { agentID: tool.agent }), toolName: tool.name, toolInput: tool.input }),
+        tool_name: tool.name,
+        ...(tool.agent === undefined ? {} : { agent_id: tool.agent })
+    };
+}
+
+const BASH = { name: 'Bash', input: { command: 'rm -rf build', description: 'Clean' } };
+const SUB_A = { name: 'Bash', input: { command: 'pnpm test' }, agent: 'agent-a' };
+const SUB_B = { name: 'Read', input: { file_path: '/work/app/README.md' }, agent: 'agent-b' };
+
+/** start, a PermissionRequest for `tool`, then its permission_prompt notification ~6 s later. */
+function prompted(h: ReturnType<typeof harness>, tool: { name: string; input: Record<string, unknown>; agent?: string } = BASH): void {
+    h.send({ command: 'start', pane_id: P1, session_id: SESSION });
+    h.send(permissionRequest(tool));
+    h.send(permissionPrompt());
+}
+
+describe('resume (#483)', () => {
+    it('puts a pane back to running when the prompted tool finishes, keeping the turn\'s clock', () => {
+        let clock = NOW;
+        const h = harness({ initial: seeded(1), now: () => clock });
+        h.send({ command: 'start', pane_id: P1, session_id: SESSION });
+        clock = NOW + 30_000;
+        h.send(permissionRequest(BASH));
+        h.send(permissionPrompt());
+        expect(paneOf(h, P1)?.status).toBe('waitingForInput');
+
+        clock = NOW + 45_000;
+        h.send(resumeFor(BASH));
+        expect(paneOf(h, P1)).toMatchObject({ status: 'running', agentStartedAt: NOW, agentSessionID: SESSION });
+    });
+
+    it('matches the prompt whatever the key order of its input', () => {
+        const h = harness({ initial: seeded(1) });
+        prompted(h);
+        h.send(resumeFor({ name: 'Bash', input: { description: 'Clean', command: 'rm -rf build' } }));
+        expect(paneOf(h, P1)?.status).toBe('running');
+    });
+
+    it('still applies after the focus dwell cleared the pane to idle: clicking in is how you answer', () => {
+        const h = harness({ initial: seeded(1) });
+        prompted(h);
+        h.dispatch({ type: 'pane-agent-event', paneID: P1, event: { type: 'clearPaneStatus' }, now: NOW });
+        expect(paneOf(h, P1)?.status).toBe('idle');
+
+        h.send(resumeFor(BASH));
+        expect(paneOf(h, P1)?.status).toBe('running');
+    });
+
+    // The two sequences the review found, each of which marked the pane running while a prompt
+    // was still open: a session-only match let any tool result in the same session resume it.
+    it('stays waiting when a parallel subagent finishes a tool while another subagent\'s prompt is open', () => {
+        const h = harness({ initial: seeded(1) });
+        h.send({ command: 'start', pane_id: P1, session_id: SESSION });
+        h.send(permissionRequest(SUB_A));
+        h.send(permissionPrompt());
+        expect(paneOf(h, P1)?.status).toBe('waitingForInput');
+
+        // Subagent B was never prompted; its tool result carries the parent's session id.
+        h.send(resumeFor(SUB_B));
+        expect(paneOf(h, P1)?.status).toBe('waitingForInput');
+        // Nor does a resume for A's tool as if it came from the main thread count.
+        h.send(resumeFor({ name: SUB_A.name, input: SUB_A.input }));
+        expect(paneOf(h, P1)?.status).toBe('waitingForInput');
+
+        h.send(resumeFor(SUB_A));
+        expect(paneOf(h, P1)?.status).toBe('running');
+    });
+
+    it('stays waiting on the second of two queued prompts after the first is answered', () => {
+        const first = { name: 'Bash', input: { command: 'git push' } };
+        const second = { name: 'Edit', input: { file_path: '/work/app/a.ts', old_string: 'a', new_string: 'b' } };
+        const h = harness({ initial: seeded(1) });
+        h.send({ command: 'start', pane_id: P1, session_id: SESSION });
+        h.send(permissionRequest(first));
+        h.send(permissionRequest(second));
+        h.send(permissionPrompt());
+
+        h.send(resumeFor(first));
+        expect(paneOf(h, P1)?.status).toBe('waitingForInput');
+        h.send(resumeFor(second));
+        expect(paneOf(h, P1)?.status).toBe('running');
+    });
+
+    it('ignores the main agent\'s other parallel tool calls while one of them is prompting', () => {
+        const h = harness({ initial: seeded(1) });
+        prompted(h);
+        h.send(resumeFor({ name: 'Read', input: { file_path: '/work/app/package.json' } }));
+        h.send(resumeFor({ name: 'Grep', input: { pattern: 'TODO' } }));
+        expect(paneOf(h, P1)?.status).toBe('waitingForInput');
+    });
+
+    it('ignores a parallel call of the prompted tool that never prompted (an allowed npm test beside a prompted rm)', () => {
+        const h = harness({ initial: seeded(1) });
+        prompted(h);
+        h.send(resumeFor({ name: 'Bash', input: { command: 'npm test' } }));
+        expect(paneOf(h, P1)?.status).toBe('waitingForInput');
+        h.send(resumeFor(BASH));
+        expect(paneOf(h, P1)?.status).toBe('running');
+    });
+
+    it('fails safe for a prompt whose input another hook rewrote (an updatedInput decision): the pane waits for Stop', () => {
+        const h = harness({ initial: seeded(1) });
+        prompted(h);
+        h.send(resumeFor({ name: 'Bash', input: { command: 'rm -rf build/cache' } }));
+        expect(paneOf(h, P1)?.status).toBe('waitingForInput');
+    });
+
+    it('fails safe for a rewritten input from a resume that names no tool (an older CLI)', () => {
+        const h = harness({ initial: seeded(1) });
+        prompted(h);
+        const { tool_name: _tool, ...bare } = resumeFor({ name: 'Bash', input: { command: 'rm -rf build/cache' } });
+        h.send(bare);
+        h.send({ command: 'stop', pane_id: P1, session_id: SESSION });
+        expect(paneOf(h, P1)?.status).toBe('waitingForInput');
+    });
+
+    // The review's stale-prompt cases: an entry that never gets its own tool result must not switch
+    // #483 off for the rest of the turn.
+    it('resumes after AskUserQuestion, whose result carries the answers its prompt did not', () => {
+        const questions = [{ question: 'Which test runner?', header: 'Runner', options: [{ label: 'vitest' }, { label: 'jest' }], multiSelect: false }];
+        const h = harness({ initial: seeded(1) });
+        prompted(h, { name: 'AskUserQuestion', input: { questions } });
+        h.send(resumeFor({ name: 'AskUserQuestion', input: { questions, answers: { 'Which test runner?': 'vitest' } } }));
+        expect(paneOf(h, P1)?.status).toBe('running');
+    });
+
+    it('resumes after ExitPlanMode, whose result carries the plan file Claude injected', () => {
+        const plan = '1. Add the flag\n2. Wire it\n3. Test it';
+        const h = harness({ initial: seeded(1) });
+        prompted(h, { name: 'ExitPlanMode', input: { plan } });
+        h.send(resumeFor({ name: 'ExitPlanMode', input: { plan, planFilePath: '/Users/dev/.claude/plans/quiet-otter.md' } }));
+        expect(paneOf(h, P1)?.status).toBe('running');
+    });
+
+    it('resumes on a subagent\'s later approved prompt after it carried on past a declined one', () => {
+        const declined = { name: 'Bash', input: { command: 'rm -rf dist' }, agent: 'agent-a' };
+        const approved = { name: 'Bash', input: { command: 'pnpm build' }, agent: 'agent-a' };
+        const h = harness({ initial: seeded(1) });
+        h.send({ command: 'start', pane_id: P1, session_id: SESSION });
+        // Esc on the background subagent's prompt: the tool is denied, no result ever comes.
+        h.send(permissionRequest(declined));
+        h.send(permissionRequest(approved));
+        h.send(permissionPrompt());
+        h.send(resumeFor(approved));
+        expect(paneOf(h, P1)?.status).toBe('running');
+    });
+
+    it('stays waiting while the second of one agent\'s two parallel prompts is unanswered', () => {
+        const first = { name: 'Bash', input: { command: 'git fetch' } };
+        const second = { name: 'Bash', input: { command: 'git push' } };
+        const h = harness({ initial: seeded(1) });
+        h.send({ command: 'start', pane_id: P1, session_id: SESSION });
+        h.send(permissionRequest(first));
+        h.send(permissionRequest(second));
+        h.send(permissionPrompt());
+        h.send(resumeFor(first));
+        expect(paneOf(h, P1)?.status).toBe('waitingForInput');
+        h.send(resumeFor(second));
+        expect(paneOf(h, P1)?.status).toBe('running');
+    });
+
+    it('ignores a sibling agent\'s result for the same tool', () => {
+        const h = harness({ initial: seeded(1) });
+        h.send({ command: 'start', pane_id: P1, session_id: SESSION });
+        h.send(permissionRequest(SUB_A));
+        h.send(permissionPrompt());
+        h.send(resumeFor({ name: 'Bash', input: { command: 'ls' }, agent: 'agent-b' }));
+        h.send(resumeFor({ name: 'Bash', input: { command: 'ls' } }));
+        expect(paneOf(h, P1)?.status).toBe('waitingForInput');
+    });
+
+    it('does nothing for a prompt the daemon never saw (no PermissionRequest hook), which is the old behavior', () => {
+        const h = harness({ initial: seeded(1) });
+        h.send({ command: 'start', pane_id: P1, session_id: SESSION });
+        h.send(permissionPrompt());
+        h.send(resumeFor(BASH));
+        h.send({ command: 'resume', pane_id: P1, session_id: SESSION });
+        expect(paneOf(h, P1)?.status).toBe('waitingForInput');
+    });
+
+    it('arms and opens the prompt from a Codex approval, which names its tool and carries no notification_type', () => {
+        const codexTool = { name: 'Bash', input: { command: 'cargo test' } };
+        const key = agentPromptKey({ toolName: codexTool.name, toolInput: codexTool.input });
+        const h = harness({ initial: seeded(1) });
+        h.send({ command: 'start', pane_id: P1, agent: 'codex', session_id: SESSION });
+        h.send({ command: 'notification', pane_id: P1, agent: 'codex', title: 'Codex', tool_name: 'Bash', session_id: SESSION, prompt_key: key });
+        h.send({ command: 'resume', pane_id: P1, agent: 'codex', session_id: SESSION, prompt_key: agentPromptKey({ toolName: 'Read', toolInput: {} }) });
+        expect(paneOf(h, P1)?.status).toBe('waitingForInput');
+        h.send({ command: 'resume', pane_id: P1, agent: 'codex', session_id: SESSION, prompt_key: key });
+        expect(paneOf(h, P1)).toMatchObject({ status: 'running', agentKind: 'codex' });
+    });
+
+    it('closes a prompt a provider decided, so it never blocks a later one', async () => {
+        const agentTurns = createAgentTurns();
+        let behavior: 'allow' | 'deny' | 'abstain' = 'deny';
+        const h = harness({
+            initial: seeded(1),
+            agentTurns,
+            decidePermission: () => ({ provider: 'test.provider', result: Promise.resolve({ behavior }) })
+        });
+        h.send({ command: 'start', pane_id: P1, session_id: SESSION });
+        h.send(permissionRequest(SUB_A));
+        expect(agentTurns.get(P1).pendingPrompts).toHaveLength(1);
+        await vi.waitFor(() => expect(agentTurns.get(P1).pendingPrompts).toEqual([]));
+
+        behavior = 'abstain';
+        h.send(permissionRequest(BASH));
+        h.send(permissionPrompt());
+        await Promise.resolve();
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        expect(agentTurns.get(P1).pendingPrompts).toHaveLength(1);
+        h.send(resumeFor(BASH));
+        expect(paneOf(h, P1)?.status).toBe('running');
+    });
+
+    it('is a no-op after the turn\'s Stop: a late tool result cannot reopen a finished turn', () => {
+        const h = harness({ initial: seeded(1) });
+        prompted(h);
+        h.send({ command: 'stop', pane_id: P1, session_id: SESSION });
+        const before = h.state();
+        h.send(resumeFor(BASH));
+        expect(h.state()).toBe(before);
+        expect(paneOf(h, P1)?.status).toBe('waitingForInput');
+    });
+
+    it('resumes only once per prompt', () => {
+        const h = harness({ initial: seeded(1) });
+        prompted(h);
+        h.send(resumeFor(BASH));
+        // With the pane idle again, the same tool's next result must not run it on the strength
+        // of the prompt it already answered.
+        h.dispatch({ type: 'pane-agent-event', paneID: P1, event: { type: 'setPaneStatus', status: 'idle' }, now: NOW });
+        h.send(resumeFor(BASH));
+        expect(paneOf(h, P1)?.status).toBe('idle');
+    });
+
+    it('ignores a resume from another session', () => {
+        const h = harness({ initial: seeded(1) });
+        prompted(h);
+        h.send(resumeFor(BASH, 'someone-else'));
+        expect(paneOf(h, P1)?.status).toBe('waitingForInput');
+    });
+
+    it.each<[string, Record<string, unknown>]>([
+        ['start', { command: 'start', pane_id: P1, session_id: SESSION }],
+        ['error', { command: 'error', pane_id: P1, message: 'boom' }],
+        ['session-end', { command: 'session-end', pane_id: P1, session_id: SESSION }],
+        ['a new session', { command: 'session-start', pane_id: P1, session_id: 'next' }]
+    ])('is disarmed, its prompt closed, by %s', (_label, line) => {
+        const agentTurns = createAgentTurns();
+        const h = harness({ initial: seeded(1), agentTurns });
+        prompted(h);
+        h.send(line);
+        expect(agentTurns.get(P1).pendingPrompts).toEqual([]);
+        h.dispatch({ type: 'pane-agent-event', paneID: P1, event: { type: 'clearPaneStatus' }, now: NOW });
+        const before = h.state();
+        h.send(resumeFor(BASH));
+        expect(h.state()).toBe(before);
+    });
+
+    it('resets the turn memory on start, so the next prompt starts from nothing', () => {
+        const agentTurns = createAgentTurns();
+        const h = harness({ initial: seeded(1), agentTurns });
+        prompted(h);
+        expect(agentTurns.get(P1)).toMatchObject({ resumeArmed: { sessionID: SESSION }, bannerSinceRun: true });
+        expect(agentTurns.get(P1).pendingPrompts).toHaveLength(1);
+        h.send({ command: 'start', pane_id: P1, session_id: SESSION });
+        expect(agentTurns.size).toBe(0);
+    });
+
+    it('takes no dual-fire: a profile riding the line binds nothing', () => {
+        const h = harness({ initial: seeded(1) });
+        h.send({ command: 'session-start', pane_id: P1, session_id: SESSION, profile: 'work' });
+        prompted(h);
+        h.send({ ...resumeFor(BASH), profile: 'other' });
+        expect(paneOf(h, P1)).toMatchObject({ status: 'running', agentProfileName: 'work' });
+    });
+
+    it('publishes no agent.event and posts nothing, applied or not', () => {
+        const h = harness({ initial: seeded(1) });
+        prompted(h);
+        return new Promise((resolve) => setTimeout(resolve, 0)).then(() => {
+            const events = h.agentEvents.length;
+            const broadcasts = h.broadcasts.length;
+            h.send(resumeFor(BASH));
+            h.send(resumeFor(BASH));
+            return Promise.resolve().then(() => {
+                expect(h.agentEvents.length).toBe(events);
+                expect(h.broadcasts.length).toBe(broadcasts);
+            });
+        });
+    });
+
+    it('is a total no-op for a pane no workspace owns', () => {
+        const h = harness({ initial: seeded(1) });
+        const before = h.state();
+        h.send({ command: 'resume', pane_id: id('9999aaaa', 1), session_id: SESSION, prompt_key: 'p1:0' });
+        expect(h.state()).toBe(before);
+    });
+});
+
+describe('notification types that wait on nobody (#483)', () => {
+    it.each([['auth_success'], ['quota_auto_resume_fired'], ['plugin_notification'], ['elicitation_response']])(
+        'a %s banner leaves a running pane running and counts as no waiting banner',
+        (type) => {
+            const agentTurns = createAgentTurns();
+            const h = harness({ initial: seeded(1), agentTurns });
+            h.send({ command: 'start', pane_id: P1, session_id: SESSION });
+            h.send({ command: 'notification', pane_id: P1, title: 'Claude Code', body: 'note', notification_type: type, session_id: SESSION });
+            expect(paneOf(h, P1)?.status).toBe('running');
+            expect(notifications(h)).toEqual([expect.objectContaining({ kind: 'agent-notification', body: 'note' })]);
+            expect(agentTurns.get(P1).bannerSinceRun).toBe(false);
+        }
+    );
 });

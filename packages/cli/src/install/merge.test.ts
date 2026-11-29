@@ -17,7 +17,7 @@ import { describe, expect, it } from 'vitest';
 
 import { parseJsonObject, type JsonObject } from '../json.js';
 import { baseCommand, mergeHooks, kelpiInvocationPattern, renderHookFile } from './merge.js';
-import { CLAUDE_HOOK_WIRINGS, CODEX_HOOK_WIRINGS, canonicalBases, hookPayload } from './spec.js';
+import { CLAUDE_HOOK_WIRINGS, CODEX_HOOK_WIRINGS, canonicalBases, hookPayload, keepsUserMatcher } from './spec.js';
 
 const fixtures = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'tests', 'fixtures', 'hooks');
 
@@ -94,7 +94,10 @@ describe('against the Python goldens', () => {
             'SessionStart',
             'UserPromptSubmit',
             'SessionEnd',
-            'PermissionRequest'
+            'PermissionRequest',
+            'PostToolUse',
+            'PostToolUseFailure',
+            'StopFailure'
         ]);
     });
 
@@ -109,16 +112,18 @@ describe('against the Python goldens', () => {
 });
 
 describe('the PermissionRequest hook (#388)', () => {
-    /** A fresh install from before #388: the first five groups, no PermissionRequest. */
+    /** A fresh install from before #388: the first five groups, none of the later ones. */
     function fiveHookInstall(): JsonObject {
         const settings = parse('expected-claude-fresh.json');
-        delete (settings['hooks'] as JsonObject)['PermissionRequest'];
+        for (const event of ['PermissionRequest', 'PostToolUse', 'PostToolUseFailure', 'StopFailure']) {
+            delete (settings['hooks'] as JsonObject)[event];
+        }
         return settings;
     }
 
-    it('is written last, with its 5 s timeout', () => {
+    it('is written after the script\'s five, with its 5 s timeout', () => {
         const hooks = JSON.parse(installClaude({})).hooks as Record<string, unknown>;
-        expect(Object.keys(hooks).at(-1)).toBe('PermissionRequest');
+        expect(Object.keys(hooks).indexOf('PermissionRequest')).toBe(5);
         expect(hooks['PermissionRequest']).toEqual([
             { hooks: [{ type: 'command', command: 'kelpi event permission-request', timeout: 5 }] }
         ]);
@@ -147,6 +152,125 @@ describe('the PermissionRequest hook (#388)', () => {
         expect(merged.hooks.PermissionRequest).toEqual([
             { hooks: [{ type: 'command', command: `${absolute} event permission-request`, timeout: 5 }] }
         ]);
+    });
+});
+
+describe('the resume hooks (#483)', () => {
+    it('are written after PermissionRequest, in the background, for both of Claude\'s tool-result events', () => {
+        const hooks = JSON.parse(installClaude({})).hooks as Record<string, unknown>;
+        expect(Object.keys(hooks).slice(-3, -1)).toEqual(['PostToolUse', 'PostToolUseFailure']);
+        for (const event of ['PostToolUse', 'PostToolUseFailure']) {
+            expect(hooks[event]).toEqual([{ hooks: [{ type: 'command', command: 'kelpi event resume', async: true }] }]);
+        }
+    });
+
+    it('are synchronous with a short timeout for Codex, whose oldest supported release skips async hooks', () => {
+        const hooks = JSON.parse(renderHookFile(mergeHooks({}, codexPayload, codexBases))).hooks as Record<string, unknown>;
+        expect(Object.keys(hooks).at(-1)).toBe('PostToolUse');
+        expect(hooks['PostToolUse']).toEqual([
+            { hooks: [{ type: 'command', command: 'kelpi event resume --agent codex', timeout: 5 }] }
+        ]);
+        expect(hooks['PostToolUseFailure']).toBeUndefined();
+    });
+
+    it('join, and never replace, a PostToolUse hook of the user\'s own', () => {
+        const own = { matcher: 'Edit|Write', hooks: [{ type: 'command', command: 'prettier --write' }] };
+        const merged = JSON.parse(installClaude({ hooks: { PostToolUse: [own] } })).hooks.PostToolUse;
+        expect(merged).toEqual([own, { hooks: [{ type: 'command', command: 'kelpi event resume', async: true }] }]);
+    });
+
+    it('share one canonical base, listed once', () => {
+        expect(claudeBases.filter((base) => base === 'kelpi event resume')).toHaveLength(1);
+    });
+});
+
+describe('the StopFailure hook', () => {
+    it('is written last, synchronously, as `kelpi event error`', () => {
+        const hooks = JSON.parse(installClaude({})).hooks as Record<string, unknown>;
+        expect(Object.keys(hooks).at(-1)).toBe('StopFailure');
+        expect(hooks['StopFailure']).toEqual([{ hooks: [{ type: 'command', command: 'kelpi event error' }] }]);
+    });
+
+    it('is added to an install from before it, once', () => {
+        const settings = parse('expected-claude-fresh.json');
+        delete (settings['hooks'] as JsonObject)['StopFailure'];
+        expect(installClaude(settings)).toBe(fixture('expected-claude-fresh.json'));
+        expect(installClaude(parse('expected-claude-fresh.json'))).toBe(fixture('expected-claude-fresh.json'));
+    });
+
+    it('joins, and never replaces, a StopFailure hook of another tool', () => {
+        const own = { matcher: '*', hooks: [{ type: 'command', command: '~/bin/agent-hook.sh StopFailure' }] };
+        const merged = JSON.parse(installClaude({ hooks: { StopFailure: [own] } })).hooks.StopFailure;
+        expect(merged).toEqual([own, { hooks: [{ type: 'command', command: 'kelpi event error' }] }]);
+    });
+
+    it('is not written for Codex, which has no StopFailure event', () => {
+        const hooks = JSON.parse(renderHookFile(mergeHooks({}, codexPayload, codexBases))).hooks as Record<string, unknown>;
+        expect(hooks['StopFailure']).toBeUndefined();
+    });
+});
+
+describe('a matcher the user put on kelpi\'s own hook (#472)', () => {
+    const userNotification = (): JsonObject => {
+        const settings = parse('expected-claude-fresh.json');
+        (settings['hooks'] as JsonObject)['Notification'] = [
+            { matcher: 'permission_prompt|elicitation_dialog', hooks: [{ type: 'command', command: 'kelpi event notification' }] }
+        ];
+        return settings;
+    };
+    const keep = { keepsUserMatcher };
+
+    it('survives a re-run, in place', () => {
+        const merged = JSON.parse(renderHookFile(mergeHooks(userNotification(), claudePayload, claudeBases, keep)));
+        expect(merged.hooks.Notification).toEqual([
+            { matcher: 'permission_prompt|elicitation_dialog', hooks: [{ type: 'command', command: 'kelpi event notification' }] }
+        ]);
+        expect(Object.keys(merged.hooks)).toEqual(Object.keys(JSON.parse(fixture('expected-claude-fresh.json')).hooks));
+        // And the re-run after that is byte for byte the same.
+        const again = renderHookFile(mergeHooks(JSON.parse(renderHookFile(merged)), claudePayload, claudeBases, keep));
+        expect(again).toBe(renderHookFile(merged));
+    });
+
+    it('was dropped by the Python, which the option-less merge still reproduces', () => {
+        const merged = JSON.parse(renderHookFile(mergeHooks(userNotification(), claudePayload, claudeBases)));
+        expect(merged.hooks.Notification).toEqual([{ hooks: [{ type: 'command', command: 'kelpi event notification' }] }]);
+    });
+
+    it('is never kept on SessionStart, whose "startup" matcher is the #181 bug', () => {
+        const merged = renderHookFile(mergeHooks(parse('input-claude-stale.json'), claudePayload, claudeBases, keep));
+        expect(merged).toBe(fixture('expected-claude-stale-migrated.json'));
+        expect(keepsUserMatcher('SessionStart')).toBe(false);
+        expect(keepsUserMatcher('Notification')).toBe(true);
+    });
+
+    it('is not kept for a group that also holds the user\'s own hooks (kelpi\'s moves out, as before)', () => {
+        const settings = parse('expected-claude-fresh.json');
+        (settings['hooks'] as JsonObject)['Notification'] = [
+            {
+                matcher: 'permission_prompt',
+                hooks: [
+                    { type: 'command', command: '~/bin/ping.sh' },
+                    { type: 'command', command: 'kelpi event notification' }
+                ]
+            }
+        ];
+        const merged = JSON.parse(renderHookFile(mergeHooks(settings, claudePayload, claudeBases, keep)));
+        expect(merged.hooks.Notification).toEqual([
+            { matcher: 'permission_prompt', hooks: [{ type: 'command', command: '~/bin/ping.sh' }] },
+            { hooks: [{ type: 'command', command: 'kelpi event notification' }] }
+        ]);
+    });
+
+    it('leaves every Python golden unchanged', () => {
+        expect(renderHookFile(mergeHooks(parse('input-claude-usermerge.json'), claudePayload, claudeBases, keep))).toBe(
+            fixture('expected-claude-usermerge.json')
+        );
+        expect(renderHookFile(mergeHooks(parse('input-codex-stale.json'), codexPayload, codexBases, keep))).toBe(
+            fixture('expected-codex-stale-migrated.json')
+        );
+        expect(renderHookFile(mergeHooks(parse('expected-claude-fresh.json'), claudePayload, claudeBases, keep))).toBe(
+            fixture('expected-claude-rerun.json')
+        );
     });
 });
 

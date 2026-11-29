@@ -229,6 +229,56 @@ describe('agent lifecycle events', () => {
         ).not.toHaveProperty('profile');
     });
 
+    it('decodes resume (#483) with its session, and drops a line without a valid pane id', () => {
+        expect(ok({ command: 'resume', pane_id: PANE, session_id: 'abc-123' })).toStrictEqual({
+            command: 'resume',
+            pane_id: PANE_UPPER,
+            session_id: 'abc-123'
+        });
+        // `agent` rides along on the hook record and the message ignores it; an empty session is absent.
+        expect(ok({ command: 'resume', pane_id: PANE, agent: 'codex', session_id: '' })).toStrictEqual({
+            command: 'resume',
+            pane_id: PANE_UPPER
+        });
+        expect(rejected({ command: 'resume' })).toMatchObject({ reason: 'guard', field: 'pane_id' });
+        expect(rejected({ command: 'resume', pane_id: 'not-a-uuid' })).toMatchObject({ reason: 'guard', field: 'pane_id' });
+        expect(rejected({ command: 'resume', pane_id: PANE, session_id: 7 })).toMatchObject({
+            reason: 'field-type',
+            field: 'session_id'
+        });
+    });
+
+    it('decodes the prompt key on resume and notification, and agent_id on permission-request (#483)', () => {
+        expect(ok({ command: 'resume', pane_id: PANE, session_id: 's', prompt_key: 'p1:0123456789abcdef' })).toMatchObject({
+            prompt_key: 'p1:0123456789abcdef'
+        });
+        expect(ok({ command: 'resume', pane_id: PANE, prompt_key: '' })).not.toHaveProperty('prompt_key');
+        expect(ok({ command: 'notification', pane_id: PANE, agent: 'codex', prompt_key: 'p1:0' })).toMatchObject({ prompt_key: 'p1:0' });
+        expect(ok({ command: 'permission-request', pane_id: PANE, tool_name: 'Bash', agent_id: 'agent-7' })).toMatchObject({
+            agent_id: 'agent-7'
+        });
+        expect(ok({ command: 'permission-request', pane_id: PANE, tool_name: 'Bash' })).not.toHaveProperty('agent_id');
+        expect(rejected({ command: 'resume', pane_id: PANE, prompt_key: 3 })).toMatchObject({ reason: 'field-type', field: 'prompt_key' });
+        // The agent and tool beside the key, for the daemon's fallback match.
+        expect(ok({ command: 'resume', pane_id: PANE, prompt_key: 'p1:0', agent_id: 'sub-1', tool_name: 'Bash' })).toMatchObject({
+            agent_id: 'sub-1',
+            tool_name: 'Bash'
+        });
+        expect(ok({ command: 'resume', pane_id: PANE, agent_id: '', tool_name: '' })).toStrictEqual({ command: 'resume', pane_id: PANE_UPPER });
+        expect(ok({ command: 'notification', pane_id: PANE, agent: 'codex', prompt_key: 'p1:0', agent_id: 'sub-1' })).toMatchObject({
+            agent_id: 'sub-1'
+        });
+    });
+
+    it('keeps a notification\'s own session id on the message (#483) as well as on the hook record', () => {
+        const result = decode({ command: 'notification', pane_id: PANE, session_id: 'abc-123', notification_type: 'permission_prompt' });
+        expect(result.ok).toBe(true);
+        if (!result.ok) return;
+        expect(result.message).toMatchObject({ session_id: 'abc-123', notification_type: 'permission_prompt' });
+        expect(result.hook.session_id).toBe('abc-123');
+        expect(ok({ command: 'notification', pane_id: PANE })).not.toHaveProperty('session_id');
+    });
+
     it('exposes the hook fields that feed the dual-fire', () => {
         const result = decode({ command: 'stop', pane_id: PANE, session_id: 'abc-123', agent: 'CODEX' });
         expect(result.ok).toBe(true);

@@ -15,9 +15,17 @@
  *
  * `permission-request` (#388) is the one verb that waits for a reply and prints to stdout;
  * the invariants above still hold for it, and it adds a 3.5 s ceiling on its own runtime.
+ *
+ * `resume` (#483) runs after every tool call, so it sends one line and nothing else: whether it
+ * applies is the daemon's decision (agent-lifecycle.md §5.11), and an older daemon drops the
+ * unknown verb silently. It never stands in for `start`, which would restart the turn's clock.
+ * It names the finished tool as a prompt identity (`agentPromptKey`), never its input, and it
+ * fails fast: one dial, no handoff retry, since a lost resume only means the old behavior.
  */
 
 import fs from 'node:fs';
+
+import { agentPromptKey } from '@kelpi/protocol';
 
 import { parseFlag } from '../args.js';
 import { profileName, requirePaneID, silentRequested, verboseHooksRequested } from '../env.js';
@@ -35,6 +43,7 @@ const VALID_EVENTS = new Set([
     'start',
     'error',
     'notification',
+    'resume',
     'session-start',
     'session-end',
     'permission-request'
@@ -82,6 +91,50 @@ export function countBackgroundTasks(value: JsonValue | undefined): number {
 }
 
 /**
+ * Readable names for Claude Code's StopFailure `error` types (its hooks reference lists exactly
+ * these), for a payload that carries neither a last assistant line nor details.
+ */
+export const STOP_FAILURE_LABELS: Readonly<Record<string, string>> = {
+    rate_limit: 'Rate limit reached',
+    authentication_failed: 'Claude is not logged in',
+    oauth_org_not_allowed: 'This organization is not allowed to use Claude Code',
+    account_on_hold: 'The account is on hold',
+    billing_error: 'Billing error',
+    invalid_request: 'Invalid request',
+    model_not_found: 'Model not found',
+    server_error: 'Claude API server error',
+    max_output_tokens: 'The reply hit the output token limit',
+    cloud_credential_error: 'Cloud credential error',
+    unknown: 'API error'
+};
+
+/** A banner body has room for a sentence, not a transcript. */
+export const STOP_FAILURE_MESSAGE_MAX_BYTES = 512;
+
+/**
+ * The `kelpi event error` message for Claude Code's StopFailure hook, or null for any other
+ * stdin. StopFailure runs INSTEAD of Stop when a turn ends on an API error (a rate limit, an
+ * expired login, a server error), so without it the pane keeps reading `running` after the turn
+ * died. The message is the first of: Claude's own last line ("API Error: Rate limit reached"),
+ * the error's details ("429 Too Many Requests"), or a readable name for its `error` type.
+ */
+export function stopFailureMessage(json: JsonObject): string | null {
+    if (json['hook_event_name'] !== 'StopFailure') return null;
+    const text = (key: string): string | undefined => {
+        const value = json[key];
+        return typeof value === 'string' && value.trim().length > 0 ? value.trim() : undefined;
+    };
+    const type = text('error');
+    const message =
+        text('last_assistant_message') ??
+        text('error_details') ??
+        (type === undefined ? undefined : (STOP_FAILURE_LABELS[type] ?? `API error: ${type}`));
+    if (message === undefined) return null;
+    const capped = capAssistantMessage(message, STOP_FAILURE_MESSAGE_MAX_BYTES);
+    return capped.truncated ? `${capped.text}…` : capped.text;
+}
+
+/**
  * The `last_assistant_message` cap (#387), in UTF-8 bytes. Even escaped six-fold as JSON it
  * stays far below the 64 MB request line limit (wire-protocol.md §2.1).
  */
@@ -107,6 +160,29 @@ export function capAssistantMessage(
         end += char.length;
     }
     return { text: text.slice(0, end), truncated: true };
+}
+
+/** How long `kelpi event resume` may spend connecting, in ms; it never waits out a handoff. */
+export const RESUME_CONNECT_MS = 500;
+
+/**
+ * #483: the prompt identity a hook payload names (`agentPromptKey` over its `agent_id`,
+ * `tool_name` and `tool_input`), or undefined when it names no tool. The daemon computes the same
+ * key from Claude's PermissionRequest, so a resume answers exactly the prompt it came from.
+ */
+export function hookPromptKey(json: JsonObject | null): string | undefined {
+    if (json === null) return undefined;
+    const toolName = asString(json['tool_name']);
+    if (toolName === undefined || toolName.length === 0) return undefined;
+    const agentID = asString(json['agent_id']);
+    // Normalized as `permissionRequestPayload` sends it, so the daemon's key, computed from the
+    // wire's `tool_input`, is this one.
+    const toolInput = json['tool_input'];
+    return agentPromptKey({
+        ...(agentID !== undefined && agentID.length > 0 ? { agentID } : {}),
+        toolName,
+        toolInput: typeof toolInput === 'object' && toolInput !== null && !Array.isArray(toolInput) ? toolInput : {}
+    });
 }
 
 /** The verbs that carry the hook's `transcript_path` on the wire (#387). */
@@ -173,8 +249,11 @@ export const PERMISSION_REPLY_TIMEOUT_SECONDS = 3;
  */
 export const PERMISSION_GUARD_MS = 3500;
 
-/** The stdin strings the request forwards, each only when non-empty. */
-const PERMISSION_REQUEST_FIELDS = ['mcp_server', 'cwd', 'permission_mode', 'session_id'] as const;
+/**
+ * The stdin strings the request forwards, each only when non-empty. `agent_id` (#483) is what
+ * tells a subagent's prompt from the main thread's, for the daemon's prompt identity.
+ */
+const PERMISSION_REQUEST_FIELDS = ['mcp_server', 'cwd', 'permission_mode', 'session_id', 'agent_id'] as const;
 
 /**
  * The `permission-request` wire request built from Claude's PermissionRequest stdin (#388), or
@@ -280,19 +359,19 @@ export async function handleEvent(args: string[]): Promise<void> {
     const eventType = args.shift();
     if (eventType === undefined) {
         errLine(
-            'Usage: kelpi event stop|start|error|notification|session-start|session-end|permission-request [--agent claude|codex] [--message ...] [--title ...] [--body ...]'
+            'Usage: kelpi event stop|start|error|notification|resume|session-start|session-end|permission-request [--agent claude|codex] [--message ...] [--title ...] [--body ...]'
         );
         exit(1);
     }
     if (!VALID_EVENTS.has(eventType)) {
         errLine(`Unknown event type: ${eventType}`);
-        errLine('Valid events: stop, start, error, notification, session-start, session-end, permission-request');
+        errLine('Valid events: stop, start, error, notification, resume, session-start, session-end, permission-request');
         exit(1);
     }
 
     const paneID = requirePaneID();
 
-    const message = parseFlag('--message', args);
+    let message = parseFlag('--message', args);
     let title = parseFlag('--title', args);
     let body = parseFlag('--body', args);
     const agent = parseFlag('--agent', args);
@@ -307,6 +386,10 @@ export async function handleEvent(args: string[]): Promise<void> {
     }
 
     const stdinJSON = readStdinJSON();
+
+    // Claude's StopFailure hook (a turn that died on an API error) says why on stdin; an explicit
+    // `--message` still wins, and a manual `kelpi event error` keeps the daemon's default.
+    if (eventType === 'error' && message === null && stdinJSON !== null) message = stopFailureMessage(stdinJSON);
 
     if (eventType === 'notification') {
         if (agent === 'codex') {
@@ -331,6 +414,8 @@ export async function handleEvent(args: string[]): Promise<void> {
     }
 
     // Sub-agent lifecycle must not touch the pane indicator (the root agent omits agent_id).
+    // `resume` is deliberately not in the list: a subagent's tool can be the one whose prompt
+    // was answered, and the daemon drops a resume nothing armed.
     const agentID = stdinJSON === null ? undefined : asString(stdinJSON['agent_id']);
     if (agentID !== undefined && agentID.length > 0 && (eventType === 'stop' || eventType === 'start')) {
         return;
@@ -350,8 +435,9 @@ export async function handleEvent(args: string[]): Promise<void> {
     if (sessionID !== undefined) payload['session_id'] = sessionID;
     // Whenever a session id is being bound (directly or via the dual-fire), report the
     // profile this hook is running under, so a later resume rebuilds the same environment.
-    // `session-end` drops the id, so the profile would be dead weight there.
-    if (sessionID !== undefined && eventType !== 'session-end') {
+    // `session-end` drops the id, so the profile would be dead weight there, and so would it be
+    // on `resume`, which binds nothing (the daemon excludes it from the dual-fire).
+    if (sessionID !== undefined && eventType !== 'session-end' && eventType !== 'resume') {
         const profile = profileName();
         if (profile !== undefined) payload['profile'] = profile;
     }
@@ -361,6 +447,24 @@ export async function handleEvent(args: string[]): Promise<void> {
     if (backgroundTaskCount > 0) payload['background_tasks'] = backgroundTaskCount;
     // #387: only the hook fields stdin actually carried, so a manual call is unchanged.
     if (stdinJSON !== null) Object.assign(payload, agentHookFields(eventType, agent, stdinJSON));
+    // #483: the prompt a resume answers, and the one a Codex approval opens (its PermissionRequest
+    // is wired to `notification`; Claude's prompts reach the daemon as `permission-request`).
+    if (eventType === 'resume' || (eventType === 'notification' && agent === 'codex')) {
+        const promptKey = hookPromptKey(stdinJSON);
+        if (promptKey !== undefined) {
+            payload['prompt_key'] = promptKey;
+            // The agent and tool beside it, for the daemon's fallback when the input changed
+            // between prompt and result (a Codex notification already carries `tool_name`).
+            const agentID = asString(stdinJSON?.['agent_id']);
+            if (agentID !== undefined && agentID.length > 0) payload['agent_id'] = agentID;
+            const toolName = asString(stdinJSON?.['tool_name']);
+            if (eventType === 'resume' && toolName !== undefined && toolName.length > 0) payload['tool_name'] = toolName;
+        }
+    }
 
-    await sendJSON(payload, `kelpi event ${eventType}`);
+    await sendJSON(
+        payload,
+        `kelpi event ${eventType}`,
+        eventType === 'resume' ? { failFastMs: RESUME_CONNECT_MS } : {}
+    );
 }

@@ -793,8 +793,9 @@ export function createStatusController(options: StatusOptions): StatusController
 
         const nextWaiting = new Set(counts.waitingPaneIDs);
         // §AGNT-077: a pane that stopped waiting withdraws its toast. Visiting the pane is what
-        // clears the status, so this is the native half of "focus dismisses the notification" —
-        // the in-app toast is already dropped client-side. Not gated on whether the transition
+        // clears the status, so this is "focus dismisses the notification" for the shell, which
+        // is its window's only presenter: the page inside it posts no copy of its own (#363,
+        // `client/src/main.tsx`). Not gated on whether the transition
         // happened before we attached: a notification can only exist if we posted it, and one
         // whose pane is no longer waiting is stale either way.
         for (const paneID of noLongerWaitingPanes(waiting, nextWaiting)) {

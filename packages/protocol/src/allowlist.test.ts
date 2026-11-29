@@ -9,6 +9,7 @@ const SPEC_FIRE_AND_FORGET: readonly WireCommandName[] = [
     'stop',
     'error',
     'notification',
+    'resume',
     'session-start',
     'session-end',
     'pane-move',

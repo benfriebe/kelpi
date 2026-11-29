@@ -411,7 +411,7 @@ describe('kelpi runtime', () => {
         vi.useRealTimers();
     });
 
-    function runtimeHarness() {
+    function runtimeHarness(extra: Partial<Parameters<typeof createKelpiRuntime>[0]> = {}) {
         const sockets = createFakeSocketFactory();
         const store = createKelpiStore();
         const runtime = createKelpiRuntime({
@@ -420,7 +420,8 @@ describe('kelpi runtime', () => {
             socketFactory: sockets.factory,
             heartbeatIntervalMs: 0,
             store,
-            notifications: null
+            notifications: null,
+            ...extra
         });
         runtime.connect();
         completeHandshake(sockets.last(), { state: snapshotState() as never });
@@ -571,6 +572,68 @@ describe('kelpi runtime', () => {
             workspaceID: W1,
             visiblePaneIDs: [P1],
             documentVisible: false
+        });
+    });
+
+    /**
+     * #472: a pane only counts as watched while the user is in its window, so the visibility
+     * report carries the window focus (`activation.ts` ▸ `reportedWindowFocus` has the signal).
+     */
+    describe('window focus (#472)', () => {
+        const focusReports = (h: ReturnType<typeof runtimeHarness>) =>
+            reports(h.sockets.last(), 'window-focus-report').map((report) => report['windowFocused']);
+
+        it('in a browser tab follows the page\'s own focus, reporting each change once', () => {
+            const h = runtimeHarness({ shellWindowID: null });
+            h.runtime.activateWorkspace(W1);
+            expect(focusReports(h)).toEqual([true]);
+
+            h.runtime.setDocumentFocused(false);
+            h.runtime.setDocumentFocused(false);
+            h.runtime.setDocumentFocused(true);
+            expect(focusReports(h)).toEqual([true, false, true]);
+            // The visibility report went out once, for the activation: focus never re-sends it.
+            expect(reports(h.sockets.last(), 'visibility-report')).toHaveLength(1);
+        });
+
+        it('in the shell follows the relayed shell-activation and ignores DOM focus (a web pane takes it)', () => {
+            const h = runtimeHarness({ shellWindowID: 'win-1' });
+            h.runtime.setDocumentFocused(false);
+            expect(focusReports(h)).toEqual([true]);
+
+            h.sockets.last().emit({ type: 'shell-activation', active: false, windowID: 'win-1' });
+            expect(focusReports(h)).toEqual([true, false]);
+            // Another window losing focus says nothing about this one.
+            h.sockets.last().emit({ type: 'shell-activation', active: true, windowID: 'win-1' });
+            h.sockets.last().emit({ type: 'shell-activation', active: false, windowID: 'win-2' });
+            expect(focusReports(h)).toEqual([true, false, true]);
+        });
+
+        it('says nothing on a phone, which keeps the old rule', () => {
+            const phone = {
+                innerWidth: 390,
+                innerHeight: 844,
+                matchMedia: () => ({ matches: true })
+            };
+            const h = runtimeHarness({ shellWindowID: null, formFactorWindow: phone });
+            h.runtime.activateWorkspace(W1);
+            h.runtime.setDocumentFocused(false);
+            expect(focusReports(h)).toEqual([]);
+        });
+
+        it('replays the last focus after a reconnect', () => {
+            const h = runtimeHarness({ shellWindowID: null });
+            h.runtime.activateWorkspace(W1);
+            h.runtime.setDocumentFocused(false);
+            const first = h.sockets.last();
+            first.serverClose(1006, 'gone');
+            vi.advanceTimersByTime(60_000);
+            expect(h.sockets.last()).not.toBe(first);
+            completeHandshake(h.sockets.last(), { state: snapshotState() as never });
+            expect(focusReports(h)).toEqual([false]);
+            expect(reports(h.sockets.last(), 'visibility-report')).toEqual([
+                { type: 'visibility-report', workspaceID: W1, visiblePaneIDs: [P1], documentVisible: true }
+            ]);
         });
     });
 

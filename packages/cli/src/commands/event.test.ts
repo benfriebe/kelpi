@@ -2,8 +2,9 @@ import fs from 'node:fs';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-/** Every payload sent to the daemon. */
+/** Every payload sent to the daemon, and the send options of each fire-and-forget line. */
 const sent = vi.hoisted(() => [] as Record<string, unknown>[]);
+const sendOptions = vi.hoisted(() => [] as unknown[]);
 /** What the mocked request/reply send answers, and the options it was last called with. */
 const replies = vi.hoisted(() => ({
     next: (): Promise<string | null> => Promise.resolve(''),
@@ -11,8 +12,9 @@ const replies = vi.hoisted(() => ({
 }));
 vi.mock('../transport.js', async (original) => ({
     ...(await original<object>()),
-    sendJSON: (payload: Record<string, unknown>) => {
+    sendJSON: (payload: Record<string, unknown>, _label: string, options: unknown) => {
         sent.push(payload);
+        sendOptions.push(options);
         return Promise.resolve();
     },
     sendJSONAndReadReply: (payload: Record<string, unknown>, options: unknown) => {
@@ -24,11 +26,18 @@ vi.mock('../transport.js', async (original) => ({
 
 import { setEnv } from '../env.js';
 import { ExitError, resetIO, setIO } from '../io.js';
+import { agentPromptKey } from '@kelpi/protocol';
+
 import {
     ASSISTANT_MESSAGE_MAX_BYTES,
     PERMISSION_GUARD_MS,
+    RESUME_CONNECT_MS,
+    STOP_FAILURE_LABELS,
+    STOP_FAILURE_MESSAGE_MAX_BYTES,
     capAssistantMessage,
-    handleEvent
+    handleEvent,
+    hookPromptKey,
+    stopFailureMessage
 } from './event.js';
 
 const PANE = '1B4E4E5A-9F2B-4C58-8D1F-2A81D9A3E111';
@@ -55,6 +64,7 @@ beforeEach(() => {
 });
 afterEach(() => {
     sent.length = 0;
+    sendOptions.length = 0;
     vi.restoreAllMocks();
     setEnv(process.env);
 });
@@ -161,7 +171,14 @@ describe('kelpi event: Codex hook fields (#387)', () => {
             session_id: SESSION,
             agent: 'codex',
             tool_name: 'Bash',
-            transcript_path: TRANSCRIPT
+            transcript_path: TRANSCRIPT,
+            // #483: the prompt this approval opens, keyed like the PostToolUse that answers it.
+            prompt_key: agentPromptKey({ toolName: 'Bash', toolInput: { command: 'ls' } })
+        });
+        // A Codex subagent's approval names its agent beside the key.
+        expect(await run(['notification', '--agent', 'codex'], { ...payload, agent_id: 'codex-sub-1' })).toMatchObject({
+            agent_id: 'codex-sub-1',
+            prompt_key: agentPromptKey({ agentID: 'codex-sub-1', toolName: 'Bash', toolInput: { command: 'ls' } })
         });
     });
 
@@ -171,6 +188,88 @@ describe('kelpi event: Codex hook fields (#387)', () => {
             pane_id: PANE,
             title: 'Claude Code'
         });
+    });
+});
+
+describe('kelpi event resume (#483)', () => {
+    /** The shape Claude Code pipes to a PostToolUse hook, trimmed to what matters here. */
+    const postToolUse = {
+        session_id: SESSION,
+        transcript_path: TRANSCRIPT,
+        cwd: '/work/app',
+        hook_event_name: 'PostToolUse',
+        tool_name: 'Bash',
+        tool_input: { command: 'pnpm test' },
+        tool_response: { stdout: 'ok' },
+        tool_use_id: 'toolu_01'
+    };
+
+    const bashKey = agentPromptKey({ toolName: 'Bash', toolInput: { command: 'pnpm test' } });
+
+    it('sends one resume line with the session and the prompt identity, never the tool input', async () => {
+        setEnv({ KELPI_PANE_ID: PANE, KELPI_PROFILE: 'work' });
+        expect(await run(['resume'], postToolUse)).toEqual({
+            command: 'resume',
+            pane_id: PANE,
+            session_id: SESSION,
+            prompt_key: bashKey,
+            tool_name: 'Bash'
+        });
+        expect(sent).toHaveLength(1);
+        expect(JSON.stringify(sent[0])).not.toContain('pnpm test');
+    });
+
+    it('fails fast: one bounded dial and no handoff retry, since a lost resume only means the old behavior', async () => {
+        await run(['resume'], postToolUse);
+        expect(sendOptions).toEqual([{ failFastMs: RESUME_CONNECT_MS }]);
+        await run(['stop'], { session_id: SESSION });
+        expect(sendOptions.at(-1)).toEqual({});
+    });
+
+    it('never stands in for start: the verb on the wire is resume, whatever the payload', async () => {
+        await run(['resume'], { ...postToolUse, hook_event_name: 'PostToolUseFailure', error: 'Exit code 1', is_interrupt: false });
+        expect(sent.map((payload) => payload['command'])).toEqual(['resume']);
+    });
+
+    it('still sends for a subagent\'s tool, naming that subagent in the prompt identity', async () => {
+        expect(await run(['resume'], { ...postToolUse, agent_id: 'agent-7', agent_type: 'general-purpose' })).toEqual({
+            command: 'resume',
+            pane_id: PANE,
+            session_id: SESSION,
+            prompt_key: agentPromptKey({ agentID: 'agent-7', toolName: 'Bash', toolInput: { command: 'pnpm test' } }),
+            agent_id: 'agent-7',
+            tool_name: 'Bash'
+        });
+        expect(sent[0]?.['prompt_key']).not.toBe(bashKey);
+    });
+
+    it('carries --agent codex, and works with no stdin at all', async () => {
+        expect(await run(['resume', '--agent', 'codex'], { session_id: SESSION, turn_id: 't1', tool_name: 'Bash' })).toEqual({
+            command: 'resume',
+            pane_id: PANE,
+            session_id: SESSION,
+            agent: 'codex',
+            prompt_key: agentPromptKey({ toolName: 'Bash', toolInput: {} }),
+            tool_name: 'Bash'
+        });
+        expect(await run(['resume'], null)).toEqual({ command: 'resume', pane_id: PANE });
+    });
+
+    it('keys a prompt the same way whatever the key order of its input', () => {
+        expect(hookPromptKey({ tool_name: 'Edit', tool_input: { a: 1, b: { c: [1, 2], d: 'x' } } })).toBe(
+            hookPromptKey({ tool_input: { b: { d: 'x', c: [1, 2] }, a: 1 }, tool_name: 'Edit' })
+        );
+        expect(hookPromptKey({ tool_name: '' })).toBeUndefined();
+        expect(hookPromptKey(null)).toBeUndefined();
+        // A tool_input that is not an object reads as {} on both sides, as permission-request sends it.
+        expect(hookPromptKey({ tool_name: 'Bash', tool_input: ['ls'] })).toBe(agentPromptKey({ toolName: 'Bash', toolInput: {} }));
+    });
+
+    it('is silent outside a pane, like every other verb', async () => {
+        setEnv({});
+        stdin(postToolUse);
+        await expect(handleEvent(['resume'])).rejects.toMatchObject({ name: 'ExitError', code: 0 });
+        expect(sent).toHaveLength(0);
     });
 });
 
@@ -251,6 +350,15 @@ describe('kelpi event permission-request (#388)', () => {
         expect(sent).toEqual([
             { command: 'permission-request', pane_id: PANE, tool_name: 'Bash', tool_input: {}, session_id: 'sess-1', profile: 'work' },
             { command: 'permission-request', pane_id: PANE, tool_name: 'Bash', tool_input: {} }
+        ]);
+    });
+
+    it('forwards the hook\'s agent_id (#483), which tells a subagent\'s prompt from the main thread\'s', async () => {
+        await decide('', { tool_name: 'Bash', tool_input: { command: 'ls' }, agent_id: 'agent-7', agent_type: 'Explore' });
+        await decide('', { tool_name: 'Bash', tool_input: { command: 'ls' }, agent_id: '' });
+        expect(sent).toEqual([
+            { command: 'permission-request', pane_id: PANE, tool_name: 'Bash', tool_input: { command: 'ls' }, agent_id: 'agent-7' },
+            { command: 'permission-request', pane_id: PANE, tool_name: 'Bash', tool_input: { command: 'ls' } }
         ]);
     });
 
@@ -353,6 +461,70 @@ describe('kelpi event permission-request (#388)', () => {
         expect(vi.getTimerCount()).toBe(0);
         expect(await decide(null)).toBe(0);
         expect(vi.getTimerCount()).toBe(0);
+    });
+});
+
+describe('kelpi event error from Claude\'s StopFailure hook', () => {
+    /** The hooks reference's own example: a turn that ended on a rate limit. */
+    const rateLimited = {
+        session_id: SESSION,
+        transcript_path: TRANSCRIPT,
+        cwd: '/work/app',
+        hook_event_name: 'StopFailure',
+        error: 'rate_limit',
+        error_details: '429 Too Many Requests',
+        last_assistant_message: 'API Error: Rate limit reached'
+    };
+
+    it('sends the error with Claude\'s own last line as the banner text', async () => {
+        expect(await run(['error'], rateLimited)).toEqual({
+            command: 'error',
+            pane_id: PANE,
+            message: 'API Error: Rate limit reached',
+            session_id: SESSION
+        });
+    });
+
+    it('falls back to the details, then to a readable name for the error type', () => {
+        const { last_assistant_message: _last, ...noLast } = rateLimited;
+        expect(stopFailureMessage(noLast)).toBe('429 Too Many Requests');
+        const { error_details: _details, ...typeOnly } = noLast;
+        expect(stopFailureMessage(typeOnly)).toBe(STOP_FAILURE_LABELS['rate_limit']);
+        expect(stopFailureMessage({ ...typeOnly, error: 'authentication_failed' })).toBe('Claude is not logged in');
+        expect(stopFailureMessage({ ...typeOnly, error: 'brand_new_kind' })).toBe('API error: brand_new_kind');
+        expect(stopFailureMessage({ ...typeOnly, error: '  ', last_assistant_message: '' })).toBeNull();
+    });
+
+    it('names every error type the hooks reference lists', () => {
+        for (const type of [
+            'rate_limit',
+            'authentication_failed',
+            'oauth_org_not_allowed',
+            'account_on_hold',
+            'billing_error',
+            'invalid_request',
+            'model_not_found',
+            'server_error',
+            'max_output_tokens',
+            'cloud_credential_error',
+            'unknown'
+        ]) {
+            expect(STOP_FAILURE_LABELS[type]).toBeTruthy();
+        }
+    });
+
+    it('keeps a banner to a sentence, marking a cut', () => {
+        const long = stopFailureMessage({ ...rateLimited, last_assistant_message: 'x'.repeat(STOP_FAILURE_MESSAGE_MAX_BYTES + 50) });
+        expect(long).toBe(`${'x'.repeat(STOP_FAILURE_MESSAGE_MAX_BYTES)}…`);
+    });
+
+    it('lets an explicit --message win, and leaves any other stdin without one', async () => {
+        expect(await run(['error', '--message', 'from the flag'], rateLimited)).toMatchObject({ message: 'from the flag' });
+        expect(await run(['error'], { session_id: SESSION, last_assistant_message: 'not a StopFailure' })).toEqual({
+            command: 'error',
+            pane_id: PANE,
+            session_id: SESSION
+        });
     });
 });
 

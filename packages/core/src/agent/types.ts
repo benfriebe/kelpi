@@ -52,6 +52,36 @@ export type AgentEvent =
           readonly title: string;
           readonly body: string;
           readonly backgroundTaskCount: number;
+          /**
+           * Claude's `notification_type` (`permission_prompt`, `idle_prompt`, ...). Absent from
+           * an older CLI and from Codex, whose PermissionRequest is wired to `notification`;
+           * absent reads as a permission prompt (agent-lifecycle.md §5.3).
+           */
+          readonly notificationType?: string | undefined;
+          /** The hook's own session id, the one a permission prompt arms `resume` for (§5.11). */
+          readonly sessionID?: string | undefined;
+          /** The prompt it is about (`agentPromptKey`), when the line names one (Codex). */
+          readonly promptKey?: string | undefined;
+          /** With `promptKey`: the hook's `agent_id` (absent on the main thread) and tool. */
+          readonly agentID?: string | undefined;
+          readonly toolName?: string | undefined;
+      }
+    | {
+          /**
+           * #483: a tool finished inside the turn (Claude's PostToolUse / PostToolUseFailure,
+           * Codex's PostToolUse). Puts the pane back to running after an answered prompt, and
+           * is a silent no-op unless it answers the pane's last pending prompt (§5.11).
+           */
+          readonly type: 'agentResumed';
+          readonly sessionID?: string | undefined;
+          /** The finished tool as a prompt identity (`agentPromptKey`). */
+          readonly promptKey?: string | undefined;
+          /**
+           * The hook's `agent_id` (absent on the main thread) and `tool_name`, for the fallback
+           * match when the tool's input changed between its prompt and its result (§5.11).
+           */
+          readonly agentID?: string | undefined;
+          readonly toolName?: string | undefined;
       }
     | {
           readonly type: 'sessionStarted';
@@ -94,9 +124,49 @@ export interface AgentEventEffects {
     readonly removeDeliveredNotification: boolean;
 }
 
+/**
+ * What the daemon remembers about the pane's current turn beside its agent state (#472, #483;
+ * agent-lifecycle.md §5.11). Transient: never persisted, never sent to a client, and a daemon
+ * restart starts every pane from `EMPTY_AGENT_TURN`. The machine reads it from the context and
+ * returns the next one; the daemon stores that and adds the one fact only it knows, that a
+ * banner actually went out (`bannerSinceRun`).
+ */
+export interface AgentTurnMemory {
+    /**
+     * #483: armed by a permission or elicitation notification. A `resume` naming this session
+     * puts the pane back to running; `sessionID` is null when the arming line carried none.
+     * Null = not armed.
+     */
+    readonly resumeArmed: { readonly sessionID: string | null } | null;
+    /**
+     * #472: a banner went out for the pane since it last entered running, so Claude's
+     * `idle_prompt` about the same finished turn would be a second one.
+     */
+    readonly bannerSinceRun: boolean;
+    /**
+     * #483: the permission prompts open in this turn, oldest first. A `resume` only applies by
+     * answering one of them, and only once none is left: another agent's or tool's result must
+     * not mark the pane running while a prompt is still on screen.
+     */
+    readonly pendingPrompts: readonly PendingPrompt[];
+}
+
+/** #483: one open permission prompt (agent-lifecycle.md §5.11). */
+export interface PendingPrompt {
+    /** `agentPromptKey` over the agent, the tool and its input. */
+    readonly key: string;
+    /** The hook's `agent_id`; null on the main thread. */
+    readonly agentID: string | null;
+    readonly toolName: string;
+}
+
+export const EMPTY_AGENT_TURN: AgentTurnMemory = { resumeArmed: null, bannerSinceRun: false, pendingPrompts: [] };
+
 export interface AgentEventResult {
     readonly state: PaneAgentState;
     readonly effects: AgentEventEffects;
+    /** The pane's turn memory after the event (the context's own when nothing changed it). */
+    readonly turn: AgentTurnMemory;
 }
 
 /** Body of the synthetic "the agent stopped and nobody is watching" notification. */

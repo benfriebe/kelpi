@@ -151,6 +151,21 @@ export interface WsVisibilityReportMessage {
     readonly documentVisible: boolean;
 }
 
+/**
+ * #472: whether the window this client runs in has focus, so a pane only counts as watched while
+ * the user is in that window (agent-lifecycle.md §7.1). A visible document is not enough:
+ * Chromium keeps `visibilityState` visible after an app switch unless the next app covers the
+ * window completely. Its own message rather than a field of the visibility report, because a
+ * visibility report also re-asserts the active workspace (which opens a collapsed parent group),
+ * and a window focusing or blurring must not do that. Additive: a daemon that predates it ignores
+ * an unknown type silently, and a client that never sends it (an older one, a phone) keeps the
+ * old rule. `null` takes a previous answer back.
+ */
+export interface WsWindowFocusReportMessage {
+    readonly type: 'window-focus-report';
+    readonly windowFocused: boolean | null;
+}
+
 /** A control-protocol request object (the same verbs), answered by `command-reply`. */
 export interface WsCommandMessage {
     readonly type: 'command';
@@ -590,6 +605,7 @@ export type WsClientMessage =
     | WsTakeSizeControlMessage
     | WsFocusReportMessage
     | WsVisibilityReportMessage
+    | WsWindowFocusReportMessage
     | WsCommandMessage
     | WsPingMessage
     | WsPushPresenceMessage

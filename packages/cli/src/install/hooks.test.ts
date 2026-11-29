@@ -285,7 +285,23 @@ describe('a non-bare command prefix', () => {
         const written = read(settingsFile());
         expect(written).toContain(`${absolute} event stop`);
         // Exactly one command per event: the bare variant was replaced, not doubled up.
-        expect(written.match(/"command":/g)).toHaveLength(6);
+        expect(written.match(/"command":/g)).toHaveLength(9);
+    });
+});
+
+describe('a matcher the user put on kelpi\'s Notification hook (#472)', () => {
+    it('is still there after a re-run of the installer', () => {
+        fs.mkdirSync(claudeDir, { recursive: true });
+        const settings = JSON.parse(golden('expected-claude-fresh.json')) as { hooks: Record<string, unknown> };
+        settings.hooks['Notification'] = [
+            { matcher: 'permission_prompt|elicitation_dialog', hooks: [{ type: 'command', command: 'kelpi event notification' }] }
+        ];
+        const before = `${JSON.stringify(settings, null, 2)}\n`;
+        fs.writeFileSync(settingsFile(), before, 'utf8');
+
+        const result = run();
+        expect(result.claude.action).toBe('unchanged');
+        expect(read(settingsFile())).toBe(before);
     });
 });
 

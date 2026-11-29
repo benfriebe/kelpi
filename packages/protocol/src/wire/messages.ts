@@ -66,6 +66,47 @@ export interface AgentNotificationMessage {
     transcript_path?: string | undefined;
     /** #387: the tool a Codex PermissionRequest asks about, non-empty. Optional. */
     tool_name?: string | undefined;
+    /**
+     * #483: the hook's own session id, non-empty, when the line carried one. A permission or
+     * elicitation notification arms `resume` for this session (agent-lifecycle.md §5.11); its
+     * §3.1 dual-fire still binds it to the pane, as on every other verb.
+     */
+    session_id?: string | undefined;
+    /**
+     * #483: the prompt this notification is about (`agentPromptKey`), sent by the CLI for a
+     * Codex PermissionRequest, whose payload names the tool. The daemon records it as pending.
+     */
+    prompt_key?: string | undefined;
+    /** #483: with `prompt_key`, the hook's `agent_id`, non-empty; absent on the main thread. */
+    agent_id?: string | undefined;
+}
+
+/**
+ * #483: a tool finished inside the agent's turn (Claude's PostToolUse / PostToolUseFailure,
+ * Codex's PostToolUse). Puts a pane back to running after an answered permission prompt, and
+ * only then: the daemon drops it unless a prompt for the same session armed it. Excluded from
+ * the §3.1 dual-fire, whose synthetic session-start would zero the background count a resume
+ * keeps.
+ */
+export interface AgentResumeMessage {
+    command: 'resume';
+    pane_id: string;
+    /** The hook's session id, non-empty; absent only for a line with no stdin payload. */
+    session_id?: string | undefined;
+    /**
+     * The finished tool as a prompt identity (`agentPromptKey` over the hook's `agent_id`,
+     * `tool_name` and `tool_input`). A resume only applies by removing the pending prompt it
+     * names; absent or unknown, it is ignored.
+     */
+    prompt_key?: string | undefined;
+    /**
+     * The hook's `agent_id` (absent on the main thread) and `tool_name`, both non-empty. When the
+     * key matches nothing because Claude changed the input between prompt and result
+     * (AskUserQuestion, ExitPlanMode), the daemon answers the oldest open prompt of this agent and
+     * tool instead (agent-lifecycle.md §5.11).
+     */
+    agent_id?: string | undefined;
+    tool_name?: string | undefined;
 }
 
 export interface SessionStartMessage {
@@ -106,6 +147,11 @@ export interface PermissionRequestMessage {
     mcp_server?: string | undefined;
     cwd?: string | undefined;
     permission_mode?: string | undefined;
+    /**
+     * #483: the hook's `agent_id` (a subagent or teammate), non-empty. With `tool_name` and
+     * `tool_input` it names the prompt (`agentPromptKey`) a later `resume` must answer.
+     */
+    agent_id?: string | undefined;
     /**
      * The hook's own session id, when the line carried one. Its §3.1 dual-fire binds it to the
      * pane only after this message is handled, so the provider is told this one over the pane's
@@ -1069,6 +1115,7 @@ export type WireMessage =
     | AgentStopMessage
     | AgentErrorMessage
     | AgentNotificationMessage
+    | AgentResumeMessage
     | SessionStartMessage
     | SessionEndMessage
     | PermissionRequestMessage
@@ -1268,6 +1315,7 @@ export const PANE_ID_REQUIRED_COMMANDS: ReadonlySet<WireCommandName> = new Set([
     'stop',
     'error',
     'notification',
+    'resume',
     'session-start',
     'session-end',
     'permission-request',

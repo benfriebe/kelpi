@@ -51,18 +51,27 @@ if (configuredTerminalEngine() === 'xterm') {
     await import('@xterm/xterm/css/xterm.css');
 }
 
+const insideShell = readShellWindowID() !== null;
+
 // agent-lifecycle.md §7.1 (issue #57 agl-m2): the daemon's `attention-request` is the dock
 // bounce's trigger, and a plain browser tab has no dock. Its equivalent is a one-shot title
 // flash while the tab is unfocused (`chrome/attention.ts`). Browser only: inside the Electron
 // shell the same broadcast already bounces the dock (`shell/status.ts`), and that window's
 // title is the shell's to manage.
-const attention = readShellWindowID() === null ? createAttentionSignal() : null;
+const attention = insideShell ? null : createAttentionSignal();
 
 const runtime = createKelpiRuntime({
     url: target.url,
     token: target.token,
     client: { kind: 'browser', name: 'kelpi-web' },
-    ...(attention === null ? {} : { onAttention: () => attention.request() })
+    ...(attention === null ? {} : { onAttention: () => attention.request() }),
+    // agent-lifecycle.md §7.5 (#363): inside the Electron shell its main process posts every
+    // desktop notification natively, from its own status connection (`shell/src/status.ts`),
+    // so this page posts none. The shell grants the page the `notifications` permission, so the
+    // renderer's manager used to post a Web Notification for the same broadcast, and macOS
+    // showed two banners for every waiting, agent and OSC notification. A browser tab keeps its
+    // manager: there it is the only presenter.
+    ...(insideShell ? { notifications: null } : {})
 });
 
 // `data-form-factor` on `<html>`, before the first render and kept current for the life of the

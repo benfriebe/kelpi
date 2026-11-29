@@ -23,7 +23,8 @@
  * fault caught by the last-resort `.catch` answers abstain and publishes no event.
  */
 
-import { pluginRecord, type JsonObject, type JsonValue } from '@kelpi/protocol';
+import { withPendingPrompt, withoutPendingPrompt } from '@kelpi/core/agent';
+import { agentPromptKey, pluginRecord, type JsonObject, type JsonValue } from '@kelpi/protocol';
 
 import { findPaneAnywhere, workspaceByID } from '../../store/index.js';
 import { permissionRequestEvent } from './agent-events.js';
@@ -122,6 +123,19 @@ export function permissionHandlerEntries(deps: AppDeps): readonly (readonly [str
                 return;
             }
             const { pane } = location;
+            // #483: the prompt is open from now until it is decided without the user, or its
+            // tool's result (`resume`) answers it. Recorded before the provider is asked, so a
+            // parallel tool's result cannot resume the pane in the meantime (agent-lifecycle.md
+            // §5.11). The key is the CLI's: the same agent, tool and input.
+            const promptKey = agentPromptKey({ agentID: msg.agent_id, toolName: msg.tool_name, toolInput: msg.tool_input });
+            deps.agentTurns.set(
+                msg.pane_id,
+                withPendingPrompt(deps.agentTurns.get(msg.pane_id), {
+                    key: promptKey,
+                    agentID: msg.agent_id ?? null,
+                    toolName: msg.tool_name
+                })
+            );
             // The line's own session id first: its dual-fire binds the pane only after this handler
             // ran, and a provider that remembers grants per session must not be told the previous one.
             const sessionID = msg.session_id ?? pane.agentSessionID ?? undefined;
@@ -141,6 +155,11 @@ export function permissionHandlerEntries(deps: AppDeps): readonly (readonly [str
                     // Read before `ok()` closes it: a closed handle means the CLI already left.
                     const delivered = reply !== null && !reply.closed;
                     ok(reply, { ...decision, ...(provider !== undefined ? { provider } : {}) });
+                    // Decided for the user: no prompt is shown, so none stays open. An allowed
+                    // tool's result then finds nothing to answer, and a denied one never comes.
+                    if (delivered && decision.behavior !== 'abstain') {
+                        deps.agentTurns.set(msg.pane_id, withoutPendingPrompt(deps.agentTurns.get(msg.pane_id), promptKey));
+                    }
                     if (delivered) {
                         deps.log(
                             `permission-request: pane ${msg.pane_id} tool ${msg.tool_name}: ${decision.behavior} (provider ${provider ?? 'none'})`

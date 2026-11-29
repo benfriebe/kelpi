@@ -1,11 +1,12 @@
 /**
  * The `session_id` dual-fire (wire-protocol.md §3.1, port note 7).
  *
- * After a line parses, if the command is neither `session-start` nor `session-end`, and the
- * line carries a valid `pane_id` plus a non-empty `session_id`, the server synthesizes an
- * extra `sessionStarted(paneID, sessionID, agent)` event **after** the primary one. That is
+ * After a line parses, if the command is none of `session-start`, `session-end` and `resume`,
+ * and the line carries a valid `pane_id` plus a non-empty `session_id`, the server synthesizes
+ * an extra `sessionStarted(paneID, sessionID, agent)` event **after** the primary one. That is
  * how a bare `stop` / `notification` hook keeps the pane's tracked session id fresh.
- * `session-end` is excluded because its whole purpose is to drop the id.
+ * `session-end` is excluded because its whole purpose is to drop the id, `resume` for the
+ * reason `DUAL_FIRE_EXCLUDED` gives.
  *
  * Deliberate fix (PLAN.md): the synthesized event never gets a reply handle, even when the
  * primary command is allowlisted — the Swift server allocates a second, never-answered
@@ -28,7 +29,12 @@ export interface SynthesizedSessionStart {
     readonly profile?: string | undefined;
 }
 
-const DUAL_FIRE_EXCLUDED: ReadonlySet<WireCommandName> = new Set(['session-start', 'session-end']);
+/**
+ * `resume` (#483) is excluded because a synthetic session-start zeroes the background count, and
+ * a resume is the same turn carrying on: it keeps that count, and the session it names only has
+ * to match the one already armed.
+ */
+const DUAL_FIRE_EXCLUDED: ReadonlySet<WireCommandName> = new Set(['session-start', 'session-end', 'resume']);
 
 /** Returns the synthesized session-start event for a decoded line, when the rule applies. */
 export function synthesizeSessionStart(decoded: WireDecodeSuccess): SynthesizedSessionStart | undefined {

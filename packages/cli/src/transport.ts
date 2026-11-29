@@ -220,8 +220,12 @@ function routeRetryWindowMs(): number {
     return Number.isFinite(parsed) && parsed >= 0 ? parsed : ROUTE_RETRY_WINDOW_MS;
 }
 
-/** `deadlineAt` (epoch ms) is a wall-clock bound on the whole connect, retries included. */
-async function connect(deadlineAt?: number): Promise<ConnectOutcome> {
+/**
+ * `deadlineAt` (epoch ms) is a wall-clock bound on the whole connect, retries included. `retry`
+ * false dials once, for a line whose loss costs nothing (`kelpi event resume`).
+ */
+async function connect(deadlineAt?: number, retry = true): Promise<ConnectOutcome> {
+    if (!retry) return connectOnce(deadlineAt);
     const deadline = Math.min(Date.now() + routeRetryWindowMs(), deadlineAt ?? Number.POSITIVE_INFINITY);
     for (;;) {
         const outcome = await connectOnce(deadlineAt);
@@ -276,13 +280,23 @@ function encode(payload: JsonObject): string {
 
 // ── fire and forget ─────────────────────────────────────────────────────────────────
 
+export interface SendOptions {
+    /**
+     * A wall-clock bound on the connect, in ms, and no pane-route retry: for a line sent so often
+     * that waiting out a daemon handoff would stall the agent, and whose loss only means the old
+     * behavior (`kelpi event resume`, agent-lifecycle.md §5.11). Absent = the usual connect.
+     */
+    readonly failFastMs?: number | undefined;
+}
+
 /**
  * Write one line and close. Any transport failure prints a `Warning:` (unless suppressed)
- * and exits 0 — never a non-zero code, never a hang.
+ * and exits 0, never a non-zero code, never a hang.
  */
-export async function sendJSON(payload: JsonObject, commandLabel = 'kelpi'): Promise<void> {
+export async function sendJSON(payload: JsonObject, commandLabel = 'kelpi', options: SendOptions = {}): Promise<void> {
     lastTransportFailure = null;
-    const outcome = await connect();
+    const outcome =
+        options.failFastMs === undefined ? await connect() : await connect(Date.now() + options.failFastMs, false);
     if (outcome.socket === undefined) {
         lastTransportFailure = outcome.failure ?? null;
         handleFireAndForgetTransportFailure(commandLabel);

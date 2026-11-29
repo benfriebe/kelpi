@@ -1229,10 +1229,14 @@ shouldBounce = !isAppActive && !hasBackgroundWork
   flips `visibilityState` only on minimize, hide or full occlusion, so right after the user
   switches apps the Kelpi window still reads visible unless the next app covers it completely,
   and the `Stop` banner was skipped for exactly the turns that ended while they were gone. Each
-  client now reports `windowFocused` on its visibility report, the daemon keeps it per session,
-  and `attends()` refuses a session that reported `false`
-  (`packages/daemon/src/ws/sync.ts:2458-2461`, `:3814-3827`). An absent field (an older client,
-  a phone) is today's rule, so there is no protocol bump. The client's signal
+  client now sends `window-focus-report {windowFocused}`, the daemon keeps it per session, and
+  `attends()` refuses a session that reported `false`
+  (`packages/daemon/src/ws/sync.ts:2045-2050`, `:3814-3827`). A client that never sends it (an
+  older client, a phone) keeps today's rule, and so does `null`, so there is no protocol bump.
+  It is its own message rather than a field of the visibility report on purpose: a visibility
+  report also re-asserts the client's active workspace, which opens a collapsed parent group
+  (§WS-112), and a Cmd-Tab must not open the sidebar. A daemon older than the message drops an
+  unknown client message type silently, so a new client changes nothing there either. The client's signal
   (`reportedWindowFocus`, `packages/client/src/state/activation.ts:65-92`):
   - **Inside the Electron shell**, the relayed `shell-activation` for that window, which is the
     OS window focus (`BrowserWindow` focus and blur, `packages/shell/src/main.ts:888-913`). DOM
@@ -1244,8 +1248,10 @@ shouldBounce = !isAppActive && !hasBackgroundWork
     lanes make a pane unattended by hiding the app or by focusing another pane, as before.
   - **In a plain browser**, the page's window focus: `focus` / `blur`, read back through
     `document.hasFocus()` a task after a blur, so focus moving into one of the page's frames (a
-    plugin view) still counts as focused; while it sits there `hasFocus()` is polled every
-    second, since the page hears nothing when the user then leaves
+    plugin view) still counts as focused. From the page's own blur to its next focus,
+    while the page is visible, `hasFocus()` is polled every second, because once focus is in a
+    frame the page hears nothing when the user leaves from it or comes straight back into it;
+    a hidden page stops polling and starts again when shown
     (`packages/client/src/state/window-focus.ts`). An untargeted `shell-activation` (a harness
     standing in for a shell) can also clear it.
   - **On a phone**, nothing: its visibility already says whether it is looked at.
@@ -1949,8 +1955,9 @@ interface SystemStats {
     `session-start`, a manual override, an applied resume). It sets `running` and keeps
     `agentStartedAt` and `backgroundTaskCount`; otherwise it changes no status. A tool result
     that names no open prompt is ignored entirely. The turn memory is never persisted or sent.
-21. A client that reports `windowFocused: false` attends no pane (§7.1, #472); one that reports
-    none keeps the pre-#472 rule. `isAppActive` and the dock bounce do not read it.
+21. A client that reports `window-focus-report {windowFocused: false}` attends no pane (§7.1,
+    #472); one that reports none, or `null`, keeps the pre-#472 rule. `isAppActive` and the
+    dock bounce do not read it, and it never re-asserts the active workspace.
 22. A notification type that waits on nobody (§5.3) changes no status; one Kelpi does not know
     keeps the old stop transition.
 

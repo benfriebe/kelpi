@@ -1031,27 +1031,22 @@ describe('broadcast', () => {
         expect(other.transport.ofType('notification')).toHaveLength(1);
     });
 
-    describe('window focus on the visibility report (#472)', () => {
-        function attending(windowFocused?: boolean) {
+    describe('window focus (#472)', () => {
+        function attending(windowFocused?: boolean | null) {
             const f = fixture();
             const client = f.connect();
             client.session.handleMessage(hello());
             client.session.handleMessage(JSON.stringify({ type: 'focus-report', workspaceID: W1, paneID: f.paneID }));
-            const report = (focused?: boolean): void =>
-                client.session.handleMessage(
-                    JSON.stringify({
-                        type: 'visibility-report',
-                        workspaceID: W1,
-                        visiblePaneIDs: [f.paneID],
-                        documentVisible: true,
-                        ...(focused === undefined ? {} : { windowFocused: focused })
-                    })
-                );
-            report(windowFocused);
-            return { f, client, report };
+            client.session.handleMessage(
+                JSON.stringify({ type: 'visibility-report', workspaceID: W1, visiblePaneIDs: [f.paneID], documentVisible: true })
+            );
+            const focus = (focused: unknown): void =>
+                client.session.handleMessage(JSON.stringify({ type: 'window-focus-report', windowFocused: focused }));
+            if (windowFocused !== undefined) focus(windowFocused);
+            return { f, client, focus };
         }
 
-        it('keeps the old rule when the report carries none (an older client, a phone)', () => {
+        it('keeps the old rule for a client that never reports it (an older client, a phone)', () => {
             const { f, client } = attending();
             expect(client.session.windowFocused).toBeNull();
             expect(f.hub.isPaneAttended(W1, f.paneID)).toBe(true);
@@ -1080,26 +1075,35 @@ describe('broadcast', () => {
             expect(client.transport.ofType('notification')).toHaveLength(1);
         });
 
-        it('follows each report, and a later one without the field reads as unknown again', () => {
-            const { f, report } = attending(false);
-            report(true);
+        it('follows each report; null or a non-boolean takes it back to unknown', () => {
+            const { f, focus, client } = attending(false);
+            focus(true);
             expect(f.hub.isPaneAttended(W1, f.paneID)).toBe(true);
-            report(false);
+            focus(false);
             expect(f.hub.isPaneAttended(W1, f.paneID)).toBe(false);
-            report(undefined);
-            expect(f.hub.isPaneAttended(W1, f.paneID)).toBe(true);
-        });
-
-        it('ignores a value that is not a boolean', () => {
-            const f = fixture();
-            const client = f.connect();
-            client.session.handleMessage(hello());
-            client.session.handleMessage(JSON.stringify({ type: 'focus-report', workspaceID: W1, paneID: f.paneID }));
-            client.session.handleMessage(
-                JSON.stringify({ type: 'visibility-report', workspaceID: W1, visiblePaneIDs: [f.paneID], documentVisible: true, windowFocused: 'no' })
-            );
+            focus(null);
             expect(client.session.windowFocused).toBeNull();
             expect(f.hub.isPaneAttended(W1, f.paneID)).toBe(true);
+            focus(false);
+            focus('no');
+            expect(client.session.windowFocused).toBeNull();
+        });
+
+        it('leaves a collapsed parent group collapsed across a blur and a focus', () => {
+            // A visibility report re-asserts the active workspace, which opens a collapsed parent
+            // (§WS-112). Window focus must not: it rides its own message for exactly this reason.
+            const { f, focus, client } = attending();
+            f.store.dispatch(
+                { type: 'create-group', id: G1, name: 'Client', now: NOW },
+                { type: 'move-workspace-to-group', id: W1, groupID: G1, index: null },
+                { type: 'set-group-collapsed', id: G1, collapsed: true }
+            );
+            const deltas = client.transport.ofType('delta').length;
+            focus(false);
+            focus(true);
+            focus(false);
+            expect(f.store.state().groups[0]?.isCollapsed).toBe(true);
+            expect(client.transport.ofType('delta').length).toBe(deltas);
         });
     });
 

@@ -342,28 +342,35 @@ describe('CommandClient reports', () => {
         ]);
     });
 
-    it('carries the window focus on every visibility report once it is known (#472)', () => {
+    it('reports window focus as its own message, never re-sending the visibility report (#472)', () => {
         const h = harness();
-        // Before any report there is nothing to re-send; the first one carries it.
+        h.client.reportVisibility('W1', [PANE], true);
         h.client.reportWindowFocus(true);
-        expect(reports(h.socket(), 'visibility-report')).toEqual([]);
-        h.client.reportVisibility('W1', [PANE], true);
         h.client.reportWindowFocus(false);
         h.client.reportWindowFocus(false);
-        h.client.reportVisibility('W1', [PANE], true);
         h.client.reportWindowFocus(undefined);
 
-        expect(reports(h.socket(), 'visibility-report')).toEqual([
-            { type: 'visibility-report', workspaceID: 'W1', visiblePaneIDs: [PANE], documentVisible: true, windowFocused: true },
-            { type: 'visibility-report', workspaceID: 'W1', visiblePaneIDs: [PANE], documentVisible: true, windowFocused: false },
-            // Back to unknown: the next report says nothing, which the daemon reads as the old rule.
-            { type: 'visibility-report', workspaceID: 'W1', visiblePaneIDs: [PANE], documentVisible: true }
+        // A visibility report re-asserts the active workspace, which opens a collapsed parent
+        // group; a window focusing or blurring must not.
+        expect(reports(h.socket(), 'visibility-report')).toHaveLength(1);
+        expect(reports(h.socket(), 'window-focus-report')).toEqual([
+            { type: 'window-focus-report', windowFocused: true },
+            { type: 'window-focus-report', windowFocused: false },
+            // Back to unknown takes the earlier answer back.
+            { type: 'window-focus-report', windowFocused: null }
         ]);
+    });
 
+    it('replays a known window focus after a reconnect, and nothing when it is unknown', () => {
+        const h = harness();
+        h.client.reportVisibility('W1', [PANE], true);
+        h.client.reportWindowFocus(false);
         h.redial();
-        expect(reports(h.socket(), 'visibility-report')).toEqual([
-            { type: 'visibility-report', workspaceID: 'W1', visiblePaneIDs: [PANE], documentVisible: true }
-        ]);
+        expect(reports(h.socket(), 'window-focus-report')).toEqual([{ type: 'window-focus-report', windowFocused: false }]);
+
+        h.client.reportWindowFocus(undefined);
+        h.redial();
+        expect(reports(h.socket(), 'window-focus-report')).toEqual([]);
     });
 
     it('re-asserts focus and visibility after a reconnect', () => {

@@ -2042,6 +2042,12 @@ export function createSyncHub(options: SyncHubOptions): SyncHub {
                 case 'visibility-report':
                     this.visibilityReport(parsed);
                     return;
+                case 'window-focus-report':
+                    // #472: its own message, so a window focusing or blurring never re-asserts the
+                    // active workspace (a visibility report does, and that opens a collapsed
+                    // parent). A non-boolean (`null` included) takes the answer back to unknown.
+                    this.windowFocused = typeof parsed['windowFocused'] === 'boolean' ? parsed['windowFocused'] : null;
+                    return;
                 case 'command':
                     this.command(parsed);
                     return;
@@ -2455,10 +2461,6 @@ export function createSyncHub(options: SyncHubOptions): SyncHub {
             const visible = Array.isArray(raw) ? raw.filter((entry): entry is string => typeof entry === 'string') : [];
             this.visiblePaneIDs = new Set(visible);
             this.documentVisible = message['documentVisible'] === true;
-            // #472: each report states it afresh, so a report without it (an older client, a
-            // phone) is "unknown", never a stale answer from an earlier one.
-            const focused = message['windowFocused'];
-            this.windowFocused = typeof focused === 'boolean' ? focused : null;
             // A backgrounded tab must not claim the active workspace back from a visible one.
             if (workspaceID !== undefined && this.documentVisible) this.setActiveWorkspace(workspaceID);
         }

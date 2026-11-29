@@ -73,7 +73,11 @@ describe('prompt identity over PermissionRequest / tool-result pairs (#483)', ()
             'bash-failure',
             'subagent-bash',
             'ask-user-question',
-            'exit-plan-mode'
+            'exit-plan-mode',
+            'captured-bash',
+            'captured-write',
+            'captured-edit',
+            'captured-subagent-bash'
         ]);
     });
 

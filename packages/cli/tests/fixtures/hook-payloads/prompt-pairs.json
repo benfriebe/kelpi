@@ -1,8 +1,8 @@
 {
   "_about": [
     "#483 prompt-identity pairs (agent-lifecycle.md 5.11): a PermissionRequest stdin and the PostToolUse or PostToolUseFailure stdin that answers it.",
-    "source says where each payload comes from. Only bash-spike's PermissionRequest is a real capture (Claude Code 2.1.296, the #388 spike; home anonymised). The rest follow the Claude Code hooks reference (code.claude.com/docs/en/hooks, 2026-11-29): PermissionRequest carries tool_name and tool_input but no tool_use_id; PostToolUse adds tool_response, tool_use_id and duration_ms; a subagent's tool hooks carry agent_id and agent_type.",
-    "A live capture with claude -p was not taken: a nested Claude run under an auto-approving PermissionRequest hook was refused by this environment's permission policy. AskUserQuestion and ExitPlanMode cannot be answered in -p either. The ExitPlanMode input change (planFilePath injected) and the AskUserQuestion one (answers added) are as described in the #483 review, not observed.",
+    "source says where each payload comes from. The captured-* pairs are real, both sides (Claude Code 2.1.332, `claude -p --model haiku` under a PermissionRequest hook that allowed only `touch kelpi-capture*.txt` and Write/Edit inside the capture's own directory; paths anonymised). bash-spike's PermissionRequest is real too (2.1.296, the #388 spike). The rest follow the Claude Code hooks reference (code.claude.com/docs/en/hooks, 2026-11-29): PermissionRequest carries tool_name and tool_input but no tool_use_id; PostToolUse adds tool_response, tool_use_id and duration_ms; a subagent's tool hooks carry agent_id and agent_type.",
+    "Observed in the captures: tool_input is identical between each PermissionRequest and its PostToolUse, and a subagent's PermissionRequest carries the same agent_id as its PostToolUse. A read-only Bash command (echo) never asks, so it fires PostToolUse with no PermissionRequest. AskUserQuestion and ExitPlanMode cannot be answered in -p, so their input changes (answers added, planFilePath injected) follow the #483 review, not a capture.",
     "expect: exact = the daemon's key from permission-request equals the CLI's resume key; fallback = they differ and the resume answers the prompt by agent and tool."
   ],
   "pairs": [
@@ -334,6 +334,257 @@
         },
         "tool_use_id": "toolu_01ABCDEFGHIJKLMNOPQRSTUV",
         "duration_ms": 42
+      }
+    },
+    {
+      "name": "captured-bash",
+      "source": "captured: Claude Code 2.1.332, claude -p --model haiku, 2026-11-29",
+      "expect": "exact",
+      "permissionRequest": {
+        "session_id": "ed66b98f-11db-4371-bd1f-5f41d5c32596",
+        "transcript_path": "/Users/dev/.claude/projects/-private-tmp-claude-501--Users-dev-kelpi-worktrees-kelpi-kelpi-memory-e919c1b4-e71a-4146-8540-1c0fe5205844-scratchpad-capture-nEQH-work/ed66b98f-11db-4371-bd1f-5f41d5c32596.jsonl",
+        "cwd": "/work/app",
+        "prompt_id": "4874fd38-b251-42c8-83ef-ce5d06491e2c",
+        "permission_mode": "default",
+        "effort": {
+          "level": "medium"
+        },
+        "hook_event_name": "PermissionRequest",
+        "tool_name": "Bash",
+        "tool_input": {
+          "command": "touch kelpi-capture.txt",
+          "description": "Create empty file kelpi-capture.txt"
+        },
+        "permission_suggestions": [
+          {
+            "type": "addDirectories",
+            "directories": [
+              "/work/app"
+            ],
+            "destination": "session"
+          },
+          {
+            "type": "setMode",
+            "mode": "acceptEdits",
+            "destination": "session"
+          }
+        ]
+      },
+      "result": {
+        "session_id": "ed66b98f-11db-4371-bd1f-5f41d5c32596",
+        "transcript_path": "/Users/dev/.claude/projects/-private-tmp-claude-501--Users-dev-kelpi-worktrees-kelpi-kelpi-memory-e919c1b4-e71a-4146-8540-1c0fe5205844-scratchpad-capture-nEQH-work/ed66b98f-11db-4371-bd1f-5f41d5c32596.jsonl",
+        "cwd": "/work/app",
+        "prompt_id": "4874fd38-b251-42c8-83ef-ce5d06491e2c",
+        "permission_mode": "default",
+        "effort": {
+          "level": "medium"
+        },
+        "hook_event_name": "PostToolUse",
+        "tool_name": "Bash",
+        "tool_input": {
+          "command": "touch kelpi-capture.txt",
+          "description": "Create empty file kelpi-capture.txt"
+        },
+        "tool_response": {
+          "stdout": "",
+          "stderr": "",
+          "interrupted": false,
+          "isImage": false,
+          "noOutputExpected": true
+        },
+        "tool_use_id": "toolu_01EZ2GQyibDdH9pA5pbSm7RA",
+        "duration_ms": 452
+      }
+    },
+    {
+      "name": "captured-write",
+      "source": "captured: Claude Code 2.1.332, claude -p --model haiku, 2026-11-29",
+      "expect": "exact",
+      "permissionRequest": {
+        "session_id": "bc21ddfe-6e03-4a9f-a98f-4e0ccd2d5411",
+        "transcript_path": "/Users/dev/.claude/projects/-private-tmp-claude-501--Users-dev-kelpi-worktrees-kelpi-kelpi-memory-e919c1b4-e71a-4146-8540-1c0fe5205844-scratchpad-capture-nEQH-work/bc21ddfe-6e03-4a9f-a98f-4e0ccd2d5411.jsonl",
+        "cwd": "/work/app",
+        "prompt_id": "42312d50-f379-4915-84d4-0cfb60082255",
+        "permission_mode": "default",
+        "effort": {
+          "level": "medium"
+        },
+        "hook_event_name": "PermissionRequest",
+        "tool_name": "Write",
+        "tool_input": {
+          "file_path": "/work/app/notes.txt",
+          "content": "alpha\n"
+        },
+        "permission_suggestions": [
+          {
+            "type": "setMode",
+            "mode": "acceptEdits",
+            "destination": "session"
+          }
+        ]
+      },
+      "result": {
+        "session_id": "bc21ddfe-6e03-4a9f-a98f-4e0ccd2d5411",
+        "transcript_path": "/Users/dev/.claude/projects/-private-tmp-claude-501--Users-dev-kelpi-worktrees-kelpi-kelpi-memory-e919c1b4-e71a-4146-8540-1c0fe5205844-scratchpad-capture-nEQH-work/bc21ddfe-6e03-4a9f-a98f-4e0ccd2d5411.jsonl",
+        "cwd": "/work/app",
+        "prompt_id": "42312d50-f379-4915-84d4-0cfb60082255",
+        "permission_mode": "default",
+        "effort": {
+          "level": "medium"
+        },
+        "hook_event_name": "PostToolUse",
+        "tool_name": "Write",
+        "tool_input": {
+          "file_path": "/work/app/notes.txt",
+          "content": "alpha\n"
+        },
+        "tool_response": {
+          "type": "create",
+          "filePath": "/work/app/notes.txt",
+          "content": "alpha\n",
+          "structuredPatch": [],
+          "originalFile": null,
+          "userModified": false
+        },
+        "tool_use_id": "toolu_01UyJy4pJFbWEmD5yWKUXP9S",
+        "duration_ms": 4
+      }
+    },
+    {
+      "name": "captured-edit",
+      "source": "captured: Claude Code 2.1.332, claude -p --model haiku, 2026-11-29",
+      "expect": "exact",
+      "permissionRequest": {
+        "session_id": "bc21ddfe-6e03-4a9f-a98f-4e0ccd2d5411",
+        "transcript_path": "/Users/dev/.claude/projects/-private-tmp-claude-501--Users-dev-kelpi-worktrees-kelpi-kelpi-memory-e919c1b4-e71a-4146-8540-1c0fe5205844-scratchpad-capture-nEQH-work/bc21ddfe-6e03-4a9f-a98f-4e0ccd2d5411.jsonl",
+        "cwd": "/work/app",
+        "prompt_id": "42312d50-f379-4915-84d4-0cfb60082255",
+        "permission_mode": "default",
+        "effort": {
+          "level": "medium"
+        },
+        "hook_event_name": "PermissionRequest",
+        "tool_name": "Edit",
+        "tool_input": {
+          "file_path": "/work/app/notes.txt",
+          "old_string": "alpha",
+          "new_string": "beta",
+          "replace_all": false
+        },
+        "permission_suggestions": [
+          {
+            "type": "setMode",
+            "mode": "acceptEdits",
+            "destination": "session"
+          }
+        ]
+      },
+      "result": {
+        "session_id": "bc21ddfe-6e03-4a9f-a98f-4e0ccd2d5411",
+        "transcript_path": "/Users/dev/.claude/projects/-private-tmp-claude-501--Users-dev-kelpi-worktrees-kelpi-kelpi-memory-e919c1b4-e71a-4146-8540-1c0fe5205844-scratchpad-capture-nEQH-work/bc21ddfe-6e03-4a9f-a98f-4e0ccd2d5411.jsonl",
+        "cwd": "/work/app",
+        "prompt_id": "42312d50-f379-4915-84d4-0cfb60082255",
+        "permission_mode": "default",
+        "effort": {
+          "level": "medium"
+        },
+        "hook_event_name": "PostToolUse",
+        "tool_name": "Edit",
+        "tool_input": {
+          "file_path": "/work/app/notes.txt",
+          "old_string": "alpha",
+          "new_string": "beta",
+          "replace_all": false
+        },
+        "tool_response": {
+          "filePath": "/work/app/notes.txt",
+          "oldString": "alpha",
+          "newString": "beta",
+          "originalFile": "alpha\n",
+          "structuredPatch": [
+            {
+              "oldStart": 1,
+              "oldLines": 1,
+              "newStart": 1,
+              "newLines": 1,
+              "lines": [
+                "-alpha",
+                "+beta"
+              ]
+            }
+          ],
+          "userModified": false,
+          "replaceAll": false
+        },
+        "tool_use_id": "toolu_019CrgSUekXyL6aeKkKujZ9t",
+        "duration_ms": 2
+      }
+    },
+    {
+      "name": "captured-subagent-bash",
+      "source": "captured: Claude Code 2.1.332, claude -p --model haiku, 2026-11-29",
+      "expect": "exact",
+      "permissionRequest": {
+        "session_id": "cddf0c53-327a-4c19-b586-9930c9a3b061",
+        "transcript_path": "/Users/dev/.claude/projects/-private-tmp-claude-501--Users-dev-kelpi-worktrees-kelpi-kelpi-memory-e919c1b4-e71a-4146-8540-1c0fe5205844-scratchpad-capture-nEQH-work/cddf0c53-327a-4c19-b586-9930c9a3b061.jsonl",
+        "cwd": "/work/app",
+        "prompt_id": "d04995da-2c9f-43f9-8527-edeb3bcddf0b",
+        "permission_mode": "default",
+        "agent_id": "ab6a61d3872530763",
+        "agent_type": "general-purpose",
+        "effort": {
+          "level": "medium"
+        },
+        "hook_event_name": "PermissionRequest",
+        "tool_name": "Bash",
+        "tool_input": {
+          "command": "touch kelpi-capture-sub.txt",
+          "description": "Create kelpi-capture-sub.txt in the working directory",
+          "dangerouslyDisableSandbox": false
+        },
+        "permission_suggestions": [
+          {
+            "type": "addDirectories",
+            "directories": [
+              "/work/app"
+            ],
+            "destination": "session"
+          },
+          {
+            "type": "setMode",
+            "mode": "acceptEdits",
+            "destination": "session"
+          }
+        ]
+      },
+      "result": {
+        "session_id": "cddf0c53-327a-4c19-b586-9930c9a3b061",
+        "transcript_path": "/Users/dev/.claude/projects/-private-tmp-claude-501--Users-dev-kelpi-worktrees-kelpi-kelpi-memory-e919c1b4-e71a-4146-8540-1c0fe5205844-scratchpad-capture-nEQH-work/cddf0c53-327a-4c19-b586-9930c9a3b061.jsonl",
+        "cwd": "/work/app",
+        "prompt_id": "d04995da-2c9f-43f9-8527-edeb3bcddf0b",
+        "permission_mode": "default",
+        "agent_id": "ab6a61d3872530763",
+        "agent_type": "general-purpose",
+        "effort": {
+          "level": "medium"
+        },
+        "hook_event_name": "PostToolUse",
+        "tool_name": "Bash",
+        "tool_input": {
+          "command": "touch kelpi-capture-sub.txt",
+          "description": "Create kelpi-capture-sub.txt in the working directory",
+          "dangerouslyDisableSandbox": false
+        },
+        "tool_response": {
+          "stdout": "",
+          "stderr": "",
+          "interrupted": false,
+          "isImage": false,
+          "noOutputExpected": true,
+          "dangerouslyDisableSandbox": false
+        },
+        "tool_use_id": "toolu_01JxuDVXRQJ1sxo8y6G2UnDV",
+        "duration_ms": 450
       }
     }
   ]

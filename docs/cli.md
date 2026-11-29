@@ -625,13 +625,15 @@ Run by Claude Code's `PostToolUse` and `PostToolUseFailure` hooks (installed wit
 fires after every tool call. It sends one line and nothing else:
 
 ```json
-{"command":"resume","pane_id":"<KELPI_PANE_ID>","session_id":"<stdin session_id>","prompt_key":"p1:<16 hex>","agent":"codex"}
+{"command":"resume","pane_id":"<KELPI_PANE_ID>","session_id":"<stdin session_id>","prompt_key":"p1:<16 hex>","agent_id":"<stdin agent_id>","tool_name":"Bash","agent":"codex"}
 ```
 
 `session_id` only when stdin carried one, `agent` only with `--agent`, `prompt_key` only when
 stdin names a tool: `agentPromptKey` over stdin's `agent_id`, `tool_name` and `tool_input` (a
 non-object input reads as `{}`, as `permission-request` sends it), so the tool input itself
-never travels (`hookPromptKey`, `packages/cli/src/commands/event.ts:122-142`). No `profile` (the
+never travels (`hookPromptKey`, `packages/cli/src/commands/event.ts:122-142`). Beside the key,
+`agent_id` (only when stdin has a non-empty one) and `tool_name` (beside `prompt_key` only), for
+the daemon's match when the input changed between prompt and result. No `profile` (the
 daemon never dual-fires a resume, so it would bind nothing) and none of the #387 hook fields. A
 subagent's tool (stdin `agent_id`) still sends, keyed to that subagent. Whether the line changes
 anything is the daemon's decision (agent-lifecycle.md §5.11): only when it answers the pane's

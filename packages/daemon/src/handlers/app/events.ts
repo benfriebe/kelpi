@@ -149,7 +149,9 @@ export function eventHandlerEntries(deps: AppDeps): readonly (readonly [string, 
                     ...(msg.notification_type !== undefined ? { notificationType: msg.notification_type } : {}),
                     ...(msg.session_id !== undefined ? { sessionID: msg.session_id } : {}),
                     // A Codex approval names its prompt here (Claude's arrives on permission-request).
-                    ...(msg.prompt_key !== undefined ? { promptKey: msg.prompt_key } : {})
+                    ...(msg.prompt_key !== undefined ? { promptKey: msg.prompt_key } : {}),
+                    ...(msg.agent_id !== undefined ? { agentID: msg.agent_id } : {}),
+                    ...(msg.tool_name !== undefined ? { toolName: msg.tool_name } : {})
                 },
                 ctx
             );
@@ -163,7 +165,9 @@ export function eventHandlerEntries(deps: AppDeps): readonly (readonly [string, 
                 {
                     type: 'agentResumed',
                     ...(msg.session_id !== undefined ? { sessionID: msg.session_id } : {}),
-                    ...(msg.prompt_key !== undefined ? { promptKey: msg.prompt_key } : {})
+                    ...(msg.prompt_key !== undefined ? { promptKey: msg.prompt_key } : {}),
+                    ...(msg.agent_id !== undefined ? { agentID: msg.agent_id } : {}),
+                    ...(msg.tool_name !== undefined ? { toolName: msg.tool_name } : {})
                 },
                 ctx,
                 deps

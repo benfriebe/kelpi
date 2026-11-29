@@ -145,7 +145,7 @@ describe('set-pane-status', () => {
             session.handleMessage(
                 JSON.stringify({ type: 'hello', protocolVersion: WS_PROTOCOL_VERSION, client: { kind: 'browser' } })
             );
-            const armed = { resumeArmed: { sessionID: 's1' }, bannerSinceRun: false, pendingPrompts: ['p1:0123456789abcdef'] };
+            const armed = { resumeArmed: { sessionID: 's1' }, bannerSinceRun: false, pendingPrompts: [{ key: 'p1:0123456789abcdef', agentID: null, toolName: 'Bash' }] };
 
             agentTurns.set(PANE, armed);
             ask(session, transport, { command: 'clear-pane-status', pane_id: PANE });

@@ -62,6 +62,9 @@ export type AgentEvent =
           readonly sessionID?: string | undefined;
           /** The prompt it is about (`agentPromptKey`), when the line names one (Codex). */
           readonly promptKey?: string | undefined;
+          /** With `promptKey`: the hook's `agent_id` (absent on the main thread) and tool. */
+          readonly agentID?: string | undefined;
+          readonly toolName?: string | undefined;
       }
     | {
           /**
@@ -73,6 +76,12 @@ export type AgentEvent =
           readonly sessionID?: string | undefined;
           /** The finished tool as a prompt identity (`agentPromptKey`). */
           readonly promptKey?: string | undefined;
+          /**
+           * The hook's `agent_id` (absent on the main thread) and `tool_name`, for the fallback
+           * match when the tool's input changed between its prompt and its result (§5.11).
+           */
+          readonly agentID?: string | undefined;
+          readonly toolName?: string | undefined;
       }
     | {
           readonly type: 'sessionStarted';
@@ -135,11 +144,20 @@ export interface AgentTurnMemory {
      */
     readonly bannerSinceRun: boolean;
     /**
-     * #483: the permission prompts open in this turn, as `agentPromptKey`s, oldest first. A
-     * `resume` only applies by answering one of them, and only once none is left: another
-     * agent's or tool's result must not mark the pane running while a prompt is still on screen.
+     * #483: the permission prompts open in this turn, oldest first. A `resume` only applies by
+     * answering one of them, and only once none is left: another agent's or tool's result must
+     * not mark the pane running while a prompt is still on screen.
      */
-    readonly pendingPrompts: readonly string[];
+    readonly pendingPrompts: readonly PendingPrompt[];
+}
+
+/** #483: one open permission prompt (agent-lifecycle.md §5.11). */
+export interface PendingPrompt {
+    /** `agentPromptKey` over the agent, the tool and its input. */
+    readonly key: string;
+    /** The hook's `agent_id`; null on the main thread. */
+    readonly agentID: string | null;
+    readonly toolName: string;
 }
 
 export const EMPTY_AGENT_TURN: AgentTurnMemory = { resumeArmed: null, bannerSinceRun: false, pendingPrompts: [] };

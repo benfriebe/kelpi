@@ -714,13 +714,15 @@ function permissionRequest(tool: { name: string; input: Record<string, unknown>;
     };
 }
 
-/** What `kelpi event resume` sends after that tool finished: the same identity, hashed. */
+/** What `kelpi event resume` sends after that tool finished: the identity hashed, and its agent and tool. */
 function resumeFor(tool: { name: string; input: Record<string, unknown>; agent?: string }, session = SESSION): Record<string, unknown> {
     return {
         command: 'resume',
         pane_id: P1,
         session_id: session,
-        prompt_key: agentPromptKey({ ...(tool.agent === undefined ? {} : { agentID: tool.agent }), toolName: tool.name, toolInput: tool.input })
+        prompt_key: agentPromptKey({ ...(tool.agent === undefined ? {} : { agentID: tool.agent }), toolName: tool.name, toolInput: tool.input }),
+        tool_name: tool.name,
+        ...(tool.agent === undefined ? {} : { agent_id: tool.agent })
     };
 }
 
@@ -729,7 +731,7 @@ const SUB_A = { name: 'Bash', input: { command: 'pnpm test' }, agent: 'agent-a' 
 const SUB_B = { name: 'Read', input: { file_path: '/work/app/README.md' }, agent: 'agent-b' };
 
 /** start, a PermissionRequest for `tool`, then its permission_prompt notification ~6 s later. */
-function prompted(h: ReturnType<typeof harness>, tool = BASH): void {
+function prompted(h: ReturnType<typeof harness>, tool: { name: string; input: Record<string, unknown>; agent?: string } = BASH): void {
     h.send({ command: 'start', pane_id: P1, session_id: SESSION });
     h.send(permissionRequest(tool));
     h.send(permissionPrompt());
@@ -810,14 +812,74 @@ describe('resume (#483)', () => {
         expect(paneOf(h, P1)?.status).toBe('waitingForInput');
     });
 
-    it('fails safe when the tool ran with a different input than it was prompted with', () => {
-        // A PermissionRequest decision (another hook's) can return `updatedInput`: the result then
-        // names a prompt that was never opened, and the open one is never answered.
+    it('answers a prompt whose input was rewritten (an updatedInput decision) by its agent and tool', () => {
         const h = harness({ initial: seeded(1) });
         prompted(h);
         h.send(resumeFor({ name: 'Bash', input: { command: 'rm -rf build/cache' } }));
-        expect(paneOf(h, P1)?.status).toBe('waitingForInput');
+        expect(paneOf(h, P1)?.status).toBe('running');
+    });
+
+    it('fails safe for a rewritten input from a resume that names no tool (an older CLI)', () => {
+        const h = harness({ initial: seeded(1) });
+        prompted(h);
+        const { tool_name: _tool, ...bare } = resumeFor({ name: 'Bash', input: { command: 'rm -rf build/cache' } });
+        h.send(bare);
         h.send({ command: 'stop', pane_id: P1, session_id: SESSION });
+        expect(paneOf(h, P1)?.status).toBe('waitingForInput');
+    });
+
+    // The review's stale-prompt cases: an entry that never gets its own tool result must not switch
+    // #483 off for the rest of the turn.
+    it('resumes after AskUserQuestion, whose result carries the answers its prompt did not', () => {
+        const questions = [{ question: 'Which test runner?', header: 'Runner', options: [{ label: 'vitest' }, { label: 'jest' }], multiSelect: false }];
+        const h = harness({ initial: seeded(1) });
+        prompted(h, { name: 'AskUserQuestion', input: { questions } });
+        h.send(resumeFor({ name: 'AskUserQuestion', input: { questions, answers: { 'Which test runner?': 'vitest' } } }));
+        expect(paneOf(h, P1)?.status).toBe('running');
+    });
+
+    it('resumes after ExitPlanMode, whose result carries the plan file Claude injected', () => {
+        const plan = '1. Add the flag\n2. Wire it\n3. Test it';
+        const h = harness({ initial: seeded(1) });
+        prompted(h, { name: 'ExitPlanMode', input: { plan } });
+        h.send(resumeFor({ name: 'ExitPlanMode', input: { plan, planFilePath: '/Users/dev/.claude/plans/quiet-otter.md' } }));
+        expect(paneOf(h, P1)?.status).toBe('running');
+    });
+
+    it('resumes on a subagent\'s later approved prompt after it carried on past a declined one', () => {
+        const declined = { name: 'Bash', input: { command: 'rm -rf dist' }, agent: 'agent-a' };
+        const approved = { name: 'Bash', input: { command: 'pnpm build' }, agent: 'agent-a' };
+        const h = harness({ initial: seeded(1) });
+        h.send({ command: 'start', pane_id: P1, session_id: SESSION });
+        // Esc on the background subagent's prompt: the tool is denied, no result ever comes.
+        h.send(permissionRequest(declined));
+        h.send(permissionRequest(approved));
+        h.send(permissionPrompt());
+        h.send(resumeFor(approved));
+        expect(paneOf(h, P1)?.status).toBe('running');
+    });
+
+    it('stays waiting while the second of one agent\'s two parallel prompts is unanswered', () => {
+        const first = { name: 'Bash', input: { command: 'git fetch' } };
+        const second = { name: 'Bash', input: { command: 'git push' } };
+        const h = harness({ initial: seeded(1) });
+        h.send({ command: 'start', pane_id: P1, session_id: SESSION });
+        h.send(permissionRequest(first));
+        h.send(permissionRequest(second));
+        h.send(permissionPrompt());
+        h.send(resumeFor(first));
+        expect(paneOf(h, P1)?.status).toBe('waitingForInput');
+        h.send(resumeFor(second));
+        expect(paneOf(h, P1)?.status).toBe('running');
+    });
+
+    it('ignores a sibling agent\'s result for the same tool', () => {
+        const h = harness({ initial: seeded(1) });
+        h.send({ command: 'start', pane_id: P1, session_id: SESSION });
+        h.send(permissionRequest(SUB_A));
+        h.send(permissionPrompt());
+        h.send(resumeFor({ name: 'Bash', input: { command: 'ls' }, agent: 'agent-b' }));
+        h.send(resumeFor({ name: 'Bash', input: { command: 'ls' } }));
         expect(paneOf(h, P1)?.status).toBe('waitingForInput');
     });
 

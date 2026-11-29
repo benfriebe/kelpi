@@ -259,6 +259,15 @@ describe('agent lifecycle events', () => {
         });
         expect(ok({ command: 'permission-request', pane_id: PANE, tool_name: 'Bash' })).not.toHaveProperty('agent_id');
         expect(rejected({ command: 'resume', pane_id: PANE, prompt_key: 3 })).toMatchObject({ reason: 'field-type', field: 'prompt_key' });
+        // The agent and tool beside the key, for the daemon's fallback match.
+        expect(ok({ command: 'resume', pane_id: PANE, prompt_key: 'p1:0', agent_id: 'sub-1', tool_name: 'Bash' })).toMatchObject({
+            agent_id: 'sub-1',
+            tool_name: 'Bash'
+        });
+        expect(ok({ command: 'resume', pane_id: PANE, agent_id: '', tool_name: '' })).toStrictEqual({ command: 'resume', pane_id: PANE_UPPER });
+        expect(ok({ command: 'notification', pane_id: PANE, agent: 'codex', prompt_key: 'p1:0', agent_id: 'sub-1' })).toMatchObject({
+            agent_id: 'sub-1'
+        });
     });
 
     it('keeps a notification\'s own session id on the message (#483) as well as on the hook record', () => {

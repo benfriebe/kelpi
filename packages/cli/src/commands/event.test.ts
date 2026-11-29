@@ -172,6 +172,11 @@ describe('kelpi event: Codex hook fields (#387)', () => {
             // #483: the prompt this approval opens, keyed like the PostToolUse that answers it.
             prompt_key: agentPromptKey({ toolName: 'Bash', toolInput: { command: 'ls' } })
         });
+        // A Codex subagent's approval names its agent beside the key.
+        expect(await run(['notification', '--agent', 'codex'], { ...payload, agent_id: 'codex-sub-1' })).toMatchObject({
+            agent_id: 'codex-sub-1',
+            prompt_key: agentPromptKey({ agentID: 'codex-sub-1', toolName: 'Bash', toolInput: { command: 'ls' } })
+        });
     });
 
     it('never forwards tool_name for a Claude notification', async () => {
@@ -200,7 +205,13 @@ describe('kelpi event resume (#483)', () => {
 
     it('sends one resume line with the session and the prompt identity, never the tool input', async () => {
         setEnv({ KELPI_PANE_ID: PANE, KELPI_PROFILE: 'work' });
-        expect(await run(['resume'], postToolUse)).toEqual({ command: 'resume', pane_id: PANE, session_id: SESSION, prompt_key: bashKey });
+        expect(await run(['resume'], postToolUse)).toEqual({
+            command: 'resume',
+            pane_id: PANE,
+            session_id: SESSION,
+            prompt_key: bashKey,
+            tool_name: 'Bash'
+        });
         expect(sent).toHaveLength(1);
         expect(JSON.stringify(sent[0])).not.toContain('pnpm test');
     });
@@ -222,7 +233,9 @@ describe('kelpi event resume (#483)', () => {
             command: 'resume',
             pane_id: PANE,
             session_id: SESSION,
-            prompt_key: agentPromptKey({ agentID: 'agent-7', toolName: 'Bash', toolInput: { command: 'pnpm test' } })
+            prompt_key: agentPromptKey({ agentID: 'agent-7', toolName: 'Bash', toolInput: { command: 'pnpm test' } }),
+            agent_id: 'agent-7',
+            tool_name: 'Bash'
         });
         expect(sent[0]?.['prompt_key']).not.toBe(bashKey);
     });
@@ -233,7 +246,8 @@ describe('kelpi event resume (#483)', () => {
             pane_id: PANE,
             session_id: SESSION,
             agent: 'codex',
-            prompt_key: agentPromptKey({ toolName: 'Bash', toolInput: {} })
+            prompt_key: agentPromptKey({ toolName: 'Bash', toolInput: {} }),
+            tool_name: 'Bash'
         });
         expect(await run(['resume'], null)).toEqual({ command: 'resume', pane_id: PANE });
     });

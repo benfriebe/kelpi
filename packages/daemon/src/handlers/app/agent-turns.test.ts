@@ -9,6 +9,7 @@ const P1 = id('dddddddd', 1);
 const P2 = id('dddddddd', 2);
 const W1 = id('aaaaaaaa', 1);
 const KEY = 'p1:0123456789abcdef';
+const PROMPT = { key: KEY, agentID: null, toolName: 'Bash' };
 const ARMED: AgentTurnMemory = { resumeArmed: { sessionID: 's1' }, bannerSinceRun: false, pendingPrompts: [] };
 
 describe('createAgentTurns', () => {
@@ -19,7 +20,7 @@ describe('createAgentTurns', () => {
         expect(turns.size).toBe(1);
         turns.set(P1, EMPTY_AGENT_TURN);
         expect(turns.size).toBe(0);
-        turns.set(P1, { ...EMPTY_AGENT_TURN, pendingPrompts: [KEY] });
+        turns.set(P1, { ...EMPTY_AGENT_TURN, pendingPrompts: [PROMPT] });
         expect(turns.size).toBe(1);
     });
 
@@ -69,7 +70,7 @@ describe('dispatchAgentEvent', () => {
     it('applies the transition the preview decided and keeps the memory it left', () => {
         const store = createStore(seeded(1));
         const turns = createAgentTurns();
-        turns.set(P1, { resumeArmed: { sessionID: 's1' }, bannerSinceRun: true, pendingPrompts: [KEY] });
+        turns.set(P1, { resumeArmed: { sessionID: 's1' }, bannerSinceRun: true, pendingPrompts: [PROMPT] });
         dispatchAgentEvent(store, turns, P1, { type: 'agentStopped', backgroundTaskCount: 0 }, NOW, W1);
 
         const preview = dispatchAgentEvent(store, turns, P1, { type: 'agentResumed', sessionID: 's1', promptKey: KEY }, NOW, W1);
@@ -82,7 +83,7 @@ describe('dispatchAgentEvent', () => {
     it('applies an answering resume in the store, not only in the preview', () => {
         const store = createStore(seeded(1));
         const turns = createAgentTurns();
-        turns.set(P1, { ...EMPTY_AGENT_TURN, pendingPrompts: [KEY] });
+        turns.set(P1, { ...EMPTY_AGENT_TURN, pendingPrompts: [PROMPT] });
         dispatchAgentEvent(
             store,
             turns,

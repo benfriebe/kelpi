@@ -539,7 +539,7 @@ carry `"command"`.
 | `stop` | F&F | `pane_id` | `background_tasks`, `session_id`†, `agent`†, `profile`† |
 | `error` | F&F | `pane_id` | `message`, `session_id`†, `agent`†, `profile`† |
 | `notification` | F&F | `pane_id` | `title`, `body`, `background_tasks`, `session_id`†, `agent`†, `profile`† |
-| `resume` | F&F | `pane_id` | `session_id`, `prompt_key`, `agent` |
+| `resume` | F&F | `pane_id` | `session_id`, `prompt_key`, `agent_id`, `tool_name`, `agent` |
 | `session-start` | F&F | `pane_id`, `session_id` | `agent`, `profile` |
 | `session-end` | F&F | `pane_id`, `session_id` | — |
 | `permission-request` | R/R | `pane_id`, `tool_name` (non-empty) | `tool_input`, `mcp_server`, `cwd`, `permission_mode`, `agent_id`, `session_id`†, `agent`†, `profile`† |
@@ -714,6 +714,9 @@ left open, a permission or elicitation `notification` for the same `session_id` 
 the pane, and the pane must not be running already (agent-lifecycle.md §5.11). Anything else is
 dropped silently. `prompt_key` is `agentPromptKey` over the hook's `agent_id`, `tool_name` and
 `tool_input` (`packages/protocol/src/agent-prompt.ts`), so the tool input never travels.
+`agent_id` (absent on the main thread) and `tool_name` ride beside it, both strings: when the key
+names no open prompt because the input changed between prompt and result, the daemon answers the
+oldest open prompt of that agent and tool instead.
 `session_id` (string, empty treated as absent) is the hook's; `agent` is accepted and ignored. Never dual-fires (§3.1). A daemon older than the verb drops the unknown command
 silently (§3), which is the intended degradation: the pane keeps today's behavior.
 
@@ -2399,10 +2402,10 @@ other key is ignored. (A known key with the wrong type poisons the whole message
 | `last_assistant_message` | string | `stop` (#387, Claude-only, at most 64 KiB of UTF-8) |
 | `last_assistant_message_truncated` | bool | `stop` (#387, `true` only when the CLI cut the message) |
 | `transcript_path` | string | `notification`, `stop`, `session-start` (#387) |
-| `tool_name` | string | `notification` (#387, Codex PermissionRequest), `permission-request` (#388, required) |
+| `tool_name` | string | `notification` (#387, Codex PermissionRequest), `permission-request` (#388, required), `resume` (#483) |
 | `tool_input` | object | `permission-request` (#388) |
 | `mcp_server`, `cwd`, `permission_mode` | string | `permission-request` (#388) |
-| `agent_id` | string | `permission-request` (#483, the hook's subagent or teammate; part of the prompt identity) |
+| `agent_id` | string | `permission-request`, `resume`, `notification` with `agent:"codex"` (#483, the hook's subagent or teammate; part of the prompt identity) |
 | `prompt_key` | string | `resume`, `notification` with `agent:"codex"` (#483, `agentPromptKey`, `packages/protocol/src/agent-prompt.ts`) |
 | `direction` | string | `pane-split`, `pane-move`, `web-open` (GUI split anchor) |
 | `path` | string | `pane-split`, `pane-create`, `workspace-create`, `open` |

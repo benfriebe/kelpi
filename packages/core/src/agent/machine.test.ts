@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { MAX_PENDING_PROMPTS, reduceAgentEvent, withPendingPrompt, withoutPendingPrompt } from './machine.js';
+import { MAX_PENDING_PROMPTS, answeredPrompt, reduceAgentEvent, withPendingPrompt, withoutPendingPrompt } from './machine.js';
 import { EMPTY_AGENT_TURN, initialPaneAgentState } from './types.js';
-import type { AgentEvent, AgentTurnMemory, PaneAgentState, PaneStatus } from './types.js';
+import type { AgentEvent, AgentTurnMemory, PaneAgentState, PaneStatus, PendingPrompt } from './types.js';
 
 const T0 = 1_000;
 const T1 = 5_000;
@@ -318,10 +318,12 @@ describe('transition table', () => {
 const SESSION = 'abc-123';
 const KEY_A = 'p1:aaaaaaaaaaaaaaaa';
 const KEY_B = 'p1:bbbbbbbbbbbbbbbb';
+const PROMPT_A: PendingPrompt = { key: KEY_A, agentID: null, toolName: 'Bash' };
+const PROMPT_B: PendingPrompt = { key: KEY_B, agentID: null, toolName: 'Edit' };
 const ARMED: AgentTurnMemory = { resumeArmed: { sessionID: SESSION }, bannerSinceRun: false, pendingPrompts: [] };
 const BANNERED: AgentTurnMemory = { resumeArmed: null, bannerSinceRun: true, pendingPrompts: [] };
 /** A prompt for `KEY_A` opened, then its notification armed the pane. */
-const PROMPTED: AgentTurnMemory = { resumeArmed: { sessionID: SESSION }, bannerSinceRun: false, pendingPrompts: [KEY_A] };
+const PROMPTED: AgentTurnMemory = { resumeArmed: { sessionID: SESSION }, bannerSinceRun: false, pendingPrompts: [PROMPT_A] };
 
 function withTurn(state: PaneAgentState, event: AgentEvent, turn: AgentTurnMemory, paneKind?: 'shell' | 'markdown') {
     return reduceAgentEvent(state, event, { now: T1, turn, ...(paneKind === undefined ? {} : { paneKind }) });
@@ -329,7 +331,7 @@ function withTurn(state: PaneAgentState, event: AgentEvent, turn: AgentTurnMemor
 
 function notification(
     notificationType?: string,
-    extra: Partial<{ sessionID: string; backgroundTaskCount: number; promptKey: string }> = {}
+    extra: Partial<{ sessionID: string; backgroundTaskCount: number; promptKey: string; toolName: string; agentID: string }> = {}
 ): AgentEvent {
     return {
         type: 'notification',
@@ -338,16 +340,19 @@ function notification(
         backgroundTaskCount: extra.backgroundTaskCount ?? 0,
         ...(notificationType === undefined ? {} : { notificationType }),
         ...(extra.sessionID === undefined ? {} : { sessionID: extra.sessionID }),
-        ...(extra.promptKey === undefined ? {} : { promptKey: extra.promptKey })
+        ...(extra.promptKey === undefined ? {} : { promptKey: extra.promptKey }),
+        ...(extra.toolName === undefined ? {} : { toolName: extra.toolName }),
+        ...(extra.agentID === undefined ? {} : { agentID: extra.agentID })
     };
 }
 
-/** `sessionID: null` sends none. */
-function resume(promptKey?: string, sessionID: string | null = SESSION): AgentEvent {
+/** `sessionID: null` sends none; `from` names the agent and tool, for the fallback. */
+function resume(promptKey?: string, sessionID: string | null = SESSION, from: { agentID?: string; toolName?: string } = {}): AgentEvent {
     return {
         type: 'agentResumed',
         ...(sessionID === null ? {} : { sessionID }),
-        ...(promptKey === undefined ? {} : { promptKey })
+        ...(promptKey === undefined ? {} : { promptKey }),
+        ...from
     };
 }
 
@@ -455,10 +460,11 @@ describe('arming a resume (#483)', () => {
     });
 
     it('a notification naming its prompt (a Codex approval) opens it as pending, once', () => {
-        const first = withTurn(withStatus('running'), notification(undefined, { sessionID: SESSION, promptKey: KEY_A }), EMPTY_AGENT_TURN);
-        expect(first.turn).toEqual({ resumeArmed: { sessionID: SESSION }, bannerSinceRun: false, pendingPrompts: [KEY_A] });
-        const again = withTurn(first.state, notification(undefined, { sessionID: SESSION, promptKey: KEY_A }), first.turn);
-        expect(again.turn.pendingPrompts).toEqual([KEY_A]);
+        const codex = { sessionID: SESSION, promptKey: KEY_A, toolName: 'Bash' };
+        const first = withTurn(withStatus('running'), notification(undefined, codex), EMPTY_AGENT_TURN);
+        expect(first.turn).toEqual({ resumeArmed: { sessionID: SESSION }, bannerSinceRun: false, pendingPrompts: [PROMPT_A] });
+        const again = withTurn(first.state, notification(undefined, codex), first.turn);
+        expect(again.turn.pendingPrompts).toEqual([PROMPT_A]);
     });
 
     it.each<[string, AgentEvent]>([
@@ -484,18 +490,18 @@ describe('arming a resume (#483)', () => {
     ])('stays armed, its prompts pending, through %s', (_label, event, bound) => {
         expect(withTurn(withStatus('waitingForInput', { agentSessionID: bound }), event, PROMPTED).turn).toMatchObject({
             resumeArmed: { sessionID: SESSION },
-            pendingPrompts: [KEY_A]
+            pendingPrompts: [PROMPT_A]
         });
     });
 
     it('keeps an open prompt through its own dual-fire before any notification armed the pane', () => {
-        const opened = withPendingPrompt(EMPTY_AGENT_TURN, KEY_A);
+        const opened = withPendingPrompt(EMPTY_AGENT_TURN, PROMPT_A);
         const { turn } = withTurn(
             withStatus('running', { agentSessionID: SESSION }),
             { type: 'sessionStarted', sessionID: SESSION, agent: 'claude' },
             opened
         );
-        expect(turn.pendingPrompts).toEqual([KEY_A]);
+        expect(turn.pendingPrompts).toEqual([PROMPT_A]);
     });
 
     it('stays armed through a status override on a non-shell pane, which is a total no-op', () => {
@@ -505,19 +511,35 @@ describe('arming a resume (#483)', () => {
 
 describe('pending prompts (#483)', () => {
     it('record each prompt once, oldest first, bounded', () => {
-        let turn = withPendingPrompt(EMPTY_AGENT_TURN, KEY_A);
-        turn = withPendingPrompt(turn, KEY_B);
-        expect(withPendingPrompt(turn, KEY_A)).toBe(turn);
-        expect(turn.pendingPrompts).toEqual([KEY_A, KEY_B]);
-        for (let index = 0; index < MAX_PENDING_PROMPTS + 5; index += 1) turn = withPendingPrompt(turn, `p1:${String(index)}`);
+        let turn = withPendingPrompt(EMPTY_AGENT_TURN, PROMPT_A);
+        turn = withPendingPrompt(turn, PROMPT_B);
+        expect(withPendingPrompt(turn, PROMPT_A)).toBe(turn);
+        expect(turn.pendingPrompts).toEqual([PROMPT_A, PROMPT_B]);
+        for (let index = 0; index < MAX_PENDING_PROMPTS + 5; index += 1) {
+            turn = withPendingPrompt(turn, { key: `p1:${String(index)}`, agentID: null, toolName: 'Bash' });
+        }
         expect(turn.pendingPrompts).toHaveLength(MAX_PENDING_PROMPTS);
-        expect(turn.pendingPrompts.at(-1)).toBe(`p1:${String(MAX_PENDING_PROMPTS + 4)}`);
+        expect(turn.pendingPrompts.at(-1)?.key).toBe(`p1:${String(MAX_PENDING_PROMPTS + 4)}`);
     });
 
     it('drop a prompt decided without asking the user', () => {
-        const turn = withPendingPrompt(withPendingPrompt(EMPTY_AGENT_TURN, KEY_A), KEY_B);
-        expect(withoutPendingPrompt(turn, KEY_A).pendingPrompts).toEqual([KEY_B]);
+        const turn = withPendingPrompt(withPendingPrompt(EMPTY_AGENT_TURN, PROMPT_A), PROMPT_B);
+        expect(withoutPendingPrompt(turn, KEY_A).pendingPrompts).toEqual([PROMPT_B]);
         expect(withoutPendingPrompt(turn, 'p1:unknown')).toBe(turn);
+    });
+
+    it('match a tool result by exact key, else the oldest open prompt of the same agent and tool', () => {
+        const sub = (key: string, toolName: string, agentID: string | null): PendingPrompt => ({ key, agentID, toolName });
+        const pending = [sub('p1:1', 'Bash', 'x'), sub('p1:2', 'Bash', null), sub('p1:3', 'Bash', null), sub('p1:4', 'Edit', null)];
+        expect(answeredPrompt(pending, { promptKey: 'p1:3', toolName: 'Bash' })).toBe(2);
+        // A rewritten input: the oldest main-thread Bash prompt, never subagent x's.
+        expect(answeredPrompt(pending, { promptKey: 'p1:changed', toolName: 'Bash' })).toBe(1);
+        expect(answeredPrompt(pending, { promptKey: 'p1:changed', toolName: 'Bash', agentID: 'x' })).toBe(0);
+        // Another agent, another tool, or no tool named: nothing.
+        expect(answeredPrompt(pending, { promptKey: 'p1:changed', toolName: 'Bash', agentID: 'y' })).toBe(-1);
+        expect(answeredPrompt(pending, { promptKey: 'p1:changed', toolName: 'Read' })).toBe(-1);
+        expect(answeredPrompt(pending, { promptKey: 'p1:changed' })).toBe(-1);
+        expect(answeredPrompt(pending, {})).toBe(-1);
     });
 });
 
@@ -546,13 +568,29 @@ describe('agentResumed (#483)', () => {
     });
 
     it('answering one of two open prompts keeps the pane waiting on the other', () => {
-        const two: AgentTurnMemory = { ...PROMPTED, pendingPrompts: [KEY_A, KEY_B] };
+        const two: AgentTurnMemory = { ...PROMPTED, pendingPrompts: [PROMPT_A, PROMPT_B] };
         const first = withTurn(withStatus('waitingForInput'), resume(KEY_A), two);
         expect(first.state.status).toBe('waitingForInput');
         expect(first.effects.changed).toBe(false);
-        expect(first.turn).toEqual({ ...PROMPTED, pendingPrompts: [KEY_B] });
+        expect(first.turn).toEqual({ ...PROMPTED, pendingPrompts: [PROMPT_B] });
         const second = withTurn(first.state, resume(KEY_B), first.turn);
         expect(second.state.status).toBe('running');
+    });
+
+    it('answers a prompt whose input changed by agent and tool, and resumes', () => {
+        const { state, turn } = withTurn(withStatus('waitingForInput'), resume('p1:rewritten', SESSION, { toolName: 'Bash' }), PROMPTED);
+        expect(state.status).toBe('running');
+        expect(turn.pendingPrompts).toEqual([]);
+    });
+
+    it('drops the agent\'s older prompts it carried on past, and keeps other agents\'', () => {
+        const declined: PendingPrompt = { key: 'p1:declined', agentID: 'sub-x', toolName: 'Bash' };
+        const other: PendingPrompt = { key: 'p1:other', agentID: 'sub-y', toolName: 'Bash' };
+        const approved: PendingPrompt = { key: 'p1:approved', agentID: 'sub-x', toolName: 'Write' };
+        const turn: AgentTurnMemory = { ...PROMPTED, pendingPrompts: [declined, other, approved] };
+        const result = withTurn(withStatus('waitingForInput'), resume('p1:approved', SESSION, { agentID: 'sub-x', toolName: 'Write' }), turn);
+        expect(result.turn.pendingPrompts).toEqual([other]);
+        expect(result.state.status).toBe('waitingForInput');
     });
 
     it.each<[string, PaneAgentState, AgentTurnMemory, AgentEvent]>([
@@ -561,7 +599,8 @@ describe('agentResumed (#483)', () => {
         ['another session', withStatus('waitingForInput'), PROMPTED, resume(KEY_A, 'other')],
         ['no session when one was armed', withStatus('waitingForInput'), PROMPTED, resume(KEY_A, null)],
         ['a pane already running', withStatus('running'), PROMPTED, resume(KEY_A)],
-        ['a prompt that never armed the pane (answered before its notification)', withStatus('running'), { ...EMPTY_AGENT_TURN, pendingPrompts: [KEY_A] }, resume(KEY_A)]
+        ['a prompt that never armed the pane (answered before its notification)', withStatus('running'), { ...EMPTY_AGENT_TURN, pendingPrompts: [PROMPT_A] }, resume(KEY_A)],
+        ['another agent\'s result for the same tool', withStatus('waitingForInput'), PROMPTED, resume('p1:sibling', SESSION, { agentID: 'sub-b', toolName: 'Bash' })]
     ])('changes no status for %s', (_label, before, turn, event) => {
         const result = withTurn(before, event, turn);
         expect(result.state).toBe(before);
@@ -569,12 +608,12 @@ describe('agentResumed (#483)', () => {
     });
 
     it('still consumes its prompt when the pane cannot resume, so it never blocks a later one', () => {
-        const turn: AgentTurnMemory = { ...EMPTY_AGENT_TURN, pendingPrompts: [KEY_A] };
+        const turn: AgentTurnMemory = { ...EMPTY_AGENT_TURN, pendingPrompts: [PROMPT_A] };
         expect(withTurn(withStatus('running'), resume(KEY_A), turn).turn.pendingPrompts).toEqual([]);
     });
 
     it('matches an arming notification that carried no session only with a resume that carries none', () => {
-        const turn: AgentTurnMemory = { resumeArmed: { sessionID: null }, bannerSinceRun: false, pendingPrompts: [KEY_A] };
+        const turn: AgentTurnMemory = { resumeArmed: { sessionID: null }, bannerSinceRun: false, pendingPrompts: [PROMPT_A] };
         expect(withTurn(withStatus('waitingForInput'), resume(KEY_A, null), turn).state.status).toBe('running');
         expect(withTurn(withStatus('waitingForInput'), resume(KEY_A), turn).state.status).toBe('waitingForInput');
     });

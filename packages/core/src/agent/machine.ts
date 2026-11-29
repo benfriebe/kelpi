@@ -31,7 +31,8 @@ import type {
     AgentTurnMemory,
     PaneAgentState,
     PaneKind,
-    PendingNotification
+    PendingNotification,
+    PendingPrompt
 } from './types.js';
 
 export interface AgentEventContext {
@@ -87,19 +88,51 @@ export function notificationArmsResume(notificationType: string | undefined): bo
 export const MAX_PENDING_PROMPTS = 32;
 
 /**
- * #483: the prompt `key` is open (Claude's PermissionRequest reached the daemon). Recorded before
- * the provider decides, so a resume from a parallel tool cannot slip in meanwhile.
+ * #483: `prompt` is open (Claude's PermissionRequest reached the daemon). Recorded before the
+ * provider decides, so a resume from a parallel tool cannot slip in meanwhile.
  */
-export function withPendingPrompt(turn: AgentTurnMemory, key: string): AgentTurnMemory {
-    if (turn.pendingPrompts.includes(key)) return turn;
-    return { ...turn, pendingPrompts: [...turn.pendingPrompts, key].slice(-MAX_PENDING_PROMPTS) };
+export function withPendingPrompt(turn: AgentTurnMemory, prompt: PendingPrompt): AgentTurnMemory {
+    if (turn.pendingPrompts.some((open) => open.key === prompt.key)) return turn;
+    return { ...turn, pendingPrompts: [...turn.pendingPrompts, prompt].slice(-MAX_PENDING_PROMPTS) };
 }
 
 /** #483: the prompt `key` was decided without a prompt (a provider allowed or denied it). */
 export function withoutPendingPrompt(turn: AgentTurnMemory, key: string): AgentTurnMemory {
-    const index = turn.pendingPrompts.indexOf(key);
+    const index = turn.pendingPrompts.findIndex((open) => open.key === key);
     if (index < 0) return turn;
     return { ...turn, pendingPrompts: turn.pendingPrompts.filter((_, at) => at !== index) };
+}
+
+/**
+ * #483: which open prompt a tool result answers, or -1. The exact key first. Failing that, the
+ * OLDEST open prompt of the same agent and tool: Claude can change a tool's input between its
+ * prompt and its result (AskUserQuestion adds the `answers`, ExitPlanMode the plan and its file,
+ * an `updatedInput` decision rewrites it), and the agent and tool are what stay put. Prompts
+ * answer in the order they were asked, which is why the oldest. Another agent's or another
+ * tool's result never matches.
+ */
+export function answeredPrompt(
+    pending: readonly PendingPrompt[],
+    result: { readonly promptKey?: string | undefined; readonly agentID?: string | undefined; readonly toolName?: string | undefined }
+): number {
+    if (result.promptKey !== undefined) {
+        const exact = pending.findIndex((open) => open.key === result.promptKey);
+        if (exact >= 0) return exact;
+    }
+    if (result.toolName === undefined) return -1;
+    const agentID = result.agentID ?? null;
+    return pending.findIndex((open) => open.agentID === agentID && open.toolName === result.toolName);
+}
+
+/**
+ * The open prompts left once the one at `index` is answered. That agent's prompts asked before it
+ * go too: an agent that carried on past them was never going to report them (a subagent's prompt
+ * declined with Esc, an auto-denied request, a declined Codex approval), and kept they would hold
+ * the pane waiting for the rest of the turn. Other agents' prompts stay.
+ */
+function afterAnswer(pending: readonly PendingPrompt[], index: number): PendingPrompt[] {
+    const agentID = pending[index]?.agentID ?? null;
+    return pending.filter((open, at) => at > index || (at < index && open.agentID !== agentID));
 }
 
 interface EffectOverrides {
@@ -141,7 +174,7 @@ function turnAfter(
     before: PaneAgentState,
     after: PaneAgentState,
     resumeArmed: AgentTurnMemory['resumeArmed'],
-    pendingPrompts: readonly string[] = turn.pendingPrompts
+    pendingPrompts: readonly PendingPrompt[] = turn.pendingPrompts
 ): AgentTurnMemory {
     const entered = after.status === 'running' && before.status !== 'running';
     return { resumeArmed, bannerSinceRun: entered ? false : turn.bannerSinceRun, pendingPrompts };
@@ -235,8 +268,9 @@ export function reduceAgentEvent(
             // closes every prompt with it.
             const pending = idlePrompt
                 ? []
-                : arms && event.promptKey !== undefined
-                  ? withPendingPrompt(turn, event.promptKey).pendingPrompts
+                : arms && event.promptKey !== undefined && event.toolName !== undefined
+                  ? withPendingPrompt(turn, { key: event.promptKey, agentID: event.agentID ?? null, toolName: event.toolName })
+                        .pendingPrompts
                   : turn.pendingPrompts;
             return {
                 state: next,
@@ -245,14 +279,13 @@ export function reduceAgentEvent(
             };
         }
         case 'agentResumed': {
-            // #483: a resume must answer a prompt this turn opened. Any other tool result (a
-            // subagent's or a parallel call's, which share the parent's session id) is ignored
-            // entirely, and so is one whose prompt is unknown: a prompt the daemon never saw, or
-            // a tool whose input changed between the prompt and its result. Both fail safe, to the
-            // pane waiting until the turn's Stop.
-            const index = event.promptKey === undefined ? -1 : turn.pendingPrompts.indexOf(event.promptKey);
+            // #483: a resume must answer a prompt this turn opened (`answeredPrompt`). Any other
+            // tool result (another agent's or a parallel call's, which share the parent's session
+            // id) is ignored entirely, and so is one whose prompt the daemon never saw. That fails
+            // safe, to the pane waiting until the turn's Stop.
+            const index = answeredPrompt(turn.pendingPrompts, event);
             if (index < 0) return unchanged(state, turn);
-            const pending = turn.pendingPrompts.filter((_, at) => at !== index);
+            const pending = afterAnswer(turn.pendingPrompts, index);
             // Then only when no other prompt is still open, a prompt armed the pane for this
             // session, and it is not running already.
             const armed = turn.resumeArmed;

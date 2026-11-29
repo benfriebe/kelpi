@@ -403,7 +403,15 @@ export async function handleEvent(args: string[]): Promise<void> {
     // is wired to `notification`; Claude's prompts reach the daemon as `permission-request`).
     if (eventType === 'resume' || (eventType === 'notification' && agent === 'codex')) {
         const promptKey = hookPromptKey(stdinJSON);
-        if (promptKey !== undefined) payload['prompt_key'] = promptKey;
+        if (promptKey !== undefined) {
+            payload['prompt_key'] = promptKey;
+            // The agent and tool beside it, for the daemon's fallback when the input changed
+            // between prompt and result (a Codex notification already carries `tool_name`).
+            const agentID = asString(stdinJSON?.['agent_id']);
+            if (agentID !== undefined && agentID.length > 0) payload['agent_id'] = agentID;
+            const toolName = asString(stdinJSON?.['tool_name']);
+            if (eventType === 'resume' && toolName !== undefined && toolName.length > 0) payload['tool_name'] = toolName;
+        }
     }
 
     await sendJSON(

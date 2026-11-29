@@ -128,7 +128,14 @@ export function permissionHandlerEntries(deps: AppDeps): readonly (readonly [str
             // parallel tool's result cannot resume the pane in the meantime (agent-lifecycle.md
             // §5.11). The key is the CLI's: the same agent, tool and input.
             const promptKey = agentPromptKey({ agentID: msg.agent_id, toolName: msg.tool_name, toolInput: msg.tool_input });
-            deps.agentTurns.set(msg.pane_id, withPendingPrompt(deps.agentTurns.get(msg.pane_id), promptKey));
+            deps.agentTurns.set(
+                msg.pane_id,
+                withPendingPrompt(deps.agentTurns.get(msg.pane_id), {
+                    key: promptKey,
+                    agentID: msg.agent_id ?? null,
+                    toolName: msg.tool_name
+                })
+            );
             // The line's own session id first: its dual-fire binds the pane only after this handler
             // ran, and a provider that remembers grants per session must not be told the previous one.
             const sessionID = msg.session_id ?? pane.agentSessionID ?? undefined;

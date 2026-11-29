@@ -425,10 +425,12 @@ Fire-and-forget, from Claude Code's `PostToolUse` / `PostToolUseFailure` and Cod
 
 1. Publish any `agent.event` an earlier line left held, as every other verb does first.
 2. Apply `agentResumed(paneID, session_id, prompt_key)` like the other verbs, with the same
-   early returns (muted for restart, unknown or unowned pane). A `prompt_key` that names no prompt
-   open in the turn (another agent's tool, a parallel call) is ignored entirely. One that does
-   removes that prompt, and the machine then sets the pane `running`, keeping `agentStartedAt` and
-   `backgroundTaskCount`, only when no other prompt is open, a permission or elicitation
+   early returns (muted for restart, unknown or unowned pane). It answers the open prompt with the
+   exact `prompt_key`, else the oldest open prompt of the line's `agent_id` and `tool_name` (an
+   input rewritten between prompt and result); a line that answers neither (another agent's tool,
+   a parallel call) is ignored entirely. The answered prompt closes, with that agent's older open
+   prompts, and the machine then sets the pane `running`, keeping `agentStartedAt` and
+   `backgroundTaskCount`, only when no prompt is left open, a permission or elicitation
    notification armed it for that session, and it is not running already; otherwise no status
    changes and nothing is persisted (agent-lifecycle.md §5.11).
 3. No notification, no attention request, no `agent.event` and no dual-fire (the decoder

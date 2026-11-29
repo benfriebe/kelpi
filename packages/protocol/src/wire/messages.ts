@@ -77,6 +77,8 @@ export interface AgentNotificationMessage {
      * Codex PermissionRequest, whose payload names the tool. The daemon records it as pending.
      */
     prompt_key?: string | undefined;
+    /** #483: with `prompt_key`, the hook's `agent_id`, non-empty; absent on the main thread. */
+    agent_id?: string | undefined;
 }
 
 /**
@@ -97,6 +99,13 @@ export interface AgentResumeMessage {
      * names; absent or unknown, it is ignored.
      */
     prompt_key?: string | undefined;
+    /**
+     * The hook's `agent_id` (absent on the main thread) and `tool_name`, both non-empty. When the
+     * key matches nothing (the input changed between prompt and result), the daemon answers the
+     * oldest open prompt of this agent and tool instead (agent-lifecycle.md §5.11).
+     */
+    agent_id?: string | undefined;
+    tool_name?: string | undefined;
 }
 
 export interface SessionStartMessage {

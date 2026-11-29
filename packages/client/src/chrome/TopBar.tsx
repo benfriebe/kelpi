@@ -116,6 +116,38 @@ export interface TopBarProps {
      */
     readonly leadWidth?: number | undefined;
     readonly leadAnimated?: boolean | undefined;
+    /**
+     * The update pill: a release Kelpi knows about and the user has not installed yet (an offer,
+     * a download, an update waiting on a restart, one that did not finish), drawn just before the
+     * connection pill until the update lands. `app/update-sheet.ts` ▸ `updateBadge` says what it
+     * reads; a click reopens the update sheet at that state. Absent: nothing to say (a browser
+     * tab never has one, since only the desktop shell can update).
+     */
+    readonly update?: TopBarUpdate | undefined;
+}
+
+export interface TopBarUpdate {
+    readonly label: string;
+    readonly title: string;
+    readonly tone: 'offer' | 'ready' | 'warning';
+    readonly icon: 'arrow-up' | 'progress' | 'restart' | 'warning';
+    readonly onClick: () => void;
+}
+
+/**
+ * The pill's colours per tone, from the theme's own tokens so every preset (light ones too) gets
+ * a tint of its accent. An offer is a quiet accent tint; a ready update is the same tint made
+ * stronger, with the label in the primary text colour, since a restart is the one thing left to
+ * do; a failure takes the active-agent amber, the bar's existing "look at this" colour.
+ */
+function updatePillColors(tone: TopBarUpdate['tone'], hovered: boolean): { readonly color: string; readonly background: string; readonly border: string } {
+    if (tone === 'warning') {
+        return { color: tokens.activeAgent, background: withAlpha(tokens.activeAgent, hovered ? 0.22 : 0.14), border: withAlpha(tokens.activeAgent, 0.45) };
+    }
+    if (tone === 'ready') {
+        return { color: tokens.textPrimary, background: withAlpha(tokens.accent, hovered ? 0.4 : 0.3), border: tokens.accent };
+    }
+    return { color: tokens.accent, background: withAlpha(tokens.accent, hovered ? 0.24 : 0.16), border: withAlpha(tokens.accent, 0.4) };
 }
 
 /** §3.3: empty bar the tabs never take, before the trailing controls (the window's handle). */
@@ -260,6 +292,7 @@ export function TopBar(props: TopBarProps): ReactElement {
     const trailingRef = useRef<HTMLDivElement | null>(null);
     /** §H11: one hover slot for the whole bar (see `hover.ts`). */
     const [hovered, hover] = useHoverKey();
+    const updateColors = props.update === undefined ? null : updatePillColors(props.update.tone, hovered === 'update');
     const closeLayoutMenu = useCallback(() => {
         setLayoutMenuOpen(false);
     }, []);
@@ -629,6 +662,28 @@ export function TopBar(props: TopBarProps): ReactElement {
                         <span>take size control</span>
                     </button>
                 ) : null}
+
+                {props.update === undefined ? null : (
+                    <button
+                        type="button"
+                        data-testid="update-pill"
+                        data-tone={props.update.tone}
+                        title={props.update.title}
+                        className="flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border px-2 py-0.5"
+                        data-hovered={hovered === 'update' ? 'true' : 'false'}
+                        style={{
+                            color: updateColors?.color,
+                            background: updateColors?.background,
+                            borderColor: updateColors?.border,
+                            fontWeight: props.update.tone === 'ready' ? 600 : 500
+                        }}
+                        {...hover('update')}
+                        onClick={props.update.onClick}
+                    >
+                        <ChromeIcon name={props.update.icon} size={11} strokeWidth={1.4} />
+                        <span>{props.update.label}</span>
+                    </button>
+                )}
 
                 <span
                     data-testid="connection-pill"

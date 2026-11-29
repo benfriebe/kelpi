@@ -9,8 +9,8 @@
  *
  * Electron's own `autoUpdater` downloads the moment it finds an update, so the check here reads
  * the feed itself: nothing is downloaded until the user says **Update Now**. Only then is the
- * feed handed to `autoUpdater`, which downloads. **Later** does nothing; the next launch asks
- * again.
+ * feed handed to `autoUpdater`, which downloads. **Later** closes the prompt and leaves the offer
+ * in the title bar's update pill for the rest of the run; the next launch asks again.
  *
  * #286: a finished download no longer quits the app on its own. It used to call
  * `quitAndInstall()` the moment Squirrel said "downloaded", with no warning, a minute or more
@@ -32,6 +32,9 @@
  * When it runs:
  * - at launch, only with Settings ▸ General ▸ Updates "Check for updates automatically"
  *   (`auto-update`, default off). Off, the app makes no update request at all;
+ * - again every `PERIODIC_CHECK_INTERVAL_MS` of wall-clock time while Kelpi stays open (sleep
+ *   included: `periodicCheckDue`), with the same setting on, read at every tick. What it finds is
+ *   shown in the title bar's update pill, not as a sheet;
  * - on demand from Kelpi ▸ Check for Updates…, whatever the setting.
  *
  * Only the packaged macOS app can install an update (a development run has no bundle for Squirrel
@@ -85,6 +88,38 @@ export function updateSupport(host: UpdateHost): UpdateSupport {
 /** The launch check runs only with the setting on, in a build that can update. */
 export function shouldCheckAtLaunch(autoUpdate: boolean | null, host: UpdateHost): boolean {
     return autoUpdate === true && updateSupport(host).ok;
+}
+
+/**
+ * How often Kelpi re-checks while it stays open. Kelpi is the kind of app that is open for days, so
+ * a launch-only check can leave someone a release or two behind without a word. Six hours is four
+ * small feed requests a day, and a release reaches a running copy the same working day.
+ */
+export const PERIODIC_CHECK_INTERVAL_MS = 6 * 60 * 60_000;
+
+/** A periodic tick checks under exactly the launch check's rule: the setting on, a build that can update. */
+export function shouldCheckPeriodically(autoUpdate: boolean | null, host: UpdateHost): boolean {
+    return shouldCheckAtLaunch(autoUpdate, host);
+}
+
+/**
+ * How often the periodic rule is looked at. A plain six-hour `setInterval` would count only time
+ * the Mac is awake (libuv's clock stops in sleep), so a laptop awake four hours a day would go a
+ * day and a half between checks. Instead an hourly tick asks `periodicCheckDue` against the wall
+ * clock, and a wake from sleep asks too (`RESUME_CHECK_DELAY_MS` later, once the network is back).
+ */
+export const PERIODIC_TICK_MS = 60 * 60_000;
+export const RESUME_CHECK_DELAY_MS = 30_000;
+
+/**
+ * Whether a periodic check is due, by the wall clock. Due when nothing has checked yet this run
+ * (the setting was turned on after launch), when `PERIODIC_CHECK_INTERVAL_MS` has passed since the
+ * last check of any kind, or when the clock has gone backwards past the last check (the elapsed
+ * time is then unknowable, and one extra request is the cheap side to err on).
+ */
+export function periodicCheckDue(lastCheckAt: number | null, now: number, intervalMs = PERIODIC_CHECK_INTERVAL_MS): boolean {
+    if (lastCheckAt === null || now < lastCheckAt) return true;
+    return now - lastCheckAt >= intervalMs;
 }
 
 /** `owner/name` from a package.json `repository` (a string or `{ url }`), or undefined. */
@@ -396,7 +431,7 @@ export function launchLogLine(autoUpdate: boolean | null, host: UpdateHost): str
     const support = updateSupport(host);
     if (!support.ok) return `auto-update: unavailable (${support.reason})`;
     return autoUpdate === true
-        ? `auto-update: on; checking in ${String(LAUNCH_CHECK_DELAY_MS / 1000)} s`
+        ? `auto-update: on; checking in ${String(LAUNCH_CHECK_DELAY_MS / 1000)} s, then every ${String(PERIODIC_CHECK_INTERVAL_MS / 3_600_000)} h while Kelpi runs`
         : 'auto-update: off (Settings ▸ General ▸ Updates); no update request is made';
 }
 

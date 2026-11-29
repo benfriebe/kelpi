@@ -358,6 +358,15 @@ Both are tinted `textSecondary`, 13pt, 14pt apart.
   (accent-tinted); the tooltip explains the two-shell-pane minimum when it cannot engage.
 - "take size control" chip, shown only when terminal sizing follows another connected
   window's geometry; clicking sizes the panes to this window.
+- Update pill, desktop app only, shown while Kelpi knows of a release that is not installed yet:
+  "Update to X" (an offer, kept after Later; "Kelpi X available" when it cannot be installed from
+  where Kelpi runs), "Downloading X…", "Restart to update" (stronger accent, kept after Later),
+  "Restarting…", or "Update did not finish" in amber. Closing a failed download goes back to
+  "Update to X"; closing a failed install clears it. Nothing for a check in progress, "up to
+  date" or a failed check (a failed check started from an offer goes back to that offer). The tooltip says what the state is and what a click does; a click
+  reopens the update sheet at that state (`update-action` `show`). It reads every `update-state`
+  frame, revealed or not, and a page asks for the current one whenever its connection comes up
+  (`sync`), since the daemon keeps no update state (`app/update-sheet.ts` ▸ `updateBadge`).
 - Connection pill: a dot colored by status plus the label (offline / connecting / connected /
   reconnecting / disconnected / refused); the last error is its tooltip.
 - Inspector-toggle button (mirror glyph of the sidebar toggle), tooltip "Toggle inspector

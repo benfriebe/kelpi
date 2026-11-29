@@ -67,6 +67,10 @@ export type ChromeIconName =
     | 'warning'
     /** docs/running-services.md §6: stop a service, the media "stop" square. */
     | 'stop'
+    // The title bar's update pill (`TopBar`'s `update` prop): an offer, a download, a restart.
+    | 'arrow-up'
+    | 'progress'
+    | 'restart'
     // The six status-bar metric glyphs — `SystemStatKind.systemImage`'s SF Symbols (`cpu`,
     // `memorychip`, `gauge.with.dots.needle.33percent`, `network`,
     // `externaldrive.badge.timemachine`, `internaldrive`) redrawn at this file's 12×12 grid.
@@ -258,6 +262,20 @@ const PATHS: Record<ChromeIconName, ReactElement> = {
         </>
     ),
     stop: <rect x="2.75" y="2.75" width="6.5" height="6.5" rx="1.2" />,
+    'arrow-up': <path d="M6 9.6V2.6M3 5.6 6 2.6l3 3" />,
+    /** A quarter arc over a faint full ring: a download with no percentage to show. */
+    progress: (
+        <>
+            <circle cx="6" cy="6" r="4" strokeOpacity="0.35" />
+            <path d="M6 2a4 4 0 0 1 4 4" />
+        </>
+    ),
+    restart: (
+        <>
+            <path d="M9.8 6.4A3.9 3.9 0 1 1 8.6 3" />
+            <path d="M9 1.4v2.2H6.8" />
+        </>
+    ),
     cpu: (
         <>
             <rect x="3.2" y="3.2" width="5.6" height="5.6" rx="0.8" />

@@ -46,7 +46,8 @@ export const WS_UPDATE_STATE_MESSAGE = 'update-state';
  *   checking     a MANUAL check is reading the feed (a launch check stays silent)
  *   up-to-date   the feed has nothing newer than `currentVersion`
  *   available    `version` can be installed; `notes` are its release notes; `location` says
- *                when this copy of Kelpi cannot be replaced where it is running from
+ *                when this copy of Kelpi cannot be replaced where it is running from. Later
+ *                keeps it here (the sheet closes, the title bar's pill stays)
  *   downloading  Squirrel is fetching `version` (no progress events exist, so no percentage)
  *   ready        `version` is downloaded and waits for Restart Now (or the next quit)
  *   restarting   the user chose Restart Now; Kelpi is quitting into the new version
@@ -75,8 +76,13 @@ export const UPDATE_PHASES_WITH_VERSION: readonly UpdatePhase[] = ['available', 
  * (Kelpi cannot recover from one in place, so the only real answer is to quit and reopen);
  * `dismiss` closes whatever else is showing (a download keeps going); `shown` acknowledges a
  * revealed view once the page has painted it.
+ *
+ * Two more come from the title bar's update pill rather than the sheet: `show` (the pill was
+ * clicked: reveal the current state, as a clicked notification does) and `sync` (a page that has
+ * just connected asks for the current state without revealing it, so a reload or a reconnect does
+ * not lose the pill; the daemon remembers no update state of its own).
  */
-export const UPDATE_USER_ACTIONS = ['update-now', 'later', 'restart', 'retry', 'quit', 'dismiss', 'shown'] as const;
+export const UPDATE_USER_ACTIONS = ['update-now', 'later', 'restart', 'retry', 'quit', 'dismiss', 'shown', 'show', 'sync'] as const;
 export type UpdateUserAction = (typeof UPDATE_USER_ACTIONS)[number];
 
 export function isUpdateUserAction(value: unknown): value is UpdateUserAction {

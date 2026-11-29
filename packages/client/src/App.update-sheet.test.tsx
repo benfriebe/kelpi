@@ -1,8 +1,10 @@
 /**
  * #286: the update sheet, assembled. Inside the desktop app the page draws the shell's update
  * flow from `update-state` frames addressed to its window, acknowledges a revealed one with
- * `update-action` `shown`, and sends its buttons back as `update-action`. In a browser nothing
- * happens: there is no shell window to draw for.
+ * `update-action` `shown`, and sends its buttons back as `update-action`. The same frames drive the
+ * title bar's update pill, sheet open or not; a click on it is `show`, and a page asks for the
+ * current state (`sync`) whenever its connection comes up. In a browser nothing happens: there is
+ * no shell window to draw for.
  *
  * The whole client against a scripted daemon socket, so what is asserted is the wire traffic.
  */
@@ -80,7 +82,10 @@ describe('the update sheet in the desktop app (#286)', () => {
         expect(screen.getByTestId('update-title').textContent).toBe('Kelpi 0.2.3 is available');
         expect(screen.getByTestId('update-notes').querySelector('h2')?.textContent).toBe('Fixes');
         await waitFor(() => {
-            expect(h.actions()).toEqual([expect.objectContaining({ window_id: SHELL_WINDOW, update_action: 'shown', seq: 3 })]);
+            expect(h.actions()).toEqual([
+                expect.objectContaining({ window_id: SHELL_WINDOW, update_action: 'sync' }),
+                expect.objectContaining({ window_id: SHELL_WINDOW, update_action: 'shown', seq: 3 })
+            ]);
         });
         fireEvent.click(screen.getByTestId('update-now'));
         expect(h.actions().at(-1)).toMatchObject({ window_id: SHELL_WINDOW, update_action: 'update-now', seq: 3 });
@@ -120,7 +125,9 @@ describe('the update sheet in the desktop app (#286)', () => {
             h.socket().emit({ ...OFFER, windowID: 'someone-else' });
         });
         expect(screen.queryByTestId('update-sheet')).toBeNull();
-        expect(h.actions()).toEqual([]);
+        expect(screen.queryByTestId('update-pill')).toBeNull();
+        // Only the page's own question on connecting; nothing answers another window's frame.
+        expect(h.actions().map((payload) => payload['update_action'])).toEqual(['sync']);
     });
 
     it('draws nothing in a browser', () => {
@@ -129,6 +136,58 @@ describe('the update sheet in the desktop app (#286)', () => {
             h.socket().emit(OFFER);
         });
         expect(screen.queryByTestId('update-sheet')).toBeNull();
+        expect(screen.queryByTestId('update-pill')).toBeNull();
         expect(h.actions()).toEqual([]);
+    });
+});
+
+describe('the title bar update pill', () => {
+    it('asks the shell for the current state as soon as the page is connected', () => {
+        const h = setup(SHELL_WINDOW);
+        expect(h.actions()).toEqual([expect.objectContaining({ window_id: SHELL_WINDOW, update_action: 'sync' })]);
+        expect(h.actions()[0]?.['seq']).toBeUndefined();
+    });
+
+    it('an unrevealed offer (a periodic check, a sync) shows the pill and no sheet; a click sends show with its seq', () => {
+        const h = setup(SHELL_WINDOW);
+        act(() => {
+            h.socket().emit({ ...OFFER, seq: 5, reveal: false });
+        });
+        expect(screen.queryByTestId('update-sheet')).toBeNull();
+        const pill = screen.getByTestId('update-pill');
+        expect(pill.textContent).toBe('Update to 0.2.3');
+        fireEvent.click(pill);
+        expect(h.actions().at(-1)).toMatchObject({ window_id: SHELL_WINDOW, update_action: 'show', seq: 5 });
+    });
+
+    it('stays after Later, and follows the flow to "Restart to update", then goes when the flow is idle', () => {
+        const h = setup(SHELL_WINDOW);
+        act(() => {
+            h.socket().emit(OFFER);
+        });
+        fireEvent.click(screen.getByTestId('update-later'));
+        expect(screen.queryByTestId('update-sheet')).toBeNull();
+        expect(screen.getByTestId('update-pill').textContent).toBe('Update to 0.2.3');
+        act(() => {
+            h.socket().emit({ ...OFFER, seq: 6, reveal: false, view: { phase: 'ready', currentVersion: '0.2.2', version: '0.2.3' } });
+        });
+        expect(screen.getByTestId('update-pill').textContent).toBe('Restart to update');
+        expect(screen.getByTestId('update-pill').getAttribute('data-tone')).toBe('ready');
+        act(() => {
+            h.socket().emit({ ...OFFER, seq: 7, reveal: false, view: { phase: 'idle', currentVersion: '0.2.2' } });
+        });
+        expect(screen.queryByTestId('update-pill')).toBeNull();
+    });
+
+    it('says nothing for a check in progress or "up to date"', () => {
+        const h = setup(SHELL_WINDOW);
+        act(() => {
+            h.socket().emit({ ...OFFER, seq: 2, view: { phase: 'checking', currentVersion: '0.2.2' } });
+        });
+        expect(screen.queryByTestId('update-pill')).toBeNull();
+        act(() => {
+            h.socket().emit({ ...OFFER, seq: 3, view: { phase: 'up-to-date', currentVersion: '0.2.2' } });
+        });
+        expect(screen.queryByTestId('update-pill')).toBeNull();
     });
 });

@@ -14,6 +14,11 @@
  *   sheet offers Quit → Restart Now lets the quit through the quit gate, the shell exits, and the
  *   sandbox daemon keeps running.
  *
+ * Along the way, the title bar's update pill: none while up to date, "Kelpi X available" for the
+ * blocked offer, "Update to X" kept after Later on the offer and after a page reload (and a click on
+ * it reopens the sheet), "Downloading X…" with the sheet hidden, and "Restart to update" after
+ * Later on ready.
+ *
  * What is real: the page, the daemon relay (`update-state` / `update-action`), the shell's update
  * flow and surface, the feed check (an HTTP request to a local stand-in for update.electronjs.org
  * started here), the quit gate and the quit. What is not: Squirrel. A development shell cannot
@@ -43,6 +48,7 @@ export const covers = [
     'packages/client/src/chrome/UpdateSheet.tsx',
     'packages/client/src/chrome/release-notes.tsx',
     'packages/client/src/app/update-sheet.ts',
+    'packages/client/src/chrome/TopBar.tsx',
     'packages/client/src/App.tsx'
 ];
 
@@ -145,6 +151,18 @@ export default async function ({ page, sandbox, shell, harness, daemon, rec, d, 
         await d.clickMenuItem(page, 'Check for Updates…');
     };
     const logSince = (mark) => shell.lines.slice(mark).map(String);
+    /** The title bar's update pill: its label and tone, or null when there is none. */
+    const pill = async () =>
+        JSON.parse(
+            String(
+                await page.eval(`(() => {
+                    const p = document.querySelector('[data-testid="update-pill"]');
+                    return JSON.stringify(p === null ? null : { label: p.textContent, tone: p.getAttribute('data-tone') });
+                })()`)
+            )
+        );
+    const waitPill = (label, ceilingMs = 5_000) =>
+        d.settleDom(page, `document.querySelector('[data-testid="update-pill"]')?.textContent === ${JSON.stringify(label)}`, { ceilingMs });
     const centred = (state) => Math.abs(state.centreDX) <= 2 && Math.abs(state.centreDY) <= 2;
 
     try {
@@ -164,6 +182,7 @@ export default async function ({ page, sandbox, shell, harness, daemon, rec, d, 
         await rec.shot(page, 'up-to-date');
         await page.click('[data-testid="update-ok"]');
         rec.check('OK closes it', await waitClosed());
+        rec.check('up to date, the title bar has no update pill', (await pill()) === null, JSON.stringify(await pill()));
         const enabledRow = await updateRow();
         rec.check('the menu row is live once the flow has run', enabledRow?.label === 'Check for Updates…' && enabledRow?.enabled === true, JSON.stringify(enabledRow));
 
@@ -178,6 +197,7 @@ export default async function ({ page, sandbox, shell, harness, daemon, rec, d, 
         await rec.shot(page, 'blocked-running-outside-applications');
         await page.click('[data-testid="update-ok"]');
         await waitClosed();
+        rec.check('the blocked offer stays in the title bar as "Kelpi X available", not "Update to X"', await waitPill(`Kelpi ${OFFERED} available`), JSON.stringify(await pill()));
 
         // ── 3. the offer, with markdown release notes ──────────────────────────────────────
         control();
@@ -213,6 +233,21 @@ export default async function ({ page, sandbox, shell, harness, daemon, rec, d, 
         const opened = await d.settle(async () => (await harness.counters()).externalOpens > opensBefore, { ceilingMs: 5_000 });
         rec.check('a release-note link opens in the system browser, not the window', opened && (await harness.counters()).lastExternalUrl === RELEASE_URL, JSON.stringify(await harness.counters()));
 
+        // ── 3b. Later keeps the offer in the title bar, and the pill reopens the sheet ──────
+        await page.click('[data-testid="update-later"]');
+        rec.check('Later closes the offer sheet', await waitClosed());
+        rec.check('and the title bar keeps it: "Update to X"', await waitPill(`Update to ${OFFERED}`), JSON.stringify(await pill()));
+        await rec.shot(page, 'pill-after-later');
+        // The daemon keeps no update state, so a reloaded page has to ask the shell for it (`sync`),
+        // and it asks as soon as it connects, which can be before the document has finished loading.
+        await page.send('Page.reload');
+        rec.check('a reloaded page gets the pill back from the shell', await waitPill(`Update to ${OFFERED}`, 15_000), JSON.stringify(await pill()));
+        rec.check('without reopening the sheet', (await page.eval(`document.querySelector('${SHEET}') === null`)) === true);
+        const offerFeedBefore = feedRequests.length;
+        await page.click('[data-testid="update-pill"]');
+        rec.check('a click on the pill reopens the offer', await waitPhase('available'), JSON.stringify(await sheet()));
+        rec.check('without reading the feed again', feedRequests.length === offerFeedBefore, String(feedRequests.length - offerFeedBefore));
+
         // ── 4. Update Now: downloading, visibly ────────────────────────────────────────────
         // "Taking longer than expected" after 2.5 s instead of ten minutes, so it can be shown.
         control({ slowAfterMs: 2500 });
@@ -233,6 +268,7 @@ export default async function ({ page, sandbox, shell, harness, daemon, rec, d, 
         // ── 5. a second check during the download shows the download, not "checking" ──────
         await page.click('[data-testid="update-hide"]');
         await waitClosed();
+        rec.check('with the sheet hidden, the title bar says it is downloading', await waitPill(`Downloading ${OFFERED}…`), JSON.stringify(await pill()));
         const feedBefore = feedRequests.length;
         const mark = shell.lines.length;
         await menuCheck();
@@ -266,8 +302,14 @@ export default async function ({ page, sandbox, shell, harness, daemon, rec, d, 
         rec.check('after Later the menu row offers the restart', readyRow?.label === `Restart to Update to Kelpi ${OFFERED}…` && readyRow?.enabled === true, JSON.stringify(readyRow));
         rec.note(`menu after Later: Kelpi ▸ ${String(readyRow?.label)}`);
         rec.check('and the log says it installs on the next quit', shell.lines.map(String).some((line) => line.includes(`${OFFERED} installs when Kelpi next quits`)));
+        rec.check('and the title bar says "Restart to update", louder than an offer', (await waitPill('Restart to update')) && (await pill())?.tone === 'ready', JSON.stringify(await pill()));
+        await rec.shot(page, 'pill-restart-to-update');
         await menuCheck();
         rec.check('the row shows the ready sheet again', await waitPhase('ready'), JSON.stringify(await sheet()));
+        await page.click('[data-testid="update-later"]');
+        await waitClosed();
+        await page.click('[data-testid="update-pill"]');
+        rec.check('so does the pill', await waitPhase('ready'), JSON.stringify(await sheet()));
         await page.click('[data-testid="update-later"]');
         await waitClosed();
 

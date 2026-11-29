@@ -20,6 +20,10 @@ import {
     parseFeedReply,
     repoFromPackage,
     shouldCheckAtLaunch,
+    shouldCheckPeriodically,
+    periodicCheckDue,
+    PERIODIC_CHECK_INTERVAL_MS,
+    PERIODIC_TICK_MS,
     updatePrompt,
     updateSupport,
     type DirectoryAccess,
@@ -48,9 +52,33 @@ describe('whether this build can update', () => {
         expect(shouldCheckAtLaunch(true, { ...packaged, isPackaged: false })).toBe(false);
     });
 
+    it('re-checks while open under the same rule, every 6 hours', () => {
+        expect(PERIODIC_CHECK_INTERVAL_MS).toBe(6 * 60 * 60 * 1000);
+        expect(shouldCheckPeriodically(true, packaged)).toBe(true);
+        expect(shouldCheckPeriodically(false, packaged)).toBe(false);
+        expect(shouldCheckPeriodically(null, packaged)).toBe(false);
+        expect(shouldCheckPeriodically(true, { ...packaged, isPackaged: false })).toBe(false);
+    });
+
+    it('a periodic check is due by the wall clock, so time asleep counts', () => {
+        const hour = 60 * 60 * 1000;
+        const t0 = 1_800_000_000_000;
+        // Ticks hourly; the six hours are wall-clock time since the last check of any kind.
+        expect(PERIODIC_TICK_MS).toBe(hour);
+        expect(periodicCheckDue(t0, t0 + 5 * hour)).toBe(false);
+        expect(periodicCheckDue(t0, t0 + 6 * hour)).toBe(true);
+        // A night asleep: the first tick after waking is due, however little awake time passed.
+        expect(periodicCheckDue(t0, t0 + 14 * hour)).toBe(true);
+        // Nothing checked yet this run (the setting was turned on after launch): due.
+        expect(periodicCheckDue(null, t0)).toBe(true);
+        // The clock went back past the last check: elapsed time is unknown, so check.
+        expect(periodicCheckDue(t0, t0 - hour)).toBe(true);
+    });
+
     it('logs what it will do at launch, and that "off" means no request', () => {
         expect(launchLogLine(false, packaged)).toContain('no update request is made');
         expect(launchLogLine(true, packaged)).toContain('on; checking');
+        expect(launchLogLine(true, packaged)).toContain('then every 6 h while Kelpi runs');
         expect(launchLogLine(true, { ...packaged, isPackaged: false })).toContain('unavailable');
     });
 });

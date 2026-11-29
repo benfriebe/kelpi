@@ -11,12 +11,18 @@
  *
  * Desktop app only: a browser has no shell window, so `App.tsx` never creates the controller
  * there, and the daemon would not send it the frames anyway (they name a shell window).
+ *
+ * The title bar's update pill reads the same frames: every view the shell sends, revealed or not,
+ * is the pill's state (`updateBadge`), so a known update stays in sight after its sheet closes. A
+ * click on the pill asks the shell to reveal the current state (`show`), and a page that has just
+ * connected asks for it unrevealed (`sync`), since the daemon keeps no update state to replay.
  */
 
 import {
     MAX_UPDATE_NOTES_LENGTH,
     WS_UPDATE_STATE_MESSAGE,
     normalizeUpdateView,
+    updateFailureTitle,
     updateSeq,
     type UpdateUserAction,
     type UpdateView
@@ -75,6 +81,12 @@ export interface UpdateSheetController {
     rendered(seq: number): void;
     /** What the sheet should draw, or null when it is closed. */
     readonly current: UpdateSheetState | null;
+    /** The flow's latest view, sheet open or not (the title bar's pill), or null before any frame. */
+    readonly view: UpdateView | null;
+    /** The pill was clicked: ask the shell to reveal the current state. */
+    show(): void;
+    /** This page's connection is up: ask the shell for the current state, unrevealed. */
+    sync(): void;
 }
 
 export interface UpdateSheetOptions {
@@ -83,6 +95,8 @@ export interface UpdateSheetOptions {
     readonly send: (action: UpdateUserAction, seq: number | undefined) => void;
     /** The sheet opened, closed or changed; `App.tsx` re-renders. */
     readonly onChange: (state: UpdateSheetState | null) => void;
+    /** A frame arrived: the flow's latest view, for the title bar's pill. */
+    readonly onView?: ((view: UpdateView) => void) | undefined;
 }
 
 export function createUpdateSheetController(options: UpdateSheetOptions): UpdateSheetController {
@@ -98,6 +112,7 @@ export function createUpdateSheetController(options: UpdateSheetOptions): Update
             // Frames arrive in order on one connection, so the latest is the flow's state.
             const { reveal, hide, ...state } = frame;
             latest = state;
+            options.onView?.(state.view);
             if (hide || state.view.phase === 'idle') {
                 open = false;
                 pendingAck = null;
@@ -121,8 +136,84 @@ export function createUpdateSheetController(options: UpdateSheetOptions): Update
             pendingAck = null;
             options.send('shown', acknowledged);
         },
+        show(): void {
+            options.send('show', latest?.seq);
+        },
+        sync(): void {
+            options.send('sync', undefined);
+        },
         get current(): UpdateSheetState | null {
             return open ? latest : null;
+        },
+        get view(): UpdateView | null {
+            return latest?.view ?? null;
         }
     };
+}
+
+// ── the title bar's pill ────────────────────────────────────────────────────────────
+
+/** How loudly the pill speaks: an offer or a download, an update waiting on a restart, a failure. */
+export type UpdateBadgeTone = 'offer' | 'ready' | 'warning';
+
+export type UpdateBadgeIcon = 'arrow-up' | 'progress' | 'restart' | 'warning';
+
+export interface UpdateBadge {
+    readonly label: string;
+    /** The tooltip and accessible name: what the state is and what a click does. */
+    readonly title: string;
+    readonly tone: UpdateBadgeTone;
+    readonly icon: UpdateBadgeIcon;
+}
+
+/**
+ * What the title bar's pill says for a view, or null when there is nothing to say. Only states
+ * about an update the user has not got yet show one: an offer (kept after Later), a download, a
+ * downloaded update waiting on a restart (kept after Later, as the menu's row is), and a download
+ * or install that did not finish. A check in progress, "up to date" and a failed CHECK are answers
+ * to a question the user asked, so they belong to the sheet alone.
+ */
+export function updateBadge(view: UpdateView | null): UpdateBadge | null {
+    if (view === null) return null;
+    const version = view.version ?? '';
+    switch (view.phase) {
+        case 'available':
+            return view.location?.blocked === true
+                ? {
+                      label: `Kelpi ${version} available`,
+                      title: `Kelpi ${version} is available, but cannot be installed from where Kelpi is running. Click to see why.`,
+                      tone: 'offer',
+                      icon: 'arrow-up'
+                  }
+                : {
+                      label: `Update to ${version}`,
+                      title: `Kelpi ${version} is available. Click to see what is new and update.`,
+                      tone: 'offer',
+                      icon: 'arrow-up'
+                  };
+        case 'downloading':
+            return {
+                label: `Downloading ${version}…`,
+                title: `Downloading Kelpi ${version}. Kelpi asks before it restarts.`,
+                tone: 'offer',
+                icon: 'progress'
+            };
+        case 'ready':
+            return {
+                label: 'Restart to update',
+                title: `Kelpi ${version} is ready. Click to restart into it, or it installs the next time you quit.`,
+                tone: 'ready',
+                icon: 'restart'
+            };
+        case 'restarting':
+            return { label: 'Restarting…', title: `Restarting into Kelpi ${version}.`, tone: 'ready', icon: 'restart' };
+        case 'failed':
+            if (view.retry !== 'download' && view.retry !== 'install') return null;
+            return { label: 'Update did not finish', title: `${updateFailureTitle(view)}. Click for details.`, tone: 'warning', icon: 'warning' };
+        case 'idle':
+        case 'checking':
+        case 'up-to-date':
+        case 'unsupported':
+            return null;
+    }
 }

@@ -145,7 +145,7 @@ describe('set-pane-status', () => {
             session.handleMessage(
                 JSON.stringify({ type: 'hello', protocolVersion: WS_PROTOCOL_VERSION, client: { kind: 'browser' } })
             );
-            const armed = { resumeArmed: { sessionID: 's1' }, bannerSinceRun: false };
+            const armed = { resumeArmed: { sessionID: 's1' }, bannerSinceRun: false, pendingPrompts: ['p1:0123456789abcdef'] };
 
             agentTurns.set(PANE, armed);
             ask(session, transport, { command: 'clear-pane-status', pane_id: PANE });
@@ -153,6 +153,7 @@ describe('set-pane-status', () => {
 
             ask(session, transport, { command: 'set-pane-status', pane_id: PANE, status: 'waitingForInput' });
             expect(agentTurns.get(PANE).resumeArmed).toBeNull();
+            expect(agentTurns.get(PANE).pendingPrompts).toEqual([]);
             expect(store.state().workspaces[0]?.panes[0]?.status).toBe('waitingForInput');
         } finally {
             hub.close();

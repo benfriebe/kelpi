@@ -2,8 +2,9 @@ import fs from 'node:fs';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-/** Every payload sent to the daemon. */
+/** Every payload sent to the daemon, and the send options of each fire-and-forget line. */
 const sent = vi.hoisted(() => [] as Record<string, unknown>[]);
+const sendOptions = vi.hoisted(() => [] as unknown[]);
 /** What the mocked request/reply send answers, and the options it was last called with. */
 const replies = vi.hoisted(() => ({
     next: (): Promise<string | null> => Promise.resolve(''),
@@ -11,8 +12,9 @@ const replies = vi.hoisted(() => ({
 }));
 vi.mock('../transport.js', async (original) => ({
     ...(await original<object>()),
-    sendJSON: (payload: Record<string, unknown>) => {
+    sendJSON: (payload: Record<string, unknown>, _label: string, options: unknown) => {
         sent.push(payload);
+        sendOptions.push(options);
         return Promise.resolve();
     },
     sendJSONAndReadReply: (payload: Record<string, unknown>, options: unknown) => {
@@ -24,11 +26,15 @@ vi.mock('../transport.js', async (original) => ({
 
 import { setEnv } from '../env.js';
 import { ExitError, resetIO, setIO } from '../io.js';
+import { agentPromptKey } from '@kelpi/protocol';
+
 import {
     ASSISTANT_MESSAGE_MAX_BYTES,
     PERMISSION_GUARD_MS,
+    RESUME_CONNECT_MS,
     capAssistantMessage,
-    handleEvent
+    handleEvent,
+    hookPromptKey
 } from './event.js';
 
 const PANE = '1B4E4E5A-9F2B-4C58-8D1F-2A81D9A3E111';
@@ -55,6 +61,7 @@ beforeEach(() => {
 });
 afterEach(() => {
     sent.length = 0;
+    sendOptions.length = 0;
     vi.restoreAllMocks();
     setEnv(process.env);
 });
@@ -161,7 +168,9 @@ describe('kelpi event: Codex hook fields (#387)', () => {
             session_id: SESSION,
             agent: 'codex',
             tool_name: 'Bash',
-            transcript_path: TRANSCRIPT
+            transcript_path: TRANSCRIPT,
+            // #483: the prompt this approval opens, keyed like the PostToolUse that answers it.
+            prompt_key: agentPromptKey({ toolName: 'Bash', toolInput: { command: 'ls' } })
         });
     });
 
@@ -187,10 +196,20 @@ describe('kelpi event resume (#483)', () => {
         tool_use_id: 'toolu_01'
     };
 
-    it('sends one resume line with the session and nothing else from stdin', async () => {
+    const bashKey = agentPromptKey({ toolName: 'Bash', toolInput: { command: 'pnpm test' } });
+
+    it('sends one resume line with the session and the prompt identity, never the tool input', async () => {
         setEnv({ KELPI_PANE_ID: PANE, KELPI_PROFILE: 'work' });
-        expect(await run(['resume'], postToolUse)).toEqual({ command: 'resume', pane_id: PANE, session_id: SESSION });
+        expect(await run(['resume'], postToolUse)).toEqual({ command: 'resume', pane_id: PANE, session_id: SESSION, prompt_key: bashKey });
         expect(sent).toHaveLength(1);
+        expect(JSON.stringify(sent[0])).not.toContain('pnpm test');
+    });
+
+    it('fails fast: one bounded dial and no handoff retry, since a lost resume only means the old behavior', async () => {
+        await run(['resume'], postToolUse);
+        expect(sendOptions).toEqual([{ failFastMs: RESUME_CONNECT_MS }]);
+        await run(['stop'], { session_id: SESSION });
+        expect(sendOptions.at(-1)).toEqual({});
     });
 
     it('never stands in for start: the verb on the wire is resume, whatever the payload', async () => {
@@ -198,12 +217,14 @@ describe('kelpi event resume (#483)', () => {
         expect(sent.map((payload) => payload['command'])).toEqual(['resume']);
     });
 
-    it('still sends for a subagent\'s tool, whose answered prompt may be the one that blocked the turn', async () => {
+    it('still sends for a subagent\'s tool, naming that subagent in the prompt identity', async () => {
         expect(await run(['resume'], { ...postToolUse, agent_id: 'agent-7', agent_type: 'general-purpose' })).toEqual({
             command: 'resume',
             pane_id: PANE,
-            session_id: SESSION
+            session_id: SESSION,
+            prompt_key: agentPromptKey({ agentID: 'agent-7', toolName: 'Bash', toolInput: { command: 'pnpm test' } })
         });
+        expect(sent[0]?.['prompt_key']).not.toBe(bashKey);
     });
 
     it('carries --agent codex, and works with no stdin at all', async () => {
@@ -211,9 +232,20 @@ describe('kelpi event resume (#483)', () => {
             command: 'resume',
             pane_id: PANE,
             session_id: SESSION,
-            agent: 'codex'
+            agent: 'codex',
+            prompt_key: agentPromptKey({ toolName: 'Bash', toolInput: {} })
         });
         expect(await run(['resume'], null)).toEqual({ command: 'resume', pane_id: PANE });
+    });
+
+    it('keys a prompt the same way whatever the key order of its input', () => {
+        expect(hookPromptKey({ tool_name: 'Edit', tool_input: { a: 1, b: { c: [1, 2], d: 'x' } } })).toBe(
+            hookPromptKey({ tool_input: { b: { d: 'x', c: [1, 2] }, a: 1 }, tool_name: 'Edit' })
+        );
+        expect(hookPromptKey({ tool_name: '' })).toBeUndefined();
+        expect(hookPromptKey(null)).toBeUndefined();
+        // A tool_input that is not an object reads as {} on both sides, as permission-request sends it.
+        expect(hookPromptKey({ tool_name: 'Bash', tool_input: ['ls'] })).toBe(agentPromptKey({ toolName: 'Bash', toolInput: {} }));
     });
 
     it('is silent outside a pane, like every other verb', async () => {
@@ -301,6 +333,15 @@ describe('kelpi event permission-request (#388)', () => {
         expect(sent).toEqual([
             { command: 'permission-request', pane_id: PANE, tool_name: 'Bash', tool_input: {}, session_id: 'sess-1', profile: 'work' },
             { command: 'permission-request', pane_id: PANE, tool_name: 'Bash', tool_input: {} }
+        ]);
+    });
+
+    it('forwards the hook\'s agent_id (#483), which tells a subagent\'s prompt from the main thread\'s', async () => {
+        await decide('', { tool_name: 'Bash', tool_input: { command: 'ls' }, agent_id: 'agent-7', agent_type: 'Explore' });
+        await decide('', { tool_name: 'Bash', tool_input: { command: 'ls' }, agent_id: '' });
+        expect(sent).toEqual([
+            { command: 'permission-request', pane_id: PANE, tool_name: 'Bash', tool_input: { command: 'ls' }, agent_id: 'agent-7' },
+            { command: 'permission-request', pane_id: PANE, tool_name: 'Bash', tool_input: { command: 'ls' } }
         ]);
     });
 

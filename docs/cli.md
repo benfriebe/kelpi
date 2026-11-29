@@ -578,6 +578,7 @@ After steps 1 to 5 of section 8 (so outside Kelpi, with no `KELPI_PANE_ID`, the 
   "cwd": "/work/app",                  // only when non-empty
   "permission_mode": "default",        // only when non-empty
   "session_id": "...",                 // only when non-empty
+  "agent_id": "...",                   // #483: only when non-empty (a subagent or teammate)
   "profile": "work"                    // only beside session_id, when KELPI_PROFILE is non-empty
 }
 ```
@@ -624,14 +625,26 @@ Run by Claude Code's `PostToolUse` and `PostToolUseFailure` hooks (installed wit
 fires after every tool call. It sends one line and nothing else:
 
 ```json
-{"command":"resume","pane_id":"<KELPI_PANE_ID>","session_id":"<stdin session_id>","agent":"codex"}
+{"command":"resume","pane_id":"<KELPI_PANE_ID>","session_id":"<stdin session_id>","prompt_key":"p1:<16 hex>","agent":"codex"}
 ```
 
-`session_id` only when stdin carried one, `agent` only with `--agent`. No `profile` (the daemon
-never dual-fires a resume, so it would bind nothing) and none of the #387 hook fields. A
-subagent's tool (stdin `agent_id`) still sends: its answered prompt may be the one that blocked
-the turn. Whether the line changes anything is the daemon's decision (agent-lifecycle.md §5.11):
-only after a permission or elicitation notification armed the pane for the same session.
+`session_id` only when stdin carried one, `agent` only with `--agent`, `prompt_key` only when
+stdin names a tool: `agentPromptKey` over stdin's `agent_id`, `tool_name` and `tool_input` (a
+non-object input reads as `{}`, as `permission-request` sends it), so the tool input itself
+never travels (`hookPromptKey`, `packages/cli/src/commands/event.ts:122-142`). No `profile` (the
+daemon never dual-fires a resume, so it would bind nothing) and none of the #387 hook fields. A
+subagent's tool (stdin `agent_id`) still sends, keyed to that subagent. Whether the line changes
+anything is the daemon's decision (agent-lifecycle.md §5.11): only when it answers the pane's
+last open prompt, which that pane's `permission-request` (or, for Codex, its `notification`)
+opened, after a permission or elicitation notification armed it for the same session.
+
+It fails fast: one dial, bounded at 500 ms (`RESUME_CONNECT_MS`), and none of the section 5
+pane-route retry that waits up to 5 s for a daemon handoff. It runs after every tool call, and
+on Codex synchronously, so waiting out a handoff would stall each one; a lost resume only means
+the pane reads "awaiting input" until the turn's Stop, as before.
+
+`notification --agent codex` sends `prompt_key` the same way from its PermissionRequest stdin,
+which is the prompt the Codex PostToolUse later answers.
 
 Against a daemon older than the verb the line is an unknown command, which the daemon drops
 silently, and the pane keeps the old behavior. The CLI never sends `start` in its place: that
@@ -2440,7 +2453,10 @@ const sessionStartSources = ["startup", "resume", "clear", "compact"];
 
 An install from before #483 lacks the last two and is drift (WARN, with the usual repair):
 without them a pane whose permission prompt was answered reads "awaiting input" until the
-turn's `Stop`. A user's own matcher on any kelpi hook is not checked, so the `Notification`
+turn's `Stop`. Not checked: whether the CLI a hook runs knows `resume`. That would mean running
+the configured command; a hook left pointing at an older CLI fails with `Unknown event type:
+resume` (exit 1), hidden on Claude's async hooks and a per-call hook error on Codex, and
+re-running `kelpi install-hooks` with the current CLI repairs it. A user's own matcher on any kelpi hook is not checked, so the `Notification`
 matcher trade-off (section 17) is the user's to weigh.
 
 Procedure (dir = `~/.claude` resolved through `$HOME`, passwd fallback):

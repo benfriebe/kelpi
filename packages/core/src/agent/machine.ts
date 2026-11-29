@@ -47,17 +47,59 @@ export interface AgentEventContext {
 export const IDLE_PROMPT_NOTIFICATION_TYPE = 'idle_prompt';
 
 /**
- * #483: a notification that means "the agent is blocked on an answer inside its turn". Answering
- * one fires no UserPromptSubmit, so the turn's next finished tool (`resume`) is what puts the
- * pane back. Claude's permission prompt and its MCP elicitations, and an absent type: an older
- * CLI that does not forward it, or Codex, whose PermissionRequest is wired to `notification`.
+ * #483: the notification types that mean "the agent is blocked on an answer inside its turn":
+ * Claude's permission prompt and its two MCP elicitation dialogs. Answering one fires no
+ * UserPromptSubmit, so the answered tool's result (`resume`) is what puts the pane back.
+ */
+export const ARMING_NOTIFICATION_TYPES: ReadonlySet<string> = new Set([
+    'permission_prompt',
+    'elicitation_dialog',
+    'elicitation_url_dialog'
+]);
+
+/**
+ * Claude's notification types that report something without anyone waiting on this pane: a sign-in
+ * finished (or could not be saved), an MCP elicitation was answered or completed, a background
+ * session in agent view finished, a usage-limit wait ended by carrying on, a mod's own
+ * notification (Claude Code hooks reference, "Notification"). They post as usual but change no
+ * status, so a running pane stays running. A type not listed here or above (`agent_needs_input`,
+ * the two quota types that stop and wait, anything newer) keeps the old stop transition.
+ */
+export const NON_WAITING_NOTIFICATION_TYPES: ReadonlySet<string> = new Set([
+    'auth_success',
+    'auth_storage_failure',
+    'elicitation_complete',
+    'elicitation_response',
+    'agent_completed',
+    'quota_auto_resume_fired',
+    'plugin_notification'
+]);
+
+/**
+ * The types that arm a resume, plus an absent one: an older CLI that does not forward it, or
+ * Codex, whose PermissionRequest is wired to `notification`.
  */
 export function notificationArmsResume(notificationType: string | undefined): boolean {
-    return (
-        notificationType === undefined ||
-        notificationType === 'permission_prompt' ||
-        notificationType.startsWith('elicitation_')
-    );
+    return notificationType === undefined || ARMING_NOTIFICATION_TYPES.has(notificationType);
+}
+
+/** A bound on the pending prompts one turn can hold; the oldest goes first past it. */
+export const MAX_PENDING_PROMPTS = 32;
+
+/**
+ * #483: the prompt `key` is open (Claude's PermissionRequest reached the daemon). Recorded before
+ * the provider decides, so a resume from a parallel tool cannot slip in meanwhile.
+ */
+export function withPendingPrompt(turn: AgentTurnMemory, key: string): AgentTurnMemory {
+    if (turn.pendingPrompts.includes(key)) return turn;
+    return { ...turn, pendingPrompts: [...turn.pendingPrompts, key].slice(-MAX_PENDING_PROMPTS) };
+}
+
+/** #483: the prompt `key` was decided without a prompt (a provider allowed or denied it). */
+export function withoutPendingPrompt(turn: AgentTurnMemory, key: string): AgentTurnMemory {
+    const index = turn.pendingPrompts.indexOf(key);
+    if (index < 0) return turn;
+    return { ...turn, pendingPrompts: turn.pendingPrompts.filter((_, at) => at !== index) };
 }
 
 interface EffectOverrides {
@@ -98,10 +140,11 @@ function turnAfter(
     turn: AgentTurnMemory,
     before: PaneAgentState,
     after: PaneAgentState,
-    resumeArmed: AgentTurnMemory['resumeArmed']
+    resumeArmed: AgentTurnMemory['resumeArmed'],
+    pendingPrompts: readonly string[] = turn.pendingPrompts
 ): AgentTurnMemory {
     const entered = after.status === 'running' && before.status !== 'running';
-    return { resumeArmed, bannerSinceRun: entered ? false : turn.bannerSinceRun };
+    return { resumeArmed, bannerSinceRun: entered ? false : turn.bannerSinceRun, pendingPrompts };
 }
 
 /** Shared by `agentStopped` and `notification` - both take the same transition (§5.3). */
@@ -158,10 +201,15 @@ export function reduceAgentEvent(
                 }),
                 // The turn is over: a tool result landing after it (a background subagent's)
                 // must not flip the finished pane back to running.
-                turn: turnAfter(turn, state, next, null)
+                turn: turnAfter(turn, state, next, null, [])
             };
         }
         case 'notification': {
+            const banner: PendingNotification = { source: 'agentNotification', title: event.title, body: event.body };
+            if (event.notificationType !== undefined && NON_WAITING_NOTIFICATION_TYPES.has(event.notificationType)) {
+                // Nobody waits on this pane because of it: a banner as usual, nothing else.
+                return unchanged(state, turn, banner);
+            }
             const idlePrompt = event.notificationType === IDLE_PROMPT_NOTIFICATION_TYPE;
             if (idlePrompt && state.status !== 'running') {
                 // #472: Claude's idle reminder describes a turn the Stop already ended, so it
@@ -169,11 +217,7 @@ export function reduceAgentEvent(
                 // to waiting. It only reminds, and only about a pane still waiting that has had no
                 // banner since it last ran (one the user watched end, then walked away from).
                 const remind = state.status === 'waitingForInput' && !turn.bannerSinceRun;
-                return unchanged(
-                    state,
-                    turn,
-                    remind ? { source: 'agentNotification', title: event.title, body: event.body } : null
-                );
+                return unchanged(state, turn, remind ? banner : null);
             }
             // Every other type, and an `idle_prompt` on a running pane (its Stop was missed, so
             // this is the turn's end), takes the stop transition as it always has.
@@ -181,35 +225,49 @@ export function reduceAgentEvent(
             // A line with no session of its own (a plugin's `agents.notify`, a manual `kelpi event
             // notification`) keeps the session already armed: it must not strand the resume the
             // hook's own prompt is waiting for.
-            const resumeArmed = notificationArmsResume(event.notificationType)
+            const arms = notificationArmsResume(event.notificationType);
+            const resumeArmed = arms
                 ? { sessionID: event.sessionID ?? turn.resumeArmed?.sessionID ?? null }
                 : idlePrompt
                   ? null
                   : turn.resumeArmed;
+            // A Codex approval names its prompt on this very line; an idle_prompt ending the turn
+            // closes every prompt with it.
+            const pending = idlePrompt
+                ? []
+                : arms && event.promptKey !== undefined
+                  ? withPendingPrompt(turn, event.promptKey).pendingPrompts
+                  : turn.pendingPrompts;
             return {
                 state: next,
-                effects: effects(next, {
-                    notification: {
-                        source: 'agentNotification',
-                        title: event.title,
-                        body: event.body
-                    }
-                }),
-                turn: turnAfter(turn, state, next, resumeArmed)
+                effects: effects(next, { notification: banner }),
+                turn: turnAfter(turn, state, next, resumeArmed, pending)
             };
         }
         case 'agentResumed': {
-            // #483: only after a prompt armed it, only for the session that prompt came from, and
-            // never on a pane already running. Anything else (a tool result after the Stop, from a
-            // background subagent, or from another session) is a silent no-op.
+            // #483: a resume must answer a prompt this turn opened. Any other tool result (a
+            // subagent's or a parallel call's, which share the parent's session id) is ignored
+            // entirely, and so is one whose prompt is unknown: a prompt the daemon never saw, or
+            // a tool whose input changed between the prompt and its result. Both fail safe, to the
+            // pane waiting until the turn's Stop.
+            const index = event.promptKey === undefined ? -1 : turn.pendingPrompts.indexOf(event.promptKey);
+            if (index < 0) return unchanged(state, turn);
+            const pending = turn.pendingPrompts.filter((_, at) => at !== index);
+            // Then only when no other prompt is still open, a prompt armed the pane for this
+            // session, and it is not running already.
             const armed = turn.resumeArmed;
-            if (armed === null || state.status === 'running' || armed.sessionID !== (event.sessionID ?? null)) {
-                return unchanged(state, turn);
+            if (
+                pending.length > 0 ||
+                armed === null ||
+                state.status === 'running' ||
+                armed.sessionID !== (event.sessionID ?? null)
+            ) {
+                return unchanged(state, { ...turn, pendingPrompts: pending });
             }
             // The same turn carrying on, so the elapsed clock and the background count stay as
             // they were. A `start` here would restart both and tell plugins a new turn began.
             const next: PaneAgentState = { ...state, status: 'running' };
-            return { state: next, effects: effects(next), turn: turnAfter(turn, state, next, null) };
+            return { state: next, effects: effects(next), turn: turnAfter(turn, state, next, null, pending) };
         }
         case 'agentError': {
             const next: PaneAgentState = {
@@ -226,7 +284,7 @@ export function reduceAgentEvent(
                         body: event.message ?? DEFAULT_ERROR_MESSAGE
                     }
                 }),
-                turn: turnAfter(turn, state, next, null)
+                turn: turnAfter(turn, state, next, null, [])
             };
         }
         case 'sessionStarted': {
@@ -245,13 +303,18 @@ export function reduceAgentEvent(
                         : state.agentProfileName,
                 backgroundTaskCount: 0
             };
-            // Another session disarms a resume. The arming line's own §4.2 dual-fire binds the
-            // very session it armed for, right after it, so that one keeps it.
-            const resumeArmed = turn.resumeArmed?.sessionID === event.sessionID ? turn.resumeArmed : null;
+            // Another session replacing the bound one disarms a resume and closes its prompts.
+            // Every hook line's §4.2 dual-fire re-binds the session it came from, right after it,
+            // so the session already bound, the one armed, and a first binding all keep them: a
+            // PermissionRequest's own dual-fire must not close the prompt it just opened.
+            const keeps =
+                state.agentSessionID === null ||
+                event.sessionID === state.agentSessionID ||
+                event.sessionID === turn.resumeArmed?.sessionID;
             return {
                 state: next,
                 effects: effects(next, { refreshIndicators: false }),
-                turn: turnAfter(turn, state, next, resumeArmed)
+                turn: keeps ? turnAfter(turn, state, next, turn.resumeArmed) : turnAfter(turn, state, next, null, [])
             };
         }
         case 'sessionEnded': {
@@ -273,7 +336,7 @@ export function reduceAgentEvent(
                     refreshIndicators: false
                 }),
                 // An agent that exits has no turn to carry on, whichever session ended.
-                turn: turnAfter(turn, state, next, null)
+                turn: turnAfter(turn, state, next, null, [])
             };
         }
         case 'setPaneStatus': {
@@ -294,7 +357,7 @@ export function reduceAgentEvent(
             };
             // The user took the status over by hand; a tool result landing later must not undo
             // the choice (Idle on a prompt they abandoned, say).
-            return { state: next, effects: effects(next), turn: turnAfter(turn, state, next, null) };
+            return { state: next, effects: effects(next), turn: turnAfter(turn, state, next, null, []) };
         }
         case 'clearPaneStatus': {
             // Only waitingForInput is cleared - never clobber a run that started during

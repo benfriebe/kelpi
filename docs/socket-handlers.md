@@ -287,8 +287,9 @@ Every one of them applies its event through `dispatchAgentEvent`
 (`packages/daemon/src/handlers/app/agent-turns.ts:60-73`) with the pane's transient turn memory
 (agent-lifecycle.md §5.11): it previews the transition, dispatches the same one with the same
 memory, and keeps the memory it left. The memory never reaches the pane record or a client.
-After a `notification` broadcast that a window can show (not a muted one), the handler records
-that a banner went out for the pane (`events.ts:85-89`).
+After a `notification` broadcast that a window can show (not a muted one) about a pane the event
+left `waitingForInput`, the handler records that a banner went out for the pane
+(`events.ts:85-90`).
 
 Pane status values: `"idle" | "running" | "waitingForInput"`.
 
@@ -360,8 +361,10 @@ The handler also passes the line's `notification_type` and its own `session_id`
 - `idle_prompt` on a pane that is not `running` (#472) skips steps 1 and 2 entirely, and
   step 3 is reached only when the pane is `waitingForInput` and no banner went out for it since
   it last ran.
-- `permission_prompt`, an `elicitation_*` type, or no type arms a resume (§3.8) for that
-  session.
+- A type that waits on nobody (`auth_success`, `quota_auto_resume_fired`,
+  `plugin_notification`, ...; agent-lifecycle.md §5.3) also skips steps 1 and 2 and keeps step 3.
+- `permission_prompt`, `elicitation_dialog`, `elicitation_url_dialog`, or no type arms a resume
+  (§3.8) for that session. A Codex line's `prompt_key` also opens that prompt.
 
 ### 3.5 `session-start` → sessionStarted(paneID, sessionID, agent)
 
@@ -392,6 +395,10 @@ The one agent hook verb with a reply (#388, wire-protocol.md §6.1.1), in
    `{"ok":true,"behavior":"abstain"}` without asking any provider.
 2. Resolve the pane with the same parked-inclusive lookup as §3. No owning workspace:
    `{"ok":false,"error":"unknown pane"}`.
+2a. #483: open the prompt in the pane's turn memory, keyed `agentPromptKey(agent_id, tool_name,
+   tool_input)` (agent-lifecycle.md §5.11), before the provider is asked. A delivered `allow` or
+   `deny` closes it again after the reply (no prompt is shown); an abstain, or a decision the CLI
+   was no longer there for, leaves it open for the tool's `resume` to answer.
 3. Build the `decide` args from the request (`toolName`, `toolInput`, and `mcpServer`, `cwd`,
    `permissionMode` when present) and the pane (`paneID`, `workspaceID`, `agent` = the pane's
    agent kind, default `claude`). `sessionID` is the line's own `session_id` when it carried
@@ -417,10 +424,12 @@ Fire-and-forget, from Claude Code's `PostToolUse` / `PostToolUseFailure` and Cod
 `PostToolUse` (agent-lifecycle.md §2.1, §2.2). `events.ts:154-164`:
 
 1. Publish any `agent.event` an earlier line left held, as every other verb does first.
-2. Apply `agentResumed(paneID, session_id)` like the other verbs, with the same early returns
-   (muted for restart, unknown or unowned pane). The machine sets the pane `running`, keeping
-   `agentStartedAt` and `backgroundTaskCount`, only when a permission or elicitation
-   notification armed it for that session and it is not running already; otherwise nothing
+2. Apply `agentResumed(paneID, session_id, prompt_key)` like the other verbs, with the same
+   early returns (muted for restart, unknown or unowned pane). A `prompt_key` that names no prompt
+   open in the turn (another agent's tool, a parallel call) is ignored entirely. One that does
+   removes that prompt, and the machine then sets the pane `running`, keeping `agentStartedAt` and
+   `backgroundTaskCount`, only when no other prompt is open, a permission or elicitation
+   notification armed it for that session, and it is not running already; otherwise no status
    changes and nothing is persisted (agent-lifecycle.md §5.11).
 3. No notification, no attention request, no `agent.event` and no dual-fire (the decoder
    excludes `resume` from it, wire-protocol.md §3.1).

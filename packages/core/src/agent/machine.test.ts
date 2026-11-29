@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { reduceAgentEvent } from './machine.js';
+import { MAX_PENDING_PROMPTS, reduceAgentEvent, withPendingPrompt, withoutPendingPrompt } from './machine.js';
 import { EMPTY_AGENT_TURN, initialPaneAgentState } from './types.js';
 import type { AgentEvent, AgentTurnMemory, PaneAgentState, PaneStatus } from './types.js';
 
@@ -316,21 +316,38 @@ describe('transition table', () => {
 // ── the turn memory (agent-lifecycle.md §5.11; #472, #483) ──────────────────────────
 
 const SESSION = 'abc-123';
-const ARMED: AgentTurnMemory = { resumeArmed: { sessionID: SESSION }, bannerSinceRun: false };
-const BANNERED: AgentTurnMemory = { resumeArmed: null, bannerSinceRun: true };
+const KEY_A = 'p1:aaaaaaaaaaaaaaaa';
+const KEY_B = 'p1:bbbbbbbbbbbbbbbb';
+const ARMED: AgentTurnMemory = { resumeArmed: { sessionID: SESSION }, bannerSinceRun: false, pendingPrompts: [] };
+const BANNERED: AgentTurnMemory = { resumeArmed: null, bannerSinceRun: true, pendingPrompts: [] };
+/** A prompt for `KEY_A` opened, then its notification armed the pane. */
+const PROMPTED: AgentTurnMemory = { resumeArmed: { sessionID: SESSION }, bannerSinceRun: false, pendingPrompts: [KEY_A] };
 
 function withTurn(state: PaneAgentState, event: AgentEvent, turn: AgentTurnMemory, paneKind?: 'shell' | 'markdown') {
     return reduceAgentEvent(state, event, { now: T1, turn, ...(paneKind === undefined ? {} : { paneKind }) });
 }
 
-function notification(notificationType?: string, extra: Partial<{ sessionID: string; backgroundTaskCount: number }> = {}): AgentEvent {
+function notification(
+    notificationType?: string,
+    extra: Partial<{ sessionID: string; backgroundTaskCount: number; promptKey: string }> = {}
+): AgentEvent {
     return {
         type: 'notification',
         title: 'Claude Code',
         body: notificationType === 'idle_prompt' ? 'Claude is waiting for your input' : 'Claude needs your permission',
         backgroundTaskCount: extra.backgroundTaskCount ?? 0,
         ...(notificationType === undefined ? {} : { notificationType }),
-        ...(extra.sessionID === undefined ? {} : { sessionID: extra.sessionID })
+        ...(extra.sessionID === undefined ? {} : { sessionID: extra.sessionID }),
+        ...(extra.promptKey === undefined ? {} : { promptKey: extra.promptKey })
+    };
+}
+
+/** `sessionID: null` sends none. */
+function resume(promptKey?: string, sessionID: string | null = SESSION): AgentEvent {
+    return {
+        type: 'agentResumed',
+        ...(sessionID === null ? {} : { sessionID }),
+        ...(promptKey === undefined ? {} : { promptKey })
     };
 }
 
@@ -362,11 +379,12 @@ describe('notification_type (#472)', () => {
         expect(effects.notification).toBeNull();
     });
 
-    it('an idle_prompt on a running pane stands in for the missed Stop, as today, and disarms', () => {
-        const { state, effects, turn } = withTurn(withStatus('running'), notification('idle_prompt'), ARMED);
+    it('an idle_prompt on a running pane stands in for the missed Stop, as today, and closes the turn', () => {
+        const { state, effects, turn } = withTurn(withStatus('running'), notification('idle_prompt'), PROMPTED);
         expect(state.status).toBe('waitingForInput');
         expect(effects.notification?.source).toBe('agentNotification');
         expect(turn.resumeArmed).toBeNull();
+        expect(turn.pendingPrompts).toEqual([]);
     });
 
     it('keeps an idle_prompt on a running pane with background work running, like any notification', () => {
@@ -374,7 +392,24 @@ describe('notification_type (#472)', () => {
         expect(state).toMatchObject({ status: 'running', backgroundTaskCount: 1 });
     });
 
-    it.each([['permission_prompt'], ['elicitation_dialog'], ['auth_success'], [undefined]])(
+    it.each([
+        ['auth_success'],
+        ['auth_storage_failure'],
+        ['elicitation_complete'],
+        ['elicitation_response'],
+        ['agent_completed'],
+        ['quota_auto_resume_fired'],
+        ['plugin_notification']
+    ])('a %s notification posts as usual but leaves a running pane running, and arms nothing', (type) => {
+        const before = withStatus('running');
+        const { state, effects, turn } = withTurn(before, notification(type, { sessionID: SESSION }), PROMPTED);
+        expect(state).toBe(before);
+        expect(effects.changed).toBe(false);
+        expect(effects.notification).toMatchObject({ source: 'agentNotification' });
+        expect(turn).toBe(PROMPTED);
+    });
+
+    it.each([['permission_prompt'], ['elicitation_dialog'], ['elicitation_url_dialog'], [undefined], ['agent_needs_input'], ['quota_auto_resume_stale'], ['a_future_type']])(
         'a %s notification takes the stop transition as it always has',
         (type) => {
             const { state, effects } = withTurn(withStatus('running'), notification(type), EMPTY_AGENT_TURN);
@@ -407,13 +442,23 @@ describe('arming a resume (#483)', () => {
         ).toEqual({ sessionID: 'next' });
     });
 
-    it.each([['idle_prompt'], ['auth_success'], ['agent_needs_input']])('a %s notification does not arm it', (type) => {
-        const { turn } = withTurn(withStatus('waitingForInput'), notification(type, { sessionID: SESSION }), EMPTY_AGENT_TURN);
-        expect(turn.resumeArmed).toBeNull();
-    });
+    it.each([['idle_prompt'], ['auth_success'], ['agent_needs_input'], ['elicitation_complete'], ['elicitation_response']])(
+        'a %s notification does not arm it',
+        (type) => {
+            const { turn } = withTurn(withStatus('waitingForInput'), notification(type, { sessionID: SESSION }), EMPTY_AGENT_TURN);
+            expect(turn.resumeArmed).toBeNull();
+        }
+    );
 
     it('an unrelated type keeps an armed resume armed', () => {
-        expect(withTurn(withStatus('waitingForInput'), notification('auth_success'), ARMED).turn).toEqual(ARMED);
+        expect(withTurn(withStatus('waitingForInput'), notification('agent_needs_input'), PROMPTED).turn).toEqual(PROMPTED);
+    });
+
+    it('a notification naming its prompt (a Codex approval) opens it as pending, once', () => {
+        const first = withTurn(withStatus('running'), notification(undefined, { sessionID: SESSION, promptKey: KEY_A }), EMPTY_AGENT_TURN);
+        expect(first.turn).toEqual({ resumeArmed: { sessionID: SESSION }, bannerSinceRun: false, pendingPrompts: [KEY_A] });
+        const again = withTurn(first.state, notification(undefined, { sessionID: SESSION, promptKey: KEY_A }), first.turn);
+        expect(again.turn.pendingPrompts).toEqual([KEY_A]);
     });
 
     it.each<[string, AgentEvent]>([
@@ -423,64 +468,120 @@ describe('arming a resume (#483)', () => {
         ['error', { type: 'agentError', message: 'boom' }],
         ['session end', { type: 'sessionEnded', sessionID: SESSION }],
         ['another session ending', { type: 'sessionEnded', sessionID: 'other' }],
-        ['another session starting', { type: 'sessionStarted', sessionID: 'other', agent: 'claude' }],
-        ['a manual status override', { type: 'setPaneStatus', status: 'idle' }],
-        ['an applied resume', { type: 'agentResumed', sessionID: SESSION }]
-    ])('is disarmed by %s', (_label, event) => {
-        expect(withTurn(withStatus('waitingForInput'), event, ARMED).turn.resumeArmed).toBeNull();
+        ['another session replacing the bound one', { type: 'sessionStarted', sessionID: 'other', agent: 'claude' }],
+        ['a manual status override', { type: 'setPaneStatus', status: 'idle' }]
+    ])('is disarmed, and its pending prompts cleared, by %s', (_label, event) => {
+        const { turn } = withTurn(withStatus('waitingForInput', { agentSessionID: SESSION }), event, PROMPTED);
+        expect(turn.resumeArmed).toBeNull();
+        expect(turn.pendingPrompts).toEqual([]);
     });
 
-    it.each<[string, AgentEvent]>([
-        ['the focus dwell clear', { type: 'clearPaneStatus' }],
-        ["the arming line's own dual-fire", { type: 'sessionStarted', sessionID: SESSION, agent: 'claude' }]
-    ])('stays armed through %s', (_label, event) => {
-        expect(withTurn(withStatus('waitingForInput'), event, ARMED).turn.resumeArmed).toEqual({ sessionID: SESSION });
+    it.each<[string, AgentEvent, string | null]>([
+        ['the focus dwell clear', { type: 'clearPaneStatus' }, SESSION],
+        ["a hook line's dual-fire re-binding the bound session", { type: 'sessionStarted', sessionID: SESSION, agent: 'claude' }, SESSION],
+        ["the arming line's dual-fire after a missed SessionStart", { type: 'sessionStarted', sessionID: SESSION, agent: 'claude' }, 'stale'],
+        ['a first binding (no session bound yet)', { type: 'sessionStarted', sessionID: SESSION, agent: 'claude' }, null]
+    ])('stays armed, its prompts pending, through %s', (_label, event, bound) => {
+        expect(withTurn(withStatus('waitingForInput', { agentSessionID: bound }), event, PROMPTED).turn).toMatchObject({
+            resumeArmed: { sessionID: SESSION },
+            pendingPrompts: [KEY_A]
+        });
+    });
+
+    it('keeps an open prompt through its own dual-fire before any notification armed the pane', () => {
+        const opened = withPendingPrompt(EMPTY_AGENT_TURN, KEY_A);
+        const { turn } = withTurn(
+            withStatus('running', { agentSessionID: SESSION }),
+            { type: 'sessionStarted', sessionID: SESSION, agent: 'claude' },
+            opened
+        );
+        expect(turn.pendingPrompts).toEqual([KEY_A]);
     });
 
     it('stays armed through a status override on a non-shell pane, which is a total no-op', () => {
-        expect(withTurn(withStatus('idle'), { type: 'setPaneStatus', status: 'running' }, ARMED, 'markdown').turn).toBe(ARMED);
+        expect(withTurn(withStatus('idle'), { type: 'setPaneStatus', status: 'running' }, PROMPTED, 'markdown').turn).toBe(PROMPTED);
+    });
+});
+
+describe('pending prompts (#483)', () => {
+    it('record each prompt once, oldest first, bounded', () => {
+        let turn = withPendingPrompt(EMPTY_AGENT_TURN, KEY_A);
+        turn = withPendingPrompt(turn, KEY_B);
+        expect(withPendingPrompt(turn, KEY_A)).toBe(turn);
+        expect(turn.pendingPrompts).toEqual([KEY_A, KEY_B]);
+        for (let index = 0; index < MAX_PENDING_PROMPTS + 5; index += 1) turn = withPendingPrompt(turn, `p1:${String(index)}`);
+        expect(turn.pendingPrompts).toHaveLength(MAX_PENDING_PROMPTS);
+        expect(turn.pendingPrompts.at(-1)).toBe(`p1:${String(MAX_PENDING_PROMPTS + 4)}`);
+    });
+
+    it('drop a prompt decided without asking the user', () => {
+        const turn = withPendingPrompt(withPendingPrompt(EMPTY_AGENT_TURN, KEY_A), KEY_B);
+        expect(withoutPendingPrompt(turn, KEY_A).pendingPrompts).toEqual([KEY_B]);
+        expect(withoutPendingPrompt(turn, 'p1:unknown')).toBe(turn);
     });
 });
 
 describe('agentResumed (#483)', () => {
-    it('puts an armed waiting pane back to running, keeping the clock and the background count', () => {
+    it('answers the pending prompt and puts the armed pane back to running, keeping the clock and background count', () => {
         const before = withStatus('waitingForInput', { backgroundTaskCount: 2 });
-        const { state, effects, turn } = withTurn(before, { type: 'agentResumed', sessionID: SESSION }, ARMED);
+        const { state, effects, turn } = withTurn(before, resume(KEY_A), PROMPTED);
         expect(state).toEqual({ ...before, status: 'running', agentStartedAt: T0, backgroundTaskCount: 2 });
         expect(effects).toMatchObject({ changed: true, persist: true, refreshIndicators: true, notification: null });
         expect(turn).toEqual(EMPTY_AGENT_TURN);
     });
 
     it('resumes a pane the focus dwell already cleared to idle (answering means clicking in)', () => {
-        const dwell = withTurn(withStatus('waitingForInput'), { type: 'clearPaneStatus' }, ARMED);
+        const dwell = withTurn(withStatus('waitingForInput'), { type: 'clearPaneStatus' }, PROMPTED);
         expect(dwell.state.status).toBe('idle');
-        const { state } = withTurn(dwell.state, { type: 'agentResumed', sessionID: SESSION }, dwell.turn);
+        const { state } = withTurn(dwell.state, resume(KEY_A), dwell.turn);
         expect(state).toMatchObject({ status: 'running', agentStartedAt: T0 });
     });
 
-    it.each<[string, PaneAgentState, AgentTurnMemory, string | undefined]>([
-        ['nothing armed it (a tool result after the Stop)', withStatus('waitingForInput'), EMPTY_AGENT_TURN, SESSION],
-        ['another session', withStatus('waitingForInput'), ARMED, 'other'],
-        ['no session when one was armed', withStatus('waitingForInput'), ARMED, undefined],
-        ['a pane already running', withStatus('running'), ARMED, SESSION]
-    ])('is a silent no-op for %s', (_label, before, turn, sessionID) => {
-        const result = withTurn(before, { type: 'agentResumed', ...(sessionID === undefined ? {} : { sessionID }) }, turn);
+    it('ignores, entirely, a resume from another agent or tool while a prompt is open', () => {
+        const before = withStatus('waitingForInput');
+        const result = withTurn(before, resume(KEY_B), PROMPTED);
+        expect(result.state).toBe(before);
+        expect(result.effects.changed).toBe(false);
+        expect(result.turn).toBe(PROMPTED);
+    });
+
+    it('answering one of two open prompts keeps the pane waiting on the other', () => {
+        const two: AgentTurnMemory = { ...PROMPTED, pendingPrompts: [KEY_A, KEY_B] };
+        const first = withTurn(withStatus('waitingForInput'), resume(KEY_A), two);
+        expect(first.state.status).toBe('waitingForInput');
+        expect(first.effects.changed).toBe(false);
+        expect(first.turn).toEqual({ ...PROMPTED, pendingPrompts: [KEY_B] });
+        const second = withTurn(first.state, resume(KEY_B), first.turn);
+        expect(second.state.status).toBe('running');
+    });
+
+    it.each<[string, PaneAgentState, AgentTurnMemory, AgentEvent]>([
+        ['no prompt pending (a tool result after the Stop, or a prompt it never saw)', withStatus('waitingForInput'), ARMED, resume(KEY_A)],
+        ['a resume that names no prompt (an input that changed between prompt and result)', withStatus('waitingForInput'), PROMPTED, resume(undefined)],
+        ['another session', withStatus('waitingForInput'), PROMPTED, resume(KEY_A, 'other')],
+        ['no session when one was armed', withStatus('waitingForInput'), PROMPTED, resume(KEY_A, null)],
+        ['a pane already running', withStatus('running'), PROMPTED, resume(KEY_A)],
+        ['a prompt that never armed the pane (answered before its notification)', withStatus('running'), { ...EMPTY_AGENT_TURN, pendingPrompts: [KEY_A] }, resume(KEY_A)]
+    ])('changes no status for %s', (_label, before, turn, event) => {
+        const result = withTurn(before, event, turn);
         expect(result.state).toBe(before);
         expect(result.effects).toMatchObject({ changed: false, persist: false, refreshIndicators: false, notification: null });
-        expect(result.turn).toBe(turn);
+    });
+
+    it('still consumes its prompt when the pane cannot resume, so it never blocks a later one', () => {
+        const turn: AgentTurnMemory = { ...EMPTY_AGENT_TURN, pendingPrompts: [KEY_A] };
+        expect(withTurn(withStatus('running'), resume(KEY_A), turn).turn.pendingPrompts).toEqual([]);
     });
 
     it('matches an arming notification that carried no session only with a resume that carries none', () => {
-        const turn: AgentTurnMemory = { resumeArmed: { sessionID: null }, bannerSinceRun: false };
-        expect(withTurn(withStatus('waitingForInput'), { type: 'agentResumed' }, turn).state.status).toBe('running');
-        expect(withTurn(withStatus('waitingForInput'), { type: 'agentResumed', sessionID: SESSION }, turn).state.status).toBe(
-            'waitingForInput'
-        );
+        const turn: AgentTurnMemory = { resumeArmed: { sessionID: null }, bannerSinceRun: false, pendingPrompts: [KEY_A] };
+        expect(withTurn(withStatus('waitingForInput'), resume(KEY_A, null), turn).state.status).toBe('running');
+        expect(withTurn(withStatus('waitingForInput'), resume(KEY_A), turn).state.status).toBe('waitingForInput');
     });
 
     it('treats an absent turn memory as nothing armed', () => {
         const before = withStatus('waitingForInput');
-        expect(run(before, { type: 'agentResumed', sessionID: SESSION }).state).toBe(before);
+        expect(run(before, resume(KEY_A)).state).toBe(before);
     });
 });
 
@@ -495,8 +596,8 @@ describe('bannerSinceRun (#472)', () => {
     });
 
     it('is cleared by an applied resume, so the resumed turn earns its own banner', () => {
-        const turn: AgentTurnMemory = { resumeArmed: { sessionID: SESSION }, bannerSinceRun: true };
-        expect(withTurn(withStatus('idle'), { type: 'agentResumed', sessionID: SESSION }, turn).turn.bannerSinceRun).toBe(false);
+        const turn: AgentTurnMemory = { ...PROMPTED, bannerSinceRun: true };
+        expect(withTurn(withStatus('idle'), resume(KEY_A), turn).turn.bannerSinceRun).toBe(false);
     });
 
     it.each<[string, PaneAgentState, AgentEvent]>([

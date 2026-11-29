@@ -148,7 +148,7 @@ Installed by `kelpi install-hooks` (§2.3). Expected set (the doctor's `expected
 | `Notification`         | `kelpi event notification`    | Claude posted a message (often a permission prompt) |
 | `SessionStart`         | `kelpi event session-start`   | bind session id to pane            |
 | `SessionEnd`           | `kelpi event session-end`     | clear session id (agent exited / `/clear`) |
-| `PermissionRequest`    | `kelpi event permission-request` (hook `"timeout": 5`) | ask the selected permissions provider; print Claude's allow/deny, or nothing so Claude shows its prompt (#388, §3) |
+| `PermissionRequest`    | `kelpi event permission-request` (hook `"timeout": 5`) | ask the selected permissions provider; print Claude's allow/deny, or nothing so Claude shows its prompt (#388, §3); also opens the prompt a `resume` must answer (#483, §5.11) |
 | `PostToolUse`          | `kelpi event resume` (hook `"async": true`) | a tool finished; a pane whose permission prompt was answered goes back to `running` (#483, §5.11) |
 | `PostToolUseFailure`   | `kelpi event resume` (hook `"async": true`) | the same for a tool that failed, which also carries the turn on |
 
@@ -164,7 +164,8 @@ Installed by `kelpi install-hooks` (§2.3). Expected set (the doctor's `expected
   background Claude never waits on them, so no tool result is held up by Kelpi (an async hook
   has no `timeout`). Claude fires neither for a call it rejected before running it, a denied
   permission prompt included, which is right: the turn then waits for the user. Async arrival
-  can put a resume after the turn's `Stop`; the daemon drops it (§5.11).
+  can put a resume after the turn's `Stop`; the daemon drops it (§5.11). Each still costs one
+  short-lived `kelpi` process per tool call, off Claude's path.
 - The doctor reads both `settings.json` and `settings.local.json` under `~/.claude`
   (a hook wired in either file counts; `packages/cli/src/doctor/hooks.ts:122`). It
   accepts the `kelpi `, `nex `, `kelpi.js ` and `nex.js ` command prefixes as wired
@@ -196,9 +197,14 @@ Codex known limitations (all deliberate):
 - After an approval the pane reads "awaiting input" until the approved tool finishes:
   `PostToolUse` → `resume` then puts it back to running (#483, §5.11). The PermissionRequest
   line carries no `notification_type`, which the daemon reads as a prompt that arms the
-  resume. The hook is synchronous with a 5 s timeout, not `async` as on Claude: Codex 0.142,
-  the oldest supported, skips an async hook outright ("async hooks are not supported yet"),
-  and later releases honour it (`packages/cli/src/install/spec.ts:68-72`). Codex has no
+  resume, and its stdin carries `agent_id`, `tool_name` and `tool_input` (0.142 and 0.172
+  alike), so the CLI sends the prompt's key (`prompt_key`) on that `notification`, and the
+  PostToolUse, which carries the same three, answers exactly that prompt. The hook is
+  synchronous with a 5 s timeout, not `async` as on Claude: Codex 0.142, the oldest supported,
+  skips an async hook outright ("async hooks are not supported yet"), and later releases honour
+  it (`packages/cli/src/install/spec.ts:68-72`). So each tool call waits on one `kelpi`
+  process; `resume` keeps that short by failing fast (one dial bounded at 500 ms, no handoff
+  retry, §3), so a daemon handoff costs at most that, not the 5 s route retry. Codex has no
   `PostToolUseFailure`; its `PostToolUse` also runs after a shell command exits non-zero.
 - Codex hooks require one-time trust via `/hooks` inside codex, re-granted whenever
   hooks.json changes. Hook trust is not inspectable, so doctor repair text always
@@ -254,7 +260,12 @@ path doctor names. Behavior:
   `PermissionRequest`, and Codex's `PostToolUse`, after its four. A re-run adds them, and
   doctor WARNs until it does (`packages/cli/src/doctor/hooks.ts:26-38`). Without them a pane
   whose prompt was answered reads "awaiting input", or idle once the focus dwell clears it,
-  until the turn's `Stop`.
+  until the turn's `Stop`. Doctor does not check that the hook's `kelpi` knows `resume`: that
+  needs running the configured command, and the installer only writes a bare `kelpi` that
+  resolves to itself (or its own absolute path). A hook left pointing at an older CLI fails with
+  `Unknown event type: resume` (exit 1): hidden on Claude, whose async hook output shows only
+  in verbose mode, and a per-call hook error on Codex. Re-running `kelpi install-hooks` with the
+  current CLI repairs it.
 - **A matcher the user put on kelpi's own hook survives a re-run** (#472), with two limits
   (`packages/cli/src/install/merge.ts:187-221`). When the sweep empties exactly one group, that
   group held nothing but kelpi's hook, and it carries a matcher, the incoming hook goes back
@@ -371,11 +382,18 @@ under the same keys. The wire shapes are in wire-protocol.md §6.1.
 
 **`resume` (#483).** `kelpi event resume`, run by Claude Code's `PostToolUse` and
 `PostToolUseFailure` hooks and Codex's `PostToolUse`, sends `{"command":"resume","pane_id":…}`
-plus the stdin `session_id` and the `--agent` flag, and nothing else: no profile (the daemon
-excludes `resume` from the dual-fire, so it binds nothing) and none of the #387 fields. Whether
-it applies is the daemon's decision (§5.11). An older daemon drops the unknown verb silently
-(wire-protocol.md §3), and the CLI never falls back to `start`, which would restart the turn's
-elapsed clock and background count and tell plugins a new turn began.
+plus the stdin `session_id`, the `--agent` flag and `prompt_key`, the finished tool as a prompt
+identity (`agentPromptKey` over stdin's `agent_id`, `tool_name` and `tool_input`, §5.11;
+`hookPromptKey`, `packages/cli/src/commands/event.ts:122-142`). Never the tool input itself,
+no profile (the daemon excludes `resume` from the dual-fire, so it binds nothing) and none of
+the #387 fields. Whether it applies is the daemon's decision (§5.11). It fails fast: one dial
+bounded at 500 ms (`RESUME_CONNECT_MS`) and none of the 5 s pane-route retry that waits out a
+daemon handoff, because it runs on every tool call and a lost one only means the old behavior.
+An older daemon drops the unknown verb silently (wire-protocol.md §3), and the CLI never falls
+back to `start`, which would restart the turn's elapsed clock and background count and tell
+plugins a new turn began. For Codex, `notification --agent codex` sends the same key from its
+PermissionRequest stdin, and `permission-request` forwards stdin's `agent_id` (#483) so the
+daemon can compute it for Claude.
 
 **The request/reply exception (#388).** `kelpi event permission-request`, run by Claude
 Code's `PermissionRequest` hook, is the one verb that waits for an answer; every other
@@ -409,8 +427,8 @@ and must parse as a UUID**; otherwise the line is silently dropped. Per command:
 | `start`         | `agentStarted(paneID, agent = fromWire(agent))`                        |       |
 | `stop`          | `agentStopped(paneID, backgroundTaskCount = background_tasks ?? 0)`    |       |
 | `error`         | `agentError(paneID, message = message ?? "Unknown error")`             |       |
-| `notification`  | `notification(paneID, title = title ?? "Agent", body = body ?? "", backgroundTaskCount = background_tasks ?? 0, notificationType = notification_type, sessionID = session_id)` | the last two optional (#472, #483) |
-| `resume`        | `agentResumed(paneID, sessionID = session_id)`                         | #483; never dual-fires |
+| `notification`  | `notification(paneID, title = title ?? "Agent", body = body ?? "", backgroundTaskCount = background_tasks ?? 0, notificationType = notification_type, sessionID = session_id, promptKey = prompt_key)` | the last three optional (#472, #483) |
+| `resume`        | `agentResumed(paneID, sessionID = session_id, promptKey = prompt_key)` | #483; never dual-fires |
 | `session-start` | `sessionStarted(paneID, sessionID, agent = fromWire(agent), profileName = profile)`; dropped if `session_id` absent/empty; `profile` optional (absent/blank = older CLI, keeps last-known; `decode.ts:170-177`) | |
 | `session-end`   | `sessionEnded(paneID, sessionID)` — dropped if `session_id` absent/empty | |
 
@@ -523,15 +541,27 @@ logic in §7.1.
 Self-recovery: background work finishing re-invokes the agent → `UserPromptSubmit`
 → `start` (resets count to 0) → the next `Stop` arrives with an empty array.
 
-### 5.3 `notification(paneID, title, body, backgroundTaskCount, notificationType?, sessionID?)`
+### 5.3 `notification(paneID, title, body, backgroundTaskCount, notificationType?, sessionID?, promptKey?)`
 
 State-wise, routed **through the same `agentStopped` transition** (§5.2) so the
 background-aware rule applies identically. Additionally posts the agent's own
 message as a desktop notification per §7.2.
 
 `notificationType` is Claude's `notification_type`, absent from an older CLI and from Codex
-(`packages/core/src/agent/machine.ts:164-200`):
+(`packages/core/src/agent/machine.ts:207-246`). The type names are the Claude Code hooks
+reference's ("Notification"):
 
+- **`permission_prompt`, `elicitation_dialog`, `elicitation_url_dialog`, or no type** take the
+  transition above and arm a `resume` for `sessionID` (#483, §5.11;
+  `ARMING_NOTIFICATION_TYPES`, `machine.ts:54-58`). Absent arms because it is either an older
+  CLI or Codex, whose only notification is its PermissionRequest; a Codex line also carries
+  `promptKey`, the prompt it opens.
+- **Types that wait on nobody** (`NON_WAITING_NOTIFICATION_TYPES`, `machine.ts:68-76`):
+  `auth_success`, `auth_storage_failure`, `elicitation_complete`, `elicitation_response`,
+  `agent_completed`, `quota_auto_resume_fired`, `plugin_notification`. A sign-in finished, an
+  elicitation was answered, a background session in agent view finished, a usage-limit wait
+  ended by carrying on, a mod spoke. They post as usual (§7.2) and change nothing else: no
+  status (a running pane stays running), no persist, no arming.
 - **`idle_prompt` on a pane that is not `running`** (#472) changes nothing: no status, no
   persist, no indicator refresh. Claude sends it about 60 s after a turn ended, so it
   describes a state the `Stop` already applied, or one the user already acknowledged: it must
@@ -539,12 +569,11 @@ message as a desktop notification per §7.2.
   notification only when the pane is `waitingForInput` and no banner went out for it since it
   last entered running (§5.11, §7.2).
 - **`idle_prompt` on a `running` pane** means the turn's `Stop` was missed, so it is the
-  turn's end and takes the transition above, as before; it disarms a resume like a `Stop`.
-- **`permission_prompt`, any `elicitation_*` type, or no type** take the transition above and
-  arm a `resume` for `sessionID` (#483, §5.11). Absent arms because it is either an older CLI
-  or Codex, whose only notification is its PermissionRequest.
-- **Every other type** (`auth_success`, `agent_needs_input`, …) takes the transition above
-  and leaves the turn memory as it was.
+  turn's end and takes the transition above, as before; it closes the turn like a `Stop`.
+- **Every other type** (`agent_needs_input`, `quota_auto_resume_stale`,
+  `quota_auto_resume_disabled`, and any type added later) takes the transition above, as
+  every notification did before #472, and leaves the turn memory as it was. Those three do
+  leave the user something to answer.
 
 ### 5.4 `agentError(paneID, message)`
 
@@ -604,8 +633,9 @@ pane.backgroundTaskCount = 0   // manual override takes control; a stale
 ```
 
 - Side effects: refresh external indicators + persist.
-- It **disarms a pending resume** (§5.11): the user took the status over, and a tool result
-  landing afterwards must not undo the choice (Idle on a prompt they abandoned, say). The WS
+- It **disarms a pending resume and closes the open prompts** (§5.11): the user took the
+  status over, and a tool result landing afterwards must not undo the choice (Idle on a prompt
+  they abandoned, say). The WS
   verb runs it through the same turn memory the hook handlers keep
   (`packages/daemon/src/ws/sync.ts:919-945`). A non-shell pane is still a total no-op.
 - A manual override does **not** survive relaunch (§6.1 resets all non-idle
@@ -698,38 +728,64 @@ override and the §5.8 acknowledgment, addressed to a workspace instead of a pan
 - **Scope.** The single-row menu on the primary daemon only: the bulk menu, remote daemon
   rows, the CLI and the plugin SDK have no spelling for it yet.
 
-### 5.11 Turn memory and `agentResumed(paneID, sessionID?)` (#472, #483)
+### 5.11 Turn memory and `agentResumed(paneID, sessionID?, promptKey?)` (#472, #483)
 
 Approving a permission prompt fires no `UserPromptSubmit`, so before #483 nothing moved a pane
 back from `waitingForInput` (or from `idle`, once the focus dwell cleared it) until the turn's
 `Stop`, while the agent visibly ran. `resume`, wired to the tool-result hooks (§2.1, §2.2),
 closes that gap, and a per-pane **turn memory** keeps it from doing anything else.
 
-The memory is `{ resumeArmed: { sessionID } | null, bannerSinceRun }`
+The memory is `{ resumeArmed: { sessionID } | null, pendingPrompts: string[], bannerSinceRun }`
 (`AgentTurnMemory`, `packages/core/src/agent/types.ts`). The daemon keeps it beside the store,
 not on the pane record, one per pane that has a non-empty one
 (`packages/daemon/src/handlers/app/agent-turns.ts`). It is transient: never persisted, never
-sent to a client (so a `resume` that changes nothing sends no delta), forgotten when the pane
-goes or its shell is respawned (`packages/daemon/src/boot/compose.ts:1274-1287`, `:2157`), and
-a daemon restart starts every pane empty. The machine takes it in its context and returns the
-next one, so every rule below is in `packages/core/src/agent/machine.ts`; the hook handlers and
-the WS status verbs both apply events through `dispatchAgentEvent`, which previews, dispatches
-the same transition with the same memory, and stores the result.
+sent to a client (so a `resume` that changes nothing sends no delta), and a daemon restart
+starts every pane empty. It is forgotten when its pane is in no workspace any more, after a
+`pane-removed` or a `workspace-removed` (deleting a workspace emits only the latter;
+`packages/daemon/src/boot/compose.ts:1274-1288`), and when the pane's shell is respawned
+(`:2158`). The machine takes it in its context and returns the next one, so every rule below
+is in `packages/core/src/agent/machine.ts`; the hook handlers and the WS status verbs both apply
+events through `dispatchAgentEvent`, which previews, dispatches the same transition with the
+same memory, and stores the result.
 
-**`resumeArmed`.** Armed by a `notification` whose type is `permission_prompt`, `elicitation_*`
-or absent, for the line's own `session_id` (`notificationArmsResume`, `machine.ts:55-61`). A
-line with no session of its own (a plugin's `agents.notify`, a manual
-`kelpi event notification`) keeps the session already armed, or arms for none, so it cannot
-strand the resume a hook's prompt is waiting for. Disarmed by `start`, `stop`, `error`,
-`session-end`, a `session-start` for another session, an `idle_prompt` that ends a running
-turn, an applied resume, and a manual status override (§5.7). Kept by the focus dwell's
-`clearPaneStatus` (§5.8), by any other notification type, and by the arming line's own §4.2
-dual-fire, which binds the very session it armed for. A non-shell `setPaneStatus` is a total
-no-op and keeps it too.
+**The prompt identity.** A subagent's or teammate's hooks carry the parent's `session_id` (plus
+an `agent_id`), and so do the main agent's parallel tool calls, so a session cannot say which
+prompt a tool result answers. The prompt is named instead by what Claude's PermissionRequest
+and its PostToolUse / PostToolUseFailure both carry: `agent_id` (absent on the main thread),
+`tool_name` and `tool_input`. PermissionRequest has no `tool_use_id`, so that cannot be used.
+`agentPromptKey` (`packages/protocol/src/agent-prompt.ts`) canonicalizes the input (object keys
+sorted) and hashes the three with 64-bit FNV-1a; the CLI and the daemon share it, and only the
+key travels on a `resume`, never the input. Codex's PermissionRequest and PostToolUse carry the
+same three fields (0.142 and 0.172 alike), so one key serves both agents.
 
-**`agentResumed`** (`machine.ts:201-213`) applies only when the pane is armed, its status is
-not `running`, and the resume's `session_id` equals the armed one (absent matches only an
-arming line that carried none). Then:
+**`pendingPrompts`**, the prompts open in this turn, oldest first, at most 32. A Claude prompt
+opens when its `permission-request` reaches the daemon, before the provider is asked, so a
+parallel tool's result cannot slip in during the decision
+(`packages/daemon/src/handlers/app/permissions.ts:126-131`). When the provider then allows or
+denies it, and the CLI is still there to pass that on, no prompt is shown and it closes again
+(`:151-155`); an abstain leaves it open. A Codex prompt opens from the `notification` its
+PermissionRequest sends, which carries the key. All of them close on `start`, `stop`, `error`,
+`session-end`, a `session-start` that replaces the bound session, an `idle_prompt` that ends a
+running turn, and a manual status override; an answering resume removes its own.
+
+**`resumeArmed`.** Armed by a `notification` whose type is `permission_prompt`,
+`elicitation_dialog`, `elicitation_url_dialog` or absent, for the line's own `session_id`
+(`notificationArmsResume`, `machine.ts:82-84`). A line with no session of its own (a plugin's
+`agents.notify`, a manual `kelpi event notification`) keeps the session already armed, or arms
+for none, so it cannot strand the resume a hook's prompt is waiting for. Disarmed on the same
+events that close the prompts, and by an applied resume. Kept by the focus dwell's
+`clearPaneStatus` (§5.8), by any other notification type, and by every hook line's §4.2
+dual-fire, which re-binds the session already bound (a `session-start` only counts as a new
+session when another one was bound: `machine.ts:290-319`). A non-shell `setPaneStatus` is a
+total no-op and keeps it too.
+
+**`agentResumed`** (`machine.ts:247-271`):
+
+1. Its `promptKey` must be in `pendingPrompts`. If it is not (another agent's tool, a parallel
+   call, a prompt the daemon never saw, or no key at all) the resume is ignored entirely.
+2. That prompt is removed. The pane then goes running only when **no other prompt is still
+   open**, the pane is armed, it is not running, and the resume's `session_id` equals the armed
+   one (absent matches only an arming line that carried none):
 
 ```
 status = running            // agentStartedAt and backgroundTaskCount are KEPT:
@@ -737,23 +793,34 @@ status = running            // agentStartedAt and backgroundTaskCount are KEPT:
 resumeArmed = null          // one prompt, one resume
 ```
 
-with the usual effects (persist, refresh indicators) and no notification. Anything else is a
-silent no-op with no effects at all: a tool result after the turn's `Stop` (a background
-subagent's, or an async hook that lost the race to the `Stop`), one from another session, a
-second tool result after the first resumed the pane, or one on a pane already running. A
-`start` in its place would restart the elapsed clock and zero the background count on every
-tool call, and plugins would see each one as a new turn.
+with the usual effects (persist, refresh indicators) and no notification. Otherwise it changes no
+status; only the removed prompt is gone, so a prompt answered before its notification ever armed
+the pane does not block a later one. A `start` in its place would restart the elapsed clock and
+zero the background count on every tool call, and plugins would see each one as a new turn.
+
+What fails safe, to the pane waiting until the turn's `Stop` (the behavior before #483):
+
+- **An input that changed between prompt and result.** A PermissionRequest decision may return
+  `updatedInput` (Kelpi's own provider answer never does; another hook's might), and a PreToolUse
+  hook may rewrite the input, so the result can name a prompt that was never opened, while the
+  open one is never answered. Nothing guesses at a match.
+- **A prompt the daemon never saw.** An MCP tool that needed no permission and then opened an
+  elicitation, a sandboxed command's network-request prompt, or an install without the
+  `PermissionRequest` hook: nothing is pending, so no resume applies.
+- **A late or lost resume.** An async resume that loses the race to the `Stop` finds the turn
+  closed; one that cannot reach the daemon at once is dropped (§3).
 
 It publishes no `agent.event` (§7.7) and never dual-fires (§4.2). It fires when the approved
 tool *finishes*, so an approved long command reads "awaiting input" (or idle) until it does.
 
 **`bannerSinceRun`** (#472). Set by the daemon, not the machine, when it broadcasts a
-`stop`, `notification` or `error` banner for the pane that a window can show
-(`packages/daemon/src/handlers/app/events.ts:85-89`): one the §7 matrix suppressed because the
-user was looking does not count, and nor does a muted workspace's (§7.6). Cleared whenever the
-pane enters `running` (`turnAfter`, `machine.ts:93-105`): a `start`, an applied resume, a
-background-work `stop` on a pane that was not running, a manual Running. It is what lets
-`idle_prompt` remind exactly once about a turn nobody was shown a banner for (§5.3, §7.2).
+`stop`, `notification` or `error` banner that a window can show, about a pane the event left
+`waitingForInput` (`packages/daemon/src/handlers/app/events.ts:85-90`): one the §7 matrix
+suppressed because the user was looking does not count, nor does a muted workspace's (§7.6), nor
+one posted while the pane runs (a sign-in notice, a prompt during background work). Cleared
+whenever the pane enters `running` (`turnAfter`, `machine.ts:135-148`): a `start`, an applied
+resume, a background-work `stop` on a pane that was not running, a manual Running. It is what
+lets `idle_prompt` remind exactly once about a turn nobody was shown a banner for (§5.3, §7.2).
 
 ---
 
@@ -1206,6 +1273,10 @@ when `!isFocused || !isAppActive` — **without** the background-work suppressio
 even mid-background-work, the agent's own message may be an actionable permission
 prompt. Title/body come from the wire (`title ?? "Agent"`, `body ?? ""`). No dock
 bounce on this path.
+
+**Types that wait on nobody** (`auth_success`, `quota_auto_resume_fired`, `plugin_notification`
+and the rest of §5.3's list) post under the same rule and change no status, so a running pane
+stays running.
 
 **`idle_prompt` (#472).** Claude's "Claude is waiting for your input" arrives about 60 s after a
 turn ended unanswered, and before #472 it was a second banner, with sound, after Kelpi's own
@@ -1871,14 +1942,17 @@ interface SystemStats {
     dual-fire adds none), after
     the state change, notification shown or not; none for a muted-for-restart, unknown or
     unowned pane, and none for `resume`.
-20. `resume` (§5.11) applies only when a permission, elicitation or untyped notification armed
-    the pane for the same session, the pane is not `running`, and nothing since has disarmed
-    it (`start`, `stop`, `error`, `session-end`, another session's `session-start`, a manual
-    override, an applied resume). It sets `running` and keeps `agentStartedAt` and
-    `backgroundTaskCount`; otherwise it is a silent no-op. The turn memory is never persisted
-    or sent.
+20. `resume` (§5.11) applies only when its `prompt_key` names a prompt open in this turn and,
+    once that prompt is removed, none is left open, a permission, elicitation or untyped
+    notification armed the pane for the same session, the pane is not `running`, and nothing
+    since has disarmed it (`start`, `stop`, `error`, `session-end`, another session's
+    `session-start`, a manual override, an applied resume). It sets `running` and keeps
+    `agentStartedAt` and `backgroundTaskCount`; otherwise it changes no status. A tool result
+    that names no open prompt is ignored entirely. The turn memory is never persisted or sent.
 21. A client that reports `windowFocused: false` attends no pane (§7.1, #472); one that reports
     none keeps the pre-#472 rule. `isAppActive` and the dock bounce do not read it.
+22. A notification type that waits on nobody (§5.3) changes no status; one Kelpi does not know
+    keeps the old stop transition.
 
 ---
 

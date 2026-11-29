@@ -1273,17 +1273,18 @@ export function createDaemon(options: DaemonOptions = {}): Daemon {
 
     /*
      * #472/#483: the per-pane turn memory (agent-lifecycle.md §5.11), one for the daemon. The hook
-     * handlers and the sync hub's `set-pane-status` share it, and it is dropped with the pane:
-     * a `pane-removed` for a pane that is still somewhere is a move between workspaces.
+     * handlers and the sync hub's `set-pane-status` share it, and it is dropped with the pane. A
+     * pane can go two ways: `pane-removed`, or with its whole workspace, which emits only
+     * `workspace-removed`. Either one prunes every memory whose pane is in no workspace any more,
+     * so a `pane-removed` that is really a move between workspaces keeps its memory.
      */
     const agentTurns = createAgentTurns();
 
     const unsubscribe = store.subscribe((events) => {
         persist();
-        for (const event of events) {
-            if (event.kind === 'pane-removed' && findPaneAnywhere(store.getState(), event.paneID) === null) {
-                agentTurns.forget(event.paneID);
-            }
+        if (events.some((event) => event.kind === 'pane-removed' || event.kind === 'workspace-removed')) {
+            const state = store.getState();
+            agentTurns.prune((paneID) => findPaneAnywhere(state, paneID) !== null);
         }
         /*
          * workspace-feature.md §12.6: the PTY layer's broadcast group follows the derived one on

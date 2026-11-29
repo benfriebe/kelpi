@@ -60,15 +60,19 @@ export type AgentEvent =
           readonly notificationType?: string | undefined;
           /** The hook's own session id, the one a permission prompt arms `resume` for (§5.11). */
           readonly sessionID?: string | undefined;
+          /** The prompt it is about (`agentPromptKey`), when the line names one (Codex). */
+          readonly promptKey?: string | undefined;
       }
     | {
           /**
            * #483: a tool finished inside the turn (Claude's PostToolUse / PostToolUseFailure,
            * Codex's PostToolUse). Puts the pane back to running after an answered prompt, and
-           * is a silent no-op unless a prompt armed it (§5.11).
+           * is a silent no-op unless it answers the pane's last pending prompt (§5.11).
            */
           readonly type: 'agentResumed';
           readonly sessionID?: string | undefined;
+          /** The finished tool as a prompt identity (`agentPromptKey`). */
+          readonly promptKey?: string | undefined;
       }
     | {
           readonly type: 'sessionStarted';
@@ -130,9 +134,15 @@ export interface AgentTurnMemory {
      * `idle_prompt` about the same finished turn would be a second one.
      */
     readonly bannerSinceRun: boolean;
+    /**
+     * #483: the permission prompts open in this turn, as `agentPromptKey`s, oldest first. A
+     * `resume` only applies by answering one of them, and only once none is left: another
+     * agent's or tool's result must not mark the pane running while a prompt is still on screen.
+     */
+    readonly pendingPrompts: readonly string[];
 }
 
-export const EMPTY_AGENT_TURN: AgentTurnMemory = { resumeArmed: null, bannerSinceRun: false };
+export const EMPTY_AGENT_TURN: AgentTurnMemory = { resumeArmed: null, bannerSinceRun: false, pendingPrompts: [] };
 
 export interface AgentEventResult {
     readonly state: PaneAgentState;

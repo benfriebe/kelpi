@@ -19,7 +19,16 @@ export {
     WAITING_NOTIFICATION_BODY,
     initialPaneAgentState
 } from './types.js';
-export { IDLE_PROMPT_NOTIFICATION_TYPE, notificationArmsResume, reduceAgentEvent } from './machine.js';
+export {
+    ARMING_NOTIFICATION_TYPES,
+    IDLE_PROMPT_NOTIFICATION_TYPE,
+    MAX_PENDING_PROMPTS,
+    NON_WAITING_NOTIFICATION_TYPES,
+    notificationArmsResume,
+    reduceAgentEvent,
+    withPendingPrompt,
+    withoutPendingPrompt
+} from './machine.js';
 export type { AgentEventContext } from './machine.js';
 export {
     summarizeAgentPanes,

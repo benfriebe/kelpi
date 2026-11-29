@@ -267,6 +267,7 @@ function decodeCommand(
             // #483: the session a permission prompt arms `resume` for. The dual-fire still reads
             // it off the hook record, so it is carried here as well rather than moved.
             const sessionId = fields.nonEmpty('session_id');
+            const promptKey = fields.nonEmpty('prompt_key');
             return {
                 command,
                 pane_id: paneId as string,
@@ -276,14 +277,21 @@ function decodeCommand(
                 ...(notificationType !== undefined ? { notification_type: notificationType } : {}),
                 ...(transcriptPath !== undefined ? { transcript_path: transcriptPath } : {}),
                 ...(toolName !== undefined ? { tool_name: toolName } : {}),
-                ...(sessionId !== undefined ? { session_id: sessionId } : {})
+                ...(sessionId !== undefined ? { session_id: sessionId } : {}),
+                ...(promptKey !== undefined ? { prompt_key: promptKey } : {})
             };
         }
         case 'resume': {
             // #483: fire-and-forget like the other lifecycle verbs; whether it applies is the
             // daemon's call (agent-lifecycle.md §5.11), so there is nothing to guard here.
             const sessionId = fields.nonEmpty('session_id');
-            return { command, pane_id: paneId as string, ...(sessionId !== undefined ? { session_id: sessionId } : {}) };
+            const promptKey = fields.nonEmpty('prompt_key');
+            return {
+                command,
+                pane_id: paneId as string,
+                ...(sessionId !== undefined ? { session_id: sessionId } : {}),
+                ...(promptKey !== undefined ? { prompt_key: promptKey } : {})
+            };
         }
         case 'session-start': {
             const sessionId = fields.nonEmpty('session_id');
@@ -312,6 +320,7 @@ function decodeCommand(
             const cwd = fields.nonEmpty('cwd');
             const permissionMode = fields.nonEmpty('permission_mode');
             const sessionId = fields.nonEmpty('session_id');
+            const agentId = fields.nonEmpty('agent_id');
             return {
                 command,
                 pane_id: paneId as string,
@@ -320,7 +329,8 @@ function decodeCommand(
                 ...(mcpServer !== undefined ? { mcp_server: mcpServer } : {}),
                 ...(cwd !== undefined ? { cwd } : {}),
                 ...(permissionMode !== undefined ? { permission_mode: permissionMode } : {}),
-                ...(sessionId !== undefined ? { session_id: sessionId } : {})
+                ...(sessionId !== undefined ? { session_id: sessionId } : {}),
+                ...(agentId !== undefined ? { agent_id: agentId } : {})
             };
         }
 

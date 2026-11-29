@@ -83,10 +83,11 @@ export function applyAgentEvent(
     const audience = decision.observersOnly ? { muted: true } : {};
 
     if (decision.shouldNotify) {
-        // #472: a banner a window can show is the one `idle_prompt` must not repeat. One the
-        // matrix suppressed (the user was looking) or a muted workspace's does not count, so
-        // the reminder still comes once they walk away.
-        if (!decision.observersOnly) deps.agentTurns.bannerPosted(paneID);
+        // #472: a banner a window can show, about a pane left waiting, is the one `idle_prompt`
+        // must not repeat. One the matrix suppressed (the user was looking), a muted workspace's,
+        // and one posted while the pane runs (a sign-in notice, background work) do not count,
+        // so the reminder still comes once the user walks away from the finished turn.
+        if (!decision.observersOnly && preview.state.status === 'waitingForInput') deps.agentTurns.bannerPosted(paneID);
         ctx.broadcast({
             type: 'notification',
             kind: NOTIFICATION_KIND[pending.source],
@@ -146,7 +147,9 @@ export function eventHandlerEntries(deps: AppDeps): readonly (readonly [string, 
                     // #472/#483: the type decides idle_prompt's no-op and which prompts arm a
                     // resume; the session is the one a resume must then name.
                     ...(msg.notification_type !== undefined ? { notificationType: msg.notification_type } : {}),
-                    ...(msg.session_id !== undefined ? { sessionID: msg.session_id } : {})
+                    ...(msg.session_id !== undefined ? { sessionID: msg.session_id } : {}),
+                    // A Codex approval names its prompt here (Claude's arrives on permission-request).
+                    ...(msg.prompt_key !== undefined ? { promptKey: msg.prompt_key } : {})
                 },
                 ctx
             );
@@ -157,7 +160,11 @@ export function eventHandlerEntries(deps: AppDeps): readonly (readonly [string, 
             hookEvents.flush();
             applyAgentEvent(
                 msg.pane_id,
-                { type: 'agentResumed', ...(msg.session_id !== undefined ? { sessionID: msg.session_id } : {}) },
+                {
+                    type: 'agentResumed',
+                    ...(msg.session_id !== undefined ? { sessionID: msg.session_id } : {}),
+                    ...(msg.prompt_key !== undefined ? { promptKey: msg.prompt_key } : {})
+                },
                 ctx,
                 deps
             );

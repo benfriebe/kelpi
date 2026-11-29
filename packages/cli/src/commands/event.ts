@@ -19,9 +19,13 @@
  * `resume` (#483) runs after every tool call, so it sends one line and nothing else: whether it
  * applies is the daemon's decision (agent-lifecycle.md §5.11), and an older daemon drops the
  * unknown verb silently. It never stands in for `start`, which would restart the turn's clock.
+ * It names the finished tool as a prompt identity (`agentPromptKey`), never its input, and it
+ * fails fast: one dial, no handoff retry, since a lost resume only means the old behavior.
  */
 
 import fs from 'node:fs';
+
+import { agentPromptKey } from '@kelpi/protocol';
 
 import { parseFlag } from '../args.js';
 import { profileName, requirePaneID, silentRequested, verboseHooksRequested } from '../env.js';
@@ -114,6 +118,29 @@ export function capAssistantMessage(
     return { text: text.slice(0, end), truncated: true };
 }
 
+/** How long `kelpi event resume` may spend connecting, in ms; it never waits out a handoff. */
+export const RESUME_CONNECT_MS = 500;
+
+/**
+ * #483: the prompt identity a hook payload names (`agentPromptKey` over its `agent_id`,
+ * `tool_name` and `tool_input`), or undefined when it names no tool. The daemon computes the same
+ * key from Claude's PermissionRequest, so a resume answers exactly the prompt it came from.
+ */
+export function hookPromptKey(json: JsonObject | null): string | undefined {
+    if (json === null) return undefined;
+    const toolName = asString(json['tool_name']);
+    if (toolName === undefined || toolName.length === 0) return undefined;
+    const agentID = asString(json['agent_id']);
+    // Normalized as `permissionRequestPayload` sends it, so the daemon's key, computed from the
+    // wire's `tool_input`, is this one.
+    const toolInput = json['tool_input'];
+    return agentPromptKey({
+        ...(agentID !== undefined && agentID.length > 0 ? { agentID } : {}),
+        toolName,
+        toolInput: typeof toolInput === 'object' && toolInput !== null && !Array.isArray(toolInput) ? toolInput : {}
+    });
+}
+
 /** The verbs that carry the hook's `transcript_path` on the wire (#387). */
 const TRANSCRIPT_EVENTS = new Set(['notification', 'stop', 'session-start']);
 
@@ -178,8 +205,11 @@ export const PERMISSION_REPLY_TIMEOUT_SECONDS = 3;
  */
 export const PERMISSION_GUARD_MS = 3500;
 
-/** The stdin strings the request forwards, each only when non-empty. */
-const PERMISSION_REQUEST_FIELDS = ['mcp_server', 'cwd', 'permission_mode', 'session_id'] as const;
+/**
+ * The stdin strings the request forwards, each only when non-empty. `agent_id` (#483) is what
+ * tells a subagent's prompt from the main thread's, for the daemon's prompt identity.
+ */
+const PERMISSION_REQUEST_FIELDS = ['mcp_server', 'cwd', 'permission_mode', 'session_id', 'agent_id'] as const;
 
 /**
  * The `permission-request` wire request built from Claude's PermissionRequest stdin (#388), or
@@ -369,6 +399,16 @@ export async function handleEvent(args: string[]): Promise<void> {
     if (backgroundTaskCount > 0) payload['background_tasks'] = backgroundTaskCount;
     // #387: only the hook fields stdin actually carried, so a manual call is unchanged.
     if (stdinJSON !== null) Object.assign(payload, agentHookFields(eventType, agent, stdinJSON));
+    // #483: the prompt a resume answers, and the one a Codex approval opens (its PermissionRequest
+    // is wired to `notification`; Claude's prompts reach the daemon as `permission-request`).
+    if (eventType === 'resume' || (eventType === 'notification' && agent === 'codex')) {
+        const promptKey = hookPromptKey(stdinJSON);
+        if (promptKey !== undefined) payload['prompt_key'] = promptKey;
+    }
 
-    await sendJSON(payload, `kelpi event ${eventType}`);
+    await sendJSON(
+        payload,
+        `kelpi event ${eventType}`,
+        eventType === 'resume' ? { failFastMs: RESUME_CONNECT_MS } : {}
+    );
 }

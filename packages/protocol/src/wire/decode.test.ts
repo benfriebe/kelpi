@@ -248,6 +248,19 @@ describe('agent lifecycle events', () => {
         });
     });
 
+    it('decodes the prompt key on resume and notification, and agent_id on permission-request (#483)', () => {
+        expect(ok({ command: 'resume', pane_id: PANE, session_id: 's', prompt_key: 'p1:0123456789abcdef' })).toMatchObject({
+            prompt_key: 'p1:0123456789abcdef'
+        });
+        expect(ok({ command: 'resume', pane_id: PANE, prompt_key: '' })).not.toHaveProperty('prompt_key');
+        expect(ok({ command: 'notification', pane_id: PANE, agent: 'codex', prompt_key: 'p1:0' })).toMatchObject({ prompt_key: 'p1:0' });
+        expect(ok({ command: 'permission-request', pane_id: PANE, tool_name: 'Bash', agent_id: 'agent-7' })).toMatchObject({
+            agent_id: 'agent-7'
+        });
+        expect(ok({ command: 'permission-request', pane_id: PANE, tool_name: 'Bash' })).not.toHaveProperty('agent_id');
+        expect(rejected({ command: 'resume', pane_id: PANE, prompt_key: 3 })).toMatchObject({ reason: 'field-type', field: 'prompt_key' });
+    });
+
     it('keeps a notification\'s own session id on the message (#483) as well as on the hook record', () => {
         const result = decode({ command: 'notification', pane_id: PANE, session_id: 'abc-123', notification_type: 'permission_prompt' });
         expect(result.ok).toBe(true);

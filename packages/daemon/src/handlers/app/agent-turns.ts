@@ -1,6 +1,7 @@
 /**
  * The per-pane turn memory (agent-lifecycle.md §5.11; #472, #483): whether a permission prompt
- * armed a `resume`, and whether a banner went out since the pane last ran.
+ * armed a `resume`, which prompts are still open, and whether a banner went out since the pane
+ * last ran.
  *
  * It lives beside the store rather than on the pane record on purpose. It is transient (a daemon
  * restart forgets it), no client is ever sent it, and a change to it alone must not become a
@@ -27,6 +28,8 @@ export interface AgentTurns {
     bannerPosted(paneID: string): void;
     /** The pane is gone, or its agent is (a respawned shell). */
     forget(paneID: string): void;
+    /** Forget every pane `keep` says no to (boot passes "still in some workspace"). */
+    prune(keep: (paneID: string) => boolean): void;
     /** How many panes have a non-empty memory. */
     readonly size: number;
 }
@@ -34,7 +37,7 @@ export interface AgentTurns {
 export function createAgentTurns(): AgentTurns {
     const turns = new Map<string, AgentTurnMemory>();
     const set = (paneID: string, turn: AgentTurnMemory): void => {
-        if (turn.resumeArmed === null && !turn.bannerSinceRun) turns.delete(paneID);
+        if (turn.resumeArmed === null && !turn.bannerSinceRun && turn.pendingPrompts.length === 0) turns.delete(paneID);
         else turns.set(paneID, turn);
     };
     return {
@@ -45,6 +48,11 @@ export function createAgentTurns(): AgentTurns {
         },
         forget(paneID) {
             turns.delete(paneID);
+        },
+        prune(keep) {
+            for (const paneID of [...turns.keys()]) {
+                if (!keep(paneID)) turns.delete(paneID);
+            }
         },
         get size() {
             return turns.size;

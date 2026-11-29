@@ -10,6 +10,7 @@ export * from './replies/index.js';
 export * from './ws/index.js';
 export * from './allowlist.js';
 export * from './dualfire.js';
+export * from './agent-prompt.js';
 export * from './framing.js';
 export * from './json.js';
 export * from './plugins.js';

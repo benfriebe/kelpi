@@ -72,6 +72,11 @@ export interface AgentNotificationMessage {
      * §3.1 dual-fire still binds it to the pane, as on every other verb.
      */
     session_id?: string | undefined;
+    /**
+     * #483: the prompt this notification is about (`agentPromptKey`), sent by the CLI for a
+     * Codex PermissionRequest, whose payload names the tool. The daemon records it as pending.
+     */
+    prompt_key?: string | undefined;
 }
 
 /**
@@ -86,6 +91,12 @@ export interface AgentResumeMessage {
     pane_id: string;
     /** The hook's session id, non-empty; absent only for a line with no stdin payload. */
     session_id?: string | undefined;
+    /**
+     * The finished tool as a prompt identity (`agentPromptKey` over the hook's `agent_id`,
+     * `tool_name` and `tool_input`). A resume only applies by removing the pending prompt it
+     * names; absent or unknown, it is ignored.
+     */
+    prompt_key?: string | undefined;
 }
 
 export interface SessionStartMessage {
@@ -126,6 +137,11 @@ export interface PermissionRequestMessage {
     mcp_server?: string | undefined;
     cwd?: string | undefined;
     permission_mode?: string | undefined;
+    /**
+     * #483: the hook's `agent_id` (a subagent or teammate), non-empty. With `tool_name` and
+     * `tool_input` it names the prompt (`agentPromptKey`) a later `resume` must answer.
+     */
+    agent_id?: string | undefined;
     /**
      * The hook's own session id, when the line carried one. Its §3.1 dual-fire binds it to the
      * pane only after this message is handled, so the provider is told this one over the pane's

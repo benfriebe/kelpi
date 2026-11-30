@@ -30886,7 +30886,7 @@ function buildFlows(ctx) {
         {
             id: 'phone-key-bar',
             expect:
-                'Under a 390x844 phone viewport the window grows exactly ONE key bar, at the bottom of the content area rather than inside a pane (C9): 15 keys, each at least 44x44 CSS px, spanning the area, with the area padded by the bar\'s height so the terminal SHRINKS by the bar instead of being covered by it. Tapping Ctrl latches it (aria-pressed) without taking the caret off the engine textarea, and the next key typed reaches the PTY as an interrupt - a running `cat` dies and the shell is back at a prompt. The two shapes an Android soft keyboard actually sends work too: a keydown with `key` Enter and an EMPTY `code` runs the command in front of it, and a letter delivered by `Input.insertText` after a keyCode 229 placeholder keydown spends a latched Ctrl and arrives as the interrupt rather than as a letter. The keyboard-viewport detector is probed before anything is tapped (none, resizes-visual under a fake keyboard, none again), so a label failure below can never be confused with a baseline inherited from the step before. The keyboard key names the KEYBOARD and not the caret: it opens on Show with the caret on the engine textarea and nothing taking viewport space, turns into Hide the moment a keyboard faked at the visual viewport does take space, stays Hide across the tap that drops the caret (a tap is a request; the label is what is on screen) and reads Show again when that keyboard goes, including when it goes with the caret STILL in the textarea, which is Android\'s back gesture. The bar works with the keyboard down throughout: Esc and an arrow tapped with the caret off the engine still reach the PTY without the caret coming back, and tapping Show returns it. With the emulation cleared the bar is gone and the desktop pane is exactly what it was.',
+                'Under a 390x844 phone viewport the window grows exactly ONE key bar, at the bottom of the content area rather than inside a pane (C9), in B3\'s three zones: Esc and Ctrl fixed on the left, the four arrows and Enter fixed on the right, and the shell set (it is a shell pane) scrolling between them, every key a target at least 44 CSS px tall and 34 wide with the fixed seven inside the bar\'s box, spanning the area, with the area padded by the bar\'s height so the terminal SHRINKS by the bar instead of being covered by it. Tapping Ctrl latches it (aria-pressed) without taking the caret off the engine textarea, and the next key typed reaches the PTY as an interrupt - a running `cat` dies and the shell is back at a prompt. The two shapes an Android soft keyboard actually sends work too: a keydown with `key` Enter and an EMPTY `code` runs the command in front of it, and a letter delivered by `Input.insertText` after a keyCode 229 placeholder keydown spends a latched Ctrl and arrives as the interrupt rather than as a letter. The keyboard-viewport detector is probed before anything is tapped (none, resizes-visual under a fake keyboard, none again), so a label failure below can never be confused with a baseline inherited from the step before. The keyboard key names the KEYBOARD and not the caret: it opens on Show with the caret on the engine textarea and nothing taking viewport space, turns into Hide the moment a keyboard faked at the visual viewport does take space, stays Hide across the tap that drops the caret (a tap is a request; the label is what is on screen) and reads Show again when that keyboard goes, including when it goes with the caret STILL in the textarea, which is Android\'s back gesture. The bar works with the keyboard down throughout: Esc and an arrow tapped with the caret off the engine still reach the PTY without the caret coming back, and tapping Show returns it. B3\'s key gestures reach the PTY through the real touch recognizer: a swipe up on ↑ is Page Up, holding Ctrl opens the Ctrl panel and choosing its F5 sends F5 and closes it, and holding ← repeats it. With the emulation cleared the bar is gone and the desktop pane is exactly what it was.',
             needsEyes: true,
             async run(recorder) {
                 // `reattach-after-relaunch` replaces the CDP session, and this step is after it.
@@ -31049,7 +31049,7 @@ function buildFlows(ctx) {
                                     const h = host.getBoundingClientRect();
                                     const keys = Array.from(bar.querySelectorAll('[data-terminal-key]')).map((el) => {
                                         const r = el.getBoundingClientRect();
-                                        return { id: el.getAttribute('data-terminal-key'), w: Math.round(r.width), h: Math.round(r.height) };
+                                        return { id: el.getAttribute('data-terminal-key'), x: Math.round(r.left), w: Math.round(r.width), h: Math.round(r.height) };
                                     });
                                     const a = area === null ? null : area.getBoundingClientRect();
                                     return JSON.stringify({
@@ -31066,12 +31066,44 @@ function buildFlows(ctx) {
                         )
                     );
                     recorder.note(`key bar layout: ${JSON.stringify(layout)}`);
-                    recorder.check('the bar carries the fifteen keys C1 names', layout.keys.length === 15, `${String(layout.keys.length)} keys`);
-                    const small = layout.keys.filter((key) => key.w < 44 || key.h < 44);
+                    /*
+                     * B3: the three zones. The bar used to be fifteen keys on one scroller; it is
+                     * now Esc and Ctrl fixed on the left, the four arrows and Enter fixed on the
+                     * right, and a middle that scrolls, chosen by the pane's kind. This is a shell
+                     * pane, so the middle is the shell set, which ends with Paste and the keyboard
+                     * toggle.
+                     */
+                    const ids = layout.keys.map((key) => key.id).join(' ');
+                    const expectedIds = [
+                        'esc', 'ctrl',
+                        'tab', 'alt', 'pipe', 'slash', 'minus', 'tilde', 'backtick', 'ctrl-r', 'ctrl-d', 'ctrl-z', 'ctrl-l',
+                        'home', 'end', 'pgup', 'pgdn', 'paste', 'hide-keyboard',
+                        'left', 'down', 'up', 'right', 'enter'
+                    ].join(' ');
+                    recorder.check('the bar carries B3\'s three zones, with the shell set in the middle', ids === expectedIds, ids);
+                    /*
+                     * The prototype's sizes: keys are DRAWN 40 px tall (34 px wide for an arrow),
+                     * and each key's button is the bar's full height, so the target a thumb has is
+                     * at least 44 px tall whatever the drawn key is.
+                     */
+                    const small = layout.keys.filter((key) => key.w < 34 || key.h < 44);
                     recorder.check(
-                        'every key is at least 44x44 CSS px',
+                        'every key is a target at least 44 CSS px tall and 34 wide',
                         small.length === 0,
                         small.length === 0 ? `${String(layout.keys.length)} keys, smallest ${String(Math.min(...layout.keys.map((k) => k.w)))}x${String(Math.min(...layout.keys.map((k) => k.h)))}` : `under: ${small.map((k) => `${k.id} ${String(k.w)}x${String(k.h)}`).join(', ')}`
+                    );
+                    /*
+                     * …and the fixed seven are ON SCREEN without any scroll: the old bar broke the
+                     * arrow cluster across its scroll edge (audit finding 7), and Esc is the agent
+                     * interrupt. Each one's box is inside the bar's.
+                     */
+                    const outside = layout.keys.filter(
+                        (key) => ['esc', 'ctrl', 'left', 'down', 'up', 'right', 'enter'].includes(key.id) && (key.x < layout.bar.left || key.x + key.w > layout.bar.left + layout.bar.w + 1)
+                    );
+                    recorder.check(
+                        'Esc, Ctrl, the four arrows and Enter are all inside the bar, unscrolled',
+                        outside.length === 0,
+                        outside.length === 0 ? 'all seven inside' : `outside: ${outside.map((k) => `${k.id} at x ${String(k.x)}`).join(', ')}`
                     );
                     recorder.check(
                         'the terminal ends where the bar begins: the content area is padded by the bar, not covered by it',
@@ -31106,10 +31138,9 @@ function buildFlows(ctx) {
                     await sleep(200);
 
                     /*
-                     * Scroll Ctrl to the bar's leading edge before the tap. Fifteen 44px keys are
-                     * 700px of bar in a 390px window, so the bar scrolls; `inline: 'start'` puts
-                     * the key inside the pane's clip whatever the grid has left the pane's width
-                     * at, and the hit test below is what says the finger really lands on it.
+                     * Ctrl is FIXED since B3 (the left end never scrolls), so this scroll is a
+                     * no-op kept as belt and braces; the hit test below is what says the finger
+                     * really lands on it.
                      */
                     await view.eval(
                         `(() => {
@@ -31487,6 +31518,49 @@ function buildFlows(ctx) {
                     // The pane's rows come back with the viewport, before the PTY work below.
                     await sleep(600);
 
+                    /*
+                     * ── B3: THE GESTURES ON THE KEYS ───────────────────────────────────────
+                     *
+                     * The phone UI rebuild put gestures on the keys: a swipe up sends a key's
+                     * alternate (PgUp off ↑), holding Ctrl opens the Ctrl panel (F5 is in it),
+                     * and holding an arrow repeats it. jsdom decides what each gesture IS
+                     * (`KeyBar.gestures.test.tsx`); this is the real touch recognizer handing
+                     * the bar real pointer events, with `cat` still echoing what reaches the
+                     * PTY: PgUp is `^[[5~`, F5 is `^[[15~` and each Left is `^[[D`.
+                     */
+                    const upBox = await view.box(`[data-terminal-key="up"]`);
+                    await view.swipe({ x: upBox.cx, y: upBox.cy }, { x: upBox.cx, y: upBox.cy - 32 }, { steps: 8, durationMs: 120 });
+                    await sleep(250);
+                    await view.longPress(`[data-terminal-key="ctrl"]`, { ms: 800 });
+                    await sleep(250);
+                    const panelOpened = await view.eval(`document.querySelector('[data-terminal-key-panel]') !== null`);
+                    recorder.check('holding Ctrl opens the Ctrl panel', panelOpened === true, `panel on screen=${String(panelOpened)}`);
+                    if (panelOpened === true) await recorder.shot(view, 'ctrl-panel');
+                    await view.tap(`[data-terminal-panel-key="f5"]`).catch(() => undefined);
+                    await sleep(250);
+                    const panelClosed = await view.eval(`document.querySelector('[data-terminal-key-panel]') === null`);
+                    recorder.check('choosing a key in the panel closes it', panelClosed === true, `panel gone=${String(panelClosed)}`);
+                    await view.longPress(`[data-terminal-key="left"]`, { ms: 760 });
+                    await sleep(500);
+                    const gestured = await cli.ok(['pane', 'capture', '--target', paneID]);
+                    recorder.block('kelpi pane capture (a swipe up on ↑, F5 from the panel, ← held)', gestured.slice(-400));
+                    recorder.check(
+                        'a swipe up on ↑ sends Page Up',
+                        gestured.includes('^[[5~'),
+                        gestured.includes('^[[5~') ? 'the tty echoed ^[[5~' : 'no ^[[5~ in the capture'
+                    );
+                    recorder.check(
+                        'F5 from the Ctrl panel reaches the PTY',
+                        gestured.includes('^[[15~'),
+                        gestured.includes('^[[15~') ? 'the tty echoed ^[[15~' : 'no ^[[15~ in the capture'
+                    );
+                    const lefts = gestured.split('^[[D').length - 1;
+                    recorder.check(
+                        'holding ← repeats it (400 ms, then every 80 ms)',
+                        lefts >= 3,
+                        `${String(lefts)} ^[[D echoed for a ${String(760)} ms hold`
+                    );
+
                     // Leave the pane at a prompt: Ctrl from the bar, `c` from the keyboard, which
                     // also re-proves the latch survives the toggle.
                     await view.eval(
@@ -31844,7 +31918,7 @@ function buildFlows(ctx) {
         {
             id: 'phone-touch-scroll',
             expect:
-                'Under a 390x844 phone viewport a one-finger drag on the terminal scrolls its SCROLLBACK: the pane publishes how far above the live bottom it is (`data-terminal-scroll`), a drag down goes back through history by about one line per cell of travel, and a flick of the same distance lands deeper than a slow drag of it because the tail keeps going after the finger is up. Dragging the other way returns the viewport to the bottom. The host computes `touch-action: none` and `user-select: none`, so the page never pans and no platform selection UI appears over the canvas. Nothing any of it does reaches the PTY: with mouse reporting off the capture shows no report bytes and the shell is still at a prompt. A long press selects the word under the finger and offers it on the Copy pill; tapping the pill takes the offer, and a tap on the terminal drops the highlight. With the emulation cleared the pane carries no scroll attribute at all and the host is back to its default `touch-action`.',
+                'Under a 390x844 phone viewport a one-finger drag on the terminal scrolls its SCROLLBACK: the pane publishes how far above the live bottom it is (`data-terminal-scroll`), a drag down goes back through history by about one line per cell of travel, and a flick of the same distance lands deeper than a slow drag of it because the tail keeps going after the finger is up. Dragging the other way returns the viewport to the bottom. The host computes `touch-action: none` and `user-select: none`, so the page never pans and no platform selection UI appears over the canvas. Nothing any of it does reaches the PTY: with mouse reporting off the capture shows no report bytes and the shell is still at a prompt. A long press selects the word under the finger and offers it on the Copy pill; tapping the pill takes the offer, and a tap on the terminal drops the highlight. A double tap selects and offers a word the same way and pastes nothing (B3). Spreading two fingers previews a bigger text size as a scale, commits it on release to this phone\'s localStorage only, and the pane re-measures to a bigger cell and fewer rows; dropping the stored size puts the grid back. With the emulation cleared the pane carries no scroll attribute at all and the host is back to its default `touch-action`.',
             needsEyes: true,
             async run(recorder) {
                 // `reattach-after-relaunch` replaces the CDP session, and this step is after it.
@@ -32133,6 +32207,106 @@ function buildFlows(ctx) {
                         'taking the offer clears the pill, and the next tap drops the highlight',
                         cleared.pills === 0 && cleared.selection === '0',
                         `${String(cleared.pills)} pills, data-terminal-selection=${String(cleared.selection)}`
+                    );
+
+                    /*
+                     * ── B3: THE DOUBLE TAP ─────────────────────────────────────────────────
+                     *
+                     * A double tap selects the word under it and offers it, like the long press,
+                     * and NEVER pastes (the default the research found people hating). Two taps on
+                     * the same word, as fast as CDP can raise them; the tap above was 300 ms ago,
+                     * which is outside the double-tap window, so this pair is the only double.
+                     */
+                    await sleep(400);
+                    await view.tap({ x: pressX, y: pressY });
+                    await view.tap({ x: pressX, y: pressY });
+                    await sleep(400);
+                    const doubled = await readPane();
+                    const doubleSelected = Number.parseInt(String(doubled.selection ?? 'NaN'), 10);
+                    recorder.check(
+                        'a double tap selects the word under it and offers it on the Copy pill',
+                        Number.isFinite(doubleSelected) && doubleSelected > 0 && doubled.pills === 1,
+                        `data-terminal-selection=${String(doubled.selection)}, ${String(doubled.pills)} pill(s)`
+                    );
+                    await recorder.shot(view, 'double-tap-copy-pill');
+                    await view.tap(`[data-terminal-copy-pill] button`).catch(() => undefined);
+                    await sleep(400);
+                    await view.tap({ x: pressX, y: pressY });
+                    await sleep(400);
+
+                    /*
+                     * ── B3: THE PINCH ──────────────────────────────────────────────────────
+                     *
+                     * Two fingers that spread change THIS PHONE's text size: a live scale while
+                     * they move, then a whole size committed to `localStorage` (never to the
+                     * daemon), the engine re-measured at it, and the grid reflowed because this
+                     * pane sizes its PTY. The store is reset at the end with the `storage` event
+                     * a second window would raise, so the lane is handed on at the daemon's size.
+                     */
+                    const SIZE_KEY = 'kelpi.phone.terminal-font-size';
+                    const readGrid = async () =>
+                        JSON.parse(
+                            String(
+                                await view.eval(
+                                    `JSON.stringify((() => {
+                                        const pane = document.querySelector('${body} [data-pane-id]');
+                                        const host = document.querySelector('${hostSelector}');
+                                        return {
+                                            rows: pane?.getAttribute('data-terminal-rows') ?? null,
+                                            cell: pane?.getAttribute('data-terminal-cell') ?? null,
+                                            pinch: pane?.getAttribute('data-terminal-pinch') ?? null,
+                                            transform: host?.style.transform ?? '',
+                                            stored: localStorage.getItem('${SIZE_KEY}')
+                                        };
+                                    })())`
+                                )
+                            )
+                        );
+                    const gridBefore = await readGrid();
+                    const cy = Math.round(box.top + box.height / 2);
+                    const cx = Math.round(box.left + box.width / 2);
+                    await view.touch('touchStart', [{ x: cx - 50, y: cy }]);
+                    await view.touch('touchStart', [{ x: cx - 50, y: cy }, { x: cx + 50, y: cy }]);
+                    for (const half of [60, 70, 80]) {
+                        await view.touch('touchMove', [{ x: cx - half, y: cy }, { x: cx + half, y: cy }]);
+                        await sleep(30);
+                    }
+                    const mid = await readGrid();
+                    recorder.check(
+                        'while the fingers spread, the pane previews the size with a scale and says which size it is',
+                        mid.pinch !== null && String(mid.transform).startsWith('scale('),
+                        `data-terminal-pinch=${String(mid.pinch)} transform=${String(mid.transform)}`
+                    );
+                    await recorder.shot(view, 'pinch-preview');
+                    await view.touch('touchEnd', []);
+                    await sleep(900);
+                    const gridAfter = await readGrid();
+                    recorder.note(`the pinch: before ${JSON.stringify(gridBefore)}, during ${JSON.stringify(mid)}, after ${JSON.stringify(gridAfter)}`);
+                    const cellHeightOf = (cell) => Number.parseFloat(String(cell ?? '0x0').split('x')[1] ?? '0');
+                    recorder.check(
+                        'on release the size is committed to this phone only, the cell grows and the grid has fewer rows',
+                        gridAfter.stored !== null &&
+                            gridAfter.stored === mid.pinch &&
+                            cellHeightOf(gridAfter.cell) > cellHeightOf(gridBefore.cell) &&
+                            Number(gridAfter.rows) < Number(gridBefore.rows) &&
+                            gridAfter.transform === '' &&
+                            gridAfter.pinch === null,
+                        `stored ${String(gridAfter.stored)}; cell ${String(gridBefore.cell)} -> ${String(gridAfter.cell)}; ` +
+                            `rows ${String(gridBefore.rows)} -> ${String(gridAfter.rows)}; transform '${String(gridAfter.transform)}'`
+                    );
+                    await view.eval(
+                        `(() => {
+                            localStorage.removeItem('${SIZE_KEY}');
+                            window.dispatchEvent(new StorageEvent('storage', { key: '${SIZE_KEY}' }));
+                            return true;
+                        })()`
+                    );
+                    await sleep(900);
+                    const gridReset = await readGrid();
+                    recorder.check(
+                        'and with the phone size dropped the pane is back at the daemon size and its old grid',
+                        gridReset.stored === null && gridReset.cell === gridBefore.cell && gridReset.rows === gridBefore.rows,
+                        `cell ${String(gridReset.cell)}, rows ${String(gridReset.rows)} (were ${String(gridBefore.cell)}, ${String(gridBefore.rows)})`
                     );
 
                     // The shell is still a shell: only a prompt evaluates the arithmetic, and its

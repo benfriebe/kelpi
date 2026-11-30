@@ -143,6 +143,52 @@ ways:
   resizing the layout anyway, so the shell takes the strip and the bar away for as long as the
   window is short (`keyboard.ts`), unless a sheet is open.
 
+### The key bar
+
+One bar per window (`terminal/PhoneKeyBar.tsx` mounts `terminal/KeyBar.tsx`), 50 px tall, shown
+for a live terminal pane with the keyboard up or down. It has three zones:
+
+    [Esc][Ctrl] | middle: scrolls, chosen by the pane's kind | [←][↓][↑][→][⏎]
+
+- **The ends are fixed.** Esc and Ctrl on the left; the four arrows and Enter on the right, so any
+  agent menu can be answered with the keyboard down. Keys are drawn 40 px tall (46 wide for a
+  modifier, 34 for an arrow, 40 for Enter); each key's button is the bar's full height.
+- **The middle follows the pane's agent kind** (`keyBarSetFor`), which the shell passes to
+  `PhoneKeyBar` as `agentKind` (omitted is the shell set). Claude Code: ⇧Tab ⌃C / @ ⌃J ⌃O ⌃R !
+  PgUp PgDn. Codex: ⌃C / @ ⌃J ⌃G ⌃O ⌃R. Shell: Tab Alt | / - ~ ` ⌃R ⌃D ⌃Z ⌃L Home End PgUp PgDn.
+  Every set ends with Paste and then the keyboard toggle (Show or Hide, by what the viewport
+  measures). A fade on the middle's edge says there is more to scroll to.
+- **Gestures, decided when the finger lifts**, so a tap stays a tap (under 16 px of travel):
+  - hold an arrow to repeat it: after 400 ms, then every 80 ms, then faster;
+  - swipe up (16 px, mostly vertical) for the alternate: PgUp, PgDn, Home and End off the arrows,
+    and the small symbol in a symbol key's corner (`/` gives `\`, `-` gives `_`, `|` gives `&`);
+  - hold Enter for ⌃J, a newline that does not submit (the key shows ⌃J while held);
+  - hold Ctrl for the Ctrl panel: ⌃C ⌃D ⌃Z ⌃L ⌃R ⌃A ⌃E ⌃K ⌃U ⌃W, Alt, Paste, F1 to F12, and for an
+    agent pane its slash commands (typed, never submitted). It closes on a choice, a tap outside
+    it and the back gesture (it owns one history entry while open).
+- **Modifiers are one-shot.** A double tap within 400 ms locks one: a locked modifier is filled and
+  underlined and applies to every key, the soft keyboard's included, until it is tapped off.
+- **Feedback.** Every key draws a pressed state; on Android a key also ticks `navigator.vibrate(8)`
+  (iOS has no vibration for a page).
+- **A hardware keyboard puts the bar away.** The signal is a trusted keydown of a modifier key on its
+  own (Shift, Control, Alt, Meta with a physical `code`), which no phone software keyboard sends;
+  the bar comes back when a software keyboard measurably takes space or sends a key
+  (`terminal/hardware-keyboard.ts`). The content row gives the bar's height back to the panes
+  while it is away, and carries `data-phone-hardware-keyboard`.
+
+### Gestures on the terminal
+
+- One finger drags the scrollback (or sends wheel reports to an application that asked for the
+  mouse); a tap raises the keyboard; a long press selects the word under it and offers a Copy pill.
+- **A double tap** selects the word under it and offers it the same way. It never pastes: the
+  second tap is consumed (`terminal/touch-scroll.ts`).
+- **Two fingers** pan a grid sized by another client, or **pinch** to change this phone's text
+  size: whichever moves 24 px first, the midpoint (a pan) or the distance between the fingers (a
+  pinch). The pinch previews as a scale with "Text size N" over the pane and commits on release,
+  clamped to 9 to 20, to `localStorage` only (`terminal/phone-font-size.ts`); the daemon's font
+  sizes are shared with the desktop and are never written. A pane this phone sizes gets a new
+  grid; a pane sized by another client keeps its grid and only its canvas changes.
+
 ## Theming
 
 Colours are mixes of the chrome tokens (`style.ts`), so the shell follows the light and dark presets.
@@ -153,7 +199,9 @@ Workspace avatar letters pick dark or white text by the swatch's luminance.
 ## Testing
 
 - jsdom: `App.phone-shell.test.tsx` drives the shell through `phone/testing.ts`'s fake phone window;
-  the units have their own files beside them.
+  the units have their own files beside them. The key bar's bytes are measured against the real
+  engine in `terminal/KeyBar.test.tsx`, and its gestures, sets and Ctrl panel in
+  `terminal/KeyBar.gestures.test.tsx`.
 - Real browser: the UI audit's phone lane (`phone-shell`, `phone-landing`, `phone-keyboard-inset`,
   `phone-key-bar*`) and the phone halves of the plugin scenarios. `phoneToLanding` and
   `phoneRevealWorkspace` in `scripts/ui-audit/lib/workbench.mjs` take a scenario Home and page Home

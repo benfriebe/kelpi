@@ -398,6 +398,17 @@ There is no separate app-side store for appearance: a Settings change is written
 ghostty config itself (section 3.1), so the file is the single source of truth at startup and
 after a hand edit alike.
 
+**One exception, on a phone only: the phone's own text size** (phone UI rebuild B3). A pinch on a
+phone's terminal sets a size for THAT PHONE, kept in its `localStorage`
+(`kelpi.phone.terminal-font-size`, whole sizes from 9 to 20; `packages/client/src/terminal/phone-font-size.ts`)
+and never written to the ghostty config or sent as `pane-font-size`, both of which are shared with
+the desktop. Under the phone form factor `TerminalPane` draws every terminal at that size over the
+per-pane and daemon-wide sizes; with none stored, or on any other form factor, the order above is
+unchanged. A change of the phone's size is applied to the LIVE engine (`renderer.setFontSize`, the
+engine's own option setter) and the pane then re-measures its grid, rather than rebuilding the
+engine as a config font change does (section 5.1 says what the re-measure means for a mirrored
+pane).
+
 **Location**: split. The daemon parses the user's ghostty config and the kelpi config and
 serves font/theme/colors to ghostty-web clients as a "resolved appearance" object shared by
 every client, so terminal and non-terminal panes agree. Live re-theme = the daemon pushes
@@ -590,7 +601,12 @@ follows exactly **one client at a time**, the *size owner*:
   input there. On phones, a two-finger drag pans in the same axes; vertical movement when rows
   fit goes to scrollback or mouse-wheel reports, with mouse mode latched at gesture start.
   Two-finger pans do not generate clicks, long presses or momentum; the existing one-finger
-  gestures keep their behavior. Offsets clamp when the owner grid or viewer box shrinks and
+  gestures keep their behavior. Two fingers are a pan only when their midpoint travels 24 px
+  with the distance between them holding; when the distance changes by 24 px first they are a
+  PINCH (phone UI rebuild B3, `touch-scroll.ts` `classifyTwoFinger`), which sets the phone's own
+  text size (section 3.2) and pans nothing. On a mirrored pane the engine stays on the owner's
+  grid through a pinch, so only the canvas changes size and the clip and pan edges follow it; on
+  a pane this client sizes, the new cell is a new grid and the PTY is resized once. Offsets clamp when the owner grid or viewer box shrinks and
   reset when mirroring ends, including taking size control and rebuilding the renderer.
   Pixel-only resizes refresh those offsets and indicators even when the measured whole-cell
   grid is unchanged; they do not send redundant PTY size reports.
@@ -997,7 +1013,11 @@ mouse-reporting application as its click). For an `external` answer the key bar'
 open because the answer arrives after the tap, and a phone browser opens a tab or writes the
 clipboard only inside a gesture. A long press is the word selection and Copy pill in both modes:
 over an application that reports the mouse (Claude Code's fullscreen renderer) it is sent nothing
-for it, which is the phone's counterpart to Shift on a desktop. The gestures are
+for it, which is the phone's counterpart to Shift on a desktop. A double tap (two taps within
+300 ms and 24 px) is the same word and the same pill, at the first tap's cell, and never a paste:
+the second tap is consumed, so it neither reaches the engine (no focus, no synthesized click, no
+platform Paste callout) nor is reported to an application. The first tap stays an ordinary tap,
+because telling it apart would mean holding every tap for 300 ms. The gestures are
 `packages/client/src/terminal/touch-scroll.ts`; the offer is `state/clipboard.ts` `offerLink`.
 
 **Where a ⌘-click opens a link** is the `open-links-in` setting (Settings ▸ General ▸ Links):
@@ -1644,7 +1664,8 @@ is where it applies:
   in rather than the encoder sniffing for itself.
 - **typed keys only.** A key the pane SYNTHESIZES carries the modifiers its sender meant, because
   no layout composed it: `sendKey` flags every dispatch it makes and the encoder reads ⌥ as Alt
-  for its duration, so the on-screen key bar's ⌥ latch still encodes a chord at either value.
+  for its duration, so the on-screen key bar's ⌥ latch (one-shot or locked) still encodes a chord
+  at either value.
   That funnel covers `PhoneKeyBar`, the plugin `dispatchKey` action and the shortcut interrupt.
 
 The value rides the settings snapshot and reaches the pane as a prop read live, so a Settings

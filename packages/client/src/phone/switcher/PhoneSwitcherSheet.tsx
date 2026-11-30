@@ -31,7 +31,8 @@ import type { PhoneHostReading } from '../fleet';
 import { PhoneGlyph } from '../glyphs';
 import { Avatar, Card, Chip, IconButton, PHONE_STATUS, Row, RowDivider, Sheet, StatusDot, paneStatusKind, useLongPress, type PhoneStatusKind } from '../kit';
 import type { PhoneHostModel } from '../model';
-import { HostDot, hostReachability, paneTypeGlyph, phonePaneTitle } from '../parts';
+import { phonePaneName } from '../naming';
+import { HostDot, hostReachability, paneTypeGlyph } from '../parts';
 import { phoneStyle } from '../style';
 
 export interface PhoneSwitcherSheetProps {
@@ -104,7 +105,11 @@ function PaneRow(props: {
     const kind = paneStatusKind(pane, undefined, props.muted);
     const style = PHONE_STATUS[kind];
     const waiting = pane.status === 'waitingForInput' && !props.muted;
-    const sub = waiting ? (pane.agentKind === null ? 'waiting for input' : 'waiting for you') : kind === 'working' ? 'working' : pane.type === 'shell' && pane.agentKind === null ? 'terminal' : pane.type;
+    // `naming.ts`, as everywhere else on the phone: the name, and under it an agent's task when it
+    // has set one (the prototype's "Claude / needs permission: node --test"), else what it is doing.
+    const named = phonePaneName(pane, props.homeDirectory);
+    const doing = waiting ? (pane.agentKind === null ? 'waiting for input' : 'waiting for you') : kind === 'working' ? 'working' : pane.type === 'shell' && pane.agentKind === null ? 'terminal' : pane.type;
+    const sub = named.task ?? doing;
     return (
         <Row
             testID={`phone-pane-show-${pane.id}`}
@@ -121,7 +126,7 @@ function PaneRow(props: {
                     <PhoneGlyph name={paneTypeGlyph(pane)} size={15} weight={2.2} />
                 </span>
             }
-            title={phonePaneTitle(pane, props.homeDirectory)}
+            title={named.name}
             subtitle={sub}
             trailing={
                 <>

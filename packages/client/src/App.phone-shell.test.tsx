@@ -2252,6 +2252,20 @@ describe('the session dock, views and banner (B2)', () => {
         await waitFor(() => expect(screenOf()).not.toBe('session'));
     });
 
+    it('names the pane with naming.ts everywhere: the header says the agent and its task, the switcher the task under the name', () => {
+        const h = setup();
+        agentPane(h, { agentKind: 'claude', title: '✳ Fix the flaky rotation tests', workingDirectory: '/Users/ben/code/paddock' });
+        expect(screen.getByTestId('phone-pane-title').textContent).toBe('Claude · Fix the flaky rotation tests');
+        tap('phone-switcher-pill');
+        const row = within(screen.getByTestId('phone-switcher')).getByTestId(`phone-pane-show-${PANE_A}`);
+        expect(row.textContent).toContain('Claude');
+        expect(row.textContent).toContain('Fix the flaky rotation tests');
+        // A title that is only where the shell is never names a pane, here or in the header.
+        agentPane(h, { agentKind: null, title: '~/code/paddock', workingDirectory: '/Users/ben/code/paddock' });
+        expect(within(screen.getByTestId('phone-switcher')).getByTestId(`phone-pane-show-${PANE_A}`).textContent).not.toContain('~/code');
+        expect(screen.getByTestId('phone-pane-title').textContent).toBe('Terminal');
+    });
+
     it('gives the key bar the shown pane’s agent kind, so Claude and Codex panes get their own keys', async () => {
         writePhoneKeyBarMode('always');
         const h = setup();

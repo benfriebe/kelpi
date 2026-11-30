@@ -97,7 +97,8 @@ import { useWindowKeyboard } from './keyboard';
 import { paneStatusKind } from './kit';
 import { ORIGIN_HOST_KEY, type PhoneHostModel, type PhoneWorkspaceSelection } from './model';
 import { openPhonePane, openPhonePluginView, type PhoneNewPaneKind } from './new-pane';
-import { paneTypeGlyph, phonePaneTitle } from './parts';
+import { phonePaneName } from './naming';
+import { paneTypeGlyph } from './parts';
 import { PhoneBottomBar } from './PhoneBottomBar';
 import { PhoneHostSheet } from './PhoneHostSheet';
 import { PhoneMenuSheet, type PhoneMenuItem } from './PhoneMenuSheet';
@@ -795,7 +796,15 @@ export function PhoneShell(props: PhoneShellProps): ReactElement {
 
     /** The home directory paths are abbreviated against: the host on screen's own. */
     const screenHome = onScreenHost === null ? props.homeDirectory : onScreenHost.runtime.store.getState().daemon.state.homeDirectory;
-    const paneTitle = shownPane === null ? null : phonePaneTitle(shownPane, screenHome);
+    /*
+     * What the pane is called, by `naming.ts` (DESIGN.md §2.4, "Words, not paths"), as the Inbox,
+     * Workspaces, the switcher and Search call it: its name, and for an agent the task it set as its
+     * terminal title. The header says both ("Claude · Fix the flaky tests"); everything that only
+     * needs the name (Back's label, the pane's actions, Rename) takes the name.
+     */
+    const shownName = shownPane === null ? null : phonePaneName(shownPane, screenHome);
+    const paneTitle = shownName?.name ?? null;
+    const paneHeading = shownName === null ? null : shownName.task === null ? shownName.name : `${shownName.name} · ${shownName.task}`;
     const workspaceLabel = workspace?.name ?? (props.ready ? 'No workspace' : 'Kelpi');
     // `keyboard.ts`: a keyboard that shrinks the WINDOW takes the toolbar with it, unless a sheet is
     // up (the sheet is what the keyboard is for, and the layout under it holds still).
@@ -1274,7 +1283,7 @@ export function PhoneShell(props: PhoneShellProps): ReactElement {
             ) : (
                 <PhoneSessionHeader
                     glyph={shownPane === null ? 'layout' : paneTypeGlyph(shownPane)}
-                    title={paneTitle ?? workspaceLabel}
+                    title={paneHeading ?? workspaceLabel}
                     status={statusKind}
                     waitingKey={shownKey}
                     startedAt={shownPane?.status === 'running' ? shownPane.agentStartedAt : null}

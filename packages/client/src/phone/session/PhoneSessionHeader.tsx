@@ -5,7 +5,8 @@
  *   [glyph]  Claude                     [Terminal]  [⋯]
  *            ● needs permission · 4m
  *
- * The name follows "words, not paths" (`parts.ts` `phonePaneTitle`). The status is a word in its
+ * The name follows "words, not paths" (`naming.ts` `phonePaneName`): the pane's name, and for an
+ * agent the task it set ("Claude · Fix the flaky tests"). The status is a word in its
  * kind's colour (`kit/status.tsx`), with how long: waiting since the phone first saw it, working
  * since the agent's run began. The toggle (`session-view.ts`) is the prototype's segmented control:
  * `>_` for Terminal and `Aa` for Text, drawn only when the pane offers more than one view. ⋯ opens

@@ -38,8 +38,10 @@ A pane is named in words, never by a path (`naming.ts`, over `parts.tsx` `phoneP
 - **context**: the workspace, the branch, then the host when there is more than one
   (`phonePaneContext`).
 
-The switcher and the session header already show the name, which is the prototype's choice; a
-surface that wants the task adopts `phonePaneLine` or `phonePaneName(…).task`.
+Every surface names a pane through `naming.ts`: the Inbox and Workspaces, Search, the switcher
+(the name, and under it an agent's task when it has set one, else what the pane is doing) and the
+session header (the name and the task on one line, "Claude · Fix the flaky tests", as the
+prototype's Reply screen has it; Back's label, the pane's actions and Rename take the name alone).
 
 ## Navigation
 

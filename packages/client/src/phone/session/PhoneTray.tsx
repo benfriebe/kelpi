@@ -186,11 +186,11 @@ export function PhoneTray(props: PhoneTrayProps): ReactElement {
             ) : null}
             {model !== null && model.answers.length > 0 ? (
                 <div className="mt-[10px] flex flex-col gap-2" role="group" aria-label="Answers">
-                    {model.answers.map((answer, index) => (
+                    {model.answers.map((answer) => (
                         <AnswerButton
                             key={answer.choice.hint}
                             answer={answer}
-                            primary={index === 0}
+                            primary={answer.primary}
                             armed={armed === answer.choice.hint}
                             chosen={answering?.hint === answer.choice.hint ? (answering.sent ? 'sent' : 'sending') : null}
                             dimmed={answering !== null && answering.hint !== answer.choice.hint}
@@ -246,6 +246,7 @@ function AnswerButton(props: {
             data-testid={`phone-tray-answer-${answer.choice.hint}`}
             data-state={state}
             data-grant={answer.grant !== null ? 'true' : undefined}
+            data-primary={props.primary ? 'true' : undefined}
             aria-pressed={props.chosen !== null ? true : undefined}
             // A grant's second tap is the one that answers; the first only arms it.
             aria-label={props.armed ? `Tap again to allow always: ${answer.choice.label}` : undefined}

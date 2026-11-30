@@ -26,7 +26,7 @@ import { Card, StatusGlyph } from '../kit';
 import { agentName } from '../naming';
 import { WaitedFor, useWaitingPrompt } from '../PhoneReplies';
 import { answerPrompt, type PhonePromptEntry } from '../prompt-capture';
-import type { PhonePromptChoice } from '../prompts';
+import { yesNoChoices, yesNoPrimary, type PhonePromptChoice } from '../prompts';
 import { phoneStyle } from '../style';
 import { permissionAsk, splitAsk } from './permission';
 
@@ -92,6 +92,7 @@ function AnswerButton(props: {
             type="button"
             data-testid={props.testID}
             data-answer-state={props.state}
+            data-primary={props.primary ? 'true' : undefined}
             disabled={props.disabled}
             className={`flex min-w-0 items-center justify-center gap-2 border font-semibold ${compact ? 'h-[40px] min-w-[52px] rounded-[11px] px-[14px] text-[14px]' : 'h-[46px] rounded-[13px] px-3 text-[15px]'}`}
             style={{
@@ -277,9 +278,11 @@ export function QuestionCard(props: NeedsYouCardProps): ReactElement {
     const answers = useAnswer(item, props.runtime, entry);
     const choices = entry?.prompt?.choices ?? [];
     // Only a line prompt's Yes and No are answered from the row; a menu of options is the session's.
-    const yesNo = choices.length === 2 && choices.every((choice) => choice.submit) && entry?.revision !== null && entry?.revision !== undefined;
-    const yes = yesNo ? choices[0] : undefined;
-    const no = yesNo ? choices[1] : undefined;
+    const pair = entry?.revision !== null && entry?.revision !== undefined ? yesNoChoices(choices) : null;
+    const yes = pair?.yes;
+    const no = pair?.no;
+    // The prompt's default (its capital letter) is the filled one; Yes when it marks none.
+    const primary = pair === null ? undefined : yesNoPrimary(pair);
     const fallback = item.signal?.body ?? (item.agentKind === null ? 'Waiting for you' : `${agentName(item.agentKind)} has a question`);
     const sub = withHost(item, props.hosts, [askingLine(entry, fallback)]);
     return (
@@ -288,10 +291,10 @@ export function QuestionCard(props: NeedsYouCardProps): ReactElement {
                 <Who item={item} glyph={<StatusGlyph kind="question" size={36} />} sub={sub} onOpen={() => props.onOpen()} age="inline" />
                 {yes !== undefined && no !== undefined ? (
                     <>
-                        <AnswerButton testID={`phone-reply-${item.paneID}-${no.hint}`} primary={false} compact state={answers.stateOf(no)} disabled={answers.busy} onClick={() => answers.answer(no)}>
+                        <AnswerButton testID={`phone-reply-${item.paneID}-${no.hint}`} primary={primary === no} compact state={answers.stateOf(no)} disabled={answers.busy} onClick={() => answers.answer(no)}>
                             {no.label}
                         </AnswerButton>
-                        <AnswerButton testID={`phone-reply-${item.paneID}-${yes.hint}`} primary compact state={answers.stateOf(yes)} disabled={answers.busy} onClick={() => answers.answer(yes)}>
+                        <AnswerButton testID={`phone-reply-${item.paneID}-${yes.hint}`} primary={primary === yes} compact state={answers.stateOf(yes)} disabled={answers.busy} onClick={() => answers.answer(yes)}>
                             {yes.label}
                         </AnswerButton>
                     </>

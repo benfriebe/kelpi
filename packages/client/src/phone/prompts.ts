@@ -17,7 +17,9 @@
  *     Agents' replies use `●` and `>` and never draw a selection mark, and a menu that is not the
  *     last thing on screen has already been answered. A choice is answered with its hotkey: the
  *     letter in a trailing `(y)` when EVERY choice prints a different one, else its number;
- *   - a `[y/N]` QUESTION as the last line: `y` or `n`, then Enter.
+ *   - a `[y/N]` QUESTION as the last line: `y` or `n`, then Enter. The capital letter is the
+ *     answer a bare Enter gives (`[y/N]` defaults to No, `[Y/n]` to Yes), and that choice is marked
+ *     `isDefault` so the tray and the Inbox can make it the primary button.
  *
  * The question carries everything between the menu and the box's top edge (or a rule), blank
  * lines dropped, so a card asking "Do you want to proceed?" also shows WHAT would proceed.
@@ -32,6 +34,11 @@ export interface PhonePromptChoice {
     readonly keys: string;
     /** Whether Enter follows the key (a line prompt) or not (a menu acts on the key). */
     readonly submit: boolean;
+    /**
+     * The answer the prompt itself gives to a bare Enter: the capital letter of a `[y/N]` or
+     * `[Y/n]`. Absent for a menu, and for a line prompt whose letters are both one case.
+     */
+    readonly isDefault?: boolean;
 }
 
 export interface PhonePrompt {
@@ -132,13 +139,38 @@ function yesNo(lines: readonly string[]): PhonePrompt | null {
     const match = YES_NO.exec(last.trim());
     if (match === null) return null;
     const question = (match[1] ?? '').trim();
+    // The capital letter is the default, the answer a bare Enter gives; both one case says nothing.
+    const yesUpper = match[2] === 'Y';
+    const noUpper = match[3] === 'N';
+    const yesDefault = yesUpper && !noUpper;
+    const noDefault = noUpper && !yesUpper;
     return {
         question: question.length > 0 ? question : last.trim(),
         choices: [
-            { label: 'Yes', hint: 'y', keys: 'y', submit: true },
-            { label: 'No', hint: 'n', keys: 'n', submit: true }
+            { label: 'Yes', hint: 'y', keys: 'y', submit: true, ...(yesDefault ? { isDefault: true } : {}) },
+            { label: 'No', hint: 'n', keys: 'n', submit: true, ...(noDefault ? { isDefault: true } : {}) }
         ]
     };
+}
+
+/**
+ * A line prompt's Yes and No (`yesNo` above), or null for anything else: the pair the tray and the
+ * Inbox's question row offer as No, then Yes.
+ */
+export function yesNoChoices(choices: readonly PhonePromptChoice[]): { readonly yes: PhonePromptChoice; readonly no: PhonePromptChoice } | null {
+    if (choices.length !== 2 || !choices.every((choice) => choice.submit)) return null;
+    const yes = choices.find((choice) => choice.keys === 'y');
+    const no = choices.find((choice) => choice.keys === 'n');
+    return yes === undefined || no === undefined ? null : { yes, no };
+}
+
+/**
+ * Which of a line prompt's two answers is the primary button: the prompt's own default when it
+ * marks one (`[y/N]` is No, `[Y/n]` is Yes), else Yes, as the prototype draws a question row.
+ */
+export function yesNoPrimary(pair: { readonly yes: PhonePromptChoice; readonly no: PhonePromptChoice }): PhonePromptChoice {
+    if (pair.no.isDefault === true) return pair.no;
+    return pair.yes;
 }
 
 /** The last few non-empty lines, for a prompt this file does not recognise. */

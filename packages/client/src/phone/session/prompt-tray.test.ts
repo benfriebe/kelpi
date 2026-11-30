@@ -114,13 +114,35 @@ describe('the answers', () => {
         ]);
     });
 
-    it('offers a [y/N] question as No, then Yes, each submitted with Enter', () => {
+    it('offers a [y/N] question as No, then Yes, each submitted with Enter, with its default filled', () => {
         const prompt = parsePrompt('Do you want to perform these actions in workspace "prod"? [y/N] ');
         if (prompt === null) throw new Error('no prompt');
-        expect(trayAnswers(prompt, null).map((answer) => [answer.choice.label, answer.choice.keys, answer.choice.submit])).toEqual([
-            ['No', 'n', true],
-            ['Yes', 'y', true]
+        expect(trayAnswers(prompt, null).map((answer) => [answer.choice.label, answer.choice.keys, answer.choice.submit, answer.primary])).toEqual([
+            ['No', 'n', true, true],
+            ['Yes', 'y', true, false]
         ]);
+    });
+
+    it('fills Yes for a [Y/n], and Yes for a line prompt that marks no default, keeping No first', () => {
+        const filled = (screen: string): readonly (readonly [string, boolean])[] => {
+            const prompt = parsePrompt(screen);
+            if (prompt === null) throw new Error('no prompt');
+            return trayAnswers(prompt, null).map((answer) => [answer.choice.label, answer.primary] as const);
+        };
+        expect(filled('Install the missing packages? [Y/n]')).toEqual([
+            ['No', false],
+            ['Yes', true]
+        ]);
+        expect(filled('Install the missing packages? (y/n)')).toEqual([
+            ['No', false],
+            ['Yes', true]
+        ]);
+    });
+
+    it('fills a menu’s first answer only', () => {
+        const prompt = parsePrompt(['Do you want to proceed?', '❯ 1. Yes', '  2. Yes, and don’t ask again for node commands', '  3. No (esc)'].join('\n'));
+        if (prompt === null) throw new Error('no prompt');
+        expect(trayAnswers(prompt, null).map((answer) => answer.primary)).toEqual([true, false, false]);
     });
 });
 

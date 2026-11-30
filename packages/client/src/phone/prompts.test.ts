@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { cardChoices, parsePrompt } from './prompts';
+import { cardChoices, parsePrompt, yesNoChoices, yesNoPrimary } from './prompts';
 
 describe('parsePrompt', () => {
     it('reads Claude Code’s edit prompt as a numbered menu answered by its digits', () => {
@@ -108,15 +108,37 @@ describe('parsePrompt', () => {
         expect(cardChoices(prompt?.choices ?? []).map((choice) => choice.label)).toEqual(['Yes', 'No']);
     });
 
-    it('reads a [y/N] question as Yes and No, each submitted with Enter', () => {
+    it('reads a [y/N] question as Yes and No, each submitted with Enter, with No as its default', () => {
         const prompt = parsePrompt('Running tests\nRun `pnpm test --filter guest`? [y/N] ');
         expect(prompt).toEqual({
             question: 'Run `pnpm test --filter guest`?',
             choices: [
                 { label: 'Yes', hint: 'y', keys: 'y', submit: true },
-                { label: 'No', hint: 'n', keys: 'n', submit: true }
+                { label: 'No', hint: 'n', keys: 'n', submit: true, isDefault: true }
             ]
         });
+    });
+
+    it('records the capital letter as the default: [Y/n] is Yes, and one case on both says nothing', () => {
+        const defaults = (screen: string): readonly string[] =>
+            (parsePrompt(screen)?.choices ?? []).filter((choice) => choice.isDefault === true).map((choice) => choice.label);
+        expect(defaults('Continue? [Y/n]')).toEqual(['Yes']);
+        expect(defaults('Overwrite README.md? (y/N):')).toEqual(['No']);
+        expect(defaults('Proceed? (y/n)')).toEqual([]);
+        expect(defaults('Proceed? [Y/N]')).toEqual([]);
+        // A menu has no default to record.
+        expect(defaults(['Do you want to proceed?', '❯ 1. Yes', '  2. No'].join('\n'))).toEqual([]);
+    });
+
+    it('makes the default the primary of a Yes and No pair, and Yes when the prompt marks none', () => {
+        const primary = (screen: string): string | undefined => {
+            const pair = yesNoChoices(parsePrompt(screen)?.choices ?? []);
+            return pair === null ? undefined : yesNoPrimary(pair).label;
+        };
+        expect(primary('Apply? [y/N]')).toBe('No');
+        expect(primary('Apply? [Y/n]')).toBe('Yes');
+        expect(primary('Apply? (y/n)')).toBe('Yes');
+        expect(primary(['Do you want to proceed?', '❯ 1. Yes', '  2. No'].join('\n'))).toBeUndefined();
     });
 
     it('falls back to the last lines, with no choices, for anything else', () => {

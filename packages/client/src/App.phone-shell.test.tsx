@@ -2229,13 +2229,16 @@ describe('the session dock, views and banner (B2)', () => {
         expect(screen.getByTestId('phone-pane-status').getAttribute('data-waiting')).toBe('false');
     });
 
-    it('offers a [y/N] question as No, then Yes', async () => {
+    it('offers a [y/N] question as No, then Yes, with its default filled', async () => {
         const h = setup();
         agentPane(h, { status: 'waitingForInput', agentKind: 'codex' });
         await waitFor(() => expect(h.commands().some((command) => command['command'] === 'pane-capture')).toBe(true));
         h.answer('pane-capture', { ok: true, revision: 2, text: 'Plan: 0 to add, 1 to change.\n\nDo you want to perform these actions in workspace "prod"? [y/N] ' });
         await waitFor(() => screen.getByTestId('phone-tray-answer-n'));
         expect(within(screen.getByTestId('phone-tray')).getAllByRole('button').map((button) => button.textContent)).toEqual(['nNo', 'yYes']);
+        // The capital letter is the default, and the default is the filled answer.
+        expect(screen.getByTestId('phone-tray-answer-n').getAttribute('data-primary')).toBe('true');
+        expect(screen.getByTestId('phone-tray-answer-y').getAttribute('data-primary')).toBeNull();
         expect(screen.getByTestId('phone-tray-title').textContent).toBe('Do you want to perform these actions in workspace "prod"?');
     });
 

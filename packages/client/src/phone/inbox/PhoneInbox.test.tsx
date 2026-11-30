@@ -234,8 +234,20 @@ describe('Needs you', () => {
         expect(within(row).getByTestId('phone-needs-sub-p-tf').textContent).toContain('Do you want to perform these actions in workspace "prod"? [y/N]'.replace(' [y/N]', ''));
         const buttons = within(row).getAllByRole('button').map((button) => button.getAttribute('data-testid'));
         expect(buttons.slice(1)).toEqual(['phone-reply-p-tf-n', 'phone-reply-p-tf-y']);
+        // `[y/N]`: No is the default (the capital), so No is the filled answer.
+        expect(screen.getByTestId('phone-reply-p-tf-n').getAttribute('data-primary')).toBe('true');
+        expect(screen.getByTestId('phone-reply-p-tf-y').getAttribute('data-primary')).toBeNull();
         fireEvent.click(screen.getByTestId('phone-reply-p-tf-n'));
         await waitFor(() => expect(origin.keys).toEqual([{ target: 'p-tf', key: 'n', ifRevision: 7 }, { target: 'p-tf', key: 'enter' }]));
+    });
+
+    it('fills Yes on the row for a [Y/n], whose default is Yes', async () => {
+        const origin = testHost('origin', [TF]);
+        origin.screens.set('p-tf', 'Install the missing packages? [Y/n]');
+        setup([origin]);
+        await waitFor(() => expect(screen.getByTestId('phone-reply-p-tf-y')).toBeTruthy());
+        expect(screen.getByTestId('phone-reply-p-tf-y').getAttribute('data-primary')).toBe('true');
+        expect(screen.getByTestId('phone-reply-p-tf-n').getAttribute('data-primary')).toBeNull();
     });
 
     it('gives any other question Open, and opens the session from it', async () => {

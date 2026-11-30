@@ -9,7 +9,7 @@
  * revision the prompt was read at.
  */
 
-import type { PhonePrompt, PhonePromptChoice } from '../prompts';
+import { yesNoChoices, yesNoPrimary, type PhonePrompt, type PhonePromptChoice } from '../prompts';
 
 export interface TrayAnswer {
     readonly choice: PhonePromptChoice;
@@ -20,6 +20,11 @@ export interface TrayAnswer {
     readonly grant: { readonly allows: string } | null;
     /** "No, and tell Claude what to do": answering it hands the turn to the composer. */
     readonly tell: boolean;
+    /**
+     * The filled answer: a menu's first, or a `[y/N]`'s default (the capital letter; Yes when the
+     * prompt marks none).
+     */
+    readonly primary: boolean;
 }
 
 export interface TrayModel {
@@ -177,16 +182,19 @@ export function grantAllows(label: string, givenPlace: string | null): string {
 
 /**
  * The answers in the order the tray offers them: the prompt's own order, numbered as the screen
- * numbers them, except a `[y/N]` question, which is offered as No, then Yes. `prompts.ts` does not
- * keep which answer a `[y/N]` defaults to, and No is the answer that changes nothing.
+ * numbers them, the first filled, except a `[y/N]` question, which is offered as No, then Yes, as
+ * the Inbox's row offers it, with its default filled: the capital letter (`[y/N]` fills No, `[Y/n]`
+ * fills Yes), or Yes when the prompt marks none (`prompts.ts` `yesNoPrimary`).
  */
 export function trayAnswers(prompt: PhonePrompt, place: string | null): readonly TrayAnswer[] {
-    const yesNo = prompt.choices.length === 2 && prompt.choices.every((choice) => choice.submit) && prompt.choices[0]?.keys === 'y';
-    const ordered = yesNo ? [...prompt.choices].reverse() : prompt.choices;
+    const pair = yesNoChoices(prompt.choices);
+    const ordered = pair === null ? prompt.choices : [pair.no, pair.yes];
+    const primary = pair === null ? prompt.choices[0] : yesNoPrimary(pair);
     return ordered.map((choice) => ({
         choice,
         grant: isPersistentGrant(choice.label) ? { allows: grantAllows(choice.label, place) } : null,
-        tell: isTellChoice(choice.label)
+        tell: isTellChoice(choice.label),
+        primary: choice === primary
     }));
 }
 

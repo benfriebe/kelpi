@@ -192,8 +192,8 @@ visible.
     choice only when it is a plain yes (a plan approval that opens on "Yes, and auto-accept edits"
     gets no Yes here), and its last. "No, tell Claude…" answers, then opens the session with the
     composer focused.
-  - **question**: a `[y/N]` is one compact row with No and Yes (each the key, then Enter); any other
-    question is the same row with Open.
+  - **question**: a `[y/N]` is one compact row with No and Yes (each the key, then Enter; the
+    prompt's default filled); any other question is the same row with Open.
   - **error**: the agent's message, and Open.
 - **Finished** (`inbox/FinishedCard.tsx`): the agent's last message clamped to three lines (the
   Stop's `lastAssistantMessage`, else the screen's last lines), how long it worked when the phone
@@ -248,7 +248,10 @@ for an unmistakable live prompt:
   nothing below it but blank lines, the box's bottom edge and key hints. A choice is answered with
   its hotkey: the letter in a trailing `(y)` when every choice prints a different one, else its
   number;
-- a **`[y/N]` question** as the last line: `y` or `n`, then Enter.
+- a **`[y/N]` question** as the last line: `y` or `n`, then Enter. The capital letter is the
+  prompt's default (what a bare Enter gives), recorded as the choice's `isDefault`: `[y/N]` is No,
+  `[Y/n]` is Yes, and both letters in one case mark none. The tray and the Inbox's row offer No,
+  then Yes, and fill the default (`yesNoPrimary`), or Yes when the prompt marks none.
 
 Anything else is offered Open only. The question runs up to the box's top edge, so a card asking
 "Do you want to proceed?" also shows the command that would proceed. The Inbox's cards show a
@@ -597,8 +600,9 @@ prototype Approve.dc.html and Running.dc.html). It is the same in the Terminal a
   - the command in mono when the prompt has one: the lines between Claude Code's header and its
     question, less the last (the command's one-line description);
   - every answer, the screen's own words in its order and with its number, each at least 48 pt
-    tall, the first filled. A `[y/N]` question is offered as No, then Yes: `prompts.ts` keeps no
-    default, and No is the answer that changes nothing;
+    tall, the first filled. A `[y/N]` question is offered as No, then Yes, as the Inbox's row
+    offers it, and the prompt's default is the filled one: No for `[y/N]`, Yes for `[Y/n]`, Yes
+    when the prompt marks none (Quick replies, above);
   - a **persistent grant** ("don't ask again", "allow all … during this session", "always") is
     outlined dashed and says what it allows, from its own words and the place: "Allows every
     node --test command in paddock-api." The place is the directory Claude Code names in the

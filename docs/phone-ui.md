@@ -591,7 +591,13 @@ software keyboard reaches the page in one of two ways:
 
 That is the TERMINAL's keyboard. A field in the session's chrome (the composer, or the Text view's
 Find) is the other case, and the shell answers it differently (`PhoneShell.tsx`,
-`session/PhoneKeyboardSpacer.tsx`):
+`session/PhoneKeyboardSpacer.tsx`). Focus alone says nothing about the keyboard: Android's back puts
+the keyboard away and leaves the field focused. So what follows happens only while a software
+keyboard is actually up (`keyboard.ts` `useSoftKeyboardUp`: the window shrank, or the visual
+viewport's inset is a keyboard's worth), and when the keyboard goes away while the field still has
+the focus, the shell blurs the field, the session is back to its normal layout with the toolbar, and
+the next back is an ordinary back (the sheet, then the session). A field focused with no keyboard
+(a hardware one) is left alone and changes nothing but the key bar (device round 1):
 
 - the toolbar steps aside;
 - the terminal's key bar is unmounted, so its keys never type into a pane the person is not typing

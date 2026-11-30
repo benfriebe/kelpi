@@ -62,6 +62,12 @@ export interface PhoneDockProps {
      * the keyboard is the composer's, and steps aside while it is the terminal's.
      */
     readonly keyboardUp: boolean;
+    /**
+     * A software keyboard is up at all, either way it reaches the page (`keyboard.ts`
+     * `useSoftKeyboardUp`). The composer's accessory row rides it: a focused field with the
+     * keyboard down (Android's back leaves the focus) shows no keys. Left out, the row follows focus.
+     */
+    readonly softKeyboard?: boolean | undefined;
     /** How the session draws the pane (`session-view.ts`); the dock is the same in every view. */
     readonly viewMode: PhoneSessionViewMode;
     /** The workspace's name: where a grant applies when the pane's folder says nothing. */
@@ -199,6 +205,7 @@ export function PhoneDock(props: PhoneDockProps): ReactElement | null {
                     autoFocus={autoFocus}
                     holdSend={hold}
                     onFocusChange={setComposerFocus}
+                    accessory={props.softKeyboard ?? true}
                     onKeys={props.onKeys}
                 />
             </div>

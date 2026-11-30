@@ -93,7 +93,7 @@ import { PhoneCreateSheet, defaultAgentKind, type PhoneCreateIntent } from './cr
 import { usePhoneFleet } from './fleet';
 import { originHostName, usePhoneHosts } from './hosts';
 import { PhoneInbox } from './inbox/PhoneInbox';
-import { useWindowKeyboard } from './keyboard';
+import { useSoftKeyboardUp, useWindowKeyboard } from './keyboard';
 import { paneStatusKind } from './kit';
 import { ORIGIN_HOST_KEY, type PhoneHostModel, type PhoneWorkspaceSelection } from './model';
 import { openPhonePane, openPhonePluginView, type PhoneNewPaneKind } from './new-pane';
@@ -810,6 +810,8 @@ export function PhoneShell(props: PhoneShellProps): ReactElement {
     // up (the sheet is what the keyboard is for, and the layout under it holds still).
     const windowKeyboard = useWindowKeyboard(props.formFactorWindow ?? defaultFormFactorWindow(), true);
     const keyboardUp = windowKeyboard && sheet === null;
+    // Device round 1: any software keyboard, the window's (Android) or an inset over it (iOS).
+    const softKeyboard = useSoftKeyboardUp(props.formFactorWindow ?? defaultFormFactorWindow(), windowKeyboard);
 
     /*
      * How much of the window is under the content box (the dock, the toolbar and the home
@@ -1110,11 +1112,40 @@ export function PhoneShell(props: PhoneShellProps): ReactElement {
      * keyboard's height under the dock so the field rides the keyboard. The key bar's own keyboard
      * rule (`PhoneKeyBar`: pad the content row by the part of the keyboard above the chrome) is
      * for the TERMINAL's keyboard, and it is not mounted to fight this one.
+     *
+     * Device round 1: the toolbar steps aside (and the spacer comes) only while a software keyboard
+     * is actually UP (`chromeKeyboard`), and a field whose keyboard went away is let go. Android's
+     * back puts the keyboard away and leaves the field focused; the toolbar stayed hidden behind a
+     * focus nobody could see, with the accessory keys and the field alone on screen. Now the field
+     * is blurred as its keyboard goes, the session is back to its normal layout, and the next back
+     * is an ordinary back (the sheet, then the session).
      */
     const [composerFocused, setComposerFocused] = useState(false);
     const [viewInputFocused, setViewInputFocused] = useState(false);
     const chromeInputFocused = inSession && view.mode === 'pane' && (composerFocused || viewInputFocused);
+    const chromeKeyboard = chromeInputFocused && softKeyboard;
     const shownPaneKey = shownPane === null ? null : `${sessionHostKey}/${shownPane.id}`;
+    const sessionRef = useRef<HTMLDivElement | null>(null);
+    // Whether a keyboard has been up during this field's focus: only its going away lets the field go
+    // (a field focused with no keyboard yet, or a hardware keyboard's, is left alone).
+    const chromeKeyboardSeen = useRef(false);
+    useEffect(() => {
+        if (!chromeInputFocused) {
+            chromeKeyboardSeen.current = false;
+            return;
+        }
+        if (softKeyboard) {
+            chromeKeyboardSeen.current = true;
+            return;
+        }
+        if (!chromeKeyboardSeen.current) return;
+        chromeKeyboardSeen.current = false;
+        const active = document.activeElement;
+        if (active instanceof HTMLElement && sessionRef.current?.contains(active) === true) active.blur();
+        // A field that is gone or inert loses its focus without a blur; say so either way.
+        setComposerFocused(false);
+        setViewInputFocused(false);
+    }, [chromeInputFocused, softKeyboard]);
     useEffect(() => {
         if (!inSession) setComposerFocusFor(null);
     }, [inSession]);
@@ -1277,7 +1308,7 @@ export function PhoneShell(props: PhoneShellProps): ReactElement {
 
     const backTo = view.root === 'inbox' ? 'Inbox' : 'Workspaces';
     const session = !inSession ? null : (
-        <div data-testid="phone-session" className="flex min-h-0 flex-1 flex-col">
+        <div ref={sessionRef} data-testid="phone-session" data-chrome-keyboard={chromeKeyboard ? 'true' : undefined} className="flex min-h-0 flex-1 flex-col">
             {view.mode === 'layout' ? (
                 <PhoneLayoutHeader title={workspaceLabel} paneCount={paneOrder.length} onDone={view.hideLayout} />
             ) : (
@@ -1351,6 +1382,7 @@ export function PhoneShell(props: PhoneShellProps): ReactElement {
                     waitingKey={dockKey}
                     prompt={prompt}
                     keyboardUp={keyboardUp}
+                    softKeyboard={softKeyboard}
                     viewMode={sessionView.mode}
                     workspaceName={workspace?.name ?? null}
                     home={onScreenHost?.runtime.store.getState().daemon.info?.home ?? screenHome}
@@ -1360,9 +1392,10 @@ export function PhoneShell(props: PhoneShellProps): ReactElement {
                     onKeys={typeIntoTerminal}
                 />
             ) : null}
-            {/* Under a keyboard that shrinks the window, or while a field in the chrome has the
-                keyboard, the toolbar steps aside (`keyboard.ts`, B2). */}
-            {keyboardUp || chromeInputFocused ? null : (
+            {/* Under a keyboard that shrinks the window, or while a field in the chrome has a
+                keyboard that is actually up, the toolbar steps aside (`keyboard.ts`, B2, device
+                round 1). */}
+            {keyboardUp || chromeKeyboard ? null : (
                 <PhoneSessionToolbar
                     backTo={backTo}
                     onBack={view.back}
@@ -1382,7 +1415,7 @@ export function PhoneShell(props: PhoneShellProps): ReactElement {
             )}
             {/* The home indicator's inset, in the toolbar's own colour; the keyboard's height while
                 a field in the chrome has it (B2). */}
-            {chromeInputFocused ? (
+            {chromeKeyboard ? (
                 <PhoneKeyboardSpacer formFactorWindow={props.formFactorWindow} />
             ) : (
                 <div aria-hidden className="shrink-0" style={{ height: keyboardUp ? PHONE_SAFE_AREA.bottom : PHONE_BOTTOM_GUTTER, background: keyboardUp ? 'transparent' : phoneStyle.sunken }} />

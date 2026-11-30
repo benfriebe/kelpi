@@ -20,9 +20,9 @@
  * keyboard.
  */
 
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
 
-import type { FormFactorWindow } from '../chrome/form-factor';
+import { readSoftKeyboardInset, watchSoftKeyboardInset, type FormFactorWindow } from '../chrome/form-factor';
 import { watchSoftKeyboardMotion } from '../terminal';
 
 /** Less than this is a browser toolbar sliding, not a keyboard. */
@@ -53,4 +53,34 @@ export function useWindowKeyboard(win: FormFactorWindow, enabled: boolean): bool
     }, [win, enabled]);
 
     return up;
+}
+
+/**
+ * True while a keyboard covers the bottom of an UNCHANGED window (iOS, which ignores
+ * `interactive-widget`, and Chrome's `resizes-visual`): the visual viewport's inset
+ * (`readSoftKeyboardInset`) is at least a keyboard's worth. A boolean snapshot, so the caller
+ * re-renders when the keyboard comes or goes, not on every frame of its animation.
+ */
+export function useInsetKeyboard(win: FormFactorWindow, enabled: boolean): boolean {
+    const subscribe = useCallback((onChange: () => void) => (enabled ? watchSoftKeyboardInset(win, onChange) : () => undefined), [win, enabled]);
+    return useSyncExternalStore(
+        subscribe,
+        () => enabled && readSoftKeyboardInset(win) >= KEYBOARD_MIN_PX,
+        () => false
+    );
+}
+
+/**
+ * Device round 1: is a SOFTWARE keyboard actually up, however it reached the page? Either it shrank
+ * the window (`useWindowKeyboard`, Android's `resizes-content`, passed in because the shell reads
+ * it anyway) or it covers an unchanged one (`useInsetKeyboard`, iOS).
+ *
+ * Focus alone says nothing about the keyboard: Android's back puts the keyboard away and leaves the
+ * composer focused. So the session steps its toolbar aside for a field in its chrome, and the
+ * composer shows its accessory row, only while this is true, and the shell lets go of a field whose
+ * keyboard went away (`PhoneShell.tsx`).
+ */
+export function useSoftKeyboardUp(win: FormFactorWindow, windowKeyboard: boolean): boolean {
+    const inset = useInsetKeyboard(win, true);
+    return windowKeyboard || inset;
 }

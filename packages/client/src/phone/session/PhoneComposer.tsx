@@ -114,6 +114,12 @@ export interface PhoneComposerProps {
      * Left out, the row has no Keys key.
      */
     readonly onKeys?: (() => void) | undefined;
+    /**
+     * Whether the accessory row may show while the field has focus: the dock passes whether a
+     * software keyboard is up, since the row rides the keyboard and a field Android's back left
+     * focused has none. Defaults to true (the row follows focus alone).
+     */
+    readonly accessory?: boolean | undefined;
     /** Seam: the memory (defaults to the page's one, over `localStorage`). */
     readonly memory?: ComposerMemory | undefined;
     /** Seam: how the send waits (the Enter gap and Steer's timeout). */
@@ -534,7 +540,7 @@ function ComposerBody(props: PhoneComposerProps): ReactElement {
                 props.onFocusChange?.(false);
             }}
         >
-            {focused ? (
+            {focused && props.accessory !== false ? (
                 <AccessoryRow
                     recallable={recallable}
                     held={held}

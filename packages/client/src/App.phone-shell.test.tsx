@@ -32,7 +32,7 @@ import { resetPrompts } from './phone/prompt-capture';
 import { SESSION_VIEW_KEY } from './phone/session/session-view';
 import { resetSizeBannerDismissals } from './phone/session/size-banner';
 import { PHONE_GROUP_FOLDS_KEY } from './phone/workspaces/folds';
-import { createFakePhoneWindow } from './phone/testing';
+import { createFakePhoneWindow, type FakePhoneWindow } from './phone/testing';
 import { createKelpiRuntime, createKelpiStore, type KelpiRuntime } from './state';
 import { notifyTerminalPanes, paneHandle, registerTerminalPane, resetPhoneKeyBarModeForTests, writePhoneKeyBarMode, type TerminalPaneHandle } from './terminal';
 import { createFakePtyApi, createFakeRendererFactory, type FakePtyApi, type FakeRendererFactory } from './terminal/testing';
@@ -279,6 +279,8 @@ interface Harness {
     readonly renderers: FakeRendererFactory;
     readonly hostStorage: ReturnType<typeof memoryStorage>;
     readonly remotes: Map<string, { entry: RemoteDaemonEntry; runtime: KelpiRuntime; calls: string[] }>;
+    /** The fake phone window the app was rendered into (its software keyboard), unless `phone: false`. */
+    readonly win: FakePhoneWindow | null;
     socket(): FakeWebSocket;
     sent(): Record<string, unknown>[];
     commands(): Record<string, unknown>[];
@@ -328,11 +330,12 @@ function setup(
         return fake.runtime;
     };
 
+    const win = options.phone === false ? null : createFakePhoneWindow();
     render(
         <App
             runtime={runtime}
             createRenderer={renderers.factory}
-            formFactorWindow={options.phone === false ? undefined : createFakePhoneWindow()}
+            formFactorWindow={win ?? undefined}
             phoneHostStorage={hostStorage}
             phoneRuntimeFactory={factory}
             phoneQrCamera={options.qrCamera}
@@ -353,6 +356,7 @@ function setup(
         renderers,
         hostStorage,
         remotes,
+        win,
         socket: () => sockets.last(),
         sent,
         commands: () =>
@@ -2172,29 +2176,105 @@ describe('the session dock, views and banner (B2)', () => {
         expect(screen.queryByTestId('phone-dock')).toBeNull();
     });
 
-    it('steps the toolbar and the key bar aside while the composer has focus, and takes the keyboard under the dock', async () => {
+    it('steps the toolbar and the key bar aside while the composer has the keyboard, and takes the keyboard under the dock', async () => {
         // Always, so the bar is there to step aside before the composer is touched.
         writePhoneKeyBarMode('always');
-        setup();
+        const h = setup();
         const bar = (): Element | null => document.querySelector('[data-terminal-key-bar]');
         await waitFor(() => expect(bar()).not.toBeNull());
         expect(screen.getByTestId('phone-session-toolbar')).toBeTruthy();
         expect(screen.queryByTestId('phone-keyboard-spacer')).toBeNull();
 
+        // Focus alone (no keyboard yet, or a hardware one) moves nothing but the key bar, whose keys
+        // would type into a pane the person is not typing into.
         act(() => field().focus());
-        expect(screen.queryByTestId('phone-session-toolbar')).toBeNull();
         expect(bar()).toBeNull();
+        expect(screen.getByTestId('phone-session-toolbar')).toBeTruthy();
+        expect(screen.queryByTestId('phone-composer-accessory')).toBeNull();
+
+        // The keyboard comes up over the window (iOS): the toolbar steps aside, the keys come.
+        act(() => h.win?.raiseKeyboard(320));
+        expect(screen.queryByTestId('phone-session-toolbar')).toBeNull();
         expect(screen.getByTestId('phone-keyboard-spacer')).toBeTruthy();
         expect(screen.getByTestId('phone-composer-accessory')).toBeTruthy();
 
         act(() => field().blur());
+        act(() => h.win?.lowerKeyboard());
         expect(screen.getByTestId('phone-session-toolbar')).toBeTruthy();
         await waitFor(() => expect(bar()).not.toBeNull());
         expect(screen.queryByTestId('phone-keyboard-spacer')).toBeNull();
     });
 
+    describe('the keyboard put away while the composer keeps its focus (device round 1)', () => {
+        it('Android: the window grows back, the composer lets go, and the toolbar is back with no accessory row', async () => {
+            const h = setup();
+            await waitFor(() => expect(paneHandle(PANE_A)).not.toBeNull());
+            act(() => field().focus());
+            // Chrome on Android, `resizes-content`: the keyboard shrinks the window.
+            act(() => h.win?.shrinkWindow(320));
+            expect(screen.queryByTestId('phone-session-toolbar')).toBeNull();
+            expect(screen.getByTestId('phone-composer-accessory')).toBeTruthy();
+
+            // Android's back: the keyboard goes down and the textarea KEEPS its focus.
+            act(() => h.win?.shrinkWindow(0));
+            await waitFor(() => expect(screen.getByTestId('phone-session-toolbar')).toBeTruthy());
+            expect(screen.queryByTestId('phone-composer-accessory')).toBeNull();
+            expect(screen.queryByTestId('phone-keyboard-spacer')).toBeNull();
+            expect(document.activeElement).not.toBe(field());
+            expect(screen.getByTestId('phone-switcher-pill')).toBeTruthy();
+        });
+
+        it('iOS: the inset goes, the composer lets go, and the toolbar is back with no accessory row', async () => {
+            const h = setup();
+            await waitFor(() => expect(paneHandle(PANE_A)).not.toBeNull());
+            act(() => field().focus());
+            act(() => h.win?.raiseKeyboard(336));
+            expect(screen.queryByTestId('phone-session-toolbar')).toBeNull();
+            expect(screen.getByTestId('phone-composer-accessory')).toBeTruthy();
+
+            act(() => h.win?.lowerKeyboard());
+            await waitFor(() => expect(screen.getByTestId('phone-session-toolbar')).toBeTruthy());
+            expect(screen.queryByTestId('phone-composer-accessory')).toBeNull();
+            expect(document.activeElement).not.toBe(field());
+        });
+
+        it('a later back, with the keyboard already down, is the normal back: the sheet, then the session', async () => {
+            const h = setup();
+            await waitFor(() => expect(paneHandle(PANE_A)).not.toBeNull());
+            await settleHistory();
+            act(() => field().focus());
+            act(() => h.win?.shrinkWindow(320));
+            act(() => h.win?.shrinkWindow(0));
+            await waitFor(() => expect(screen.getByTestId('phone-session-toolbar')).toBeTruthy());
+
+            tap('phone-switcher-pill');
+            expect(screen.getByTestId('phone-switcher')).toBeTruthy();
+            await settleHistory();
+            act(() => {
+                window.history.back();
+            });
+            await settleHistory();
+            expect(screen.queryByTestId('phone-switcher')).toBeNull();
+            expect(screenOf()).toBe('session');
+            act(() => {
+                window.history.back();
+            });
+            await settleHistory();
+            expect(screenOf()).not.toBe('session');
+        });
+
+        it('leaves a focused field alone while no keyboard has come up for it (a hardware keyboard)', async () => {
+            setup();
+            await waitFor(() => expect(paneHandle(PANE_A)).not.toBeNull());
+            act(() => field().focus());
+            await settleHistory();
+            expect(document.activeElement).toBe(field());
+            expect(screen.getByTestId('phone-session-toolbar')).toBeTruthy();
+        });
+    });
+
     it('shows the key bar under Auto only for raw typing (the caret on the terminal, a keyboard up), and the composer’s Keys key gives it the caret', async () => {
-        setup();
+        const h = setup();
         const bar = (): Element | null => document.querySelector('[data-terminal-key-bar]');
         const engine = (): Element | null => document.querySelector(`[data-testid="pane-body-${PANE_A}"] textarea`);
         await waitFor(() => expect(paneHandle(PANE_A)).not.toBeNull());
@@ -2212,6 +2292,7 @@ describe('the session dock, views and banner (B2)', () => {
         // ...a tap on the terminal raises the keyboard with it, and that is: the bar comes.
         act(() => {
             document.documentElement.dataset['keyboardViewport'] = 'resizes-visual';
+            h.win?.raiseKeyboard(320);
         });
         await waitFor(() => expect(bar()).not.toBeNull());
         // The composer takes the caret, and the bar steps aside (B2's rule).
@@ -2339,15 +2420,25 @@ describe('the session dock, views and banner (B2)', () => {
         expect(document.querySelector('[data-terminal-key="ctrl-g"]')).not.toBeNull();
     });
 
-    it('steps the chrome aside for the Text view’s Find field too', () => {
-        setup();
+    it('steps the chrome aside for the Text view’s Find field too, and lets it go with its keyboard', async () => {
+        const h = setup();
         tap('phone-session-view-text');
         tap('phone-text-view-find-open');
-        act(() => (screen.getByTestId('phone-text-view-find-field') as HTMLInputElement).focus());
+        const find = (): HTMLInputElement => screen.getByTestId('phone-text-view-find-field') as HTMLInputElement;
+        act(() => find().focus());
+        act(() => h.win?.raiseKeyboard(320));
         expect(screen.queryByTestId('phone-session-toolbar')).toBeNull();
         expect(screen.getByTestId('phone-keyboard-spacer')).toBeTruthy();
         tap('phone-text-view-find-done');
         expect(screen.getByTestId('phone-session-toolbar')).toBeTruthy();
+
+        tap('phone-text-view-find-open');
+        act(() => find().focus());
+        expect(screen.queryByTestId('phone-session-toolbar')).toBeNull();
+        // The keyboard put away with the field still focused (Android's back).
+        act(() => h.win?.lowerKeyboard());
+        await waitFor(() => expect(screen.getByTestId('phone-session-toolbar')).toBeTruthy());
+        expect(document.activeElement).not.toBe(find());
     });
 
     it('answers a persistent grant only on a second tap, marks what was sent, and clears when the screen moves on', async () => {

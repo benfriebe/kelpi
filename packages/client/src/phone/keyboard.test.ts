@@ -2,7 +2,8 @@ import { act, renderHook } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 
 import type { FormFactorWindow } from '../chrome/form-factor';
-import { useWindowKeyboard } from './keyboard';
+import { useInsetKeyboard, useSoftKeyboardUp, useWindowKeyboard } from './keyboard';
+import { createFakePhoneWindow } from './testing';
 
 /** A window whose layout viewport can shrink, as Chrome on Android's does for a keyboard. */
 function shrinkingWindow(): FormFactorWindow & { resize(width: number, height: number): void } {
@@ -51,5 +52,37 @@ describe('useWindowKeyboard', () => {
         const { result } = renderHook(() => useWindowKeyboard(win, false));
         act(() => win.resize(390, 500));
         expect(result.current).toBe(false);
+    });
+});
+
+describe('useSoftKeyboardUp', () => {
+    it('is up for a keyboard over an unchanged window (the visual viewport, iOS), and down when it goes', () => {
+        const win = createFakePhoneWindow();
+        const { result } = renderHook(() => useSoftKeyboardUp(win, false));
+        expect(result.current).toBe(false);
+        // A browser toolbar's worth is not a keyboard.
+        act(() => win.raiseKeyboard(60));
+        expect(result.current).toBe(false);
+        act(() => win.raiseKeyboard(300));
+        expect(result.current).toBe(true);
+        act(() => win.lowerKeyboard());
+        expect(result.current).toBe(false);
+    });
+
+    it('is up whenever the window itself shrank for one (Android)', () => {
+        const win = createFakePhoneWindow();
+        const { result, rerender } = renderHook((props: { shrunk: boolean }) => useSoftKeyboardUp(win, props.shrunk), { initialProps: { shrunk: false } });
+        expect(result.current).toBe(false);
+        rerender({ shrunk: true });
+        expect(result.current).toBe(true);
+    });
+
+    it('watches nothing once unmounted', () => {
+        const win = createFakePhoneWindow();
+        const before = win.listenerCount();
+        const { unmount } = renderHook(() => useInsetKeyboard(win, true));
+        expect(win.listenerCount()).toBeGreaterThan(before);
+        unmount();
+        expect(win.listenerCount()).toBe(before);
     });
 });

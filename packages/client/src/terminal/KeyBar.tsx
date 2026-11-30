@@ -133,9 +133,50 @@
  * C4's two transient surfaces keep their own rules: the fallback paste field focuses ITSELF when
  * it opens, because a field nobody can type into is not a paste affordance, and the Copy pill
  * only cancels its pointer-down like every other button here.
+ *
+ * ## B3: three zones, a set per pane kind, and gestures on the keys
+ *
+ * The phone UI rebuild (kelpi-docs `mobile-ui-rebuild/DESIGN.md` §4.1) replaced the one fifteen-key
+ * scroller, which showed seven keys and broke the arrow cluster across its scroll edge (audit
+ * finding 7), with the shape every one-row iOS terminal converged on:
+ *
+ *     [Esc][Ctrl] | middle: scrolls, chosen by the pane's kind | [←][↓][↑][→][⏎]
+ *
+ *   - **The ends never scroll.** Esc is the agent interrupt and the arrows plus Enter answer every
+ *     agent menu with the software keyboard down, so all seven are always under a thumb. Enter is
+ *     new: the old bar had none, so a highlighted choice could not be confirmed from the bar.
+ *   - **The middle is chosen by the pane's kind** ({@link keyBarSetFor}): the daemon knows which
+ *     panes run Claude Code or Codex, and an agent wants ⇧Tab, ⌃C, `/`, `@` and ⌃J where a shell
+ *     wants Tab, `|`, `~` and ⌃R. Alt and Paste live in the middle; the keyboard toggle is its
+ *     LAST key, in every set (see {@link KEYBOARD_TOGGLE_KEY} for why a key and not a swipe).
+ *   - **Gestures add density without adding rows**, and every one of them is decided by this
+ *     file's own pointer handling ({@link classifyKeyGesture}): an arrow repeats while held, a
+ *     swipe up on a key sends the small symbol in its corner (or PgUp, PgDn, Home and End off the
+ *     arrows), holding Enter sends ⌃J (a newline that does not submit), and holding Ctrl opens the
+ *     Ctrl panel (⌃ combos, Paste, F1 to F12 and the agent's slash commands).
+ *   - **Modifiers are one-shot, and a double tap locks them** ({@link MODIFIER_LOCK_WINDOW_MS}).
+ *     A one-shot modifier is tinted and a locked one is filled. A lock is spent by nothing: it
+ *     applies to every key, soft keyboard included, until it is tapped off.
+ *
+ * Activation moved from `click` to the pointer's release for every key that has a gesture, because
+ * a release is where a tap, a swipe and the end of a hold are told apart. `click` still activates a
+ * key that was never touched (a screen reader's double tap, an assistive switch), and the click a
+ * browser raises after a touch it already handled is dropped ({@link KeyBar}'s `swallowClick`).
+ * None of it changes the rule above: still no `focus()` anywhere but the keyboard toggle.
  */
 
-import { useCallback, useEffect, useRef, useState, type ReactElement, type RefObject } from 'react';
+import {
+    useCallback,
+    useEffect,
+    useLayoutEffect,
+    useMemo,
+    useRef,
+    useState,
+    type CSSProperties,
+    type PointerEvent as ReactPointerEvent,
+    type ReactElement,
+    type RefObject
+} from 'react';
 
 import { linkCaption } from '../app/link-click';
 import { readKeyboardViewportMode, watchKeyboardViewportMode } from '../chrome/keyboard-viewport';
@@ -144,14 +185,18 @@ import { onClipboardOffer } from '../state/clipboard';
 import type { TerminalKeyInit } from './renderer';
 
 /**
- * The touch target, in CSS px. 44 is Apple's HIG minimum and the number the brief names; it is
- * applied to BOTH axes, so a key is never a 44x30 sliver that a thumb misses.
+ * The touch target of everything ABOVE the bar, in CSS px: the Copy pill, the paste field and the
+ * Ctrl panel's keys. 44 is Apple's HIG minimum, applied to both axes.
+ *
+ * The bar's own keys are drawn smaller (B3, {@link KEY_CAP_HEIGHT_PX}), and keep a thumb-sized
+ * target another way: each key's button is the bar's full height, with the drawn cap centred in
+ * it, so the target is 49 px tall whatever the cap is.
  */
 export const KEY_BAR_KEY_SIZE_PX = 44;
 
 /**
- * The bar's total height in CSS px: {@link KEY_BAR_KEY_SIZE_PX} of key plus the 1 px hairline
- * that separates it from the terminal.
+ * The bar's total height in CSS px, the 1 px hairline that separates it from the terminal included.
+ * 50 is the prototype's (B3, `prototype/Keys.dc.html`): a 40 px key cap with room around it.
  *
  * Exported because it is the number the pane GRID shrinks by. The bar is in flow at the bottom of
  * the content area (MOBILE-PLAN.md §7, "Keyboard inset ownership", as C9 re-homed it), so the row
@@ -159,13 +204,101 @@ export const KEY_BAR_KEY_SIZE_PX = 44;
  * pane already has, and each PTY is told about it once, like any other resize. The software
  * keyboard's inset is applied to the same box, by the same component; the two compose there.
  */
-export const KEY_BAR_HEIGHT_PX = KEY_BAR_KEY_SIZE_PX + 1;
+export const KEY_BAR_HEIGHT_PX = 50;
+
+/** The drawn key's height (B3): 40 px on the 50 px bar, as the prototype draws it. */
+export const KEY_CAP_HEIGHT_PX = 40;
+
+/**
+ * The drawn key's minimum width by kind (B3, the prototype's measurements). The modifiers are the
+ * widest because they carry a word and a state; the four arrows are the narrowest because there are
+ * four of them in a fixed cluster and each is one glyph; Enter sits between.
+ */
+export const KEY_CAP_WIDTH_PX = { modifier: 46, arrow: 34, enter: 40, key: 34 } as const;
 
 /** The stable hook the audit and the sibling lanes query the bar by. */
 export const KEY_BAR_ATTR = 'data-terminal-key-bar';
 
 /** …and the one each key carries, e.g. `[data-terminal-key="ctrl"]`. */
 export const KEY_ATTR = 'data-terminal-key';
+
+/** B3: the scrolling middle, with the set it is showing (`claude`, `codex` or `shell`) as its value. */
+export const KEY_MIDDLE_ATTR = 'data-terminal-key-middle';
+
+/** B3: the Ctrl panel, and the attribute each of its keys carries (`[data-terminal-panel-key="f5"]`). */
+export const KEY_PANEL_ATTR = 'data-terminal-key-panel';
+export const KEY_PANEL_ITEM_ATTR = 'data-terminal-panel-key';
+
+// ── B3: the gesture numbers ─────────────────────────────────────────────────────────
+//
+// Every one of these is a constant with a reason, for the reason `touch-scroll.ts` gives: a gesture
+// threshold with no reason is a number somebody changes back.
+
+/**
+ * How far a finger may wander before a press stops being a HOLD (8 px, Chromium's and Android's own
+ * touch slop, as `touch-scroll.ts`'s `TOUCH_SLOP_PX`). Past it the hold timer is cancelled, because
+ * a finger on its way somewhere is not asking for a repeat or a panel.
+ */
+export const KEY_HOLD_SLOP_PX = 8;
+
+/**
+ * The shortest swipe, in CSS px. A release closer than this to where the finger went down is a TAP,
+ * whichever way it wobbled; that is the "a tap must stay a tap" rule. 16 px is two touch slops: far
+ * enough that no tap reaches it, short enough that a key 40 px tall can be swiped off its own face.
+ */
+export const KEY_SWIPE_MIN_PX = 16;
+
+/**
+ * How much more vertical than horizontal a swipe has to be. 1.5 is about 34 degrees either side of
+ * straight up: a thumb's arc is not a ruler, and a diagonal that is mostly horizontal belongs to the
+ * middle's horizontal scroll (which takes it before this file sees a release at all).
+ */
+export const KEY_SWIPE_RATIO = 1.5;
+
+/** A hold: Ctrl opens its panel and Enter sends ⌃J after this long. Chromium's long press is 500 ms. */
+export const KEY_HOLD_MS = 500;
+
+/** Arrows repeat after this long (Termux and Blink both start at about 400 ms). */
+export const KEY_REPEAT_DELAY_MS = 400;
+
+/** …then every 80 ms, getting faster: {@link repeatIntervalMs}. */
+export const KEY_REPEAT_INTERVAL_MS = 80;
+
+/**
+ * Two taps on the same modifier within this long LOCK it (Moshi's 400 ms). A second tap after it
+ * releases a one-shot modifier instead, which is the cancel the bar has always had.
+ */
+export const MODIFIER_LOCK_WINDOW_MS = 400;
+
+/**
+ * The haptic tick, in ms, on platforms that have one (Android: `navigator.vibrate`). 8 ms is the
+ * short end of a keyboard click; iOS exposes no vibration to a page at all, which is why every key
+ * also has a drawn pressed state.
+ */
+export const KEY_HAPTIC_MS = 8;
+
+/**
+ * The repeat interval after `n` repeats: 80 ms for the first eight (about two thirds of a second of
+ * held arrow), 50 ms for the next twelve, then 30 ms. Steps rather than a curve so a person learns
+ * two speeds, and a ceiling of about 33 keys a second, which a TUI repaints without falling behind.
+ */
+export function repeatIntervalMs(repeats: number): number {
+    if (repeats < 8) return KEY_REPEAT_INTERVAL_MS;
+    if (repeats < 20) return 50;
+    return 30;
+}
+
+/**
+ * What a released finger did on a key: a `tap`, a swipe `up`, or `none` (it went somewhere else,
+ * which sends nothing). `dx`/`dy` are the release point minus the press point, in CSS px, screen
+ * axes (up is negative).
+ */
+export function classifyKeyGesture(dx: number, dy: number): 'tap' | 'up' | 'none' {
+    if (!Number.isFinite(dx) || !Number.isFinite(dy)) return 'none';
+    if (Math.hypot(dx, dy) < KEY_SWIPE_MIN_PX) return 'tap';
+    if (dy <= -KEY_SWIPE_MIN_PX && Math.abs(dy) >= KEY_SWIPE_RATIO * Math.abs(dx)) return 'up';
+    return 'none';
+}
 
 /** C4: the OSC 52 Copy pill, and the fallback paste field. Both sit ABOVE the bar. */
 export const COPY_PILL_ATTR = 'data-terminal-copy-pill';
@@ -242,10 +375,55 @@ export interface StickyModifiers {
     readonly alt: boolean;
 }
 
-const NO_STICKY: StickyModifiers = { ctrl: false, alt: false };
+/**
+ * B3: one modifier's latch. `once` is armed for the next key and spent by it; `locked` (a double
+ * tap) is armed for every key until it is tapped off.
+ */
+export type ModifierLatch = 'off' | 'once' | 'locked';
+
+/** Both latches. {@link armedModifiers} is the boolean view everything downstream takes. */
+export interface ModifierLatches {
+    readonly ctrl: ModifierLatch;
+    readonly alt: ModifierLatch;
+}
+
+const NO_LATCH: ModifierLatches = { ctrl: 'off', alt: 'off' };
+
+/** Which modifiers apply to the next key, whichever way they were armed. */
+export function armedModifiers(latches: ModifierLatches): StickyModifiers {
+    return { ctrl: latches.ctrl !== 'off', alt: latches.alt !== 'off' };
+}
+
+/** What is left after a key spends the latches: a lock survives, a one-shot does not. */
+export function spentLatches(latches: ModifierLatches): ModifierLatches {
+    return { ctrl: latches.ctrl === 'locked' ? 'locked' : 'off', alt: latches.alt === 'locked' ? 'locked' : 'off' };
+}
 
 /**
- * One key on the bar.
+ * The next state of a modifier that was tapped: off becomes one-shot, a one-shot tapped again
+ * within {@link MODIFIER_LOCK_WINDOW_MS} becomes locked, and anything else goes off. `sinceLastTap`
+ * is the time since the previous tap on THIS modifier, or null when there was none.
+ */
+export function nextModifierLatch(current: ModifierLatch, sinceLastTap: number | null): ModifierLatch {
+    if (current === 'off') return 'once';
+    if (current === 'once' && sinceLastTap !== null && sinceLastTap <= MODIFIER_LOCK_WINDOW_MS) return 'locked';
+    return 'off';
+}
+
+/**
+ * Something a key sends INSTEAD of its own keystroke: on a swipe up (the small symbol in its corner,
+ * or PgUp/PgDn/Home/End off an arrow) or on a hold (Enter's ⌃J).
+ */
+export interface KeyBarAlternate {
+    /** What the key shows for it. A swipe alternate in `corner` is painted small in the key's corner. */
+    readonly label: string;
+    /** The accessible name of what it sends. */
+    readonly name: string;
+    readonly init: TerminalKeyInit;
+}
+
+/**
+ * One key on the bar, or in the Ctrl panel.
  *
  * `init` is a `KeyboardEventInit` and not a byte string, for the reason in the header. `code` is
  * always present because the engine maps `KeyboardEvent.code` to a USB HID key: a named key with
@@ -258,14 +436,27 @@ export interface KeyBarKey {
     /** The accessible name, for the keys whose label is a glyph. */
     readonly name: string;
     readonly title: string;
-    /** A key that SENDS something. Mutually exclusive with `modifier` and `action`. */
+    /** A key that SENDS something. Mutually exclusive with `modifier`, `action` and `text`. */
     readonly init?: TerminalKeyInit | undefined;
     /** A key that LATCHES. */
     readonly modifier?: StickyModifier | undefined;
     /** A key that does something to the bar or the pane rather than to the terminal. */
     readonly action?: 'paste' | 'toggleKeyboard' | undefined;
-    /** Render the label wider than a single glyph (Esc, Tab, Home, End, Paste, Hide). */
-    readonly wide?: boolean | undefined;
+    /**
+     * B3: a key that TYPES a word (the Ctrl panel's slash commands). Typed key by key, unmodified,
+     * and never followed by Enter: the person may want to add an argument, and ⏎ is on the bar.
+     */
+    readonly text?: string | undefined;
+    /** B3: what a swipe up sends instead. */
+    readonly up?: KeyBarAlternate | undefined;
+    /** B3: paint `up`'s label in the key's corner (the symbol keys; the arrows' are not drawn). */
+    readonly corner?: boolean | undefined;
+    /** B3: holding repeats the key (the arrows), or sends an alternate once (Enter's ⌃J). */
+    readonly hold?: 'repeat' | KeyBarAlternate | undefined;
+    /** B3: holding opens the Ctrl panel. */
+    readonly panel?: boolean | undefined;
+    /** B3: which of {@link KEY_CAP_WIDTH_PX} the drawn key is at least. */
+    readonly width?: keyof typeof KEY_CAP_WIDTH_PX | undefined;
 }
 
 /**
@@ -288,60 +479,303 @@ export const KEYBOARD_TOGGLE_SHOW = {
     title: 'Show the software keyboard; the bar works with it down'
 } as const;
 
+// ── B3: the keys ────────────────────────────────────────────────────────────────────
+
+/** ⌃ and a letter: what a physical Ctrl+letter raises, so the encoder (and kitty) decide the bytes. */
+function control(letter: string, title: string): KeyBarKey {
+    const upper = letter.toUpperCase();
+    return {
+        id: `ctrl-${letter}`,
+        label: `⌃${upper}`,
+        name: `Control ${upper}`,
+        title: `Control-${upper}: ${title}`,
+        init: { key: letter, code: `Key${upper}`, ctrlKey: true }
+    };
+}
+
+/** A printable character, with the physical key it comes from on a US layout (see `characterKey`). */
+function character(id: string, label: string, name: string, code: string, shiftKey: boolean, up?: KeyBarAlternate): KeyBarKey {
+    return {
+        id,
+        label,
+        name,
+        title: up === undefined ? name : `${name}; swipe up for ${up.name.toLowerCase()}`,
+        init: { key: label, code, ...(shiftKey ? { shiftKey: true } : {}) },
+        ...(up === undefined ? {} : { up, corner: true })
+    };
+}
+
+function symbol(label: string, name: string, code: string, shiftKey: boolean): KeyBarAlternate {
+    return { label, name, init: { key: label, code, ...(shiftKey ? { shiftKey: true } : {}) } };
+}
+
+const PAGE_UP: KeyBarAlternate = { label: 'PgUp', name: 'Page up', init: { key: 'PageUp', code: 'PageUp' } };
+const PAGE_DOWN: KeyBarAlternate = { label: 'PgDn', name: 'Page down', init: { key: 'PageDown', code: 'PageDown' } };
+const HOME: KeyBarAlternate = { label: 'Home', name: 'Home', init: { key: 'Home', code: 'Home' } };
+const END: KeyBarAlternate = { label: 'End', name: 'End', init: { key: 'End', code: 'End' } };
+const TAB: KeyBarAlternate = { label: 'Tab', name: 'Tab', init: { key: 'Tab', code: 'Tab' } };
+const SHIFT_TAB: KeyBarAlternate = { label: '⇧', name: 'Shift-Tab', init: { key: 'Tab', code: 'Tab', shiftKey: true } };
+/** Ctrl+J is a line feed: Claude Code and Codex both read it as "newline, do not submit". */
+const NEWLINE: KeyBarAlternate = {
+    label: '⌃J',
+    name: 'Newline without submitting (Control-J)',
+    init: { key: 'j', code: 'KeyJ', ctrlKey: true }
+};
+
 /**
- * The bar's contents, in order (the brief's list).
+ * Every key the bar can show, by id. The ids are the `data-terminal-key` values the audit and the
+ * tests select on; the C1 ids kept their names when their keys moved.
  *
- * `|` carries `shiftKey: true` on `Backslash` because that IS the physical key: on a US layout
- * the bar character is Shift+Backslash, and synthesizing the modifier is what makes the tap the
- * same event the hardware raises. `-` and `/` are their own unshifted keys and carry no modifier.
+ * `|` carries `shiftKey: true` on `Backslash` because that IS the physical key: on a US layout the
+ * bar character is Shift+Backslash, and synthesizing the modifier is what makes the tap the same
+ * event the hardware raises. `-` and `/` are their own unshifted keys and carry no modifier. Every
+ * symbol and its alternate follow the same rule (`@` is Shift+2, `&` is Shift+7, and so on).
  */
-export const KEY_BAR_KEYS: readonly KeyBarKey[] = [
-    { id: 'esc', label: 'Esc', name: 'Escape', title: 'Escape', init: { key: 'Escape', code: 'Escape' }, wide: true },
-    { id: 'tab', label: 'Tab', name: 'Tab', title: 'Tab', init: { key: 'Tab', code: 'Tab' }, wide: true },
-    { id: 'ctrl', label: 'Ctrl', name: 'Control', title: 'Control, applied to the next key', modifier: 'ctrl', wide: true },
-    { id: 'alt', label: 'Alt', name: 'Alt', title: 'Alt, applied to the next key', modifier: 'alt', wide: true },
-    { id: 'left', label: '←', name: 'Left arrow', title: 'Left arrow', init: { key: 'ArrowLeft', code: 'ArrowLeft' } },
-    { id: 'down', label: '↓', name: 'Down arrow', title: 'Down arrow', init: { key: 'ArrowDown', code: 'ArrowDown' } },
-    { id: 'up', label: '↑', name: 'Up arrow', title: 'Up arrow', init: { key: 'ArrowUp', code: 'ArrowUp' } },
-    { id: 'right', label: '→', name: 'Right arrow', title: 'Right arrow', init: { key: 'ArrowRight', code: 'ArrowRight' } },
-    { id: 'home', label: 'Home', name: 'Home', title: 'Home', init: { key: 'Home', code: 'Home' }, wide: true },
-    { id: 'end', label: 'End', name: 'End', title: 'End', init: { key: 'End', code: 'End' }, wide: true },
-    { id: 'minus', label: '-', name: 'Hyphen', title: 'Hyphen', init: { key: '-', code: 'Minus' } },
-    { id: 'slash', label: '/', name: 'Slash', title: 'Slash', init: { key: '/', code: 'Slash' } },
-    { id: 'pipe', label: '|', name: 'Pipe', title: 'Pipe', init: { key: '|', code: 'Backslash', shiftKey: true } },
-    {
-        id: 'paste',
-        label: 'Paste',
-        name: 'Paste',
-        title: 'Paste the clipboard into the terminal',
-        action: 'paste',
-        wide: true
+const KEY = {
+    esc: { id: 'esc', label: 'Esc', name: 'Escape', title: 'Escape', init: { key: 'Escape', code: 'Escape' }, width: 'modifier' },
+    ctrl: {
+        id: 'ctrl',
+        label: 'Ctrl',
+        name: 'Control',
+        title: 'Control, applied to the next key. Double tap to lock it; hold for more keys',
+        modifier: 'ctrl',
+        panel: true,
+        width: 'modifier'
     },
-    {
-        id: 'hide-keyboard',
-        label: KEYBOARD_TOGGLE_HIDE.label,
-        name: KEYBOARD_TOGGLE_HIDE.name,
-        title: KEYBOARD_TOGGLE_HIDE.title,
-        action: 'toggleKeyboard',
-        wide: true
-    }
-    /*
-     * #175: NO `A−` / `A+` pair, and the reason is this list's own rule rather than room.
-     *
-     * Every key above is one of three things: a keystroke a soft keyboard cannot produce
-     * (`init`), a modifier that latches onto the next one (`modifier`), or one of exactly two
-     * things done to the BAR or the pane it is aimed at (`action`: paste, and the keyboard
-     * toggle). Terminal text size is none of them. It is a DAEMON-WIDE settings write, one
-     * value for every session on the daemon including the ones on other devices, and putting
-     * it on a per-pane key bar would read as "make THIS pane's text bigger", which is exactly
-     * the per-pane reading the owner ruled out (config-keybindings.md §7.6).
-     *
-     * The phone reaches the same setting where it lives and where its value is visible:
-     * Settings ▸ Appearance ▸ Terminal ▸ Font size, which the phone sheet already draws. A
-     * second control for one value is how two controls come to disagree (`settings/index.ts`'s
-     * one-write-path rule), and this bar is already a horizontal scroller at fifteen keys.
-     */
+    alt: {
+        id: 'alt',
+        label: 'Alt',
+        name: 'Alt',
+        title: 'Alt, applied to the next key. Double tap to lock it',
+        modifier: 'alt',
+        width: 'modifier'
+    },
+    left: {
+        id: 'left',
+        label: '←',
+        name: 'Left arrow',
+        title: 'Left arrow; hold to repeat, swipe up for Home',
+        init: { key: 'ArrowLeft', code: 'ArrowLeft' },
+        up: HOME,
+        hold: 'repeat',
+        width: 'arrow'
+    },
+    down: {
+        id: 'down',
+        label: '↓',
+        name: 'Down arrow',
+        title: 'Down arrow; hold to repeat, swipe up for Page down',
+        init: { key: 'ArrowDown', code: 'ArrowDown' },
+        up: PAGE_DOWN,
+        hold: 'repeat',
+        width: 'arrow'
+    },
+    up: {
+        id: 'up',
+        label: '↑',
+        name: 'Up arrow',
+        title: 'Up arrow; hold to repeat, swipe up for Page up',
+        init: { key: 'ArrowUp', code: 'ArrowUp' },
+        up: PAGE_UP,
+        hold: 'repeat',
+        width: 'arrow'
+    },
+    right: {
+        id: 'right',
+        label: '→',
+        name: 'Right arrow',
+        title: 'Right arrow; hold to repeat, swipe up for End',
+        init: { key: 'ArrowRight', code: 'ArrowRight' },
+        up: END,
+        hold: 'repeat',
+        width: 'arrow'
+    },
+    enter: {
+        id: 'enter',
+        label: '⏎',
+        name: 'Enter',
+        title: 'Enter; hold for a newline that does not submit (Control-J)',
+        init: { key: 'Enter', code: 'Enter' },
+        hold: NEWLINE,
+        width: 'enter'
+    },
+    tab: {
+        id: 'tab',
+        label: 'Tab',
+        name: 'Tab',
+        title: 'Tab; swipe up for Shift-Tab',
+        init: { key: 'Tab', code: 'Tab' },
+        up: SHIFT_TAB,
+        corner: true
+    },
+    'shift-tab': {
+        id: 'shift-tab',
+        label: '⇧Tab',
+        name: 'Shift-Tab',
+        title: 'Shift-Tab (Claude Code: change the permission mode); swipe up for Tab',
+        init: { key: 'Tab', code: 'Tab', shiftKey: true },
+        up: TAB
+    },
+    home: { id: 'home', label: 'Home', name: 'Home', title: 'Home', init: HOME.init },
+    end: { id: 'end', label: 'End', name: 'End', title: 'End', init: END.init },
+    pgup: { id: 'pgup', label: 'PgUp', name: 'Page up', title: 'Page up', init: PAGE_UP.init },
+    pgdn: { id: 'pgdn', label: 'PgDn', name: 'Page down', title: 'Page down', init: PAGE_DOWN.init },
+    minus: character('minus', '-', 'Hyphen', 'Minus', false, symbol('_', 'Underscore', 'Minus', true)),
+    slash: character('slash', '/', 'Slash', 'Slash', false, symbol('\\', 'Backslash', 'Backslash', false)),
+    pipe: character('pipe', '|', 'Pipe', 'Backslash', true, symbol('&', 'Ampersand', 'Digit7', true)),
+    tilde: character('tilde', '~', 'Tilde', 'Backquote', true, symbol('`', 'Backtick', 'Backquote', false)),
+    backtick: character('backtick', '`', 'Backtick', 'Backquote', false, symbol('"', 'Double quote', 'Quote', true)),
+    at: character('at', '@', 'At sign', 'Digit2', true, symbol('#', 'Hash', 'Digit3', true)),
+    bang: character('bang', '!', 'Exclamation mark', 'Digit1', true, symbol('?', 'Question mark', 'Slash', true)),
+    'ctrl-c': control('c', 'interrupt'),
+    'ctrl-d': control('d', 'end of input'),
+    'ctrl-g': control('g', 'open the prompt in an editor (Codex)'),
+    'ctrl-j': control('j', 'newline without submitting'),
+    'ctrl-l': control('l', 'clear the screen'),
+    'ctrl-o': control('o', 'show the transcript'),
+    'ctrl-r': control('r', 'search history'),
+    'ctrl-z': control('z', 'suspend'),
+    paste: { id: 'paste', label: 'Paste', name: 'Paste', title: 'Paste the clipboard into the terminal', action: 'paste' }
+} as const satisfies Record<string, KeyBarKey>;
+
+/**
+ * The keyboard toggle, the middle's LAST key in every set.
+ *
+ * DESIGN.md left the choice open between this and a downward swipe on the bar. A key, because:
+ *
+ *   - it has TWO jobs and a swipe has one. With the keyboard down it is Show (device round 6), and
+ *     a bar that shows with the keyboard down needs a way to bring it back that is not "tap the
+ *     terminal", which in a mouse-reporting TUI is a click;
+ *   - a swipe down on a bar that sits on the keyboard is a drag INTO the keyboard, which is the
+ *     reason the research gives for alternates going up rather than down, and it would be the only
+ *     downward gesture on the bar;
+ *   - a key is visible, labelled and reachable by a screen reader, which a swipe is not.
+ *
+ * The cost is that it scrolls with the middle. It is the last key so it never pushes an agent's
+ * keys off the first screen, and the middle's fade says there is more.
+ */
+export const KEYBOARD_TOGGLE_KEY: KeyBarKey = {
+    id: 'hide-keyboard',
+    label: KEYBOARD_TOGGLE_HIDE.label,
+    name: KEYBOARD_TOGGLE_HIDE.name,
+    title: KEYBOARD_TOGGLE_HIDE.title,
+    action: 'toggleKeyboard'
+};
+
+/** The middle's key sets (B3): one per pane kind the daemon can name. */
+export type KeyBarSet = 'claude' | 'codex' | 'shell';
+
+/**
+ * The set for a pane, from its `agentKind` (`claude`, `codex`, or null for a pane that runs no
+ * agent). Anything else, including an agent kind this client has never heard of, is the shell set:
+ * it is the general-purpose one, and an unknown agent is still a terminal.
+ */
+export function keyBarSetFor(agentKind: string | null | undefined): KeyBarSet {
+    if (agentKind === 'claude') return 'claude';
+    if (agentKind === 'codex') return 'codex';
+    return 'shell';
+}
+
+/** The fixed left end: Esc (the agent interrupt) and Ctrl. */
+export const KEY_BAR_LEFT_KEYS: readonly KeyBarKey[] = [KEY.esc, KEY.ctrl];
+
+/** The fixed right end: the four arrows and Enter, which answer any menu with the keyboard down. */
+export const KEY_BAR_RIGHT_KEYS: readonly KeyBarKey[] = [KEY.left, KEY.down, KEY.up, KEY.right, KEY.enter];
+
+/**
+ * The scrolling middle, per set (DESIGN.md §4.1, as the B3 brief lists it). Paste is in every set
+ * and the keyboard toggle ends every set. Alt is in the shell's; an agent's is in the Ctrl panel.
+ */
+export const KEY_BAR_MIDDLE_KEYS: Readonly<Record<KeyBarSet, readonly KeyBarKey[]>> = {
+    claude: [
+        KEY['shift-tab'],
+        KEY['ctrl-c'],
+        KEY.slash,
+        KEY.at,
+        KEY['ctrl-j'],
+        KEY['ctrl-o'],
+        KEY['ctrl-r'],
+        KEY.bang,
+        KEY.pgup,
+        KEY.pgdn,
+        KEY.paste,
+        KEYBOARD_TOGGLE_KEY
+    ],
+    codex: [KEY['ctrl-c'], KEY.slash, KEY.at, KEY['ctrl-j'], KEY['ctrl-g'], KEY['ctrl-o'], KEY['ctrl-r'], KEY.paste, KEYBOARD_TOGGLE_KEY],
+    shell: [
+        KEY.tab,
+        KEY.alt,
+        KEY.pipe,
+        KEY.slash,
+        KEY.minus,
+        KEY.tilde,
+        KEY.backtick,
+        KEY['ctrl-r'],
+        KEY['ctrl-d'],
+        KEY['ctrl-z'],
+        KEY['ctrl-l'],
+        KEY.home,
+        KEY.end,
+        KEY.pgup,
+        KEY.pgdn,
+        KEY.paste,
+        KEYBOARD_TOGGLE_KEY
+    ]
+};
+
+/** Every key on the bar for a set, left to right. */
+export function keyBarKeys(set: KeyBarSet): readonly KeyBarKey[] {
+    return [...KEY_BAR_LEFT_KEYS, ...KEY_BAR_MIDDLE_KEYS[set], ...KEY_BAR_RIGHT_KEYS];
+}
+
+/** The shell set's bar, left to right: the bar a pane with no agent shows, and the default. */
+export const KEY_BAR_KEYS: readonly KeyBarKey[] = keyBarKeys('shell');
+
+// ── B3: the Ctrl panel ──────────────────────────────────────────────────────────────
+
+/** The common ⌃ combos, in the order the brief lists them. */
+export const KEY_PANEL_CONTROL_KEYS: readonly KeyBarKey[] = [
+    KEY['ctrl-c'],
+    KEY['ctrl-d'],
+    KEY['ctrl-z'],
+    KEY['ctrl-l'],
+    KEY['ctrl-r'],
+    control('a', 'start of line'),
+    control('e', 'end of line'),
+    control('k', 'delete to the end of the line'),
+    control('u', 'delete to the start of the line'),
+    control('w', 'delete the word before the cursor')
 ];
+
+/** F1 to F12. */
+export const KEY_PANEL_FUNCTION_KEYS: readonly KeyBarKey[] = Array.from({ length: 12 }, (_, index): KeyBarKey => {
+    const name = `F${String(index + 1)}`;
+    return { id: name.toLowerCase(), label: name, name, title: name, init: { key: name, code: name } };
+});
+
+/** Alt and Paste: Alt for the agent sets, whose middles have no room for it, and Paste for every set. */
+export const KEY_PANEL_EXTRA_KEYS: readonly KeyBarKey[] = [KEY.alt, KEY.paste];
+
+/**
+ * An agent pane's common slash commands (B3 brief). Typed, never submitted: see {@link KeyBarKey.text}.
+ * A shell pane has none.
+ */
+export const KEY_PANEL_COMMANDS: Readonly<Record<KeyBarSet, readonly string[]>> = {
+    claude: ['/clear', '/compact', '/model', '/resume', '/review'],
+    codex: ['/new', '/model', '/status'],
+    shell: []
+};
+
+/** A slash command as a panel key. */
+export function commandKey(command: string): KeyBarKey {
+    return {
+        id: `cmd-${command.replace(/^\//, '')}`,
+        label: command,
+        name: `Type ${command}`,
+        title: `Type ${command} (not sent; ⏎ sends it)`,
+        text: command
+    };
+}
 
 export interface KeyBarProps {
     /**
@@ -349,6 +783,11 @@ export interface KeyBarProps {
      * (`state/clipboard.ts`) and every `data-testid` below.
      */
     readonly paneID: string;
+    /**
+     * B3: which middle to show, from the pane's agent kind ({@link keyBarSetFor}). Defaults to the
+     * shell set, which is the right answer for a pane nobody has said anything about.
+     */
+    readonly keySet?: KeyBarSet | undefined;
     /**
      * Raise a key at the engine the way a physical one arrives. Returns false when there was
      * nowhere to send it (an engine that is gone or not yet open), which is how a tap on a dead
@@ -388,6 +827,51 @@ export interface KeyBarProps {
     readonly readClipboard?: (() => Promise<string>) | null | undefined;
     /** C4 test seam: how the Copy pill WRITES, defaulting to `navigator.clipboard.writeText`. */
     readonly writeClipboard?: ((text: string) => Promise<void>) | null | undefined;
+    /**
+     * B3 test seam: the haptic tick, defaulting to `navigator.vibrate` where it exists (Android).
+     * Null turns it off.
+     */
+    readonly vibrate?: ((ms: number) => void) | null | undefined;
+    /**
+     * B3 test seam: the history the Ctrl panel pushes its one entry onto, so the system back
+     * gesture closes it. Defaults to the window's; null pushes nothing.
+     */
+    readonly panelHistory?: KeyPanelHistoryLike | null | undefined;
+}
+
+/** The parts of `window.history` (and the window's `popstate`) the Ctrl panel uses. */
+export interface KeyPanelHistoryLike {
+    pushState(data: unknown, unused: string): void;
+    back(): void;
+    addEventListener(type: 'popstate', listener: () => void): void;
+    removeEventListener(type: 'popstate', listener: () => void): void;
+}
+
+/** The marker on the panel's history entry. */
+export const KEY_PANEL_HISTORY_STATE = 'kelpi.phone.key-panel';
+
+function defaultPanelHistory(): KeyPanelHistoryLike | null {
+    const win = (globalThis as { window?: Window }).window;
+    if (win === undefined || typeof win.history?.pushState !== 'function') return null;
+    return {
+        pushState: (data, unused) => win.history.pushState(data, unused),
+        back: () => win.history.back(),
+        addEventListener: (type, listener) => win.addEventListener(type, listener),
+        removeEventListener: (type, listener) => win.removeEventListener(type, listener)
+    };
+}
+
+/** `navigator.vibrate`, or null where there is none (iOS, and any page that has no navigator). */
+function defaultVibrate(): ((ms: number) => void) | null {
+    const nav = (globalThis as { navigator?: Navigator }).navigator;
+    if (typeof nav?.vibrate !== 'function') return null;
+    return (ms) => {
+        try {
+            nav.vibrate(ms);
+        } catch {
+            // A refused vibration is not an error: the drawn pressed state is the feedback.
+        }
+    };
 }
 
 /** The modifiers that must never be "the next key" - holding one is not spending the latch. */
@@ -527,8 +1011,75 @@ function defaultClipboardWriter(): ((text: string) => Promise<void>) | null {
     return (text) => clipboard.writeText(text);
 }
 
+/**
+ * The click a browser raises after a touch the bar already answered at the pointer's release
+ * arrives within this long (it is the same task on Chrome and a frame or two later on Safari).
+ */
+const CLICK_AFTER_RELEASE_MS = 800;
+
+/** One finger on one key, from its pointer-down to its release (B3). */
+interface KeyGesture {
+    readonly key: KeyBarKey;
+    readonly pointerId: number;
+    readonly x0: number;
+    readonly y0: number;
+    dx: number;
+    dy: number;
+    /** A hold, a repeat or the panel already acted, so the release sends nothing. */
+    fired: boolean;
+    /** The modifiers the first repeat spent, applied to every repeat of the same hold. */
+    latch: StickyModifiers | null;
+    /** The pending hold or repeat timer. */
+    cancel: (() => void) | null;
+}
+
+/** jsdom's stand-in pointer events carry no `pointerId`; one finger is all the bar tracks anyway. */
+function pointerIdOf(event: { readonly pointerId?: number | undefined }): number {
+    return typeof event.pointerId === 'number' ? event.pointerId : 0;
+}
+
+/**
+ * The key's fill, as a mix of the chrome tokens so every preset keeps working: a key is a touch
+ * lighter than the bar in a dark theme and a touch darker in a light one, which is what makes it
+ * read as a key in both. `pressed` is the drawn feedback iOS needs in place of a vibration.
+ */
+const KEY_FILL = `color-mix(in srgb, ${tokens.textPrimary} 9%, ${tokens.headerBackground})`;
+const KEY_FILL_PRESSED = `color-mix(in srgb, ${tokens.textPrimary} 26%, ${tokens.headerBackground})`;
+const KEY_FILL_ENTER = `color-mix(in srgb, ${tokens.accent} 24%, ${tokens.headerBackground})`;
+const KEY_FILL_ONCE = `color-mix(in srgb, ${tokens.accent} 34%, ${tokens.headerBackground})`;
+const KEY_BORDER = `color-mix(in srgb, ${tokens.textPrimary} 16%, ${tokens.headerBackground})`;
+
+/** The drawn key: fill, border and text for the state it is in. */
+function capStyle(key: KeyBarKey, state: { readonly down: boolean; readonly latch: ModifierLatch }): CSSProperties {
+    const arrowLike = key.width === 'arrow' || key.width === 'enter';
+    const locked = state.latch === 'locked';
+    const once = state.latch === 'once';
+    let fill = key.id === 'enter' ? KEY_FILL_ENTER : KEY_FILL;
+    if (once) fill = KEY_FILL_ONCE;
+    if (locked) fill = tokens.accent;
+    if (state.down && !locked) fill = KEY_FILL_PRESSED;
+    return {
+        minWidth: KEY_CAP_WIDTH_PX[key.width ?? 'key'],
+        height: KEY_CAP_HEIGHT_PX,
+        padding: arrowLike ? 0 : '0 8px',
+        borderRadius: 9,
+        // Longhands only: React warns (and can mis-style on a rerender) when the `border` shorthand
+        // and a longhand both change. The 2 px bottom is the key's depth.
+        borderStyle: 'solid',
+        borderWidth: '1px 1px 2px',
+        borderColor: once || locked ? tokens.accent : KEY_BORDER,
+        backgroundColor: fill,
+        color: locked ? tokens.windowBackground : tokens.textPrimary,
+        // The pressed key sinks by its own bottom border, the way a physical key travels.
+        transform: state.down ? 'translateY(1px)' : undefined,
+        font: '600 14px system-ui, -apple-system, sans-serif',
+        lineHeight: 1
+    };
+}
+
 export function KeyBar({
     paneID,
+    keySet,
     sendKey,
     captureRoot,
     setInputModifiers,
@@ -536,19 +1087,36 @@ export function KeyBar({
     showKeyboard,
     pasteText,
     readClipboard,
-    writeClipboard
+    writeClipboard,
+    vibrate,
+    panelHistory
 }: KeyBarProps): ReactElement {
-    const [sticky, setSticky] = useState<StickyModifiers>(NO_STICKY);
+    const set: KeyBarSet = keySet ?? 'shell';
+    const [latches, setLatches] = useState<ModifierLatches>(NO_LATCH);
     /**
      * The ref is the AUTHORITY and the state is only for painting. The interceptor below clears
      * the latch and re-raises the key in the same synchronous turn, so the re-raised event
      * re-enters the listener before React has re-rendered; reading state there would see the
      * modifier still armed and apply it twice, forever.
      */
-    const stickyRef = useRef<StickyModifiers>(NO_STICKY);
+    const stickyRef = useRef<ModifierLatches>(NO_LATCH);
     const modifiersRef = useRef(setInputModifiers); modifiersRef.current = setInputModifiers;
     const sendKeyRef = useRef(sendKey);
     sendKeyRef.current = sendKey;
+    /**
+     * B3: true while the BAR is raising a key at the engine.
+     *
+     * Every key the bar sends is a synthesized `keydown` that walks past the bar's own capture
+     * listener on its way to the engine (that is the point of binding at the root). Before B3 that
+     * was harmless because the latch was spent before the key was raised, so the listener found
+     * nothing to apply. A LOCKED modifier is never spent: the listener would find it armed, cancel
+     * the bar's own key and re-raise it, which re-enters the listener, forever. So the bar marks
+     * its own dispatch and the listener stands aside for it; the key already carries the modifiers
+     * it was meant to.
+     */
+    const dispatchingRef = useRef(false);
+    /** B3: the last tap on a modifier, for the double tap that locks it. */
+    const lastModifierTapRef = useRef<{ modifier: StickyModifier; at: number } | null>(null);
     /** The last keystroke the interceptor consumed - read by the `beforeinput` effect below. */
     const consumedRef = useRef<{ data: string; at: number } | null>(null);
     /**
@@ -563,25 +1131,47 @@ export function KeyBar({
      */
     const enterSeenRef = useRef<number | null>(null);
 
-    const setLatch = useCallback((next: StickyModifiers): void => {
+    const setLatch = useCallback((next: ModifierLatches): void => {
         stickyRef.current = next;
-        setSticky(next);
-        modifiersRef.current?.(next);
+        setLatches(next);
+        // Every time, unchanged or not: an isolated renderer spends its own copy of a modifier on
+        // the key it applies it to, and a LOCKED one has to be handed back to it after that.
+        modifiersRef.current?.(armedModifiers(next));
     }, []);
+    /** A key went through: one-shot modifiers are spent, locked ones stay (B3). */
+    const spendLatch = useCallback((): void => {
+        const current = stickyRef.current;
+        if (current.ctrl === 'off' && current.alt === 'off') return;
+        setLatch(spentLatches(current));
+    }, [setLatch]);
     useEffect(() => {
         // A latch belongs to the current renderer. Clear both sides when the bar moves,
-        // including a renderer replacement that keeps the same pane ID.
-        stickyRef.current = NO_STICKY;
-        setSticky(NO_STICKY);
-        setInputModifiers?.(NO_STICKY);
-        return () => { setInputModifiers?.(NO_STICKY); };
+        // including a renderer replacement that keeps the same pane ID. A lock too: it was a
+        // lock on THAT pane's keys.
+        stickyRef.current = NO_LATCH;
+        setLatches(NO_LATCH);
+        setInputModifiers?.(armedModifiers(NO_LATCH));
+        return () => { setInputModifiers?.(armedModifiers(NO_LATCH)); };
     }, [captureRoot, setInputModifiers]);
     useEffect(() => {
         const root = captureRoot.current;
-        const consumed = (): void => { if (stickyRef.current.ctrl || stickyRef.current.alt) setLatch(NO_STICKY); };
+        const consumed = (): void => spendLatch();
         root?.addEventListener('kelpi-terminal-input', consumed);
         return () => { root?.removeEventListener('kelpi-terminal-input', consumed); };
-    }, [captureRoot, setLatch]);
+    }, [captureRoot, spendLatch]);
+
+    /**
+     * Raise a key at the engine as the BAR's own (see `dispatchingRef`), so the bar's capture
+     * listener lets it through untouched.
+     */
+    const raise = useCallback((init: TerminalKeyInit): boolean => {
+        dispatchingRef.current = true;
+        try {
+            return sendKeyRef.current(init);
+        } finally {
+            dispatchingRef.current = false;
+        }
+    }, []);
 
     /**
      * Ask the platform not to move the caret to the button, and then stop caring.
@@ -628,10 +1218,11 @@ export function KeyBar({
             // Remember the character, so the `beforeinput` this keystroke may still raise can be
             // recognised as the SAME keystroke and dropped - see the effect below.
             consumedRef.current = key.length === 1 ? { data: key, at: Date.now() } : null;
-            // Clear BEFORE re-raising: the synthetic event walks past this listener again, and it
-            // must find the latch already spent.
-            setLatch(NO_STICKY);
-            sendKeyRef.current({
+            // Spend BEFORE re-raising, so the latch's state is right by the time anything reads
+            // it. The re-raised event walks past this listener again; `raise` marks it as the
+            // bar's own, which is what stops a LOCKED modifier applying itself a second time.
+            spendLatch();
+            raise({
                 key,
                 code,
                 ctrlKey: latch.ctrl || event.ctrlKey,
@@ -644,10 +1235,13 @@ export function KeyBar({
         };
 
         const onKeyDown = (event: KeyboardEvent): void => {
-            // Before every early return: the line-break `beforeinput` this keystroke may raise
-            // has to know an Enter already went past, whoever ends up handling it.
+            // The bar's own key, already carrying what it should (B3, `dispatchingRef`). A
+            // synthesized keydown raises no `beforeinput`, so it has nothing to record either.
+            if (dispatchingRef.current) return;
+            // Before every other early return: the line-break `beforeinput` this keystroke may
+            // raise has to know an Enter already went past, whoever ends up handling it.
             if (event.key === 'Enter') enterSeenRef.current = Date.now();
-            const latch = stickyRef.current;
+            const latch = armedModifiers(stickyRef.current);
             const latched = latch.ctrl || latch.alt;
             // A modifier held on a hardware keyboard is not the key the latch is waiting for.
             if (MODIFIER_KEYS.has(event.key)) return;
@@ -678,13 +1272,14 @@ export function KeyBar({
                 return;
             }
             // Nothing this bar can name. An unmodified printable is left to the engine's own
-            // fallback (`input-handler.ts:391-411`), which rescues exactly that case; a latch
-            // that cannot be applied is released rather than left armed to surprise the next key.
-            if (latched) setLatch(NO_STICKY);
+            // fallback (`input-handler.ts:391-411`), which rescues exactly that case; a one-shot
+            // latch that cannot be applied is released rather than left armed to surprise the next
+            // key. A lock stays: the person asked for it until they tap it off.
+            if (latched) spendLatch();
         };
         root.addEventListener('keydown', onKeyDown, true);
         return () => root.removeEventListener('keydown', onKeyDown, true);
-    }, [captureRoot, setLatch]);
+    }, [captureRoot, raise, spendLatch]);
 
     /**
      * …and the OTHER half of a keystroke, which a cancelled keydown does not always take with it.
@@ -714,6 +1309,8 @@ export function KeyBar({
         const root = captureRoot.current;
         if (root === null) return;
         const onBeforeInput = (event: Event): void => {
+            // Never the bar's own (a synthesized keydown raises none), but the guard costs nothing.
+            if (dispatchingRef.current) return;
             const input = event as InputEvent;
             const now = Date.now();
 
@@ -742,16 +1339,16 @@ export function KeyBar({
                     enterSeenRef.current = null;
                     return;
                 }
-                const latch = stickyRef.current;
-                setLatch(NO_STICKY);
-                sendKeyRef.current({ key: 'Enter', code: 'Enter', ctrlKey: latch.ctrl, altKey: latch.alt });
+                const latch = armedModifiers(stickyRef.current);
+                spendLatch();
+                raise({ key: 'Enter', code: 'Enter', ctrlKey: latch.ctrl, altKey: latch.alt });
                 return;
             }
 
             // 3. A letter typed on the soft keyboard while a modifier is latched. This is the
             //    whole of "Ctrl then c": the keydown that preceded it was keyCode 229 with an
             //    empty `code` and `key` `'Unidentified'`, and the letter is here.
-            const latch = stickyRef.current;
+            const latch = armedModifiers(stickyRef.current);
             if (!latch.ctrl && !latch.alt) return;
             if (input.inputType !== 'insertText') return;
             // A suggestion strip inserting a whole word, or a glyph no US key produces: there is
@@ -759,18 +1356,18 @@ export function KeyBar({
             // to the engine, which inserts it itself.
             const data = input.data;
             if (data === null || data.length !== 1) {
-                setLatch(NO_STICKY);
+                spendLatch();
                 return;
             }
             const character = characterKey(data);
             if (character === null) {
-                setLatch(NO_STICKY);
+                spendLatch();
                 return;
             }
             event.preventDefault();
             event.stopImmediatePropagation();
-            setLatch(NO_STICKY);
-            sendKeyRef.current({
+            spendLatch();
+            raise({
                 key: data,
                 code: character.code,
                 ctrlKey: latch.ctrl,
@@ -780,7 +1377,7 @@ export function KeyBar({
         };
         root.addEventListener('beforeinput', onBeforeInput, true);
         return () => root.removeEventListener('beforeinput', onBeforeInput, true);
-    }, [captureRoot, setLatch]);
+    }, [captureRoot, raise, spendLatch]);
 
     // ── C4: paste ───────────────────────────────────────────────────────────────────
 
@@ -964,13 +1561,62 @@ export function KeyBar({
         };
     }, [captureRoot, isKeyboardUp]);
 
+    // ── B3: what a key sends ────────────────────────────────────────────────────────
+
+    /** A keystroke with whatever is latched on it, spending the one-shot modifiers. */
+    const sendWithLatch = useCallback(
+        (init: TerminalKeyInit): void => {
+            const latch = armedModifiers(stickyRef.current);
+            spendLatch();
+            raise(withSticky(init, latch));
+        },
+        [raise, spendLatch]
+    );
+
+    /**
+     * Type a word key by key, unmodified (the Ctrl panel's slash commands).
+     *
+     * Keys rather than a paste, because an agent's input box reacts to a TYPED `/` (Claude Code opens
+     * its command menu on it) and may treat a bracketed paste as literal text. Every character of
+     * the commands this panel offers is on the US layout {@link characterKey} names; a word with a
+     * character that is not goes in as one paste instead, which is the one other path that is
+     * byte-identical to something a person can do.
+     */
+    const typeText = useCallback(
+        (text: string): void => {
+            const keys = [...text].map((char) => ({ char, key: characterKey(char) }));
+            if (keys.some((entry) => entry.key === null)) {
+                pasteTextRef.current(text);
+                return;
+            }
+            for (const { char, key } of keys) {
+                if (key === null) continue;
+                raise({ key: char, code: key.code, ...(key.shiftKey ? { shiftKey: true } : {}) });
+            }
+        },
+        [raise]
+    );
+
+    /** A modifier was tapped: off, one-shot, or (a double tap) locked. */
+    const tapModifier = useCallback(
+        (modifier: StickyModifier): void => {
+            const now = Date.now();
+            const last = lastModifierTapRef.current;
+            const since = last !== null && last.modifier === modifier ? now - last.at : null;
+            lastModifierTapRef.current = { modifier, at: now };
+            const current = stickyRef.current;
+            setLatch({ ...current, [modifier]: nextModifierLatch(current[modifier], since) });
+        },
+        [setLatch]
+    );
+
     const press = useCallback(
         (key: KeyBarKey): void => {
             // THE ONE FOCUS THE BAR IS ALLOWED, and only in one direction: the person tapped a
             // key that says "Show", which is them asking for the keyboard. With a keyboard on
             // screen the same key is a dismiss, exactly as before.
             if (key.action === 'toggleKeyboard') {
-                setLatch(NO_STICKY);
+                spendLatch();
                 if (keyboardShownRef.current) {
                     hideKeyboard();
                     return;
@@ -995,28 +1641,420 @@ export function KeyBar({
                 return;
             }
             if (key.modifier !== undefined) {
-                const current = stickyRef.current;
-                setLatch({ ...current, [key.modifier]: !current[key.modifier] });
+                tapModifier(key.modifier);
                 return;
             }
             if (key.action === 'paste') {
                 requestPaste();
                 return;
             }
+            if (key.text !== undefined) {
+                typeText(key.text);
+                return;
+            }
             if (key.action !== undefined || key.init === undefined) return;
-            const latch = stickyRef.current;
-            setLatch(NO_STICKY);
-            sendKeyRef.current(withSticky(key.init, latch));
+            sendWithLatch(key.init);
         },
-        [hideKeyboard, isEngineCaret, requestPaste, setLatch, showKeyboard]
+        [hideKeyboard, isEngineCaret, requestPaste, sendWithLatch, showKeyboard, spendLatch, tapModifier, typeText]
     );
+
+    // ── B3: the haptic tick ─────────────────────────────────────────────────────────
+
+    const vibrateRef = useRef<((ms: number) => void) | null>(null);
+    vibrateRef.current = vibrate === undefined ? defaultVibrate() : vibrate;
+    /** Android only, in practice: iOS has no `navigator.vibrate`, so this is a no-op there. */
+    const tick = useCallback((): void => {
+        vibrateRef.current?.(KEY_HAPTIC_MS);
+    }, []);
+
+    // ── B3: the Ctrl panel ──────────────────────────────────────────────────────────
+    //
+    // A long press on Ctrl opens it; a choice, a tap outside it and the system back gesture close
+    // it. Back is a history entry, the same mechanism `phone/sheet-history.ts` uses for the phone's
+    // sheets (one entry pushed on open, popped by back or by our own close), restated here rather
+    // than imported because `terminal/` sits below `phone/` and must not reach up into it. The entry
+    // carries its own marker ({@link KEY_PANEL_HISTORY_STATE}) and no URL, so a shell that routes
+    // on history state reads the entry under it as the screen it is on.
+
+    const [panelOpen, setPanelOpen] = useState(false);
+    const panelPushedRef = useRef(false);
+    const history = useMemo(() => (panelHistory === undefined ? defaultPanelHistory() : panelHistory), [panelHistory]);
+    const historyRef = useRef(history);
+    historyRef.current = history;
+
+    const openPanel = useCallback((): void => {
+        setPanelOpen(true);
+        const target = historyRef.current;
+        if (target === null || panelPushedRef.current) return;
+        try {
+            target.pushState({ [KEY_PANEL_HISTORY_STATE]: true }, '');
+            panelPushedRef.current = true;
+        } catch {
+            panelPushedRef.current = false;
+        }
+    }, []);
+
+    /** Close NOW, then take the entry off; the popstate that follows finds nothing to close. */
+    const closePanel = useCallback((): void => {
+        setPanelOpen(false);
+        const owned = panelPushedRef.current;
+        panelPushedRef.current = false;
+        if (owned) historyRef.current?.back();
+    }, []);
+
+    useEffect(() => {
+        if (history === null) return;
+        const onPop = (): void => {
+            if (!panelPushedRef.current) return;
+            panelPushedRef.current = false;
+            setPanelOpen(false);
+        };
+        history.addEventListener('popstate', onPop);
+        return () => history.removeEventListener('popstate', onPop);
+    }, [history]);
+
+    // The panel acts on the pane the bar is aimed at; when the aim moves, it closes.
+    const panelOpenRef = useRef(false);
+    panelOpenRef.current = panelOpen;
+    useEffect(() => {
+        return () => {
+            if (panelOpenRef.current) closePanel();
+        };
+    }, [captureRoot, closePanel]);
+
+    const pressPanel = useCallback(
+        (key: KeyBarKey): void => {
+            closePanel();
+            press(key);
+        },
+        [closePanel, press]
+    );
+
+    // ── B3: a finger on a key ───────────────────────────────────────────────────────
+    //
+    // Pointer events, on each key, decide what a touch was: a tap, a swipe up, a hold that repeats,
+    // a hold that sends an alternate, or a hold that opens the panel. The release is where a tap
+    // and a swipe are told apart, so a tap is answered on `pointerup` rather than on `click`; the
+    // click the browser raises afterwards is dropped (`swallowClickRef`), and a click that comes
+    // with no pointer before it (a screen reader, a switch) still presses the key.
+
+    const gestureRef = useRef<KeyGesture | null>(null);
+    const swallowClickRef = useRef<{ id: string; at: number } | null>(null);
+    /** The key under a finger right now: the drawn pressed state. */
+    const [pressedId, setPressedId] = useState<string | null>(null);
+    /** A key whose hold has fired, which shows what it sent (Enter shows ⌃J). */
+    const [heldId, setHeldId] = useState<string | null>(null);
+
+    /** End the gesture in flight, if any, with nothing sent. Returns it. */
+    const dropGesture = useCallback((): KeyGesture | null => {
+        const gesture = gestureRef.current;
+        if (gesture === null) return null;
+        gestureRef.current = null;
+        gesture.cancel?.();
+        gesture.cancel = null;
+        setPressedId(null);
+        setHeldId(null);
+        return gesture;
+    }, []);
+
+    // No timer outlives the bar: a repeat must not keep typing into a pane after a re-aim.
+    useEffect(
+        () => () => {
+            gestureRef.current?.cancel?.();
+            gestureRef.current = null;
+        },
+        []
+    );
+
+    const beginKey = useCallback(
+        (key: KeyBarKey, event: ReactPointerEvent<HTMLElement>): void => {
+            // The caret stays where it is (see `suppressFocus`).
+            event.preventDefault();
+            // A second finger on another key ends the first one's gesture, with nothing sent.
+            dropGesture();
+            swallowClickRef.current = null;
+            tick();
+            const gesture: KeyGesture = {
+                key,
+                pointerId: pointerIdOf(event),
+                x0: event.clientX,
+                y0: event.clientY,
+                dx: 0,
+                dy: 0,
+                fired: false,
+                latch: null,
+                cancel: null
+            };
+            gestureRef.current = gesture;
+            setPressedId(key.id);
+            // Touch pointers are captured to their target already; this makes it explicit, so a
+            // swipe that leaves the key's box upwards still reports its release here.
+            try {
+                event.currentTarget.setPointerCapture?.(event.pointerId);
+            } catch {
+                // A pointer that is already gone, or a platform with no capture: the release
+                // still bubbles to the key in the common case, and `click` is the fallback.
+            }
+            const later = (ms: number, run: () => void): void => {
+                const handle = setTimeout(() => {
+                    gesture.cancel = null;
+                    if (gestureRef.current === gesture) run();
+                }, ms);
+                gesture.cancel = () => clearTimeout(handle);
+            };
+            const hold = key.hold;
+            if (hold === 'repeat' && key.init !== undefined) {
+                const init = key.init;
+                const repeat = (count: number): void => {
+                    later(count === 0 ? KEY_REPEAT_DELAY_MS : repeatIntervalMs(count), () => {
+                        // The first repeat spends the one-shots and every repeat of this hold
+                        // keeps them: a held ⌃← is a run of ⌃←, as on a physical keyboard.
+                        if (gesture.latch === null) {
+                            gesture.latch = armedModifiers(stickyRef.current);
+                            spendLatch();
+                        }
+                        gesture.fired = true;
+                        raise(withSticky(init, gesture.latch));
+                        repeat(count + 1);
+                    });
+                };
+                repeat(0);
+            } else if (hold !== undefined && hold !== 'repeat') {
+                later(KEY_HOLD_MS, () => {
+                    gesture.fired = true;
+                    tick();
+                    setHeldId(key.id);
+                    sendWithLatch(hold.init);
+                });
+            } else if (key.panel === true) {
+                later(KEY_HOLD_MS, () => {
+                    gesture.fired = true;
+                    tick();
+                    setPressedId(null);
+                    openPanel();
+                });
+            }
+        },
+        [dropGesture, openPanel, raise, sendWithLatch, spendLatch, tick]
+    );
+
+    const moveKey = useCallback((event: ReactPointerEvent<HTMLElement>): void => {
+        const gesture = gestureRef.current;
+        if (gesture === null || pointerIdOf(event) !== gesture.pointerId) return;
+        gesture.dx = event.clientX - gesture.x0;
+        gesture.dy = event.clientY - gesture.y0;
+        // A finger on its way somewhere is not holding: the hold (or the first repeat) is off.
+        // A repeat that has started keeps going until the finger lifts.
+        if (!gesture.fired && gesture.cancel !== null && Math.hypot(gesture.dx, gesture.dy) > KEY_HOLD_SLOP_PX) {
+            gesture.cancel();
+            gesture.cancel = null;
+        }
+    }, []);
+
+    const endKey = useCallback(
+        (event: ReactPointerEvent<HTMLElement>): void => {
+            const gesture = gestureRef.current;
+            if (gesture === null || pointerIdOf(event) !== gesture.pointerId) return;
+            gesture.dx = event.clientX - gesture.x0;
+            gesture.dy = event.clientY - gesture.y0;
+            dropGesture();
+            swallowClickRef.current = { id: gesture.key.id, at: Date.now() };
+            if (gesture.fired) return;
+            const kind = classifyKeyGesture(gesture.dx, gesture.dy);
+            if (kind === 'tap') press(gesture.key);
+            else if (kind === 'up' && gesture.key.up !== undefined) sendWithLatch(gesture.key.up.init);
+        },
+        [dropGesture, press, sendWithLatch]
+    );
+
+    /** The browser took the touch (the middle's horizontal scroll): nothing is sent. */
+    const cancelKey = useCallback((): void => {
+        dropGesture();
+    }, [dropGesture]);
+
+    const clickKey = useCallback(
+        (key: KeyBarKey): void => {
+            const swallow = swallowClickRef.current;
+            swallowClickRef.current = null;
+            if (swallow !== null && swallow.id === key.id && Date.now() - swallow.at <= CLICK_AFTER_RELEASE_MS) return;
+            const gesture = gestureRef.current;
+            if (gesture !== null && gesture.key.id === key.id) {
+                // A click with no release before it: a platform that folded the release into the
+                // click. The click IS the release, and a hold that already acted sends nothing more.
+                dropGesture();
+                if (gesture.fired) return;
+            }
+            press(key);
+        },
+        [dropGesture, press]
+    );
+
+    // ── B3: the middle's edges ──────────────────────────────────────────────────────
+    //
+    // The middle scrolls, and a fade on an edge says there is more past it (agentboard, Moshpit):
+    // without one, a person sees two or three keys and has no reason to think there are twelve.
+
+    const middleRef = useRef<HTMLDivElement | null>(null);
+    const [fade, setFade] = useState<{ left: boolean; right: boolean }>({ left: false, right: false });
+    const measureFade = useCallback((): void => {
+        const middle = middleRef.current;
+        if (middle === null) return;
+        const left = middle.scrollLeft > 1;
+        const right = middle.scrollLeft + middle.clientWidth < middle.scrollWidth - 1;
+        setFade((previous) => (previous.left === left && previous.right === right ? previous : { left, right }));
+    }, []);
+    // A new set starts at its first key: the keys a set leads with are the ones it is for.
+    useLayoutEffect(() => {
+        const middle = middleRef.current;
+        if (middle !== null) middle.scrollLeft = 0;
+    }, [set]);
+    useLayoutEffect(() => {
+        measureFade();
+    }, [set, keyboardShown, measureFade]);
+    useEffect(() => {
+        const win = (globalThis as { window?: Window }).window;
+        win?.addEventListener('resize', measureFade);
+        return () => win?.removeEventListener('resize', measureFade);
+    }, [measureFade]);
+
+    const maskImage =
+        fade.left || fade.right
+            ? `linear-gradient(to right, ${fade.left ? 'transparent 0, black 18px' : 'black 0'}, ${fade.right ? 'black calc(100% - 22px), transparent 100%' : 'black 100%'})`
+            : undefined;
+
+    /** One key on the bar. `zone` decides what a horizontal drag on it is (see the middle). */
+    const renderKey = (key: KeyBarKey, zone: 'end' | 'middle'): ReactElement => {
+        // The keyboard key is one button with two faces, and which one it wears comes from
+        // whether a keyboard is measurably on screen (device round 6, the state above). Its
+        // `aria-pressed` means "the software keyboard is up", which is the state the label
+        // describes.
+        const toggle = key.action === 'toggleKeyboard';
+        const face = !toggle ? key : keyboardShown ? KEYBOARD_TOGGLE_HIDE : KEYBOARD_TOGGLE_SHOW;
+        const latch: ModifierLatch = key.modifier === undefined ? 'off' : latches[key.modifier];
+        const pressed = toggle ? keyboardShown : key.modifier === undefined ? undefined : latch !== 'off';
+        const down = pressedId === key.id;
+        // A hold that has fired shows what it sent: Enter reads ⌃J until the finger lifts.
+        const alternate = typeof key.hold === 'object' ? key.hold : undefined;
+        const label = heldId === key.id && alternate !== undefined ? alternate.label : face.label;
+        return (
+            <button
+                key={key.id}
+                type="button"
+                data-testid={`terminal-key-${key.id}-${paneID}`}
+                {...{ [KEY_ATTR]: key.id }}
+                {...(key.modifier !== undefined ? { 'data-modifier-state': latch } : {})}
+                // The drawn pressed state, as a fact the audit and the tests can read.
+                {...(down ? { 'data-pressed': '' } : {})}
+                aria-label={face.name}
+                aria-pressed={pressed}
+                {...(key.panel === true ? { 'aria-haspopup': 'dialog' as const, 'aria-expanded': panelOpen } : {})}
+                title={latch === 'locked' ? `${face.name} is locked; tap to release it` : face.title}
+                /*
+                 * THE TAP MUST NOT TAKE THE CARET, and if it takes it anyway nothing breaks.
+                 * `beginKey` cancels the pointer-down, which is what suppresses the focus change on
+                 * every platform that honours it, and `tabIndex={-1}` keeps the key out of the
+                 * sequential focus order for the rest. There is no restore behind them any more:
+                 * handing the caret back is how the previous cut summoned the software keyboard on
+                 * every tap (device round 3), and a key reaches the engine whether or not the
+                 * textarea is focused. `onMouseDown` covers a browser with no pointer events.
+                 */
+                tabIndex={-1}
+                onPointerDown={(event) => beginKey(key, event)}
+                onPointerMove={moveKey}
+                onPointerUp={endKey}
+                onPointerCancel={cancelKey}
+                onMouseDown={suppressFocus}
+                // A long press is a hold here, never the platform's context menu or callout.
+                onContextMenu={(event) => event.preventDefault()}
+                onClick={() => clickKey(key)}
+                className="relative flex h-full shrink-0 items-center justify-center"
+                style={{
+                    padding: 0,
+                    border: 0,
+                    background: 'transparent',
+                    /*
+                     * The fixed ends take every gesture themselves (`none`): a swipe up on an arrow
+                     * is the arrow's, and there is nothing under the bar to pan. A middle key lets
+                     * a HORIZONTAL drag through to the middle's scroll (`pan-x`), which the browser
+                     * then owns (a `pointercancel` here, so nothing is sent), and keeps a vertical
+                     * one, which is the swipe up. Neither allows a double-tap zoom, so a fast
+                     * second tap is a second key.
+                     */
+                    touchAction: zone === 'middle' ? 'pan-x' : 'none'
+                }}
+            >
+                <span aria-hidden className="relative flex items-center justify-center whitespace-nowrap" style={capStyle(key, { down, latch })}>
+                    {label}
+                    {key.corner === true && key.up !== undefined ? (
+                        <span
+                            className="absolute"
+                            style={{
+                                top: 3,
+                                right: 4,
+                                fontSize: 9,
+                                fontWeight: 500,
+                                lineHeight: 1,
+                                color: latch === 'locked' ? tokens.windowBackground : tokens.textSecondary
+                            }}
+                        >
+                            {key.up.label}
+                        </span>
+                    ) : null}
+                    {latch === 'locked' ? (
+                        // Filled AND underlined: a lock must not read as a one-shot that happens to
+                        // be lit, and a fill alone is a colour, which is not enough on its own.
+                        <span
+                            className="absolute"
+                            style={{ left: 12, right: 12, bottom: 5, height: 2, borderRadius: 1, backgroundColor: tokens.windowBackground }}
+                        />
+                    ) : null}
+                </span>
+            </button>
+        );
+    };
+
+    /** One key in the Ctrl panel: a plain tap target, since the panel has no gestures of its own. */
+    const renderPanelKey = (key: KeyBarKey): ReactElement => {
+        const latch: ModifierLatch = key.modifier === undefined ? 'off' : latches[key.modifier];
+        return (
+            <button
+                key={key.id}
+                type="button"
+                data-testid={`terminal-panel-key-${key.id}-${paneID}`}
+                {...{ [KEY_PANEL_ITEM_ATTR]: key.id }}
+                aria-label={key.name}
+                aria-pressed={key.modifier === undefined ? undefined : latch !== 'off'}
+                title={key.title}
+                tabIndex={-1}
+                onPointerDown={(event) => {
+                    event.preventDefault();
+                    tick();
+                }}
+                onMouseDown={suppressFocus}
+                onClick={() => pressPanel(key)}
+                className="flex min-w-0 items-center justify-center rounded-lg text-sm font-semibold whitespace-nowrap active:brightness-150"
+                style={{
+                    height: KEY_BAR_KEY_SIZE_PX,
+                    padding: '0 8px',
+                    border: `1px solid ${latch === 'off' ? KEY_BORDER : tokens.accent}`,
+                    backgroundColor: latch === 'off' ? KEY_FILL : latch === 'once' ? KEY_FILL_ONCE : tokens.accent,
+                    color: latch === 'locked' ? tokens.windowBackground : tokens.textPrimary,
+                    touchAction: 'manipulation'
+                }}
+            >
+                {key.label}
+            </button>
+        );
+    };
+
+    const commands = KEY_PANEL_COMMANDS[set];
 
     return (
         <>
             {/*
              * The two transient surfaces sit ABOVE the bar and OVER the terminal, absolutely
              * positioned against the content area's own `relative` (the pane root's, until C9 put
-             * one bar at the window's bottom). Deliberately not in flow: the bar's 45 px is a
+             * one bar at the window's bottom). Deliberately not in flow: the bar's height is a
              * contract C2 and C3 lay out against, and a pill that changed the grid's height would
              * resize every PTY for fifteen seconds and then resize them back.
              */}
@@ -1167,75 +2205,109 @@ export function KeyBar({
                     </button>
                 </div>
             ) : null}
+            {panelOpen ? (
+                <>
+                    {/*
+                     * The outside tap: a clear layer over the whole window, under the panel. It
+                     * CONSUMES the tap that closes the panel, so that tap cannot also reach the
+                     * terminal (a click in a mouse-reporting TUI, or a keyboard nobody asked for).
+                     */}
+                    <div
+                        data-testid={`terminal-key-panel-scrim-${paneID}`}
+                        aria-hidden
+                        className="fixed inset-0"
+                        style={{ zIndex: 20, touchAction: 'none' }}
+                        onPointerDown={(event) => {
+                            event.preventDefault();
+                            event.stopPropagation();
+                            closePanel();
+                        }}
+                    />
+                    <div
+                        data-testid={`terminal-key-panel-${paneID}`}
+                        {...{ [KEY_PANEL_ATTR]: set }}
+                        role="dialog"
+                        aria-label="More keys"
+                        className="absolute right-2 left-2 flex flex-col gap-2 overflow-y-auto rounded-2xl p-2 shadow-lg"
+                        style={{
+                            zIndex: 30,
+                            bottom: KEY_BAR_HEIGHT_PX + 6,
+                            maxHeight: '70vh',
+                            border: `1px solid ${tokens.divider}`,
+                            backgroundColor: tokens.headerBackground,
+                            userSelect: 'none',
+                            WebkitUserSelect: 'none'
+                        }}
+                    >
+                        {/* ⌃ combos with Alt and Paste at the ends of the two rows: six columns. */}
+                        <div className="grid gap-1.5" style={{ gridTemplateColumns: 'repeat(6, minmax(0, 1fr))' }}>
+                            {[
+                                ...KEY_PANEL_CONTROL_KEYS.slice(0, 5),
+                                KEY_PANEL_EXTRA_KEYS[0],
+                                ...KEY_PANEL_CONTROL_KEYS.slice(5),
+                                KEY_PANEL_EXTRA_KEYS[1]
+                            ]
+                                .filter((key): key is KeyBarKey => key !== undefined)
+                                .map(renderPanelKey)}
+                        </div>
+                        <div className="grid gap-1.5" style={{ gridTemplateColumns: 'repeat(6, minmax(0, 1fr))' }}>
+                            {KEY_PANEL_FUNCTION_KEYS.map(renderPanelKey)}
+                        </div>
+                        {commands.length > 0 ? (
+                            <div className="flex flex-col gap-1">
+                                <span className="px-1 text-[11px] font-semibold tracking-wide uppercase" style={{ color: tokens.textTertiary }}>
+                                    {set === 'claude' ? 'Claude Code' : 'Codex'}
+                                </span>
+                                <div className="flex flex-wrap gap-1.5">{commands.map((command) => renderPanelKey(commandKey(command)))}</div>
+                            </div>
+                        ) : null}
+                    </div>
+                </>
+            ) : null}
             <div
                 data-testid={`terminal-key-bar-${paneID}`}
                 {...{ [KEY_BAR_ATTR]: '' }}
+                data-key-set={set}
                 role="toolbar"
                 aria-label="Terminal keys"
                 aria-orientation="horizontal"
-                className="flex w-full shrink-0 items-center gap-1 overflow-x-auto px-1"
+                className="flex w-full shrink-0 items-stretch gap-1 px-1"
                 style={{
                     height: KEY_BAR_HEIGHT_PX,
+                    boxSizing: 'border-box',
                     borderTop: `1px solid ${tokens.divider}`,
                     backgroundColor: tokens.headerBackground,
-                    // A horizontal drag scrolls the bar (15 keys at 44 px do not fit a 390 px
-                    // phone); a vertical one is left to the pane, where scrollback lives.
-                    touchAction: 'pan-x',
-                    scrollbarWidth: 'none'
+                    // A hold is a hold: no text selection, no loupe and no iOS callout on the keys.
+                    userSelect: 'none',
+                    WebkitUserSelect: 'none',
+                    WebkitTouchCallout: 'none'
                 }}
             >
-                {KEY_BAR_KEYS.map((key) => {
-                    // The keyboard key is one button with two faces, and which one it wears comes
-                    // from whether a keyboard is measurably on screen (device round 6, the state
-                    // above). Its `aria-pressed` means "the software keyboard is up", which is
-                    // the state the label describes.
-                    const toggle = key.action === 'toggleKeyboard';
-                    const face = !toggle ? key : keyboardShown ? KEYBOARD_TOGGLE_HIDE : KEYBOARD_TOGGLE_SHOW;
-                    const pressed = toggle ? keyboardShown : key.modifier === undefined ? undefined : sticky[key.modifier];
-                    const lit = key.modifier !== undefined && pressed === true;
-                    return (
-                        <button
-                            key={key.id}
-                            type="button"
-                            data-testid={`terminal-key-${key.id}-${paneID}`}
-                            {...{ [KEY_ATTR]: key.id }}
-                            aria-label={face.name}
-                            aria-pressed={pressed}
-                            title={face.title}
-                            /*
-                             * THE TAP MUST NOT TAKE THE CARET, and if it takes it anyway nothing
-                             * breaks. `suppressFocus` cancels the pointer-down, which is what
-                             * suppresses the focus change on every platform that honours it, and
-                             * `tabIndex={-1}` keeps the key out of the sequential focus order for
-                             * the rest. There is no restore behind them any more: handing the
-                             * caret back is how the previous cut summoned the software keyboard on
-                             * every tap (device round 3), and a key reaches the engine whether or
-                             * not the textarea is focused. The `click` that follows is unaffected
-                             * by a cancelled pointer-down, which is why activation still lives on
-                             * `onClick`; `onMouseDown` covers a browser with no pointer events.
-                             */
-                            tabIndex={-1}
-                            onPointerDown={suppressFocus}
-                            onMouseDown={suppressFocus}
-                            onClick={() => press(key)}
-                            className="flex shrink-0 items-center justify-center rounded text-sm font-medium whitespace-nowrap"
-                            style={{
-                                minWidth: key.wide === true ? KEY_BAR_KEY_SIZE_PX + 12 : KEY_BAR_KEY_SIZE_PX,
-                                height: KEY_BAR_KEY_SIZE_PX,
-                                padding: '0 8px',
-                                border: `1px solid ${tokens.divider}`,
-                                // A key is a tap target and nothing else: no double-tap zoom, no
-                                // 300 ms wait for one, whatever the bar's own `pan-x` allows
-                                // around it.
-                                touchAction: 'manipulation',
-                                backgroundColor: lit ? tokens.accent : tokens.surfaceBackground,
-                                color: lit ? tokens.windowBackground : tokens.textPrimary
-                            }}
-                        >
-                            {face.label}
-                        </button>
-                    );
-                })}
+                <div className="flex shrink-0 items-stretch gap-1">{KEY_BAR_LEFT_KEYS.map((key) => renderKey(key, 'end'))}</div>
+                {/*
+                 * The middle: the only part that scrolls. A horizontal drag scrolls it (`pan-x`); a
+                 * vertical one is left to the key under the finger, which is the swipe up.
+                 */}
+                <div
+                    className="flex min-w-0 flex-1"
+                    style={{ borderLeft: `1px solid ${tokens.divider}`, borderRight: `1px solid ${tokens.divider}` }}
+                >
+                    <div
+                        ref={middleRef}
+                        {...{ [KEY_MIDDLE_ATTR]: set }}
+                        onScroll={measureFade}
+                        className="flex h-full min-w-0 flex-1 items-stretch gap-1 overflow-x-auto px-1"
+                        style={{
+                            touchAction: 'pan-x',
+                            scrollbarWidth: 'none',
+                            overscrollBehaviorX: 'contain',
+                            ...(maskImage === undefined ? {} : { maskImage, WebkitMaskImage: maskImage })
+                        }}
+                    >
+                        {KEY_BAR_MIDDLE_KEYS[set].map((key) => renderKey(key, 'middle'))}
+                    </div>
+                </div>
+                <div className="flex shrink-0 items-stretch gap-1">{KEY_BAR_RIGHT_KEYS.map((key) => renderKey(key, 'end'))}</div>
             </div>
         </>
     );

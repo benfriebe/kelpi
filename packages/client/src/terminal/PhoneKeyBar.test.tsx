@@ -24,11 +24,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { KEY_BAR_HEIGHT_PX } from './KeyBar';
 import {
     PHONE_CONTENT_AREA_ATTR,
+    PHONE_HARDWARE_KEYBOARD_ATTR,
     PHONE_KEYBOARD_INSET_ATTR,
     PHONE_KEY_BAR_SLOT_ATTR,
     PhoneKeyBar
 } from './PhoneKeyBar';
 import { ENGINE_AUTOFOCUS_WINDOW_MS, TerminalPane } from './TerminalPane';
+import { isPhysicalKeyEvent, isSoftKeyEvent } from './hardware-keyboard';
 import { PHONE_KEYBOARD_SETTLE_MS } from './keyboard-inset';
 import {
     createFakePhoneWindow,
@@ -57,6 +59,11 @@ afterEach(() => {
     vi.useRealTimers();
 });
 
+/** The fields the hardware-keyboard rule reads, off a jsdom key event. */
+function shapeOf(event: KeyboardEvent): { key: string; code: string; keyCode: number; isComposing: boolean } {
+    return { key: event.key, code: event.code, keyCode: event.keyCode, isComposing: event.isComposing };
+}
+
 async function settle(): Promise<void> {
     await act(async () => {
         await Promise.resolve();
@@ -68,7 +75,7 @@ async function settle(): Promise<void> {
  * A pane's height, modelled: the window minus whatever the CONTENT ROW has taken off itself.
  *
  * jsdom has no layout, so the seam has to do the one piece of CSS C9 turns on - the row's bottom
- * padding, which is the bar's 45 px plus the keyboard's inset, and which every pane in the grid
+ * padding, which is the bar's height plus the keyboard's inset, and which every pane in the grid
  * loses because the grid is what fills the row. Both panes here are full-height siblings, so both
  * lose all of it; a stacked split would divide it, which is a layout fact and therefore the live
  * step's (`phone-key-bar-split`).
@@ -118,6 +125,7 @@ function ContentRow(props: {
     renderers: ReturnType<typeof createFakeRendererFactory>;
     reserve?: boolean | undefined;
     belowPx?: number | undefined;
+    agentKind?: string | null | undefined;
 }): ReactElement {
     const row = useRef<HTMLDivElement | null>(null);
     const focused = props.panes.find((pane) => pane.focused === true) ?? null;
@@ -148,6 +156,11 @@ function ContentRow(props: {
                 // The shell reserves for a TERMINAL pane only (`PhoneShell.tsx`); this mirrors it.
                 reserve={props.reserve === true && focused !== null && focused.terminal !== false}
                 belowPx={props.belowPx}
+                agentKind={props.agentKind}
+                // jsdom's key events are never trusted, so the seams run the real rule on the
+                // event as if it were (`hardware-keyboard.ts`).
+                isPhysicalKey={(event) => isPhysicalKeyEvent({ ...shapeOf(event), isTrusted: true })}
+                isSoftKey={(event) => isSoftKeyEvent({ ...shapeOf(event), isTrusted: true })}
                 measure={(element) => ({
                     width: WINDOW.width,
                     height: props.win.innerHeight - Number.parseFloat(element.style.paddingBottom || '0')
@@ -157,12 +170,15 @@ function ContentRow(props: {
     );
 }
 
-async function mount(panes: Pane[], { coarse = true, reserve = false, belowPx = 0 } = {}): Promise<Harness> {
+async function mount(
+    panes: Pane[],
+    { coarse = true, reserve = false, belowPx = 0, agentKind = undefined as string | null | undefined } = {}
+): Promise<Harness> {
     const win = createFakePhoneWindow({ ...WINDOW, coarse });
     const pty = createFakePtyApi();
     const renderers = createFakeRendererFactory({ cell: CELL });
     const element = (next: Pane[]): ReactElement => (
-        <ContentRow panes={next} win={win} pty={pty} renderers={renderers} reserve={reserve} belowPx={belowPx} />
+        <ContentRow panes={next} win={win} pty={pty} renderers={renderers} reserve={reserve} belowPx={belowPx} agentKind={agentKind} />
     );
     const view = render(element(panes));
     await settle();
@@ -269,7 +285,7 @@ describe('the window has ONE key bar', () => {
 
     /**
      * NOTHING IS DRAWN OVER A TERMINAL. The bar is out of flow, so the room it takes is the row's
-     * own padding: 45 px of it, which every pane in the grid loses through the `ResizeObserver` it
+     * own padding: the bar's height, which every pane in the grid loses through the `ResizeObserver` it
      * already has. The live step measures the rects; this pins the arithmetic.
      */
     it('makes room for itself in the row, so the grid ends where the bar starts', async () => {
@@ -642,5 +658,90 @@ describe('B1 - a one-pane switch keeps the bar\'s room while the next terminal m
         expect(h.bar()).toBeNull();
         await h.rerender([]);
         expect(h.padding()).toBe(0);
+    });
+});
+
+/**
+ * B3: which keys the middle shows, and when there is no bar at all.
+ *
+ * The middle follows the focused pane's agent kind, which the SHELL passes (this component finds
+ * its pane through the registry, which knows nothing about agents), and a hardware keyboard in use
+ * puts the bar away and gives its row back to the terminal.
+ */
+describe('B3: the key set, and a hardware keyboard', () => {
+    it('shows the shell set when the shell says nothing, and the agent set it names', async () => {
+        const shell = await mount([{ id: 'a', focused: true }]);
+        expect(shell.bar()?.getAttribute('data-key-set')).toBe('shell');
+        cleanup();
+        const claude = await mount([{ id: 'a', focused: true }], { agentKind: 'claude' });
+        expect(claude.bar()?.getAttribute('data-key-set')).toBe('claude');
+        expect(claude.key('shift-tab')).toBeTruthy();
+        cleanup();
+        const codex = await mount([{ id: 'a', focused: true }], { agentKind: 'codex' });
+        expect(codex.bar()?.getAttribute('data-key-set')).toBe('codex');
+        expect(codex.key('ctrl-g')).toBeTruthy();
+    });
+
+    it('puts the bar away on a hardware key, gives the row its height back, and returns for a software one', async () => {
+        const h = await mount([{ id: 'a', focused: true }]);
+        expect(h.bar()).not.toBeNull();
+        expect(h.padding()).toBe(KEY_BAR_HEIGHT_PX);
+
+        // A letter with its physical key in `code` is what the audit's typing looks like, and it
+        // proves nothing: the bar stays.
+        act(() => {
+            fireEvent.keyDown(document.body, { key: 'l', code: 'KeyL', keyCode: 76 });
+        });
+        expect(h.bar()).not.toBeNull();
+        // A modifier on its own is what only a hardware keyboard sends.
+        act(() => {
+            fireEvent.keyDown(document.body, { key: 'Shift', code: 'ShiftLeft', keyCode: 16 });
+        });
+        expect(h.bar()).toBeNull();
+        expect(h.padding()).toBe(0);
+        expect(h.row().hasAttribute(PHONE_HARDWARE_KEYBOARD_ATTR)).toBe(true);
+        // …and the pane got the bar's room back, through the resize path it already has.
+        await act(async () => {
+            observers.trigger();
+            await vi.advanceTimersByTimeAsync(200);
+        });
+        expect(h.renderer('a').rows).toBe(Math.floor(WINDOW.height / CELL.height));
+
+        // A software keystroke (Android's placeholder) means the person is on the glass again.
+        act(() => {
+            fireEvent.keyDown(document.body, { key: 'Unidentified', code: '', keyCode: 229 });
+        });
+        expect(h.bar()).not.toBeNull();
+        expect(h.padding()).toBe(KEY_BAR_HEIGHT_PX);
+        expect(h.row().hasAttribute(PHONE_HARDWARE_KEYBOARD_ATTR)).toBe(false);
+    });
+
+    it('comes back when a software keyboard takes space, and ignores a hardware key while one is up', async () => {
+        const h = await mount([{ id: 'a', focused: true }]);
+        act(() => {
+            fireEvent.keyDown(document.body, { key: 'Control', code: 'ControlLeft', keyCode: 17 });
+        });
+        expect(h.bar()).toBeNull();
+        // C7's attribute, which is how the window says a software keyboard is measurably up.
+        await act(async () => {
+            document.documentElement.setAttribute('data-keyboard-viewport', 'resizes-visual');
+            await Promise.resolve();
+        });
+        expect(h.bar()).not.toBeNull();
+        act(() => {
+            fireEvent.keyDown(document.body, { key: 'Control', code: 'ControlLeft', keyCode: 17 });
+        });
+        expect(h.bar()).not.toBeNull();
+        document.documentElement.removeAttribute('data-keyboard-viewport');
+    });
+
+    it('AND NOT ON DESKTOP: no key listener, so a desktop keyboard changes nothing', async () => {
+        const h = await mount([{ id: 'a', focused: true }], { coarse: false });
+        expect(h.bar()).toBeNull();
+        act(() => {
+            fireEvent.keyDown(document.body, { key: 'Shift', code: 'ShiftLeft', keyCode: 16 });
+        });
+        expect(h.row().hasAttribute(PHONE_HARDWARE_KEYBOARD_ATTR)).toBe(false);
+        expect(h.row().style.paddingBottom).toBe('');
     });
 });

@@ -27,6 +27,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { TopBar } from '../chrome/TopBar';
 import { mirroredPaneClip, subscribeTerminalPanes } from './pane-registry';
+import { PHONE_TERMINAL_FONT_SIZE_KEY, resetPhoneTerminalFontSizeForTests } from './phone-font-size';
 import { TERMINAL_MIRROR_ATTRIBUTE, TerminalPane } from './TerminalPane';
 import {
     createFakePtyApi,
@@ -54,6 +55,8 @@ afterEach(() => {
     cleanup();
     observers.restore();
     vi.restoreAllMocks();
+    // B3: the phone's text size is module state as well as `localStorage` (which the setup clears).
+    resetPhoneTerminalFontSizeForTests();
 });
 
 async function settle(): Promise<void> {
@@ -714,6 +717,32 @@ describe('a mirrored pane can pan without taking size control (#178)', () => {
             expect(pty.last().directInput.join('')).toBe('\u001b[<65;27;7M'.repeat(5));
         } else expect(pty.last().directInput).toEqual([]);
         expect(pty.last().input).toEqual([]);
+    });
+
+    /**
+     * B3: two fingers that spread are a PINCH, which is told from the pan above by the distance
+     * between them, and which sets this phone's text size. On a mirrored pane the engine stays on
+     * the owner's grid: only the canvas changes size, and nothing pans on the way.
+     */
+    it('a pinch on a mirrored phone pane changes the text size, not the grid, and does not pan', async () => {
+        const { host, canvas, pty, renderers } = await viewer(400, true);
+        const spread = (half: number) => [{ clientX: 240 - half, clientY: 220 }, { clientX: 240 + half, clientY: 220 }];
+        fireEvent.touchStart(canvas, { touches: spread(20).slice(0, 1), changedTouches: spread(20).slice(0, 1) });
+        fireEvent.touchStart(canvas, { touches: spread(20), changedTouches: spread(20).slice(1) });
+        fireEvent.touchMove(canvas, { touches: spread(40), changedTouches: spread(40) });
+        expect(host.style.transform).toMatch(/^scale\(/);
+        expect([host.scrollLeft, host.scrollTop]).toEqual([0, 0]);
+        fireEvent.touchEnd(canvas, { touches: spread(40).slice(0, 1), changedTouches: spread(40).slice(1) });
+        fireEvent.touchEnd(canvas, { touches: [], changedTouches: spread(40).slice(0, 1) });
+        await settle();
+        // The distance doubled: 13 x 2 is 26, which the phone clamp holds at 20.
+        expect(renderers.last().fontSizes).toEqual([20]);
+        expect([renderers.last().cols, renderers.last().rows]).toEqual([120, 30]);
+        expect([host.scrollLeft, host.scrollTop]).toEqual([0, 0]);
+        expect(host.style.transform).toBe('');
+        expect(localStorage.getItem(PHONE_TERMINAL_FONT_SIZE_KEY)).toBe('20');
+        expect(pty.last().input).toEqual([]);
+        expect(pty.last().directInput).toEqual([]);
     });
 });
 

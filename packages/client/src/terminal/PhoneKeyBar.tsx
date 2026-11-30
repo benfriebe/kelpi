@@ -82,6 +82,19 @@
  * the measured inset is zero and only the bar's own height is taken: the arithmetic path below is
  * for the browsers that ignore the meta (iOS, and Chrome's own `resizes-visual` default).
  *
+ * ## B3: which keys, and when there is no bar at all
+ *
+ * The phone UI rebuild gave the bar a middle chosen by the pane's kind (`KeyBar.tsx`'s header).
+ * The kind is the pane's `agentKind`, which this component does not have: the bar finds its
+ * terminal through the registry, and the registry knows engines, not agents. So the SHELL passes
+ * it ({@link PhoneKeyBarProps.agentKind}), and a shell that passes nothing gets the shell set,
+ * which is the safe default for a pane nobody has said anything about.
+ *
+ * And the bar steps aside while a HARDWARE keyboard is in use (`terminal/hardware-keyboard.ts`
+ * says how that is detected): the person has Esc, Ctrl and the arrows under their fingers, and the
+ * row the bar takes goes back to the terminal. The row's room goes with it, exactly as it does for
+ * a web pane, and comes back when a software keyboard does.
+ *
  * ## And nothing at all on a desktop
  *
  * Off the phone form factor this component renders NOTHING - no element, no listener, no
@@ -102,7 +115,8 @@ import {
 } from 'react';
 
 import { defaultFormFactorWindow, useFormFactor, type FormFactorWindow } from '../chrome/form-factor';
-import { KEY_BAR_HEIGHT_PX, KeyBar, type StickyModifiers } from './KeyBar';
+import { watchHardwareKeyboard } from './hardware-keyboard';
+import { KEY_BAR_HEIGHT_PX, KeyBar, keyBarSetFor, type StickyModifiers } from './KeyBar';
 import { PHONE_KEYBOARD_SETTLE_MS, keyboardBoxInset, watchSoftKeyboardMotion } from './keyboard-inset';
 import { paneHandle, subscribeTerminalPanes, terminalPanesVersion, type TerminalPaneHandle } from './pane-registry';
 import type { TerminalKeyInit } from './renderer';
@@ -129,6 +143,13 @@ export const PHONE_KEYBOARD_INSET_ATTR = 'data-phone-keyboard-inset';
 
 /** The bar's own box inside the content area, for the audit's selectors. */
 export const PHONE_KEY_BAR_SLOT_ATTR = 'data-phone-key-bar-slot';
+
+/**
+ * B3: written on the content row while a hardware keyboard has put the bar away, so the audit and a
+ * person reading the DOM can tell "no bar because a keyboard is attached" from "no bar because no
+ * terminal is focused".
+ */
+export const PHONE_HARDWARE_KEYBOARD_ATTR = 'data-phone-hardware-keyboard';
 
 export interface PhoneKeyBarProps {
     /**
@@ -188,6 +209,19 @@ export interface PhoneKeyBarProps {
      * the desktop's row) keeps the keyboard's whole inset.
      */
     readonly belowPx?: number | undefined;
+    /**
+     * B3: the focused pane's agent kind (`claude`, `codex`, or null for no agent), which picks the
+     * bar's middle keys (`KeyBar.tsx` `keyBarSetFor`). The SHELL passes it, from the pane's
+     * `agentKind` in its store, because this component finds its terminal through the registry and
+     * the registry knows nothing about agents. Omitted is the shell set.
+     */
+    readonly agentKind?: string | null | undefined;
+    /**
+     * B3 test seams for the hardware-keyboard rule (`terminal/hardware-keyboard.ts`): jsdom's key
+     * events are never trusted, so a test says which ones count. The defaults read the event.
+     */
+    readonly isPhysicalKey?: ((event: KeyboardEvent) => boolean) | undefined;
+    readonly isSoftKey?: ((event: KeyboardEvent) => boolean) | undefined;
 }
 
 export function PhoneKeyBar({
@@ -197,11 +231,38 @@ export function PhoneKeyBar({
     keyboardSettleMs,
     measure,
     reserve,
-    belowPx
+    belowPx,
+    agentKind,
+    isPhysicalKey,
+    isSoftKey
 }: PhoneKeyBarProps): ReactElement | null {
     const win = formFactorWindow ?? defaultFormFactorWindow();
     const phone = useFormFactor(win) === 'phone';
     const settleMs = keyboardSettleMs ?? PHONE_KEYBOARD_SETTLE_MS;
+
+    /*
+     * B3: a hardware keyboard in use puts the bar away (see the header). Watched only on a phone,
+     * like everything else here; a desktop binds nothing.
+     */
+    const [hardwareKeyboard, setHardwareKeyboard] = useState(false);
+    /** Read by `writeRowBox`, which is built once. */
+    const hardwareKeyboardRef = useRef(false);
+    hardwareKeyboardRef.current = hardwareKeyboard;
+    const physicalRef = useRef(isPhysicalKey);
+    physicalRef.current = isPhysicalKey;
+    const softRef = useRef(isSoftKey);
+    softRef.current = isSoftKey;
+    useEffect(() => {
+        if (!phone || typeof document === 'undefined') return;
+        const watch = watchHardwareKeyboard(document, setHardwareKeyboard, {
+            ...(physicalRef.current === undefined ? {} : { isPhysical: (event: KeyboardEvent) => physicalRef.current?.(event) === true }),
+            ...(softRef.current === undefined ? {} : { isSoft: (event: KeyboardEvent) => softRef.current?.(event) === true })
+        });
+        return () => {
+            watch.dispose();
+            setHardwareKeyboard(false);
+        };
+    }, [phone]);
 
     /*
      * The registry, re-read whenever it changes - and subscribed to ONLY on a phone.
@@ -238,7 +299,8 @@ export function PhoneKeyBar({
     // The room is held for a reserved pane before its handle lands; see `reserve`.
     const reserved = reserve === true && paneID !== null;
     const barShownRef = useRef(false);
-    barShownRef.current = target !== null || reserved;
+    // B3: and never while a hardware keyboard has put the bar away.
+    barShownRef.current = !hardwareKeyboard && (target !== null || reserved);
     /**
      * The pane every callback below acts on, read at CALL time.
      *
@@ -269,7 +331,7 @@ export function PhoneKeyBar({
      * The style write is imperative and the STATE write beside it is what moves the bar's own
      * `bottom`. Both happen in the task the viewport event arrived in; the state write costs this
      * component (and only this component) a render per frame of a keyboard animation, which is a
-     * 45 px strip of buttons re-rendering, not the pane grid.
+     * 50 px strip of buttons re-rendering, not the pane grid.
      */
     /**
      * The row's padding and the attributes that report it: the bar's height when there is a bar,
@@ -285,6 +347,8 @@ export function PhoneKeyBar({
         const bar = barShownRef.current ? KEY_BAR_HEIGHT_PX : 0;
         row.style.paddingBottom = `${String(bar + insetRef.current)}px`;
         row.setAttribute(PHONE_KEYBOARD_INSET_ATTR, String(insetRef.current));
+        if (hardwareKeyboardRef.current) row.setAttribute(PHONE_HARDWARE_KEYBOARD_ATTR, '');
+        else row.removeAttribute(PHONE_HARDWARE_KEYBOARD_ATTR);
     }, [contentRow]);
 
     const applyKeyboardInset = useCallback(
@@ -304,13 +368,13 @@ export function PhoneKeyBar({
         [contentRow, writeRowBox]
     );
 
-    // The bar appearing or going takes its 45 px with it: the row makes room for a bar that is
+    // The bar appearing or going takes its height with it: the row makes room for a bar that is
     // there and gives it back for one that is not, which is what a web pane taking the focus on a
-    // phone looks like from here.
+    // phone looks like from here, and what a hardware keyboard looks like since B3.
     useEffect(() => {
         if (!phone) return;
         writeRowBox();
-    }, [phone, target, reserved, writeRowBox]);
+    }, [phone, target, reserved, hardwareKeyboard, writeRowBox]);
 
     useEffect(() => {
         const row = contentRow.current;
@@ -348,6 +412,7 @@ export function PhoneKeyBar({
             row.style.removeProperty('padding-bottom');
             row.removeAttribute(PHONE_CONTENT_AREA_ATTR);
             row.removeAttribute(PHONE_KEYBOARD_INSET_ATTR);
+            row.removeAttribute(PHONE_HARDWARE_KEYBOARD_ATTR);
         };
     }, [phone, win, settleMs, applyKeyboardInset, writeRowBox, contentRow]);
 
@@ -371,7 +436,7 @@ export function PhoneKeyBar({
 
     // AND NOT ON DESKTOP: no element, no attributes, no bar. The content row is exactly the row
     // the app rendered before this component existed.
-    if (!phone || paneID === null || (target === null && !reserved)) return null;
+    if (!phone || paneID === null || hardwareKeyboard || (target === null && !reserved)) return null;
 
     return (
         <div
@@ -389,6 +454,7 @@ export function PhoneKeyBar({
         >
             <KeyBar
                 paneID={paneID}
+                keySet={keyBarSetFor(agentKind)}
                 sendKey={sendKey}
                 captureRoot={captureRoot}
                 setInputModifiers={setInputModifiers}

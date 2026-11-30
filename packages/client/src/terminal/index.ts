@@ -39,10 +39,22 @@ export {
 // grid share. Mounted by `App.tsx` around the content row and by nothing else.
 export {
     PHONE_CONTENT_AREA_ATTR,
+    PHONE_HARDWARE_KEYBOARD_ATTR,
     PHONE_KEYBOARD_INSET_ATTR,
     PhoneKeyBar,
     type PhoneKeyBarProps
 } from './PhoneKeyBar';
+
+// B3: this phone's own terminal text size (the pinch), for the phone's Settings to show and reset.
+export {
+    PHONE_TERMINAL_FONT_SIZE_KEY,
+    PHONE_TERMINAL_FONT_SIZE_MAX,
+    PHONE_TERMINAL_FONT_SIZE_MIN,
+    currentPhoneTerminalFontSize,
+    subscribePhoneTerminalFontSize,
+    usePhoneTerminalFontSize,
+    writePhoneTerminalFontSize
+} from './phone-font-size';
 
 // C1 (docs/MOBILE-PLAN.md §4): the phone key bar itself. Mounted by `PhoneKeyBar` and by nothing
 // else; exported so the sibling phone lanes can lay out against `KEY_BAR_HEIGHT_PX` without
@@ -55,12 +67,18 @@ export {
     KEY_BAR_HEIGHT_PX,
     KEY_BAR_KEYS,
     KEY_BAR_KEY_SIZE_PX,
+    KEY_BAR_MIDDLE_KEYS,
+    KEY_CAP_HEIGHT_PX,
+    KEY_PANEL_ATTR,
     KeyBar,
     PASTE_FIELD_ATTR,
     dispatchPaste,
+    keyBarSetFor,
     withSticky,
     type KeyBarKey,
     type KeyBarProps,
+    type KeyBarSet,
+    type ModifierLatch,
     type StickyModifier,
     type StickyModifiers
 } from './KeyBar';

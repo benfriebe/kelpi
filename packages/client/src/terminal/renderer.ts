@@ -472,6 +472,21 @@ export interface TerminalRenderer {
      */
     remeasure?(cellHeightAdjust?: number): void;
     /**
+     * Change the font size on the LIVE engine, without a rebuild (phone UI rebuild B3: the pinch).
+     *
+     * Every other font change rebuilds the engine (`TerminalPane`'s engine effect has `fontSize`
+     * in its dependencies), which is right for a settings write that arrives once and wrong for a
+     * gesture: a rebuild is a blank pane, a re-attach and a replay, and the pinch has just shown
+     * the person the size they asked for. Both engines take a font size after `open()` (ghostty-web
+     * `handleOptionChange('fontSize')`, which re-measures the cell and resizes the canvas at the
+     * grid it holds; xterm.js's own option setter), so the pane changes the size in place and then
+     * re-measures its grid the way the row-height change does. `cellHeightAdjust` is the row
+     * adjustment resolved against the NEW size, because a percentage is a percentage of it.
+     *
+     * Optional: a fake or a third engine without it gets the rebuild instead.
+     */
+    setFontSize?(size: number, cellHeightAdjust?: number): void;
+    /**
      * Is the engine currently holding its paint across a resize→replay window? (§N24.)
      *
      * Diagnostics only — the pane mirrors it into a `data-` attribute so the audit can assert
@@ -558,6 +573,8 @@ export interface EngineHandle {
      * with a row-height option takes the freshly resolved adjustment here.
      */
     remeasure?(cellHeightAdjust?: number): void;
+    /** The live font size change. See `TerminalRenderer.setFontSize`. */
+    setFontSize?(size: number, cellHeightAdjust?: number): void;
     /** Force a full redraw. */
     repaint?(): void;
     /**
@@ -1641,6 +1658,23 @@ class AdapterRenderer implements TerminalRenderer {
         this.swallow(() => this.handle?.remeasure?.(cellHeightAdjust));
     }
 
+    setFontSize(size: number, cellHeightAdjust?: number): void {
+        if (this.disposed || this.poisoned) return;
+        if (!Number.isFinite(size) || size <= 0) return;
+        // The adapter's own copy first: `cellSize()` falls back to an estimate off these two
+        // before the engine has measured, and an estimate at the old size would be a wrong grid.
+        this.options = {
+            ...this.options,
+            fontSize: size,
+            ...(this.engine === 'ghostty' && cellHeightAdjust !== undefined && Number.isFinite(cellHeightAdjust)
+                ? { cellHeightAdjust: Math.round(cellHeightAdjust) }
+                : {})
+        };
+        // Swallowed like `remeasure`: a size that did not take leaves the engine drawing at the
+        // old one, which is a cosmetic fault and no reason to poison a pane whose PTY is fine.
+        this.swallow(() => this.handle?.setFontSize?.(size, cellHeightAdjust));
+    }
+
     revealMatch(match: TerminalMatchLocation): void {
         if (this.disposed || this.poisoned) return;
         // Cosmetic: a scroll or a selection that did not take is not worth poisoning a pane
@@ -2235,6 +2269,9 @@ class AdapterRenderer implements TerminalRenderer {
                 // The font can settle while the loader still holds the fallback adjustment.
                 const adjustment = this.options.cellHeightAdjust;
                 handle.remeasure?.(adjustment === loadOptions.cellHeightAdjust ? undefined : adjustment);
+                // B3: a size set while the loader was in flight (the phone's pinch, in another
+                // pane) has nowhere to go until now.
+                if (this.options.fontSize !== loadOptions.fontSize) handle.setFontSize?.(this.options.fontSize, adjustment);
             } catch {
                 /* a failed remeasure leaves the engine on its construction metrics */
             }
@@ -2417,6 +2454,18 @@ export const loadGhosttyEngine: EngineLoader = async (options) => {
             } else {
                 terminal.refreshMetrics();
             }
+        },
+        setFontSize: (size: number, cellHeightAdjust?: number): void => {
+            // Row height first, then the size: each assignment is the engine's own option
+            // setter (`handleOptionChange`), which re-measures the cell and resizes the canvas
+            // at the grid it holds, and the second one measures against both new values. The
+            // pane re-measures its GRID afterwards (`TerminalPane`), as it does for the row
+            // height alone.
+            if (cellHeightAdjust !== undefined && Number.isFinite(cellHeightAdjust) &&
+                Math.round(cellHeightAdjust) !== terminal.options.cellHeightAdjust) {
+                terminal.options.cellHeightAdjust = Math.round(cellHeightAdjust);
+            }
+            if (size !== terminal.options.fontSize) terminal.options.fontSize = size;
         },
         // §N20 — `ghostty_surface_set_focus`'s port. Safe before `open()`: the engine keeps the
         // flag and hands it to the renderer it builds there (`0.4.0-kelpi.4`).
@@ -2662,6 +2711,11 @@ export const loadXtermEngine: EngineLoader = async (options) => {
             const family = terminal.options.fontFamily ?? options.fontFamily;
             terminal.options.fontFamily = `${family}, monospace`;
             terminal.options.fontFamily = family;
+        },
+        setFontSize: (size: number): void => {
+            // xterm.js re-measures its cell and re-renders on its own option setter; this engine
+            // has no row-height option, so the adjustment is not its business.
+            terminal.options.fontSize = size;
         },
         repaint: (): void => {
             terminal.refresh(0, Math.max(0, terminal.rows - 1));

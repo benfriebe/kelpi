@@ -278,7 +278,7 @@ export const MODIFIER_LOCK_WINDOW_MS = 400;
 /**
  * The haptic tick, in ms, on platforms that have one (Android: `navigator.vibrate`). 8 ms is the
  * short end of a keyboard click; iOS exposes no vibration to a page at all, which is why every key
- * also has a drawn pressed state.
+ * also has a drawn pressed state. It ticks when a key acts, never on touch-down (see `tick`).
  */
 export const KEY_HAPTIC_MS = 8;
 
@@ -1645,8 +1645,24 @@ export function KeyBar({
         [setLatch]
     );
 
+    // ── B3: the haptic tick ─────────────────────────────────────────────────────────
+    //
+    // The tick says "a key went", so it comes when a key ACTS (a tap's release, a swipe, a hold or
+    // the first repeat firing), never when a finger lands. A finger landing on the middle is as
+    // often the start of a scroll as a press, and the browser only says which after it has moved:
+    // ticking on the way down buzzed every scroll of the middle with nothing typed (device round 2,
+    // 2026-12-01). The drawn pressed state is what answers the finger landing.
+
+    const vibrateRef = useRef<((ms: number) => void) | null>(null);
+    vibrateRef.current = vibrate === undefined ? defaultVibrate() : vibrate;
+    /** Android only, in practice: iOS has no `navigator.vibrate`, so this is a no-op there. */
+    const tick = useCallback((): void => {
+        vibrateRef.current?.(KEY_HAPTIC_MS);
+    }, []);
+
     const press = useCallback(
         (key: KeyBarKey): void => {
+            tick();
             // THE ONE FOCUS THE BAR IS ALLOWED, and only in one direction: the person tapped a
             // key that says "Show", which is them asking for the keyboard. With a keyboard on
             // screen the same key is a dismiss, exactly as before.
@@ -1690,17 +1706,8 @@ export function KeyBar({
             if (key.action !== undefined || key.init === undefined) return;
             sendWithLatch(key.init);
         },
-        [hideKeyboard, isEngineCaret, requestPaste, sendWithLatch, showKeyboard, spendLatch, tapModifier, typeText]
+        [hideKeyboard, isEngineCaret, requestPaste, sendWithLatch, showKeyboard, spendLatch, tapModifier, tick, typeText]
     );
-
-    // ── B3: the haptic tick ─────────────────────────────────────────────────────────
-
-    const vibrateRef = useRef<((ms: number) => void) | null>(null);
-    vibrateRef.current = vibrate === undefined ? defaultVibrate() : vibrate;
-    /** Android only, in practice: iOS has no `navigator.vibrate`, so this is a no-op there. */
-    const tick = useCallback((): void => {
-        vibrateRef.current?.(KEY_HAPTIC_MS);
-    }, []);
 
     // ── B3: the Ctrl panel ──────────────────────────────────────────────────────────
     //
@@ -1813,7 +1820,6 @@ export function KeyBar({
             // A second finger on another key ends the first one's gesture, with nothing sent.
             dropGesture();
             swallowClickRef.current = null;
-            tick();
             const gesture: KeyGesture = {
                 key,
                 pointerId: pointerIdOf(event),
@@ -1852,6 +1858,8 @@ export function KeyBar({
                         if (gesture.latch === null) {
                             gesture.latch = armedModifiers(stickyRef.current);
                             spendLatch();
+                            // One tick as the hold starts typing, not one per repeat.
+                            tick();
                         }
                         gesture.fired = true;
                         raise(withSticky(init, gesture.latch));
@@ -1902,9 +1910,12 @@ export function KeyBar({
             if (gesture.fired) return;
             const kind = classifyKeyGesture(gesture.dx, gesture.dy);
             if (kind === 'tap') press(gesture.key);
-            else if (kind === 'up' && gesture.key.up !== undefined) sendWithLatch(gesture.key.up.init);
+            else if (kind === 'up' && gesture.key.up !== undefined) {
+                tick();
+                sendWithLatch(gesture.key.up.init);
+            }
         },
-        [dropGesture, press, sendWithLatch]
+        [dropGesture, press, sendWithLatch, tick]
     );
 
     /** The browser took the touch (the middle's horizontal scroll): nothing is sent. */
@@ -2066,10 +2077,7 @@ export function KeyBar({
                 aria-pressed={key.modifier === undefined ? undefined : latch !== 'off'}
                 title={key.title}
                 tabIndex={-1}
-                onPointerDown={(event) => {
-                    event.preventDefault();
-                    tick();
-                }}
+                onPointerDown={(event) => event.preventDefault()}
                 onMouseDown={suppressFocus}
                 onClick={() => pressPanel(key)}
                 className="flex min-w-0 items-center justify-center rounded-lg text-sm font-semibold whitespace-nowrap active:brightness-150"

@@ -295,13 +295,36 @@ describe('a tap, a click, and the click after a tap', () => {
         expect(bar.sent).toEqual([]);
     });
 
-    it('draws the pressed state while the finger is down, and ticks the haptic on Android', () => {
+    it('draws the pressed state while the finger is down, and ticks the haptic only when the key acts', () => {
         const bar = mountBar();
         pointer(bar.key('esc'), 'pointerdown');
         expect(bar.key('esc').hasAttribute('data-pressed')).toBe(true);
-        expect(bar.vibrations).toEqual([KEY_HAPTIC_MS]);
+        // A finger landing may be the start of a scroll of the middle: no tick yet.
+        expect(bar.vibrations).toEqual([]);
         pointer(bar.key('esc'), 'pointerup');
         expect(bar.key('esc').hasAttribute('data-pressed')).toBe(false);
+        expect(bar.vibrations).toEqual([KEY_HAPTIC_MS]);
+    });
+
+    it('does not tick for a touch the browser took to scroll the middle (device round 2)', () => {
+        const bar = mountBar();
+        for (const id of ['tab', 'slash', 'pipe']) {
+            pointer(bar.key(id), 'pointerdown');
+            pointer(bar.key(id), 'pointercancel');
+        }
+        advance(2_000);
+        expect(bar.sent).toEqual([]);
+        expect(bar.vibrations).toEqual([]);
+    });
+
+    it('ticks once when a held arrow starts repeating, not once per repeat', () => {
+        const bar = mountBar();
+        pointer(bar.key('left'), 'pointerdown');
+        expect(bar.vibrations).toEqual([]);
+        advance(2_000);
+        expect(bar.sent.length).toBeGreaterThan(3);
+        pointer(bar.key('left'), 'pointerup');
+        expect(bar.vibrations).toEqual([KEY_HAPTIC_MS]);
     });
 
     it('treats a wobble under the swipe distance as a tap', () => {

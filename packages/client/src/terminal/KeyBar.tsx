@@ -1063,8 +1063,11 @@ function capStyle(key: KeyBarKey, state: { readonly down: boolean; readonly latc
         height: KEY_CAP_HEIGHT_PX,
         padding: arrowLike ? 0 : '0 8px',
         borderRadius: 9,
-        border: `1px solid ${once || locked ? tokens.accent : KEY_BORDER}`,
-        borderBottomWidth: 2,
+        // Longhands only: React warns (and can mis-style on a rerender) when the `border` shorthand
+        // and a longhand both change. The 2 px bottom is the key's depth.
+        borderStyle: 'solid',
+        borderWidth: '1px 1px 2px',
+        borderColor: once || locked ? tokens.accent : KEY_BORDER,
         backgroundColor: fill,
         color: locked ? tokens.windowBackground : tokens.textPrimary,
         // The pressed key sinks by its own bottom border, the way a physical key travels.

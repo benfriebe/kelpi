@@ -1,7 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import type { KelpiRuntime } from '../state';
-import { openPhonePane } from './new-pane';
+import { NOW, fakeCreateHost } from './create/testing';
+import { agentInputReady, codexComposerShown, openPhoneAgentTab, openPhonePane, trustDialogShown } from './new-pane';
 
 function fakeRuntime(replies: Record<string, unknown> = {}): { runtime: KelpiRuntime; calls: { command: string; input: unknown }[] } {
     const calls: { command: string; input: unknown }[] = [];
@@ -78,5 +79,177 @@ describe('openPhonePane', () => {
         expect(await openPhonePane(target(runtime), 'terminal', noSleep)).toBe('workspace not found');
         const empty = fakeRuntime().runtime;
         expect(await openPhonePane({ runtime: empty, workspaceID: 'w1', anchorPaneID: null, repoPath: null }, 'diff', noSleep)).toBe('This pane has no folder to diff.');
+    });
+});
+
+// ── an agent in a new tab (the New sheet) ───────────────────────────────────────────────
+
+describe('openPhoneAgentTab', () => {
+    const W = 'AAAAAAAA-0000-4000-8000-000000000001';
+    const P0 = 'DDDDDDDD-0000-4000-8000-000000000001';
+    const P_NEW = 'DDDDDDDD-0000-4000-8000-000000000002';
+
+    /** A host whose `workspace-tab-new` really opens the tab in its mirror, and whose screen the test writes. */
+    function agentHost(settings: Record<string, unknown> = {}) {
+        const fake = fakeCreateHost({
+            key: 'origin',
+            settings,
+            build: (daemon) => daemon.dispatch({ type: 'create-workspace', id: W, paneID: P0, name: 'notes', color: 'green', now: NOW })
+        });
+        fake.answer('raw:workspace-tab-new', () => {
+            fake.daemon.dispatch({
+                type: 'create-tab',
+                workspaceID: W,
+                tabID: 'tab-2',
+                focus: true,
+                create: { type: 'create-pane', workspaceID: W, paneID: P_NEW, now: NOW, workingDirectory: '/Users/test', focus: true }
+            });
+            fake.sync();
+            return { ok: true, workspace_id: W, tab_id: 'tab-2', pane_id: P_NEW, kind: 'terminal' };
+        });
+        const screens: string[] = [];
+        fake.answer('capturePane', () => ({ ok: true, text: screens.length > 1 ? (screens.shift() ?? '') : (screens[0] ?? '') }));
+        return { fake, screens };
+    }
+
+    /** Bind a session to the new pane, as Claude Code's SessionStart hook does. */
+    function bindSession(fake: ReturnType<typeof agentHost>['fake']): void {
+        const state = fake.daemon.getState();
+        fake.host.runtime.store.getState().applySnapshot(50, {
+            ...state,
+            workspaces: state.workspaces.map((workspace) => ({
+                ...workspace,
+                panes: workspace.panes.map((pane) => (pane.id === P_NEW ? { ...pane, agentKind: 'claude', agentSessionID: 's-1' } : pane))
+            }))
+        } as never);
+    }
+
+    it('sends to the agent, never to the shell: the host’s own command alone, then the prompt pasted and Enter on its own', async () => {
+        const { fake, screens } = agentHost({ agentClaudeCommand: 'claude --model opus' });
+        screens.push('me@studio ~ % ', '╭ Claude Code ╮\n> ');
+        const tabs: string[] = [];
+        const result = await openPhoneAgentTab(
+            { runtime: fake.host.runtime, workspaceID: W },
+            { kind: 'claude', prompt: "logout it's $HOME\tand `x`", send: true },
+            {
+                onTab: (pane) => tabs.push(pane),
+                sleep: () => {
+                    bindSession(fake);
+                    return Promise.resolve();
+                }
+            }
+        );
+        expect(result).toEqual({ ok: true, paneID: P_NEW, delivered: 'sent' });
+        expect(tabs).toEqual([P_NEW]);
+        expect(fake.sent('raw:workspace-tab-new')).toEqual([{ command: 'workspace-tab-new', workspace_id: W, kind: 'terminal' }]);
+        // The prompt is pasted as it is: no shell ever reads it, so nothing in it needs quoting.
+        expect(fake.sent('sendText')).toEqual([
+            { target: P_NEW, text: 'claude --model opus' },
+            { target: P_NEW, text: "logout it's $HOME\tand `x`", bare: true }
+        ]);
+        expect(fake.sent('sendKey')).toEqual([{ target: P_NEW, key: 'enter' }]);
+        const order = fake.calls.map((call) => call.command).filter((command) => command === 'sendText' || command === 'sendKey');
+        expect(order).toEqual(['sendText', 'sendText', 'sendKey']);
+    });
+
+    it('calls a send whose Enter failed a prefill: the prompt is in the agent’s input, unsent', async () => {
+        const { fake, screens } = agentHost();
+        screens.push('$ ', '› Ask Codex to do anything');
+        fake.answer('sendKey', { ok: false, error: 'pane not found' });
+        const result = await openPhoneAgentTab({ runtime: fake.host.runtime, workspaceID: W }, { kind: 'codex', prompt: 'Why?', send: true }, { sleep: noSleep });
+        expect(result).toEqual({ ok: true, paneID: P_NEW, delivered: 'prefilled' });
+    });
+
+    it('types nothing before the phone has had the pane and its shell has drawn (the spawn gate)', async () => {
+        const { fake, screens } = agentHost();
+        screens.push('', '', '$ ');
+        const order: string[] = [];
+        await openPhoneAgentTab({ runtime: fake.host.runtime, workspaceID: W }, { kind: 'codex', prompt: '', send: true }, { onTab: () => order.push('tab'), sleep: noSleep });
+        expect(order).toEqual(['tab']);
+        const commands = fake.calls.map((call) => call.command);
+        expect(commands.indexOf('sendText')).toBeGreaterThan(commands.lastIndexOf('capturePane'));
+        expect(fake.sent('sendText')).toEqual([{ target: P_NEW, text: 'codex' }]);
+    });
+
+    it('prefills Codex once its composer is drawn and at rest, pasted unsent', async () => {
+        const { fake, screens } = agentHost();
+        screens.push('$ ', '$ codex', 'Trust this folder?\n› 1. Trust and continue', '› Ask Codex to do anything', '› Ask Codex to do anything');
+        const result = await openPhoneAgentTab({ runtime: fake.host.runtime, workspaceID: W }, { kind: 'codex', prompt: 'Why?\nLook first.  ', send: false }, { sleep: noSleep });
+        expect(result).toEqual({ ok: true, paneID: P_NEW, delivered: 'prefilled' });
+        expect(fake.sent('sendText')).toEqual([
+            { target: P_NEW, text: 'codex' },
+            // Normalized as the daemon does: trailing whitespace gone, newline kept, no Enter.
+            { target: P_NEW, text: 'Why?\nLook first.', bare: true }
+        ]);
+    });
+
+    it('prefills Claude Code only once its SessionStart hook has bound a session to the pane', async () => {
+        const { fake, screens } = agentHost();
+        screens.push('$ ', '╭ Claude Code ╮\n> ');
+        let looks = 0;
+        const sleep = (): Promise<void> => {
+            looks += 1;
+            if (looks === 6) bindSession(fake);
+            return Promise.resolve();
+        };
+        const result = await openPhoneAgentTab({ runtime: fake.host.runtime, workspaceID: W }, { kind: 'claude', prompt: 'Summarise', send: false }, { sleep });
+        expect(result).toEqual({ ok: true, paneID: P_NEW, delivered: 'prefilled' });
+        expect(looks).toBeGreaterThanOrEqual(6);
+    });
+
+    it('pastes nothing when the agent never shows its input, and says why', async () => {
+        const { fake, screens } = agentHost();
+        screens.push('$ ', 'zsh: command not found: claude\n$ ');
+        let clock = 0;
+        const result = await openPhoneAgentTab(
+            { runtime: fake.host.runtime, workspaceID: W },
+            { kind: 'claude', prompt: 'Summarise', send: false },
+            {
+                sleep: () => {
+                    clock += 1_000;
+                    return Promise.resolve();
+                },
+                now: () => clock
+            }
+        );
+        expect(result).toEqual({ ok: false, opened: true, paneID: P_NEW, outcome: 'fallback', reason: 'timeout' });
+        expect(fake.sent('sendText')).toEqual([{ target: P_NEW, text: 'claude' }]);
+    });
+
+    it('refuses before opening anything: a prompt the daemon would refuse, a tab the host would not open', async () => {
+        const { fake } = agentHost();
+        expect(await openPhoneAgentTab({ runtime: fake.host.runtime, workspaceID: W }, { kind: 'claude', prompt: 'a\u0000b', send: true }, { sleep: noSleep })).toEqual({
+            ok: false,
+            opened: false,
+            error: 'agent_prompt may not contain a NUL character'
+        });
+        expect(fake.calls).toEqual([]);
+        fake.answer('raw:workspace-tab-new', { ok: false, error: 'workspace-tab-new requires a known workspace_id' });
+        expect(await openPhoneAgentTab({ runtime: fake.host.runtime, workspaceID: 'gone' }, { kind: 'claude', prompt: 'x', send: true }, { sleep: noSleep })).toEqual({
+            ok: false,
+            opened: false,
+            error: 'workspace-tab-new requires a known workspace_id'
+        });
+    });
+});
+
+describe('the agent’s input', () => {
+    it('knows Codex’s composer from a menu’s cursor, and a trust dialog when it sees one', () => {
+        expect(codexComposerShown('› Ask Codex to do anything')).toBe(true);
+        expect(codexComposerShown('› 1. Trust and continue')).toBe(false);
+        expect(trustDialogShown('claude', 'Quick safety check: Is this a project you created or\n one you trust?')).toBe(true);
+        expect(trustDialogShown('codex', 'Trust this folder? Codex can read')).toBe(true);
+    });
+
+    it('is Claude Code’s once its session is bound, the trust dialog’s words lingering or not', () => {
+        expect(agentInputReady('claude', { agentKind: null, agentSessionID: null }, '> ')).toBe(false);
+        expect(agentInputReady('claude', { agentKind: 'claude', agentSessionID: 's' }, '> ')).toBe(true);
+        const lingering = 'Is this a project you created or one you trust?\n> ';
+        expect(agentInputReady('claude', { agentKind: 'claude', agentSessionID: 's' }, lingering)).toBe(true);
+    });
+
+    it('is never a shell’s: a missing Codex with a prompt that looks like its composer is not ready', () => {
+        expect(agentInputReady('codex', { agentKind: null, agentSessionID: null }, '› codex\nzsh: command not found: codex\n› ')).toBe(false);
+        expect(agentInputReady('codex', { agentKind: null, agentSessionID: null }, '› Ask Codex to do anything')).toBe(true);
     });
 });

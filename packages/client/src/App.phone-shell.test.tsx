@@ -835,11 +835,11 @@ describe('Next', () => {
 });
 
 describe('New workspace', () => {
-    /** The bottom bar's New, then New workspace: the way to one today. */
+    /** The bottom bar's New, then Workspace: the way to one today. */
     function openSheet(): void {
         if (screen.queryByTestId('phone-back') !== null) tap('phone-back');
         tap('phone-new');
-        tap('phone-new-sheet-workspace');
+        tap('phone-create-kind-workspace');
     }
 
     function created(h: Harness): Record<string, unknown> | undefined {
@@ -870,7 +870,7 @@ describe('New workspace', () => {
         expect(screen.getByTestId('phone-new-workspace-create').textContent).toBe('Creating…');
         h.answer('workspace-create', { ok: true, workspace_id: W1 });
         await waitFor(() => {
-            expect(screen.queryByTestId('phone-new-workspace-sheet')).toBeNull();
+            expect(screen.queryByTestId('phone-create-sheet')).toBeNull();
         });
         expect(screenOf()).toBe('session');
     });
@@ -968,7 +968,7 @@ describe('New workspace', () => {
         fireEvent.change(screen.getByTestId('phone-new-workspace-name'), { target: { value: 'remote-api' } });
         submit();
         await waitFor(() => {
-            expect(screen.queryByTestId('phone-new-workspace-sheet')).toBeNull();
+            expect(screen.queryByTestId('phone-create-sheet')).toBeNull();
         });
         const calls = h.remotes.get(PAIRING_URL)?.calls ?? [];
         const create = calls.find((call) => call.startsWith('workspace-create:'));
@@ -1012,24 +1012,126 @@ describe('new panes', () => {
         expect(h.commands().find((command) => command['command'] === 'pane-create')).toMatchObject({ workspace: W1, focus: true });
     });
 
-    it('starts an agent from + Agent, but types nothing until the phone has had the pane (the spawn gate)', async () => {
+    it('starts an agent from + Agent in a new tab of this workspace, but types nothing until the phone has had the pane (the spawn gate)', async () => {
         const h = setup();
         tap('phone-switcher-pill');
         tap('phone-switcher-new-agent');
-        expect(screen.getByTestId('phone-new-agent')).toBeTruthy();
-        tap('phone-new-agent-pane-claude');
-        h.answer('pane-create', { ok: true, pane_id: PANE_B });
+        expect(screen.getByTestId('phone-create-sheet')).toBeTruthy();
+        expect(screen.getByTestId('phone-create-where-chip').textContent).toContain('this workspace');
+        fireEvent.change(screen.getByTestId('phone-create-prompt'), { target: { value: 'Explain the failing test' } });
+        tap('phone-create-start');
+        expect(h.commands().find((command) => command['command'] === 'workspace-tab-new')).toMatchObject({ workspace_id: W1, kind: 'terminal' });
+        h.answer('workspace-tab-new', { ok: true, workspace_id: W1, pane_id: PANE_B });
+        await waitFor(() => {
+            expect(screen.queryByTestId('phone-create-sheet')).toBeNull();
+        });
+        expect(screenOf()).toBe('session');
         await new Promise((resolve) => setTimeout(resolve, 20));
         expect(h.commands().some((command) => command['command'] === 'pane-send' || command['command'] === 'pane-capture')).toBe(false);
     });
 
-    it('opens a pane of any kind from the bottom bar’s New, in the last workspace, and shows its session', () => {
+    it('opens a terminal from the bottom bar’s New, in the last workspace, and shows its session', () => {
         const h = setup({ landing: true });
         tap('phone-new');
-        expect(screen.getByTestId('phone-new-sheet').textContent).toContain('dev');
-        tap('phone-new-sheet-pane-terminal');
+        tap('phone-create-kind-terminal');
+        expect(screen.getByTestId('phone-create-terminal').textContent).toContain('dev');
+        tap('phone-create-open-terminal');
         expect(screenOf()).toBe('session');
         expect(h.commands().find((command) => command['command'] === 'pane-create')).toMatchObject({ workspace: W1, focus: true });
+    });
+
+    it('opens the other kinds in the workspace on screen from New’s Terminal', () => {
+        const h = setup();
+        tap('phone-switcher-pill');
+        tap('phone-switcher-new-agent');
+        tap('phone-create-kind-terminal');
+        tap('phone-create-pane-scratchpad');
+        expect(screen.queryByTestId('phone-create-sheet')).toBeNull();
+        expect(screenOf()).toBe('session');
+        expect(h.commands().find((command) => command['command'] === 'create-scratchpad')).toMatchObject({ workspace_id: W1 });
+    });
+});
+
+/**
+ * Search and New open with the keyboard: iOS raises it only for a focus that happens inside the
+ * user's own tap, so the field must be focused before the click that opened the sheet has finished
+ * bubbling. jsdom has no keyboard; a listener on the document runs after React's own (on the
+ * root) and reads where the caret is at that moment.
+ */
+describe('Search and New', () => {
+    function focusedInTheTap(testID: string): string | null {
+        let focused: string | null = null;
+        const record = (): void => {
+            focused = (document.activeElement as HTMLElement | null)?.getAttribute('data-testid') ?? null;
+        };
+        document.addEventListener('click', record);
+        try {
+            act(() => {
+                screen.getByTestId(testID).dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+            });
+        } finally {
+            document.removeEventListener('click', record);
+        }
+        return focused;
+    }
+
+    it('focuses Search’s field inside the tap that opens it, from the bottom bar and from the switcher', () => {
+        setup({ landing: true });
+        expect(focusedInTheTap('phone-search')).toBe('phone-search-field');
+        tap('phone-search-cancel');
+        tap('phone-root-workspaces');
+        tap(`phone-workspace-row-${W1}`);
+        tap('phone-switcher-pill');
+        expect(focusedInTheTap('phone-switcher-search')).toBe('phone-search-field');
+        expect(screen.getByTestId('phone-shell').getAttribute('data-phone-sheet')).toBe('search');
+    });
+
+    it('focuses New’s prompt inside the tap that opens it', () => {
+        setup({ landing: true });
+        expect(focusedInTheTap('phone-new')).toBe('phone-create-prompt');
+        expect(screen.getByTestId('phone-shell').getAttribute('data-phone-sheet')).toBe('new');
+    });
+
+    it('runs Search’s "New agent here" into New, on Agent, in this workspace', () => {
+        setup();
+        tap('phone-switcher-pill');
+        tap('phone-switcher-search');
+        fireEvent.change(screen.getByTestId('phone-search-field'), { target: { value: 'agent here' } });
+        fireEvent.keyDown(screen.getByTestId('phone-search-field'), { key: 'Enter' });
+        expect(screen.queryByTestId('phone-search-sheet')).toBeNull();
+        expect(screen.getByTestId('phone-create-where-chip').textContent).toBe('inthis workspace');
+        expect(document.activeElement).toBe(screen.getByTestId('phone-create-prompt'));
+    });
+
+    it('runs Search’s Close pane only on the second choice, and its Show layout from a session', () => {
+        const h = setup();
+        tap('phone-back');
+        tap('phone-root-workspaces');
+        tap(`phone-workspace-row-${W1}`);
+        tap('phone-switcher-pill');
+        tap('phone-switcher-search');
+        fireEvent.change(screen.getByTestId('phone-search-field'), { target: { value: 'close pane' } });
+        fireEvent.keyDown(screen.getByTestId('phone-search-field'), { key: 'Enter' });
+        expect(h.commands().some((command) => command['command'] === 'pane-close')).toBe(false);
+        fireEvent.keyDown(screen.getByTestId('phone-search-field'), { key: 'Enter' });
+        expect(h.commands().find((command) => command['command'] === 'pane-close')).toBeTruthy();
+        tap('phone-switcher-pill');
+        tap('phone-switcher-search');
+        fireEvent.change(screen.getByTestId('phone-search-field'), { target: { value: 'show layout' } });
+        fireEvent.keyDown(screen.getByTestId('phone-search-field'), { key: 'Enter' });
+        expect(screen.getByTestId('phone-shell').getAttribute('data-phone-mode')).toBe('layout');
+    });
+
+    it('remembers the places the phone opens, and lists them when Search opens empty', () => {
+        const h = setup({ state: groupedState() });
+        openWorkspace(W2);
+        tap('phone-back');
+        tap('phone-search');
+        const recent = within(screen.getByTestId('phone-search-section-recent'));
+        expect(recent.getByText('docs')).toBeTruthy();
+        expect(JSON.parse(h.hostStorage.map.get('kelpi.phone.recent') ?? '[]')).toEqual(
+            expect.arrayContaining([expect.objectContaining({ host: 'origin', workspaceID: W2, workspaceName: 'docs' })])
+        );
     });
 });
 
@@ -1572,8 +1674,8 @@ describe('needs you, across hosts', () => {
     it('finds a pane on another host from Search, and shows it there', () => {
         const h = setup({ landing: true, storage: TWO_HOSTS });
         tap('phone-search');
-        fireEvent.change(screen.getByTestId('phone-jump-field'), { target: { value: 'remote shell' } });
-        tap(`phone-jump-pane-${REMOTE_PANE}`);
+        fireEvent.change(screen.getByTestId('phone-search-field'), { target: { value: 'remote shell' } });
+        tap(`phone-search-item-pane:phone:h1/${REMOTE_PANE}`);
         expect(screenOf()).toBe('session');
         expect(screen.getByTestId('phone-shell').getAttribute('data-phone-host')).toBe('phone:h1');
         expect(h.remotes.get(PAIRING_URL)?.calls).toContain(`focus:${REMOTE_WS}:${REMOTE_PANE}`);
@@ -1584,8 +1686,8 @@ describe('needs you, across hosts', () => {
         tap('phone-switcher-pill');
         tap('phone-switcher-search');
         expect(screen.queryByTestId('phone-switcher')).toBeNull();
-        fireEvent.change(screen.getByTestId('phone-jump-field'), { target: { value: 'remote' } });
-        tap(`phone-jump-workspace-${REMOTE_WS}`);
+        fireEvent.change(screen.getByTestId('phone-search-field'), { target: { value: 'remote' } });
+        tap(`phone-search-item-workspace:phone:h1/${REMOTE_WS}`);
         expect(screen.getByTestId('phone-shell').getAttribute('data-phone-host')).toBe('phone:h1');
         expect(screen.getByTestId(`pane-body-${REMOTE_PANE}`)).toBeTruthy();
     });

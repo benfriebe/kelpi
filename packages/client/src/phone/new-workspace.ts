@@ -1,6 +1,7 @@
 /**
  * The phone's New workspace: where it goes, which repository it starts in, and the worktree it
- * makes, as plain data the sheet (`PhoneNewWorkspaceSheet.tsx`) edits and one create sends.
+ * makes, as plain data the New sheet (`create/WorkspacePanel.tsx`, and its Agent's new worktree)
+ * edits and one create sends.
  *
  * **An owner-directed divergence from the shipped Swift app**, like every phone rule in this
  * program (there is no Swift phone UI; `chrome/form-factor.ts` says so once for all of it).
@@ -16,14 +17,20 @@
  * The create goes to the host the sheet was opened on, over that host's own connection: a phone
  * looking at a remote host's workspace makes the new one THERE, beside it, with that host's groups,
  * workspaces and registry.
+ *
+ * The New sheet's Agent (`create/`) sends the same create with the desktop sheet's agent fields
+ * (#452, wire-protocol.md §6.3): `start_agent`, `agent_prompt` and `send_prompt`, built by the very
+ * function the desktop uses (`agentCreateFields`), so the two cannot come to send different wire.
+ * The Workspace kind sends none of them.
  */
 
 import type { WorkspaceState } from '@kelpi/daemon/store';
 
 import { groupSheetDefaults, type GroupSheetDefaults } from '../chrome/NewWorkspaceSheet';
-import type { ChromeGroup, ChromeRepo, WorktreeCreateProgress } from '../chrome/types';
+import type { ChromeGroup, ChromeRepo, WorkspaceAgentRequest, WorktreeCreateProgress } from '../chrome/types';
 import { parseWorktreeProgress } from '../chrome/worktree';
 import { isOkReply, replyError, replyText, type CommandClient, type CommandReply } from '../connection';
+import { agentCreateFields } from '../features/workspaces-actions';
 import type { SidebarEntry } from '../state';
 
 /** Where the new workspace goes: top level, a group, or nested under a workspace (§2.9). */
@@ -113,11 +120,23 @@ export interface PhoneNewWorkspaceDraft {
     readonly repo: ChromeRepo | null;
     /** Set only with a repo: make a worktree of it, on this branch, for the workspace. */
     readonly worktree: { readonly name: string; readonly branch: string; readonly updateMain: boolean } | null;
+    /** The agent to start in its first pane, with its prompt (the New sheet's Agent); absent for none. */
+    readonly agent?: WorkspaceAgentRequest | undefined;
 }
 
 export type PhoneCreateCommands = Pick<CommandClient, 'createWorkspace' | 'addRepoAssociation'>;
 
-export type PhoneCreateResult = { readonly ok: true; readonly workspaceID: string } | { readonly ok: false; readonly error: string };
+export type PhoneCreateResult =
+    | {
+          readonly ok: true;
+          readonly workspaceID: string;
+          /**
+           * Asked for an agent: did the reply echo `start_agent`? False is a daemon that predates
+           * agent starts and made a plain workspace (#452's R8). Null when no agent was asked for.
+           */
+          readonly agentEcho: boolean | null;
+      }
+    | { readonly ok: false; readonly error: string };
 
 /**
  * The `workspace-create` input for a draft. `groupDefaults: false` because the sheet has already
@@ -148,7 +167,8 @@ export function phoneCreateInput(draft: PhoneNewWorkspaceDraft, focus: boolean):
                     updateMain: draft.worktree.updateMain
                 }),
         groupDefaults: false,
-        focus
+        focus,
+        ...agentCreateFields(draft.agent)
     };
 }
 
@@ -185,5 +205,6 @@ export async function createPhoneWorkspace(
         // its shell already opened in the repository, and the inspector can add it again.
         await commands.addRepoAssociation({ workspaceID, path: draft.repo.path }).catch(() => undefined);
     }
-    return { ok: true, workspaceID };
+    const askedAgent = agentCreateFields(draft.agent).startAgent !== undefined;
+    return { ok: true, workspaceID, agentEcho: askedAgent ? replyText(reply, 'start_agent') !== undefined : null };
 }

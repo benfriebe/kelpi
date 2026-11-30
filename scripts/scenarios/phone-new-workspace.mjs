@@ -1,7 +1,9 @@
 /**
- * New workspace on a phone: the bottom bar's New, then New workspace, opens a sheet that puts the
- * workspace in a group or nests it under another, starts it in a repository and makes it a git
- * worktree on its own branch (`packages/client/src/phone/new-workspace.ts`).
+ * New on a phone (`packages/client/src/phone/create/`): the bottom bar's New opens "What do you
+ * want to do?". Its Workspace kind puts a workspace in a group or nests it under another, starts it
+ * in a repository and makes it a git worktree on its own branch (`phone/new-workspace.ts`); its
+ * Agent kind (issue #454) starts an agent with a prompt in a new worktree named after the prompt,
+ * with the desktop sheet's agent fields (#452). Search finds what was made.
  *
  * Everything here is real: a bare `origin` and a clone of it under the sandbox root, a group whose
  * default repository is that clone with its worktree switch on, the phone form factor from CDP
@@ -14,6 +16,10 @@
  *   2. Create makes the worktree workspace in the group and the phone shows it
  *   3. the same name again is refused inline, and the sheet stays open
  *   4. Nested under a top-level workspace creates a child with no group and no repository
+ *   5. Agent: the prompt has the caret as New opens; Start makes a worktree named after the prompt
+ *      in the repository's group, off the fetched main, and starts the agent with the prompt sent
+ *      (a stand-in agent, `scripts/fixtures/fake-codex.cjs`, never a real one)
+ *   6. Search: its field has the caret as it opens, and Return opens the top result
  */
 
 import { execFileSync } from 'node:child_process';
@@ -21,12 +27,14 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 export const covers = [
-    'packages/client/src/phone/PhoneNewWorkspaceSheet.tsx',
+    'packages/client/src/phone/create/',
+    'packages/client/src/phone/search/',
     'packages/client/src/phone/new-workspace.ts',
+    'packages/client/src/phone/new-pane.ts',
     'packages/client/src/phone/PhoneShell.tsx',
-    'packages/client/src/phone/PhoneNewSheet.tsx',
     'packages/client/src/phone/PhoneBottomBar.tsx',
-    'packages/daemon/src/handlers/app/workspaces.ts'
+    'packages/daemon/src/handlers/app/workspaces.ts',
+    'scripts/fixtures/fake-codex.cjs'
 ];
 
 /** Touch input has to reach the window (see `placement.mjs`). */
@@ -34,6 +42,11 @@ export const windowPlacement = 'offscreen';
 
 const GROUP = 'App Team';
 const PLACE_KEY = 'kelpi.phone.last-place';
+const FIXTURE = 'scripts/fixtures/fake-codex.cjs';
+const PROMPT = 'Add a "rest days" field to each paddock';
+
+/** A single-quoted shell word (the sandbox paths have no quotes, but a path is never trusted). */
+const sq = (text) => `'${String(text).replace(/'/g, `'\\''`)}'`;
 const GIT_ENV = {
     ...process.env,
     GIT_AUTHOR_NAME: 'kelpi-scenario',
@@ -55,7 +68,7 @@ function commit(dir, file, text, message) {
 
 const sel = (id) => `[data-testid="${id}"]`;
 
-export default async function ({ page, cli, sandbox, rec, d, sleep }) {
+export default async function ({ page, cli, sandbox, rec, d, sleep, repoRoot }) {
     if (sandbox === undefined || sandbox === null || cli === undefined || cli === null) {
         rec.check('this scenario boots its own sandbox (it drives the CLI and git)', false, 'run without --attach');
         return;
@@ -94,7 +107,7 @@ export default async function ({ page, cli, sandbox, rec, d, sleep }) {
                     const q = (id) => document.querySelector('[data-testid="' + id + '"]');
                     const placement = q('phone-new-workspace-placement');
                     return JSON.stringify({
-                        open: q('phone-new-workspace-sheet') !== null,
+                        open: q('phone-create-sheet') !== null,
                         placement: placement?.value ?? null,
                         placementLabel: placement?.selectedOptions?.[0]?.textContent ?? null,
                         options: Array.from(placement?.options ?? []).map(o => o.textContent),
@@ -106,7 +119,7 @@ export default async function ({ page, cli, sandbox, rec, d, sleep }) {
                         preview: q('phone-new-workspace-preview')?.innerText ?? null,
                         error: q('phone-new-workspace-error')?.innerText ?? null,
                         button: q('phone-new-workspace-create')?.textContent ?? null,
-                        panel: (() => { const r = q('phone-new-workspace-sheet-panel')?.getBoundingClientRect(); return r ? [r.width, r.height] : null; })(),
+                        panel: (() => { const r = q('phone-create-sheet-panel')?.getBoundingClientRect(); return r ? [r.width, r.height] : null; })(),
                         createVisible: (() => {
                             const b = q('phone-new-workspace-create')?.getBoundingClientRect();
                             return b !== undefined && b.height > 0 && b.top >= 0 && b.bottom <= window.innerHeight;
@@ -115,14 +128,18 @@ export default async function ({ page, cli, sandbox, rec, d, sleep }) {
                 })()`)
             )
         );
-    /** From the session the phone is in: Back to its root, then the bottom bar's New, then New workspace. */
-    const openSheet = async () => {
+    /** From the session the phone is in: Back to its root, then the bottom bar's New. */
+    const openNew = async () => {
         if (await page.eval(`document.querySelector('${sel('phone-back')}') !== null`)) await page.tap(sel('phone-back'));
         await d.settleDom(page, `document.querySelector('${sel('phone-new')}') !== null`, { ceilingMs: 5_000 });
         await page.tap(sel('phone-new'));
-        await d.settleDom(page, `document.querySelector('${sel('phone-new-sheet-workspace')}') !== null`, { ceilingMs: 5_000 });
-        await page.tap(sel('phone-new-sheet-workspace'));
-        return d.settleDom(page, `document.querySelector('${sel('phone-new-workspace-sheet')}') !== null`, { ceilingMs: 5_000 });
+        return d.settleDom(page, `document.querySelector('${sel('phone-create-kind-workspace')}') !== null`, { ceilingMs: 5_000 });
+    };
+    /** New, then Workspace. */
+    const openSheet = async () => {
+        await openNew();
+        await page.tap(sel('phone-create-kind-workspace'));
+        return d.settleDom(page, `document.querySelector('${sel('phone-new-workspace-form')}') !== null`, { ceilingMs: 5_000 });
     };
     /** A native `<select>` opens a system picker CDP cannot drive, so its choice is set the way React reads one. */
     const choose = (id, value) =>
@@ -136,7 +153,33 @@ export default async function ({ page, cli, sandbox, rec, d, sleep }) {
         await page.eval(`document.querySelector('${sel('phone-new-workspace-name')}').select()`);
         await page.insertText(text);
     };
-    const closed = () => d.settleDom(page, `document.querySelector('${sel('phone-new-workspace-sheet')}') === null`, { ceilingMs: 60_000 });
+    const closed = () => d.settleDom(page, `document.querySelector('${sel('phone-create-sheet')}') === null`, { ceilingMs: 60_000 });
+    const focused = () => page.eval(`document.activeElement?.getAttribute('data-testid') ?? null`);
+
+    // A stand-in for the agent: both commands point at the fake, each launch with its own directory.
+    const agentRoot = fs.realpathSync(fs.mkdtempSync(path.join(sandbox.root, 'phone-agent-')));
+    const launches = path.join(agentRoot, 'launches.txt');
+    fs.writeFileSync(launches, '');
+    const wrapper = path.join(agentRoot, 'fake-agent');
+    fs.writeFileSync(
+        wrapper,
+        '#!/bin/sh\n' +
+            '# Test fixture: the fake agent, with a state directory of its own for this launch.\n' +
+            `dir=${sq(path.join(agentRoot, 'launch-'))}"$$"\n` +
+            `echo "$dir" >> ${sq(launches)}\n` +
+            `KELPI_FAKE_AGENT_DIR="$dir" exec ${sq(process.execPath)} ${sq(path.join(repoRoot, FIXTURE))} "$@"\n`,
+        { mode: 0o755 }
+    );
+    const launchDirs = () => fs.readFileSync(launches, 'utf8').split('\n').filter(Boolean);
+    const fakeState = (dir) => {
+        try {
+            return JSON.parse(fs.readFileSync(path.join(dir, 'state.json'), 'utf8'));
+        } catch {
+            return null;
+        }
+    };
+    const originalConfig = fs.readFileSync(sandbox.configPath, 'utf8');
+    fs.writeFileSync(sandbox.configPath, `${originalConfig.replace(/\n?$/, '\n')}agent-claude-command = ${wrapper}\nagent-codex-command = ${wrapper}\n`);
 
     const savedPlace = await page.eval(`localStorage.getItem('${PLACE_KEY}')`);
     try {
@@ -243,7 +286,104 @@ export default async function ({ page, cli, sandbox, rec, d, sleep }) {
         await page.tap(sel('phone-root-workspaces'));
         await sleep(400);
         await rec.shot(page, 'phone-workspaces-after');
+
+        // ── 5 · Agent: a prompt, a new worktree named after it, the agent started with it ────
+        await openNew();
+        const agentOpen = await d.settleDom(page, `document.querySelector('${sel('phone-create-prompt')}') !== null`, { ceilingMs: 5_000 });
+        rec.check('New opens on Agent, with the caret in the prompt (focused in the opening tap)', agentOpen && (await focused()) === 'phone-create-prompt', String(await focused()));
+        await page.insertText(PROMPT);
+        const chips = async () =>
+            JSON.parse(
+                String(
+                    await page.eval(`(() => {
+                        const q = (id) => document.querySelector('[data-testid="' + id + '"]');
+                        const start = q('phone-create-start')?.getBoundingClientRect();
+                        return JSON.stringify({
+                            open: q('phone-create-sheet') !== null,
+                            repo: q('phone-create-repo-value')?.textContent ?? null,
+                            where: q('phone-create-where-chip')?.textContent ?? null,
+                            agent: q('phone-create-agent-kind-value')?.textContent ?? null,
+                            send: q('phone-create-send')?.checked ?? null,
+                            name: q('phone-create-name')?.value ?? null,
+                            error: q('phone-create-error')?.innerText ?? null,
+                            startVisible: start !== undefined && start.height > 0 && start.bottom <= window.innerHeight
+                        });
+                    })()`)
+                )
+            );
+        const agentReady = await d.settle(async () => (await chips()).repo === 'app', { ceilingMs: 5_000, intervalMs: 150 });
+        const agentChips = await chips();
+        rec.check(
+            'the chips open on the group’s repository, a new worktree from main and Claude Code, Send the prompt now on, and Start on screen',
+            agentReady && agentChips.where === 'innew worktree from main' && agentChips.agent === 'Claude Code' && agentChips.send === true && agentChips.startVisible === true,
+            JSON.stringify(agentChips)
+        );
+        await page.tap(sel('phone-create-where-chip'));
+        const named = await d.settle(async () => (await chips()).name === 'add-rest-days-field', { ceilingMs: 3_000, intervalMs: 100 });
+        rec.check('the Where chip shows the name the prompt gave the worktree and its branch', named, JSON.stringify(await chips()));
+        await page.eval(`document.activeElement?.blur()`);
+        await sleep(200);
+        await rec.shot(page, 'phone-new-agent');
+        const launchesBefore = launchDirs().length;
+        await page.tap(sel('phone-create-start'));
+        rec.check('Start closes the sheet once the worktree is made', await closed(), JSON.stringify(await chips()));
+        const agentMade = await d.settle(async () => (await byName('add-rest-days-field')) !== undefined, { ceilingMs: 10_000, intervalMs: 200 });
+        const agentRow = await byName('add-rest-days-field');
+        if (agentRow !== undefined) created.push(agentRow.id);
+        const agentRepo = agentRow?.repos?.[0];
+        rec.check(
+            'the agent’s workspace is in the repository’s group, on a branch named after the prompt, as a worktree of the clone',
+            agentMade && agentRow?.group_name === GROUP && agentRepo?.branch === 'add-rest-days-field' && agentRepo?.repo_path === repo,
+            JSON.stringify(agentRow)
+        );
+        const agentTree = agentRepo?.worktree_path ?? '';
+        rec.check(
+            'its worktree was cut from origin’s latest main',
+            agentTree !== '' && fs.existsSync(path.join(agentTree, '.git')) && git(agentTree, 'rev-parse', 'HEAD') === latestSha,
+            agentTree
+        );
+        rec.check(
+            'the phone shows the agent’s workspace',
+            await d.settleDom(page, `document.querySelector('${sel('phone-switcher-pill-title')}')?.textContent === 'add-rest-days-field'`, { ceilingMs: 10_000 })
+        );
+        const launched = await d.settle(async () => launchDirs().length === launchesBefore + 1 && fakeState(launchDirs()[launchesBefore] ?? '') !== null, {
+            ceilingMs: 20_000,
+            intervalMs: 200
+        });
+        const launchState = launched ? fakeState(launchDirs()[launchesBefore] ?? '') : null;
+        rec.check(
+            'the agent started in it with the prompt on its launch line (send_prompt), and nothing pasted',
+            launched && JSON.stringify(launchState?.argv) === JSON.stringify([`${PROMPT} `]) && launchState?.pastes === 0,
+            JSON.stringify(launchState)
+        );
+        await sleep(400);
+        await rec.shot(page, 'phone-new-agent-started');
+
+        // ── 6 · Search finds it, from the field at the bottom ────────────────────────────────
+        if (await page.eval(`document.querySelector('${sel('phone-back')}') !== null`)) await page.tap(sel('phone-back'));
+        await d.settleDom(page, `document.querySelector('${sel('phone-search')}') !== null`, { ceilingMs: 5_000 });
+        await page.tap(sel('phone-search'));
+        const searchOpen = await d.settleDom(page, `document.querySelector('${sel('phone-search-field')}') !== null`, { ceilingMs: 5_000 });
+        rec.check('Search opens with the caret in its field (focused in the opening tap)', searchOpen && (await focused()) === 'phone-search-field', String(await focused()));
+        await page.insertText('rest days');
+        const topIsAgent = await d.settleDom(
+            page,
+            `(() => { const top = document.querySelector('[role="option"][aria-selected="true"]'); return top?.getAttribute('data-kind') === 'workspace' && (top?.textContent ?? '').includes('add-rest-days-field') && top?.querySelector('[data-testid="phone-search-go"]') !== null; })()`,
+            { ceilingMs: 5_000 }
+        );
+        rec.check('the agent’s workspace is the top result, with its Go chip', topIsAgent);
+        await page.eval(`document.activeElement?.blur()`);
+        await sleep(200);
+        await rec.shot(page, 'phone-search-result');
+        await page.tap(sel('phone-search-field'));
+        await page.key('Enter');
+        rec.check(
+            'Return opens it',
+            await d.settleDom(page, `document.querySelector('${sel('phone-switcher-pill-title')}')?.textContent === 'add-rest-days-field'`, { ceilingMs: 10_000 })
+        );
+        if (await d.settleDom(page, `document.querySelector('${sel('phone-back')}') !== null`, { ceilingMs: 5_000 })) await page.tap(sel('phone-back'));
     } finally {
+        fs.writeFileSync(sandbox.configPath, originalConfig);
         await page.send('Emulation.setTouchEmulationEnabled', { enabled: false, maxTouchPoints: 1 });
         await page.send('Emulation.clearDeviceMetricsOverride');
         await page.eval(savedPlace === null ? `localStorage.removeItem('${PLACE_KEY}')` : `localStorage.setItem('${PLACE_KEY}', ${JSON.stringify(savedPlace)})`);

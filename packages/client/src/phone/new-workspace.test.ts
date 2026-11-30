@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import type { ChromeRepo } from '../chrome/types';
+import { agentCreateFields } from '../features/workspaces-actions';
 import type { SidebarEntry } from '../state';
 import {
     createPhoneWorkspace,
@@ -86,6 +87,35 @@ describe('phoneCreateInput', () => {
     });
 });
 
+describe('the agent fields (#452, #454)', () => {
+    const agent = { kind: 'codex' as const, prompt: 'Fix the login timeout\nand say why', send: true };
+
+    it('sends exactly the fields the desktop sheet builds, and none without an agent', () => {
+        const input = phoneCreateInput(draft({ repo: REPO, worktree: { name: 'fix', branch: 'fix', updateMain: true }, agent }), true);
+        expect(input).toMatchObject(agentCreateFields(agent));
+        expect(input).toMatchObject({ startAgent: 'codex', agentPrompt: 'Fix the login timeout\nand say why', sendPrompt: true });
+        expect(Object.keys(phoneCreateInput(draft(), true) ?? {}).filter((key) => /agent|prompt/i.test(key))).toEqual([]);
+    });
+
+    it('leaves a blank prompt and an unticked send off the wire, as the desktop does', () => {
+        const input = phoneCreateInput(draft({ agent: { kind: 'claude', prompt: '   ', send: false } }), true);
+        expect(input).toMatchObject({ startAgent: 'claude' });
+        expect(input).not.toHaveProperty('agentPrompt');
+        expect(input).not.toHaveProperty('sendPrompt');
+    });
+
+    it('reports whether the host echoed start_agent (a daemon that predates agents does not)', async () => {
+        const client = (reply: Record<string, unknown>) =>
+            ({ createWorkspace: vi.fn(() => Promise.resolve(reply)), addRepoAssociation: vi.fn(() => Promise.resolve({ ok: true })) }) as unknown as PhoneCreateCommands;
+        await expect(createPhoneWorkspace(client({ ok: true, workspace_id: 'w', start_agent: 'codex' }), draft({ agent }), { focus: true })).resolves.toEqual({
+            ok: true,
+            workspaceID: 'w',
+            agentEcho: true
+        });
+        await expect(createPhoneWorkspace(client({ ok: true, workspace_id: 'w' }), draft({ agent }), { focus: true })).resolves.toEqual({ ok: true, workspaceID: 'w', agentEcho: false });
+    });
+});
+
 describe('createPhoneWorkspace', () => {
     function commands(reply: Record<string, unknown>): PhoneCreateCommands & { addRepoAssociation: ReturnType<typeof vi.fn> } {
         return {
@@ -96,7 +126,7 @@ describe('createPhoneWorkspace', () => {
 
     it('associates a plain repository once the workspace exists', async () => {
         const client = commands({ ok: true, workspace_id: 'new' });
-        await expect(createPhoneWorkspace(client, draft({ repo: REPO }), { focus: true })).resolves.toEqual({ ok: true, workspaceID: 'new' });
+        await expect(createPhoneWorkspace(client, draft({ repo: REPO }), { focus: true })).resolves.toEqual({ ok: true, workspaceID: 'new', agentEcho: null });
         expect(client.addRepoAssociation).toHaveBeenCalledWith({ workspaceID: 'new', path: '/src/app' });
     });
 

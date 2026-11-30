@@ -47,6 +47,20 @@ const RUN_QUESTION = /\brun (?:the following|this) command\b/i;
 const PERSISTENT = /don['’]t ask again|\balways\b|\ballow all\b|during this session|for (?:the rest of )?(?:this|the) session/i;
 const TELL = /\btell (?:claude|codex|the agent|it)\b|\bprovide feedback\b|\bexplain what to do\b|\bwhat to do differently\b/i;
 
+const RULE_NOTE = /^permission rule\b|\brequires confirmation\b/i;
+
+/**
+ * Claude Code's one-line description under a command ("Run the grazing maths tests"): prose, a
+ * capital then lower case, with a space and none of a shell's operators. A heredoc's `EOF` or a
+ * command's own last line (`npm test &&`) is not one.
+ */
+function isDescription(line: string): boolean {
+    return /^[A-Z][a-z]/.test(line) && /\s/.test(line) && !/[|&;<>$`\\=]/.test(line);
+}
+
+/** Claude Code's tool headers, the ones the tray says as a question of its own. */
+const KNOWN_HEADER = /^(?:(?:edit|update|create|write|read) file|(?:web ?)?fetch)$/i;
+
 function lines(question: string): readonly string[] {
     return question
         .split('\n')
@@ -68,9 +82,12 @@ export function promptCommand(question: string): string | null {
     const header = all.findIndex((line) => BASH_HEADER.test(line));
     if (header >= 0) {
         const asks = all.findIndex((line, index) => index > header && line.endsWith('?'));
-        const body = all.slice(header + 1, asks < 0 ? all.length : asks);
+        // Claude Code's notes about the rule that asked ("Permission rule … requires
+        // confirmation") are not the command.
+        const body = all.slice(header + 1, asks < 0 ? all.length : asks).filter((line) => !RULE_NOTE.test(line));
         if (body.length === 0) return null;
-        return (body.length === 1 ? body : body.slice(0, -1)).join('\n');
+        const last = body[body.length - 1] ?? '';
+        return (body.length > 1 && isDescription(last) ? body.slice(0, -1) : body).join('\n');
     }
     for (const line of all) {
         const call = BASH_CALL.exec(line);
@@ -81,19 +98,19 @@ export function promptCommand(question: string): string | null {
     return null;
 }
 
-/** Claude Code's tool headers, said as a question when the prompt's own question says nothing. */
+/** A known tool header (`KNOWN_HEADER`), said as a question. */
 function headerQuestion(header: string): string {
     if (/^(?:edit|update) file$/i.test(header)) return 'Edit this file?';
     if (/^(?:create|write) file$/i.test(header)) return 'Create this file?';
     if (/^read file$/i.test(header)) return 'Read this file?';
-    if (/^(?:web ?)?fetch$/i.test(header)) return 'Fetch this page?';
-    return header.endsWith('?') ? header : `${header}?`;
+    return 'Fetch this page?';
 }
 
 /**
  * The tray's title: "Run this command?" for a command; otherwise the screen's own question (its
- * last line ending in `?`), unless that is only "Do you want to proceed?", in which case the
- * prompt's header says what is being asked.
+ * last line ending in `?`), unless that is only "Do you want to proceed?" under a header the tray
+ * knows ("Edit file"), which it says instead. Any other first line is left alone: under a long
+ * prompt it may be a line of the command, not a header.
  */
 export function trayTitle(question: string): string {
     const all = lines(question);
@@ -101,8 +118,13 @@ export function trayTitle(question: string): string {
     const asks = [...all].reverse().find((line) => line.endsWith('?'));
     if (asks !== undefined && !GENERIC_QUESTION.test(asks)) return asks;
     const header = all[0];
-    if (header !== undefined && header !== asks) return headerQuestion(header);
+    if (header !== undefined && KNOWN_HEADER.test(header)) return headerQuestion(header);
     return asks ?? 'Answer the prompt';
+}
+
+/** "edits" → "edit", "similar commands" → "similar command"; "access" stays "access". */
+function singular(phrase: string): string {
+    return phrase.replace(/(\w+?)(?<!s)s$/, '$1');
 }
 
 export function isPersistentGrant(label: string): boolean {
@@ -128,8 +150,9 @@ export function grantAllows(label: string, givenPlace: string | null): string {
     const text = label.replace(/\s*\((?:esc|shift\+tab|tab|[a-z])\)\s*$/i, '').trim();
     let forWhat = /don['’]t ask again for (.+)$/i.exec(text)?.[1]?.trim();
     let place = givenPlace;
-    // Claude Code may name the directory itself ("… commands in /Users/ben/api"): that is the place.
-    const named = forWhat === undefined ? null : /^(.*?)\s+in\s+([~/]\S*)$/.exec(forWhat);
+    // Claude Code may name the directory itself ("… commands in /Users/ben/My Project"): that is
+    // the place.
+    const named = forWhat === undefined ? null : /^(.*?)\s+in\s+([~/].*)$/.exec(forWhat);
     if (named !== null) {
         forWhat = named[1] ?? forWhat;
         place = (named[2] ?? '').replace(/\/+$/, '').split('/').pop() || place;
@@ -146,9 +169,9 @@ export function grantAllows(label: string, givenPlace: string | null): string {
         }
         return `Allows ${forWhat} without asking again${whereAfter}.`;
     }
-    const all = /\ballow all (\w+?)s?\b.*(?:during|for) (?:the rest of )?this session/i.exec(text);
-    if (all !== null) return `Allows every ${all[1] ?? 'action'} for the rest of this session${whereAfter}.`;
-    if (/during this session|for (?:the rest of )?(?:this|the) session/i.test(text)) return `Allows it for the rest of this session${whereAfter}.`;
+    const all = /\ballow all (.+?) (?:during|for) (?:the rest of )?(?:this|the) session/i.exec(text);
+    if (all !== null) return `Allows every ${singular(all[1] ?? 'action')} for the rest of this session${whereAfter}.`;
+    if (/\b(?:this|the) session\b/i.test(text)) return `Allows it for the rest of this session${whereAfter}.`;
     return `Answers this kind of prompt without asking again${whereAfter}.`;
 }
 

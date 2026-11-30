@@ -401,6 +401,8 @@ function ComposerBody(props: PhoneComposerProps): ReactElement {
 
     const pressKey = useCallback(
         async (keyName: string, label: string) => {
+            // Held: the pane may be showing a menu, where Esc, ⌃C or Enter would answer it.
+            if (heldRef.current) return;
             // A key queued while the link is down would land whenever it came back: an Esc
             // minutes later interrupts whatever the agent is doing then.
             if (!runtime.connection.isConnected) {
@@ -425,6 +427,8 @@ function ComposerBody(props: PhoneComposerProps): ReactElement {
      * which needs the Terminal view to have it attached.
      */
     const shiftTab = useCallback(async () => {
+        // Held as the other pane keys are: in Claude Code's edit menu ⇧⇥ allows every edit.
+        if (heldRef.current) return;
         const writeRaw = (): void => {
             const write =
                 props.writeRaw ??
@@ -527,6 +531,7 @@ function ComposerBody(props: PhoneComposerProps): ReactElement {
             {focused ? (
                 <AccessoryRow
                     recallable={recallable}
+                    held={held}
                     onEsc={() => void pressKey('escape', 'Esc')}
                     onCtrlC={() => void pressKey('ctrl-c', '⌃C')}
                     onShiftTab={() => void shiftTab()}
@@ -551,8 +556,12 @@ function ComposerBody(props: PhoneComposerProps): ReactElement {
                         <button
                             type="button"
                             data-testid="phone-composer-press-enter"
+                            disabled={held}
                             className="h-[32px] shrink-0 rounded-[10px] px-3 text-[13px] font-semibold"
-                            style={{ background: phoneStyle.well, color: tokens.textPrimary, border: `1px solid ${phoneStyle.cardBorder}` }}
+                            style={{ background: phoneStyle.well, color: tokens.textPrimary, border: `1px solid ${phoneStyle.cardBorder}`, opacity: held ? 0.5 : 1 }}
+                            // Never takes the focus: a focused button that unmounts once its key is
+                            // sent would leave the shell thinking the composer still has it.
+                            onPointerDown={(event) => event.preventDefault()}
                             onClick={() => void pressKey('enter', 'Enter')}
                         >
                             Press Enter
@@ -665,6 +674,8 @@ function ComposerBody(props: PhoneComposerProps): ReactElement {
  */
 function AccessoryRow(props: {
     readonly recallable: boolean;
+    /** The send is held: the keys that go to the pane (Esc, ⌃C, ⇧⇥) are too. */
+    readonly held: boolean;
     readonly onEsc: () => void;
     readonly onCtrlC: () => void;
     readonly onShiftTab: () => void;
@@ -672,9 +683,9 @@ function AccessoryRow(props: {
     readonly onRecall: () => void;
 }): ReactElement {
     const keys: { id: string; label: string; aria: string; onPress: () => void; disabled?: boolean }[] = [
-        { id: 'esc', label: 'Esc', aria: 'Esc', onPress: props.onEsc },
-        { id: 'ctrl-c', label: '⌃C', aria: 'Control C', onPress: props.onCtrlC },
-        { id: 'shift-tab', label: '⇧⇥', aria: 'Shift Tab', onPress: props.onShiftTab },
+        { id: 'esc', label: 'Esc', aria: 'Esc', onPress: props.onEsc, disabled: props.held },
+        { id: 'ctrl-c', label: '⌃C', aria: 'Control C', onPress: props.onCtrlC, disabled: props.held },
+        { id: 'shift-tab', label: '⇧⇥', aria: 'Shift Tab', onPress: props.onShiftTab, disabled: props.held },
         { id: 'slash', label: '/', aria: 'Type a slash', onPress: () => props.onInsert('/') },
         { id: 'at', label: '@', aria: 'Type an at sign', onPress: () => props.onInsert('@') },
         { id: 'recall', label: '↑', aria: 'Edit the last message', onPress: props.onRecall, disabled: !props.recallable }

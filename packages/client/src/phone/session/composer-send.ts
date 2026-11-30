@@ -65,7 +65,7 @@ export function stopKeyFor(agent: ComposerAgent): 'escape' | 'ctrl-c' {
  *   - `send`: the pane is not working. The field and Send.
  *   - `stop`: the pane is working and the field is empty. The field and Stop.
  *   - `steer-or-queue`: the pane is working and the field has text. The field and Stop, then
- *     "Steer now" and "Queue for next turn" under them.
+ *     "Steer now" and "Queue" under them.
  */
 export type ComposerLayout = 'send' | 'stop' | 'steer-or-queue';
 

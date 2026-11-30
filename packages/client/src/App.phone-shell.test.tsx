@@ -2053,6 +2053,30 @@ describe('the session dock, views and banner (B2)', () => {
         await waitFor(() => expect(screen.getByTestId('phone-tray').getAttribute('data-tray-state')).toBe('ready'));
     });
 
+    it('reads a MUTED workspace’s waiting pane too, so its menu still gets the tray and never a live composer', async () => {
+        const h = setup();
+        act(() => {
+            const daemon = h.runtime.store.getState().daemon;
+            const state = {
+                ...daemon.state,
+                workspaces: daemon.state.workspaces.map((workspace) => ({
+                    ...workspace,
+                    muted: true,
+                    panes: workspace.panes.map((pane) => (pane.id === PANE_A ? { ...pane, status: 'waitingForInput' as const, agentKind: 'claude' as const } : pane))
+                }))
+            };
+            h.runtime.store.getState().applySnapshot(daemon.seq + 1, state as never);
+        });
+        // Before the screen is read, nothing can be sent.
+        expect((screen.getByTestId('phone-composer-send') as HTMLButtonElement).disabled).toBe(true);
+        await waitFor(() => expect(h.commands().some((command) => command['command'] === 'pane-capture' && command['target'] === PANE_A)).toBe(true));
+        h.answer('pane-capture', { ok: true, revision: 4, text: ['Do you want to proceed?', '❯ 1. Yes', '  2. No'].join('\n') });
+        await waitFor(() => expect(screen.getByTestId('phone-dock').getAttribute('data-dock')).toBe('tray'));
+        expect(screen.getByTestId('phone-dock-composer').hasAttribute('inert')).toBe(true);
+        // Muted still means quiet: nothing counts it as waiting elsewhere.
+        expect(screen.getByTestId('phone-pane-status').getAttribute('data-waiting')).toBe('false');
+    });
+
     it('offers a [y/N] question as No, then Yes', async () => {
         const h = setup();
         agentPane(h, { status: 'waitingForInput', agentKind: 'codex' });

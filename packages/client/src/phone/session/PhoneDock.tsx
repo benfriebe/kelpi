@@ -102,7 +102,9 @@ export function PhoneDock(props: PhoneDockProps): ReactElement | null {
      */
     const [tell, setTell] = useState<string | null>(null);
     const entry = props.prompt;
-    const tellLive = tell !== null && tell === waitingKey && (entry?.sending === true || entry?.state === 'reading');
+    // A re-read that carries a notice is the answer having been REFUSED (the screen moved): the
+    // menu may well still be up, so the hand-off ends and the tray comes back.
+    const tellLive = tell !== null && tell === waitingKey && (entry?.sending === true || (entry?.state === 'reading' && entry.notice === null));
     // Spent once the answer has settled (it was live and is not now), or when the wait is another.
     const tellWasLive = useRef(false);
     useEffect(() => {
@@ -125,6 +127,20 @@ export function PhoneDock(props: PhoneDockProps): ReactElement | null {
     // included, because the menu may still be up.
     const answerLost = entry?.state === 'failed' && entry.notice !== null;
     const showTray = terminal && target !== null && entry !== undefined && (choices > 0 || answerLost) && !tellLive;
+    /*
+     * While the pane waits, the composer may send only once its screen has been READ and is not a
+     * menu: before the first reading lands (a saved draft could otherwise go at once), while it is
+     * read again, and after a reading failed, the screen may be a permission menu, where a pasted
+     * digit or the Enter after it answers. The field stays usable; Send waits.
+     */
+    const screenUnknown = target !== null && !showTray && !tellLive && (entry === undefined || entry.state !== 'ready');
+    const hold = tellLive
+        ? `Waiting for ${agentName(composerAgent(pane?.agentKind ?? null))} to leave the prompt…`
+        : screenUnknown
+          ? entry?.state === 'failed'
+              ? "Couldn't read the screen, so nothing is sent from here. Use the Terminal view."
+              : 'Reading the screen before anything is sent…'
+          : null;
 
     // The composer's height while it is on screen, held while the tray covers it (see the header).
     const composerBox = useRef<HTMLDivElement | null>(null);
@@ -178,13 +194,14 @@ export function PhoneDock(props: PhoneDockProps): ReactElement | null {
                     hostKey={hostKey}
                     paneID={pane.id}
                     autoFocus={autoFocus}
-                    holdSend={tellLive ? `Waiting for ${name} to leave the prompt…` : null}
+                    holdSend={hold}
                     onFocusChange={setComposerFocus}
                 />
             </div>
             {showTray && target !== null && entry !== undefined ? (
                 <div className="absolute right-0 bottom-0 left-0 z-20">
-                    <PhoneTray target={target} entry={entry} asker={asker} place={place} onTell={() => setTell(target.key)} />
+                    {/* Keyed by the wait: an armed grant or a chosen answer never carries to another pane. */}
+                    <PhoneTray key={target.key} target={target} entry={entry} asker={asker} place={place} onTell={() => setTell(target.key)} />
                 </div>
             ) : null}
         </div>

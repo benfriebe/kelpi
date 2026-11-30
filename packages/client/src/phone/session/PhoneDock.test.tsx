@@ -74,9 +74,35 @@ describe('the dock', () => {
         expect(screen.getByTestId('phone-dock-composer').hasAttribute('inert')).toBe(true);
     });
 
-    it('offers the composer again once a failed READ (not an answer) leaves nothing to show', () => {
-        setup({ prompt: { state: 'failed', prompt: null, revision: null, sending: false, notice: null } });
+    it('holds the composer’s Send while a waiting pane’s screen is unread, being read, or unreadable', () => {
+        const h = setup({ prompt: undefined });
+        fireEvent.change(h.field(), { target: { value: '2' } });
+        // Not read yet: a draft must not land in a menu that may be up.
         expect(screen.getByTestId('phone-dock').getAttribute('data-dock')).toBe('composer');
+        expect(screen.getByTestId('phone-composer-notice').textContent).toBe('Reading the screen before anything is sent…');
+        expect((screen.getByTestId('phone-composer-send') as HTMLButtonElement).disabled).toBe(true);
+        h.rerender({ prompt: { state: 'reading', prompt: null, revision: null, sending: false, notice: null } });
+        expect((screen.getByTestId('phone-composer-send') as HTMLButtonElement).disabled).toBe(true);
+        h.rerender({ prompt: { state: 'failed', prompt: null, revision: null, sending: false, notice: null } });
+        expect(screen.getByTestId('phone-composer-notice').textContent).toBe("Couldn't read the screen, so nothing is sent from here. Use the Terminal view.");
+        expect((screen.getByTestId('phone-composer-send') as HTMLButtonElement).disabled).toBe(true);
+        // Read, and not a menu: Send is live.
+        h.rerender({ prompt: { state: 'ready', prompt: parsePrompt('Done. Anything else?\n> '), revision: 3, sending: false, notice: null } });
+        expect(screen.queryByTestId('phone-composer-notice')).toBeNull();
+        expect((screen.getByTestId('phone-composer-send') as HTMLButtonElement).disabled).toBe(false);
+        // A pane that is not waiting has nothing to hold for.
+        h.rerender({ waitingKey: null, prompt: undefined });
+        expect((screen.getByTestId('phone-composer-send') as HTMLButtonElement).disabled).toBe(false);
+    });
+
+    it('holds the keys that go to the pane with the send', () => {
+        const h = setup({ prompt: undefined });
+        act(() => h.field().focus());
+        for (const key of ['esc', 'ctrl-c', 'shift-tab']) expect((screen.getByTestId(`phone-composer-key-${key}`) as HTMLButtonElement).disabled).toBe(true);
+        fireEvent.click(screen.getByTestId('phone-composer-key-esc'));
+        expect(h.host.commands('pane-send-key')).toEqual([]);
+        // `/` and `@` only touch the draft.
+        expect((screen.getByTestId('phone-composer-key-slash') as HTMLButtonElement).disabled).toBe(false);
     });
 
     it('says when the composer takes and loses focus, and when a rising tray takes it', () => {
@@ -144,9 +170,25 @@ describe('the dock', () => {
         const h = setup({ prompt: asked });
         fireEvent.click(screen.getByTestId('phone-tray-answer-2'));
         h.rerender({ prompt: { ...asked, sending: true } });
-        h.rerender({ prompt: { ...asked, state: 'ready', revision: 9, sending: false, notice: 'The prompt changed. Check it again.' } });
+        expect(document.activeElement).toBe(h.field());
+        // Refused (the screen moved): the re-read carries the notice, and the menu may still be
+        // up, so the tray is back at once, before the reading lands.
+        h.rerender({ prompt: { ...asked, state: 'reading', sending: false, notice: 'The prompt changed. Check it again.' } });
         expect(screen.getByTestId('phone-dock').getAttribute('data-dock')).toBe('tray');
         expect(document.activeElement).not.toBe(h.field());
+        h.rerender({ prompt: { ...asked, state: 'ready', revision: 9, sending: false, notice: 'The prompt changed. Check it again.' } });
+        expect(screen.getByTestId('phone-dock').getAttribute('data-dock')).toBe('tray');
+    });
+
+    it('starts a fresh tray for another pane’s wait: an armed grant does not carry over', () => {
+        const grantMenu = parsePrompt(['Do you want to proceed?', '❯ 1. Yes', "  2. Yes, and don't ask again for npm test commands", '  3. No'].join('\n'));
+        const asked: PhonePromptEntry = { state: 'ready', prompt: grantMenu, revision: 7, sending: false, notice: null };
+        const h = setup({ prompt: asked });
+        fireEvent.click(screen.getByTestId('phone-tray-answer-2'));
+        expect(screen.getByTestId('phone-tray-answer-2').getAttribute('data-state')).toBe('armed');
+        // The same reading object, so only the wait's key differs.
+        h.rerender({ waitingKey: 'origin/another-pane', prompt: asked });
+        expect(screen.getByTestId('phone-tray-answer-2').getAttribute('data-state')).toBe('idle');
     });
 
     it('stays in the Text view, the same dock', () => {

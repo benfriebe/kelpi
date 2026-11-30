@@ -257,25 +257,39 @@ prototype Approve.dc.html and Running.dc.html). It is the same in the Terminal a
     outlined dashed and says what it allows, from its own words and the place: "Allows every
     node --test command in paddock-api." The place is the directory Claude Code names in the
     answer when it names one, else the last folder of the pane's working directory, else (at the
-    home folder) the workspace's name. It takes two taps: the first turns it into "Tap again to
-    allow always", which goes back after 4 s; another answer disarms it;
+    home folder) the workspace's name. It takes two taps: the first turns it amber, "Tap again to
+    allow always", which goes back after 4 s; another answer, a new reading of the prompt, or
+    another pane's wait (the tray is keyed by it) disarms it;
   - after a tap the chosen answer is marked, the rest dim, and the tray says "Sending…", then
     "Sent". It goes when the screen moves on: the pane stops waiting (its prompt entry is dropped),
     or the prompt read again 1.5 s later is another one;
   - a refusal because the screen moved says "The prompt changed. Check it again." and reads it
     again, buttons down meanwhile (`prompt-capture.ts`);
-  - 0.9 s after the tray appears it reads the prompt again, quietly (`refreshPrompt`): a reading
+  - 0.9 s and 2.7 s after the tray appears it reads the prompt again, quietly (`refreshPrompt`): a reading
     taken before the phone attached the pane (the Inbox's, or one taken as the session opened)
     predates the resize the attach makes, which moves the screen's revision, and without this the
     first tap after opening a waiting pane was refused as `SCREEN_CHANGED` (seen on the sandbox).
     It takes the new reading only if the revision moved, and only over the very entry it set out
-    to refresh, so it never overrides an answer in flight, a re-read, or a failed answer;
+    to refresh, so it never overrides an answer in flight, a re-read, or a failed answer. Two
+    timed looks are a guess at when the attach's resize has landed; a resize later than that
+    still costs one "The prompt changed";
+  - `prompts.ts` keeps up to 16 question lines (it kept 8), so a multi-line command keeps its
+    `Bash command` header. The command's last line is dropped as its description only when it
+    reads as prose (a capital, then lower case, a space, no shell operators), and Claude Code's
+    "Permission rule … requires confirmation" note is not part of the command;
   - an answer that got no reply at all (a timeout, a dropped link) is never offered again for this
     wait: the tray says "No answer from the host. Check the terminal before answering again." with
     no buttons, and the composer stays hidden too, because the menu may still be up.
 - **Typing into a permission menu is never offered.** While the tray is up the composer under it is
   hidden and `inert`, so nothing can be typed or sent into the menu (a menu acts on keys: a `y`
-  typed there answers it).
+  typed there answers it, and the Enter after a pasted message confirms the highlighted answer).
+  While the pane waits and its screen has not been read as something other than a menu (before
+  the first reading lands, while it is read again, or after a reading failed), the composer stays
+  usable but holds Send and every key that goes to the pane ("Reading the screen before anything
+  is sent…"). The prompt is read for the shown pane even in a muted workspace, which attention
+  leaves out: muting quiets the Inbox, Next and the badge, and a muted agent's menu is still a
+  menu. One gap stays: a host from before #390 reports no revision, `prompt-capture.ts` offers
+  its menus no buttons, and the dock cannot tell such a menu from a finished turn.
 - **The tray moves nothing.** It is drawn OVER the content box, rising from the dock's bottom edge,
   and the composer under it keeps the height it had (`visibility: hidden`, its last height held).
   Answers appearing in a row that was not there would shrink the terminal under the prompt; a phone
@@ -285,7 +299,9 @@ prototype Approve.dc.html and Running.dc.html). It is the same in the Terminal a
 - **"No, and tell Claude what to do"** sends its key and, in the same tap, gives the composer the
   focus (iOS raises the keyboard only inside a tap). The composer holds its Send ("Waiting for
   Claude to leave the prompt…") until that answer's prompt entry stops sending: the pane stops
-  waiting, or the prompt read again is not a menu.
+  waiting, or the prompt read again is not a menu. The hand-off holds through that re-read (which
+  shows the old prompt while it reads), so the field keeps its focus; a re-read that carries "The
+  prompt changed" means the key was refused, and the tray comes straight back.
 - **`autoFocusComposer`**: the shell's `openItem(item, { autoFocusComposer: true })` (and
   `openPane`'s same option) opens the session with the composer focused, for an Inbox card's
   "Reply to Claude" (task B1). The shell keeps the request for that host and pane until the dock
@@ -370,9 +386,10 @@ dock for every terminal pane; the phone lab also shows it (below).
   pane's PTY stream, which works only while this page has the pane attached (the Terminal view);
   otherwise the composer says "Open the Terminal view to send ⇧⇥". (A `pane-send` of `ESC [ Z`
   would lose its ESC to the paste filter.)
-- **Holding the send** (`holdSend`): the field stays usable but Send, Queue, Steer and ⌘↩ do
-  nothing, and the reason shows where a notice would. The dock holds it after "No, and tell Claude
-  what to do", until the agent has left its menu.
+- **Holding the send** (`holdSend`): the field stays usable but Send, Queue, Steer, ⌘↩ and every
+  key that goes to the pane (Esc, ⌃C, ⇧⇥, Press Enter) do nothing, and the reason shows where a
+  notice would; `/`, `@` and ↑ still edit the draft. The dock holds it after "No, and tell Claude
+  what to do" until the agent has left its menu, and while a waiting pane's screen is unread.
 - **Props**: `runtime` (the host's), `hostKey`, `paneID`; optional `agentKind` and `status`
   (read from the runtime's store when left out), `autoFocus`, `onSent`, `onFocusChange`,
   `holdSend`, `writeRaw` (⇧⇥'s fallback), and test seams `memory` and `sleep`.

@@ -57,6 +57,8 @@ export interface PhoneTrayProps {
 
 /** Long enough for the attach's resize to have landed; see the refresh below. */
 export const TRAY_REFRESH_MS = 900;
+/** The second look, as a multiple of the first. */
+const TRAY_REFRESH_AGAIN = 3;
 
 interface Chosen {
     readonly hint: string;
@@ -88,8 +90,13 @@ export function PhoneTray(props: PhoneTrayProps): ReactElement {
      */
     const refreshAfterMs = props.refreshAfterMs ?? TRAY_REFRESH_MS;
     useEffect(() => {
-        const timer = setTimeout(() => void refreshPrompt(target.key, target.runtime, target.paneID), refreshAfterMs);
-        return () => clearTimeout(timer);
+        // Twice: the attach's resize can land late (a slow paired host, an engine still loading),
+        // and the first look can find the entry still being read. Each is one capture, and a
+        // no-op unless the screen moved.
+        const timers = [1, TRAY_REFRESH_AGAIN].map((factor) =>
+            setTimeout(() => void refreshPrompt(target.key, target.runtime, target.paneID), refreshAfterMs * factor)
+        );
+        return () => timers.forEach(clearTimeout);
     }, [target.key, target.runtime, target.paneID, refreshAfterMs]);
 
     const disarm = useCallback((): void => {
@@ -97,6 +104,9 @@ export function PhoneTray(props: PhoneTrayProps): ReactElement {
         armTimer.current = null;
         setArmed(null);
     }, []);
+    // A new reading (a refresh, a re-read) is a prompt the first tap was not about: an armed grant
+    // stands down rather than letting one tap answer what replaced it.
+    useEffect(() => disarm(), [entry.revision, entry.prompt, disarm]);
 
     const prompt = entry.prompt;
     const model = prompt === null ? null : trayModel(prompt, props.place);

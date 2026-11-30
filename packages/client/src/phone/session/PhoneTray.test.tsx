@@ -55,6 +55,18 @@ describe('the tray', () => {
         expect(h.host.commands('pane-send-key')).toEqual([]);
     });
 
+    it('disarms a grant when the prompt is read again: one tap never answers what replaced it', () => {
+        const host = createSessionHost({ agentKind: 'claude', status: 'waitingForInput' });
+        hosts.push(host);
+        const target = { key: `origin/${SESSION_PANE}`, runtime: host.runtime, paneID: SESSION_PANE };
+        const entry: PhonePromptEntry = { state: 'ready', prompt: GRANT, revision: 9, sending: false, notice: null };
+        const view = render(<PhoneTray target={target} entry={entry} asker="Claude" place={null} onTell={() => undefined} confirmMs={10_000} />);
+        fireEvent.click(screen.getByTestId('phone-tray-answer-2'));
+        expect(screen.getByTestId('phone-tray-answer-2').getAttribute('data-state')).toBe('armed');
+        view.rerender(<PhoneTray target={target} entry={{ ...entry, revision: 10, prompt: parsePrompt(['Do you want to proceed?', '❯ 1. Yes', "  2. Yes, and don't ask again for npm test commands", '  3. No'].join('\n')) }} asker="Claude" place={null} onTell={() => undefined} confirmMs={10_000} />);
+        expect(screen.getByTestId('phone-tray-answer-2').getAttribute('data-state')).toBe('idle');
+    });
+
     it('disarms a grant when another answer is chosen', () => {
         setup({}, 10_000);
         fireEvent.click(screen.getByTestId('phone-tray-answer-2'));

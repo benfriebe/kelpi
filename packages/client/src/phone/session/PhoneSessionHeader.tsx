@@ -102,7 +102,7 @@ export function PhoneSessionHeader(props: PhoneSessionHeaderProps): ReactElement
                                 data-testid={`phone-session-view-${mode}`}
                                 aria-label={VIEW_LABEL[mode]}
                                 aria-pressed={props.view === mode}
-                                className="relative flex h-[44px] w-[42px] items-center justify-center"
+                                className="relative flex h-[44px] w-[44px] items-center justify-center"
                                 style={{ color: props.view === mode ? tokens.textPrimary : tokens.textSecondary }}
                                 onClick={() => props.onView(mode)}
                             >

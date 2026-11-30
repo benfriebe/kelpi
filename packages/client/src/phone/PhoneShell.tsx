@@ -323,11 +323,19 @@ export function PhoneShell(props: PhoneShellProps): ReactElement {
      */
     const fleet = usePhoneFleet(hosts);
     const attention = useMemo(() => phoneAttention(fleet), [fleet]);
+    /*
+     * B2 - the session's own waiting pane, kept read even in a MUTED workspace (which attention
+     * leaves out): the dock must know whether a menu is up before it lets the composer send.
+     * Written during render, below, and read by the effect after it.
+     */
+    const dockPromptKey = useRef<string | null>(null);
     useEffect(() => {
         noteWaiting(attention.waiting, Date.now());
         // A prompt is read once per wait (`prompt-capture.ts`); a pane that stopped waiting
         // drops its reading, so its next wait reads the screen afresh.
-        forgetPrompts(new Set(attention.waiting.map((item) => item.key)));
+        const live = new Set(attention.waiting.map((item) => item.key));
+        if (dockPromptKey.current !== null) live.add(dockPromptKey.current);
+        forgetPrompts(live);
     }, [attention]);
 
     /*
@@ -969,9 +977,16 @@ export function PhoneShell(props: PhoneShellProps): ReactElement {
     const sessionHostKey = onScreenHost?.key ?? ORIGIN_HOST_KEY;
     const shownWaiting = shownPane !== null && shownPane.status === 'waitingForInput' && workspace !== null && !workspace.muted;
     const shownKey = shownWaiting && shownPane !== null ? `${sessionHostKey}/${shownPane.id}` : null;
+    /*
+     * B2 - the prompt is read for the shown pane whenever it waits, muted or not. Muting quiets
+     * the Inbox, Next and the badge (they read `shownKey`), but a muted agent's permission menu is
+     * still a menu, and the dock needs to know it is there before it lets the composer send.
+     */
+    const dockKey = shownPane !== null && shownPane.status === 'waitingForInput' && workspace !== null && inSession ? `${sessionHostKey}/${shownPane.id}` : null;
+    dockPromptKey.current = dockKey;
     const replyTarget = useMemo(
-        () => (shownKey !== null && shownPane !== null && onScreenHost !== null && inSession ? { key: shownKey, runtime: onScreenHost.runtime, paneID: shownPane.id } : null),
-        [shownKey, shownPane?.id, onScreenHost, inSession]
+        () => (dockKey !== null && shownPane !== null && onScreenHost !== null ? { key: dockKey, runtime: onScreenHost.runtime, paneID: shownPane.id } : null),
+        [dockKey, shownPane?.id, onScreenHost]
     );
     // Read once per wait and shared by the header (which names the wait from it) and the dock.
     const prompt = useWaitingPrompt(replyTarget);
@@ -1189,7 +1204,7 @@ export function PhoneShell(props: PhoneShellProps): ReactElement {
                     hostKey={onScreenHost?.key ?? null}
                     runtime={onScreenHost?.runtime ?? null}
                     status={statusKind}
-                    waitingKey={shownKey}
+                    waitingKey={dockKey}
                     prompt={prompt}
                     keyboardUp={keyboardUp}
                     viewMode={sessionView.mode}

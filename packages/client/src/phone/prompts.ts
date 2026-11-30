@@ -52,7 +52,12 @@ const YES_NO = /^(.*?)\s*[[(]\s*([yY])\s*\/\s*([nN])\s*[\])]\s*[:?]?\s*$/;
 /** A line under a menu that only says which keys do what ("Esc to cancel", "↑↓ to select"). */
 const KEY_HINT_LINE = /\b(esc|enter|tab|cancel|select|navigate|confirm)\b/i;
 const MAX_CHOICES = 9;
-const MAX_QUESTION_LINES = 8;
+/**
+ * Enough for a multi-line command with its header ("Bash command") still in the question: the
+ * session's tray titles and shows the command from it. A card shows only the question's last few
+ * lines however many are kept, and the scan stops at the box's top edge anyway.
+ */
+const MAX_QUESTION_LINES = 16;
 
 function clean(line: string): string {
     return line.replace(LEFT_BORDER, '$1').replace(RIGHT_BORDER, '').trimEnd();

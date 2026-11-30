@@ -80,10 +80,11 @@ import {
     terminalPanesVersion,
     type TerminalRendererFactory
 } from '../terminal';
-import { noteWaiting, phoneAttention, waitingSince, type PhoneAttentionItem } from './attention';
+import { noteWaiting, usePhoneAttention, waitingSince, type PhoneAttentionItem } from './attention';
+import { requestComposerFocus } from './composer-focus';
 import { usePhoneFleet } from './fleet';
 import { originHostName, usePhoneHosts } from './hosts';
-import { PhoneInbox } from './inbox/PhoneInbox';
+import { PhoneInbox, type PhoneOpenOptions } from './inbox/PhoneInbox';
 import { useWindowKeyboard } from './keyboard';
 import { paneStatusKind } from './kit';
 import { ORIGIN_HOST_KEY, type PhoneHostModel, type PhoneWorkspaceSelection } from './model';
@@ -310,7 +311,8 @@ export function PhoneShell(props: PhoneShellProps): ReactElement {
      * the bottom bar's badge, Next and the switcher all read these, so they agree on every count.
      */
     const fleet = usePhoneFleet(hosts);
-    const attention = useMemo(() => phoneAttention(fleet), [fleet]);
+    // B1: the kinds of wait come from the agents' events and the panes' screens too (`attention.ts`).
+    const attention = usePhoneAttention(fleet);
     useEffect(() => {
         noteWaiting(attention.waiting, Date.now());
         // A prompt is read once per wait (`prompt-capture.ts`); a pane that stopped waiting
@@ -797,7 +799,17 @@ export function PhoneShell(props: PhoneShellProps): ReactElement {
         },
         [hosts, onSelectWorkspace]
     );
-    const openItem = useCallback((item: PhoneAttentionItem): void => openPane(item.hostKey, item.workspaceID, item.paneID), [openPane]);
+    /**
+     * An Inbox item's pane. `autoFocusComposer` (the Finished card's "Reply to Claude", a "No, tell
+     * Claude…") leaves a request the session's composer takes when it mounts (`composer-focus.ts`).
+     */
+    const openItem = useCallback(
+        (item: PhoneAttentionItem, options: PhoneOpenOptions = {}): void => {
+            if (options.autoFocusComposer === true) requestComposerFocus(item.key);
+            openPane(item.hostKey, item.workspaceID, item.paneID);
+        },
+        [openPane]
+    );
 
     // ── push (agent-lifecycle.md §7.8) ──────────────────────────────────────────────
 
@@ -949,7 +961,10 @@ export function PhoneShell(props: PhoneShellProps): ReactElement {
     );
     // Read once per wait and shared by the header (which names the wait from it) and the dock.
     const prompt = useWaitingPrompt(replyTarget);
-    const statusKind = shownPane === null ? 'idle' : paneStatusKind(shownPane, prompt, workspace?.muted ?? false);
+    // The Inbox's kind for this wait when it has one (an error, a permission the agent's event
+    // named), so the header and the card never disagree; the screen's reading otherwise.
+    const shownItem = shownKey === null ? undefined : attention.waiting.find((item) => item.key === shownKey && item.resolved);
+    const statusKind = shownItem?.kind ?? (shownPane === null ? 'idle' : paneStatusKind(shownPane, prompt, workspace?.muted ?? false));
     const sessionView = usePhoneSessionView(shownPane);
 
     /*
@@ -1155,7 +1170,15 @@ export function PhoneShell(props: PhoneShellProps): ReactElement {
     const root = inSession ? null : (
         <div data-testid="phone-root" data-phone-root={view.root} className="relative min-h-0 flex-1">
             {view.root === 'inbox' ? (
-                <PhoneInbox fleet={fleet} attention={attention} bucket={props.bucket} onOpenItem={openItem} onRetryHost={retryHost} />
+                <PhoneInbox
+                    fleet={fleet}
+                    attention={attention}
+                    bucket={props.bucket}
+                    onOpenItem={openItem}
+                    onOpenWorkspace={(hostKey, workspaceID) => onSelectWorkspace({ host: hostKey, workspaceID })}
+                    onRetryHost={retryHost}
+                    storage={props.hostStorage}
+                />
             ) : (
                 <PhoneWorkspaces
                     fleet={fleet}
@@ -1165,9 +1188,14 @@ export function PhoneShell(props: PhoneShellProps): ReactElement {
                     onSettings={view.openSettings}
                     onRetryHost={retryHost}
                     onNewWorkspace={(hostKey) => openNewWorkspace(hostKey)}
+                    sheet={view.sheet}
+                    onOpenSheet={view.openSheet}
+                    onCloseSheet={closeSheet}
+                    storage={props.hostStorage}
                 />
             )}
-            <PhoneBottomBar root={view.root} onRoot={view.selectRoot} waiting={attention.waiting.length} onSearch={openSearch} onNew={openNew} />
+            {/* The badge counts what NEEDS the person (Needs you), not every wait: a finished turn is not a summons. */}
+            <PhoneBottomBar root={view.root} onRoot={view.selectRoot} waiting={attention.needsYou.length} onSearch={openSearch} onNew={openNew} />
         </div>
     );
 
@@ -1181,7 +1209,8 @@ export function PhoneShell(props: PhoneShellProps): ReactElement {
             data-phone-screen={view.screen}
             data-phone-mode={view.mode}
             data-phone-root={view.root}
-            data-phone-sheet={sheet ?? ''}
+            // `view.sheet`, not the shell's own: a root's sheet (Workspaces' actions) is one too.
+            data-phone-sheet={view.sheet ?? ''}
             data-phone-host={remoteHost?.key ?? ORIGIN_HOST_KEY}
             className="relative flex min-h-0 flex-1 flex-col"
             // The phone's own light/dark rules (`style.ts`), for everything under it, sheets included.

@@ -35117,7 +35117,7 @@ function buildFlows(ctx) {
                             String(
                                 await view.eval(
                                     `JSON.stringify({
-                                        attention: document.querySelector('[data-testid="phone-inbox-needs-you"], [data-testid="phone-inbox-all-clear"], [data-testid="phone-inbox-unreachable"]') !== null,
+                                        attention: document.querySelector('[data-testid="phone-inbox-needs-you"], [data-testid="phone-inbox-all-clear"], [data-testid="phone-inbox-unreachable"], [data-testid="phone-inbox-checking"]') !== null,
                                         bar: ['phone-root-inbox', 'phone-root-workspaces', 'phone-search', 'phone-new'].filter((id) => document.querySelector('[data-testid="' + id + '"]') !== null),
                                         hosts: Array.from(document.querySelectorAll('[data-testid^="phone-workspaces-host-"][data-host-kind]')).map((el) => ({
                                             key: (el.getAttribute('data-testid') ?? '').slice('phone-workspaces-host-'.length),

@@ -1,203 +1,190 @@
 /**
  * The Inbox: the root a phone opens on, because "something needs me" is the first thing a phone
- * is for (DESIGN.md §1, §3.2). One vertical list, top to bottom:
+ * is for (DESIGN.md §1, §3.2, prototype `Main`). Top to bottom:
  *
- *   - **Needs you**: every pane waiting for the person, on EVERY host, as a card with the question
- *     its screen asks and, when the question is one `prompts.ts` can answer, the answers
- *     themselves (`PhoneReplies.tsx`, guarded by the screen revision), so most waits end on the
- *     card without opening anything.
- *   - **Working**: a row per running agent or command, with how long it has been at it.
- *   - **All clear** when nothing waits; "Can't reach …" instead when no host answers, because then
- *     nothing on this page can be trusted to be current.
+ *   - **Host chips** (All, then one per host with its reachability dot), only when there is more
+ *     than one host. They filter every section; a host is a chip, never a grouping level.
+ *   - **Needs you**: permissions, questions and errors on every host, longest wait first, each
+ *     kind with its own card (`cards.tsx`), answered on the card where it can be.
+ *   - **Finished**: agents that ended their turn, with their last message and a reply field
+ *     (`FinishedCard.tsx`). A swipe left (or the check beside the field) marks one seen, with Undo.
+ *   - **Working**: a row per running agent or command, with its task and how long.
+ *   - **All clear** when nothing needs the person, and, when nothing is going on at all, the
+ *     workspaces that were busy most recently. "Can't reach …" instead when no host answers.
  *
- * This is the plain first cut the shell needs (task A1). B1 builds it to the full design: host
- * chips, permission cards with the always-allow rule, Finished from the agent's last message,
- * swipe to mark seen, a stable order. It owns this file; the shell only hands it the fleet and
- * the attention model and takes back "open this item".
+ * The ORDER is the attention model's (`attention.ts`): a card joins the foot of its section and
+ * never moves because output arrived, and a wait whose kind is still being read is held back
+ * rather than shown in one section and moved to another. A polite live region reads out each new
+ * Needs you item.
+ *
+ * The shell hands it the fleet and the attention model and takes back "open this item" (with
+ * `autoFocusComposer` for a reply), "open this workspace" and "retry this host".
  */
 
-import { useMemo, type ReactElement } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from 'react';
 
+import type { StorageLike } from '../../app/config';
 import type { ChromeBucket } from '../../chrome/theme';
-import { tokens } from '../../chrome/tokens';
-import type { KelpiRuntime } from '../../state';
-import { ageWords, useWaitClock, type PhoneAttention, type PhoneAttentionItem } from '../attention';
+import { PHONE_STATUS, SectionLabel } from '../kit';
+import { useWaitClock, type PhoneAttention, type PhoneAttentionItem } from '../attention';
 import type { PhoneHostReading } from '../fleet';
-import { PhoneGlyph } from '../glyphs';
-import { Card, Row, RowDivider, SectionLabel, StatusDot, StatusGlyph, paneStatusKind } from '../kit';
-import { agentName } from '../parts';
-import { PromptText, ReplyRow, WaitedFor, useWaitingPrompt } from '../PhoneReplies';
 import { PhoneRootScreen } from '../PhoneRootScreen';
-import { phoneStyle } from '../style';
+import { NeedsYouCard, type PhoneOpenOptions } from './cards';
+import { FinishedCard } from './FinishedCard';
+import { AllClear, Checking, HostChips, RecentList, Snackbar, Unreachable, WORKING_PULSE_CSS, WorkingRow, recentWorkspaces } from './parts';
+import { useInboxSeen } from './seen';
+
+export type { PhoneOpenOptions } from './cards';
 
 export interface PhoneInboxProps {
     readonly fleet: readonly PhoneHostReading[];
     readonly attention: PhoneAttention;
     readonly bucket: ChromeBucket;
-    /** Open an item's pane: the shell pushes its session. */
-    readonly onOpenItem: (item: PhoneAttentionItem) => void;
+    /**
+     * Open an item's pane: the shell pushes its session. `autoFocusComposer` asks the session to
+     * come up with its composer focused (`composer-focus.ts`).
+     */
+    readonly onOpenItem: (item: PhoneAttentionItem, options?: PhoneOpenOptions) => void;
+    /** Open a workspace's session (the empty state's recently active list). */
+    readonly onOpenWorkspace?: ((hostKey: string, workspaceID: string) => void) | undefined;
     readonly onRetryHost: (hostKey: string) => void;
+    /** Where the seen marks are remembered; the page's `localStorage` by default. */
+    readonly storage?: StorageLike | null | undefined;
 }
 
-/** Name the host on a card only when there is more than one: "this Mac" on every card says nothing. */
-function hostWord(item: PhoneAttentionItem, hosts: number): string | null {
-    return hosts > 1 ? item.hostName : null;
-}
-
-function WaitingCard(props: { readonly item: PhoneAttentionItem; readonly hosts: number; readonly runtime: KelpiRuntime; readonly onOpen: () => void }): ReactElement {
-    const { item } = props;
-    const target = useMemo(() => ({ key: item.key, runtime: props.runtime, paneID: item.paneID }), [item.key, props.runtime, item.paneID]);
-    const entry = useWaitingPrompt(target);
-    const kind = paneStatusKind({ status: 'waitingForInput', agentKind: item.agentKind }, entry);
-    const sub = [hostWord(item, props.hosts), item.agentKind === null ? item.paneTitle : agentName(item.agentKind)].filter((part) => part !== null).join(' · ');
-    return (
-        <Card tone="needsYou" testID={`phone-needs-card-${item.paneID}`} dataAttributes={{ 'data-host': item.hostKey, 'data-status-kind': kind }} className="mx-3 mb-[10px]">
-            <button type="button" data-testid={`phone-needs-open-${item.paneID}`} className="flex min-w-0 items-center gap-[11px] text-left" onClick={props.onOpen}>
-                <StatusGlyph kind={kind} size={36} />
-                <span className="flex min-w-0 flex-1 flex-col">
-                    <span className="truncate text-[16px] leading-tight font-semibold">{item.workspaceName}</span>
-                    <span className="truncate text-[13px]" style={{ color: tokens.textSecondary }}>
-                        {sub}
-                    </span>
-                </span>
-                <span className="shrink-0 self-start pt-[2px] text-[13px] font-semibold" style={{ color: phoneStyle.needsYou }}>
-                    <WaitedFor itemKey={item.key} />
-                </span>
-            </button>
-            {/* Three lines, so a Yes sits under what it approves and not just "proceed?". */}
-            <PromptText entry={entry} fallback="Waiting for you" lines={3} boxed />
-            <ReplyRow target={target} entry={entry} max={2} onOpen={props.onOpen} />
-        </Card>
-    );
-}
-
-/**
- * Every host out of reach. Kelpi retries a network failure on its own (`connection/socket.ts` backs
- * off between attempts), so Retry all is for a person who has just fixed their network. A REFUSAL
- * is final: a host on another Kelpi version, or one that no longer accepts this phone, is never
- * retried, so the card says what to fix instead.
- */
-function Unreachable(props: PhoneInboxProps): ReactElement {
-    const only = props.fleet.length === 1 ? props.fleet[0] : undefined;
-    const allOtherVersion = props.fleet.length > 0 && props.fleet.every((reading) => reading.otherVersion);
-    const anyRefused = props.fleet.some((reading) => reading.connection === 'rejected');
-    const headline = allOtherVersion
-        ? only !== undefined
-            ? `${only.host.name} runs a different Kelpi version`
-            : 'Your hosts run a different Kelpi version'
-        : only !== undefined
-          ? `Can't reach ${only.host.name}`
-          : "Can't reach any host";
-    const advice = allOtherVersion
-        ? 'Update both to the same version of Kelpi, then retry.'
-        : anyRefused
-          ? 'Check this phone is on your tailnet or the same network as your hosts, and that each still lets it in.'
-          : 'Check this phone is on your tailnet or the same network as your hosts. Kelpi keeps retrying.';
-    return (
-        <div role="status" className="mx-3 mt-1 mb-[10px]">
-            <Card tone="needsYou" testID="phone-inbox-unreachable">
-                <span className="flex items-start gap-[11px]">
-                    <StatusGlyph kind="error" size={36} />
-                    <span className="flex min-w-0 flex-col gap-1">
-                        <span className="text-[16px] font-semibold">{headline}</span>
-                        <span className="text-[14px] leading-5" style={{ color: tokens.textSecondary }} data-testid="phone-inbox-unreachable-advice">
-                            {advice}
-                        </span>
-                    </span>
-                </span>
-                <button
-                    type="button"
-                    data-testid="phone-inbox-retry-all"
-                    className="flex h-[46px] items-center justify-center gap-2 rounded-[13px] text-[15px] font-semibold"
-                    style={{ background: phoneStyle.accentFill, color: phoneStyle.onAccent }}
-                    onClick={() => {
-                        for (const reading of props.fleet) props.onRetryHost(reading.host.key);
-                    }}
-                >
-                    <PhoneGlyph name="retry" size={16} weight={2.2} />
-                    Retry all
-                </button>
-            </Card>
-        </div>
-    );
-}
-
-function AllClear(props: { readonly running: number }): ReactElement {
-    return (
-        <div className="mx-3 mt-1 mb-[10px]">
-            <Card testID="phone-inbox-all-clear">
-                <span className="flex items-center gap-[11px]">
-                    <span className="flex h-[36px] w-[36px] shrink-0 items-center justify-center rounded-[11px]" style={{ background: phoneStyle.workingFill, color: tokens.statusRunning }}>
-                        <PhoneGlyph name="check" size={20} weight={2.2} />
-                    </span>
-                    <span className="flex min-w-0 flex-col">
-                        <span className="text-[16px] font-semibold">All clear</span>
-                        <span className="text-[13px]" style={{ color: tokens.textSecondary }}>
-                            {props.running === 0 ? 'Nothing is waiting for you.' : `Nothing is waiting for you. ${String(props.running)} working.`}
-                        </span>
-                    </span>
-                </span>
-            </Card>
-        </div>
-    );
-}
-
-function WorkingRow(props: { readonly item: PhoneAttentionItem; readonly hosts: number; readonly now: number; readonly onOpen: () => void }): ReactElement {
-    const { item } = props;
-    const sub = [hostWord(item, props.hosts), item.paneTitle].filter((part) => part !== null).join(' · ');
-    return (
-        <Row
-            testID={`phone-inbox-working-${item.paneID}`}
-            onClick={props.onOpen}
-            leading={<StatusDot kind="working" />}
-            title={item.workspaceName}
-            subtitle={sub}
-            trailing={
-                item.agentStartedAt === null ? null : (
-                    <span className="shrink-0 text-[13px]" style={{ color: tokens.textSecondary }}>
-                        {ageWords(item.agentStartedAt, props.now)}
-                    </span>
-                )
-            }
-        />
-    );
+/** What the live region says about a new Needs you item: "api: grazing days, needs permission". */
+function announcement(item: PhoneAttentionItem): string {
+    return `${item.workspaceName}, ${PHONE_STATUS[item.kind].word}`;
 }
 
 export function PhoneInbox(props: PhoneInboxProps): ReactElement {
-    const { waiting, running } = props.attention;
+    const { attention, fleet } = props;
     const now = useWaitClock();
-    const unreachable =
-        props.fleet.length > 0 && props.fleet.every((reading) => reading.connection === 'closed' || reading.connection === 'reconnecting' || reading.connection === 'rejected');
-    const hosts = props.fleet.length;
+
+    // The host filter, cleared when its host goes away.
+    const [hostFilter, setHostFilter] = useState<string | null>(null);
+    const filter = hostFilter !== null && fleet.some((reading) => reading.host.key === hostFilter) ? hostFilter : null;
+    // Cards name their host only when the list mixes hosts: narrowed to one, the chip says it.
+    const hostCount = filter === null ? fleet.length : 1;
+    const shown = useCallback((item: PhoneAttentionItem): boolean => filter === null || item.hostKey === filter, [filter]);
+
+    const connectedHosts = useMemo(() => new Set(fleet.filter((reading) => reading.connection === 'connected').map((reading) => reading.host.key)), [fleet]);
+    const seen = useInboxSeen(props.storage, attention, connectedHosts);
+    const [undo, setUndo] = useState<PhoneAttentionItem | null>(null);
+
+    const needsYou = attention.needsYou.filter(shown);
+    const finished = attention.finished.filter(shown).filter((item) => !seen.isSeen(item));
+    const working = attention.running.filter(shown);
+    const pending = attention.pending.filter(shown);
+    // Out of reach: every host, or the one host the chips narrowed to. Its mirror is the last thing
+    // it said, so "All clear" about it would be a guess.
+    const inView = filter === null ? fleet : fleet.filter((reading) => reading.host.key === filter);
+    const unreachable = inView.length > 0 && inView.every((reading) => reading.connection === 'closed' || reading.connection === 'reconnecting' || reading.connection === 'rejected');
+    const quiet = needsYou.length === 0 && finished.length === 0 && working.length === 0 && pending.length === 0;
+
+    /*
+     * The live region: each NEW Needs you item, once. What was already waiting when the Inbox
+     * opened (its kind perhaps still being read) is on screen to be read, not news, so it is the
+     * baseline; a pane leaves the baseline when it stops waiting, and its next wait is news.
+     */
+    const baseline = useRef<Set<string> | null>(null);
+    const announced = useRef<ReadonlySet<string>>(new Set());
+    const [said, setSaid] = useState('');
+    useEffect(() => {
+        const waitingKeys = new Set(attention.waiting.map((item) => item.key));
+        if (baseline.current === null) baseline.current = waitingKeys;
+        else for (const key of [...baseline.current]) if (!waitingKeys.has(key)) baseline.current.delete(key);
+        const quietKeys = baseline.current;
+        const fresh = attention.needsYou.filter((item) => !announced.current.has(item.key) && !quietKeys.has(item.key));
+        announced.current = new Set(attention.needsYou.map((item) => item.key));
+        if (fresh.length > 0) setSaid(fresh.map(announcement).join('. '));
+    }, [attention]);
+
+    const runtimeOf = (item: PhoneAttentionItem): PhoneHostReading['host']['runtime'] | null => fleet.find((reading) => reading.host.key === item.hostKey)?.host.runtime ?? null;
+    const clearUndo = useCallback(() => setUndo(null), []);
+    const recent = useMemo(() => (quiet && !unreachable && props.onOpenWorkspace !== undefined ? recentWorkspaces(fleet.filter((reading) => filter === null || reading.host.key === filter)) : []), [quiet, unreachable, fleet, filter, props.onOpenWorkspace]);
+
     return (
         <PhoneRootScreen testID="phone-inbox" title="Inbox">
-            {unreachable ? <Unreachable {...props} /> : waiting.length === 0 ? <AllClear running={running.length} /> : null}
-            {waiting.length === 0 ? null : (
-                <section aria-label="Needs you" data-testid="phone-inbox-needs-you" data-waiting={waiting.length}>
-                    <SectionLabel tone="needsYou" count={waiting.length}>
+            <style>{WORKING_PULSE_CSS}</style>
+            <div aria-live="polite" role="status" className="sr-only" data-testid="phone-inbox-live">
+                {said}
+            </div>
+            {fleet.length > 1 ? <HostChips fleet={fleet} selected={filter} onSelect={setHostFilter} /> : null}
+            {unreachable ? (
+                <Unreachable fleet={inView} onRetryHost={props.onRetryHost} />
+            ) : needsYou.length === 0 && pending.length > 0 ? (
+                <Checking count={pending.length} />
+            ) : needsYou.length === 0 ? (
+                <AllClear
+                    detail={
+                        working.length > 0
+                            ? `Nothing needs you. ${String(working.length)} working.`
+                            : finished.length > 0
+                              ? 'Nothing needs you.'
+                              : 'Nothing needs you, and nothing is running.'
+                    }
+                />
+            ) : null}
+            {needsYou.length === 0 ? null : (
+                <section aria-label="Needs you" data-testid="phone-inbox-needs-you" data-waiting={needsYou.length}>
+                    <SectionLabel tone="needsYou" count={needsYou.length}>
                         Needs you
                     </SectionLabel>
-                    {waiting.map((item) => {
-                        const reading = props.fleet.find((entry) => entry.host.key === item.hostKey);
-                        if (reading === undefined) return null;
-                        return <WaitingCard key={item.key} item={item} hosts={hosts} runtime={reading.host.runtime} onOpen={() => props.onOpenItem(item)} />;
+                    {needsYou.map((item) => {
+                        const runtime = runtimeOf(item);
+                        if (runtime === null) return null;
+                        return <NeedsYouCard key={item.key} item={item} hosts={hostCount} runtime={runtime} onOpen={(options) => props.onOpenItem(item, options)} />;
                     })}
                 </section>
             )}
-            {running.length === 0 ? null : (
-                <section aria-label="Working" data-testid="phone-inbox-working">
-                    <SectionLabel count={running.length}>Working</SectionLabel>
-                    <div className="mx-3">
-                        <Card variant="group">
-                            {running.map((item, index) => (
-                                <div key={item.key}>
-                                    {index === 0 ? null : <RowDivider />}
-                                    <WorkingRow item={item} hosts={hosts} now={now} onOpen={() => props.onOpenItem(item)} />
-                                </div>
-                            ))}
-                        </Card>
-                    </div>
+            {finished.length === 0 ? null : (
+                <section aria-label="Finished" data-testid="phone-inbox-finished">
+                    <SectionLabel count={finished.length}>Finished</SectionLabel>
+                    {finished.map((item) => {
+                        const runtime = runtimeOf(item);
+                        if (runtime === null) return null;
+                        return (
+                            <FinishedCard
+                                key={item.key}
+                                item={item}
+                                hosts={hostCount}
+                                runtime={runtime}
+                                onOpen={(options) => props.onOpenItem(item, options)}
+                                onSeen={() => {
+                                    seen.markSeen(item);
+                                    setUndo(item);
+                                }}
+                            />
+                        );
+                    })}
                 </section>
+            )}
+            {working.length === 0 ? null : (
+                <section aria-label="Working" data-testid="phone-inbox-working">
+                    <SectionLabel count={working.length}>Working</SectionLabel>
+                    {working.map((item) => (
+                        <WorkingRow key={item.key} item={item} hosts={hostCount} now={now} onOpen={() => props.onOpenItem(item)} />
+                    ))}
+                </section>
+            )}
+            {recent.length === 0 || props.onOpenWorkspace === undefined ? null : (
+                <section aria-label="Recently active" data-testid="phone-inbox-recent-section">
+                    <SectionLabel>Recently active</SectionLabel>
+                    <RecentList recent={recent} hosts={hostCount} bucket={props.bucket} now={now} onOpen={props.onOpenWorkspace} />
+                </section>
+            )}
+            {undo === null ? null : (
+                <Snackbar
+                    testID="phone-inbox-undo"
+                    text={`${undo.workspaceName} marked seen`}
+                    action="Undo"
+                    onAction={() => {
+                        seen.unmark(undo);
+                        setUndo(null);
+                    }}
+                    onDone={clearUndo}
+                />
             )}
         </PhoneRootScreen>
     );

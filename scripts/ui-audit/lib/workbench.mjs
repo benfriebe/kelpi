@@ -244,8 +244,9 @@ export async function phoneToRoot(page, d, { note = null } = {}) {
  * The Workspaces root lists every host's workspaces at once, so all this has to do is get to that
  * root (Back from a session the phone reopened on, then the bottom bar) and scroll the row under
  * the thumb. The row carries `data-workspace-id`, which is what a scenario's
- * `[data-testid="phone-shell"] [data-workspace-id="…"]` taps. A row inside a group the daemon has
- * folded is not drawn; the fold is daemon state the desktop's sidebar shares, so this leaves it.
+ * `[data-testid="phone-shell"] [data-workspace-id="…"]` taps. A row inside a folded group is not
+ * drawn. The phone keeps its own folds (`workspaces/folds.ts`), starting from the daemon's, so a
+ * group the audit's phone never touched is folded exactly when the desktop's sidebar has it so.
  */
 export async function phoneRevealWorkspace(page, d, workspaceID, { ceilingMs = 8_000 } = {}) {
     const row = `[data-testid="phone-shell"] [data-testid^="phone-workspace-row-"][data-workspace-id="${workspaceID}"]`;

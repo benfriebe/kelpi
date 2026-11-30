@@ -10,8 +10,8 @@ UI rebuild's `DESIGN.md` (kelpi-docs, `mobile-ui-rebuild/`); this page says what
 
 | Screen | What it shows | Code |
 | --- | --- | --- |
-| Inbox (root) | The first screen. Needs you: a card per waiting pane on every host, with the question its screen asks and, when `prompts.ts` can read it, its answers. Working: a row per running agent or command, with how long. "All clear" when nothing waits, "Can't reach …" with Retry all when no host answers | `inbox/PhoneInbox.tsx` |
-| Workspaces (root) | Every host stacked: its reachability and workspace count, then its sidebar entries in the daemon's order, groups as cards that fold (the daemon's own fold), a row per workspace (avatar, name, branch, what it is doing). Its header button opens Settings | `workspaces/PhoneWorkspaces.tsx` |
+| Inbox (root) | The first screen ([below](#the-inbox)). Host chips when there is more than one host. Needs you: a card per permission, question or error on every host, longest wait first, answered on the card where it can be. Finished: an agent's last message and "Reply to Claude"; swipe left marks it seen, with Undo. Working: a row per running agent or command, with its task and how long. "All clear" (and, with nothing going on, the recently active workspaces) when nothing needs the person; "Can't reach …" with Retry all when no host in view answers | `inbox/` |
+| Workspaces (root) | Every host stacked ([below](#workspaces)): its dot and workspace count, or "offline since 14:02" with Retry and its rows dimmed as they were. Its sidebar entries in the daemon's order: groups as blocks that fold on the phone, with what their workspaces are doing summed; a row per workspace (avatar, name, branch · size · agent, a status word or, idle, how long ago). A long press opens its actions. Its header button opens Settings | `workspaces/` |
 | Bottom bar | On the roots only: Inbox (badged with everything waiting, in the needs-you amber) and Workspaces as one capsule, then Search, then New (the accent, trailing) | `PhoneBottomBar.tsx` |
 | Session (pushed) | One pane: the 48 pt header (the pane's glyph and name in words, its status in words and colour, the Terminal and Text toggle, ⋯), the content (the live terminal, with the wide-pane banner when it is sized for another window, or the Text view), the dock (the composer, and the prompt tray over it while a prompt waits), and the 52 pt toolbar (Back, the switcher pill, Next) | `PhoneShell.tsx`, `session/` |
 | Layout grid | The session's workspace as its `PaneGrid`, from the switcher's Show layout, with Done to go back to one pane (DESIGN.md D2) | `PhoneShell.tsx`, `session/PhoneSessionHeader.tsx` |
@@ -23,10 +23,20 @@ UI rebuild's `DESIGN.md` (kelpi-docs, `mobile-ui-rebuild/`); this page says what
 | New (sheet) | New workspace, or a pane of any kind (Terminal, Claude Code, Codex, Web, Scratch, Diff, a plugin's view) in the workspace the phone was last in. A stopgap until B4's New sheet | `PhoneNewSheet.tsx` |
 | Add host, Notifications, New workspace, Services, Rename | Today's sheets, unchanged, opened from Settings, New, the switcher and the pane's actions | `PhoneHostSheet.tsx`, `PhoneQrScanSheet.tsx`, `PhoneNotificationsSheet.tsx`, `PhoneNewWorkspaceSheet.tsx`, `PhoneServicesSheet.tsx`, `PhonePromptSheet.tsx` |
 
-A pane is named in words, never by a path (`parts.tsx` `phonePaneTitle`): the name a person gave
-it, else the agent ("Claude"), else a file pane's file and a web pane's page title, else a
-terminal's title unless that title is only where the shell is (a path, `~`, `user@host:path`), in
-which case it is "Terminal".
+A pane is named in words, never by a path (`naming.ts`, over `parts.tsx` `phonePaneTitle`):
+
+- **name**: the name a person gave it, else the agent ("Claude"), else a file pane's file and a web
+  pane's page title, else a terminal's title unless that title is only where the shell is (a path,
+  `~`, `user@host:path`), in which case it is "Terminal";
+- **task**: for an agent, the title it set on its terminal with the spinner and status marks taken
+  off ("✳ Fix the flaky tests" is "Fix the flaky tests"), and nothing when that title is only the
+  agent's name, a shell or a path (`phonePaneName`, `phonePaneLine` for "Claude · Fix the flaky
+  tests");
+- **context**: the workspace, the branch, then the host when there is more than one
+  (`phonePaneContext`).
+
+The switcher and the session header already show the name, which is the prototype's choice; a
+surface that wants the task adopts `phonePaneLine` or `phonePaneName(…).task`.
 
 ## Navigation
 
@@ -106,14 +116,120 @@ store as one value):
   host is connected (a disconnected host's mirror is the last thing it said);
 - a pane is **running** when its status is `running`.
 
-The Inbox, its badge on the bottom bar, the session's Next and the switcher's rows all read that
-one derivation. Next counts what waits elsewhere (the pane on screen is left out) and walks the
-waiting panes oldest wait first, from wherever the shown pane sits in that order, so a run of Nexts
-visits every one; with nothing else waiting it says Inbox and goes there.
+### The kind of a wait
+
+The daemon says only `waitingForInput`, so the phone tells the kinds apart (`classifyWait`) from two
+readings: the agent's last hook event and the pane's screen. An error or a Stop in this turn
+decides outright: a Stop ends the turn, so a menu read earlier in the same wait (answered at the
+desk) is over, and that reading is read again. Otherwise the screen is what is true now, so a live
+prompt on it decides, and the event decides when the screen has nothing to say:
+
+| Kind | When |
+| --- | --- |
+| error | the agent's last event was an API error (`kelpi event error`) |
+| permission | Claude's `permission_prompt` notification (or a `permission-request` the provider abstained from), or a numbered menu that is an approval: it opens on a Yes and ends on a No |
+| question | a `[y/N]`, any other numbered menu, an elicitation, a typeless notification (Codex's approvals) whose screen has no menu the phone can read, a shell waiting, and a screen that could not be read at all (Needs you with Open is the safe failure) |
+| finished | the agent ended its turn: a stop event, or an agent waiting with no live prompt on its screen |
+
+**Needs you** is permission, question and error; **Finished** is its own list. A wait whose screen
+is still being read and whose event says nothing is `pending`: it is held back from both lists
+(the Inbox says "Checking…" rather than "All clear") so a card never appears in one section and
+moves to another a moment later. The model also carries each workspace's busiest kind
+(`kindByWorkspace`) for the Workspaces rows. `usePhoneAttention` keeps one value while nothing a
+reader draws has changed (`attentionDigest`), and asks for the screen of every wait once.
+
+**The agents' events** (`agent-signals.ts`). The daemon publishes every agent hook line as an
+`agent.event` on the plugin event bus (#387), and that rides the `plugin-event` frame every window
+session already receives, so the phone listens to its own connection and keeps the newest event per
+pane: the Stop's `lastAssistantMessage`, a notification's type, title and body, an error's message,
+the tool a permission is for. No daemon or protocol change. Claude's `idle_prompt` reminder never
+replaces the Stop it reminds about (that Stop carries the reply), and where no Stop was heard in
+the turn (it was lost, and the daemon took the reminder as the turn's end) it is kept as one. The
+notification types that change no status are kept out.
+An event is trusted only in the turn it was heard in (it carries the pane's `agentStartedAt`) and
+while its host's link stays up: a host that says hello again starts afresh.
+
+**The gap.** Events are live. One sent before this page connected is gone, and the daemon keeps no
+history of them, so a turn that ended before the phone looked has no `lastAssistantMessage` on the
+phone: its kind is read off the screen and its Finished card shows the screen's last lines instead.
+Closing it needs the daemon to keep the last event per pane (or the Chat view's transcript read,
+D3).
+
+### Counts, order and how long
+
+The badge on the bottom bar counts **Needs you** only: a finished turn is not a summons. Next and
+the switcher's rows still count every wait (`waiting`, `waitingByHost`, `waitingByWorkspace`). Next
+counts what waits elsewhere (the pane on screen is left out) and walks the waiting panes oldest wait
+first, from wherever the shown pane sits in that order, so a run of Nexts visits every one; with
+nothing else waiting it says Inbox and goes there. The session header takes its kind from the same
+model, so it never disagrees with the card.
 
 How long something has waited is measured by the phone (the daemon keeps no "waiting since"), from
-the moment this page first saw it. One shared ticker (`useWaitClock`) moves those labels every 30 s
-while any is on screen and the page is visible.
+the moment this page first saw it. Needs you and Finished keep the order their cards joined them in,
+then the longest wait, so a new arrival (or a wait whose kind took a moment to read) joins the foot
+of its section and nothing above it moves when output arrives. One shared
+ticker (`useWaitClock`) moves those labels every 30 s while any is on screen and the page is
+visible.
+
+## The Inbox
+
+`inbox/PhoneInbox.tsx`, prototype `Main`. Top to bottom:
+
+- **Host chips** (`All`, then one per host with its dot), only with more than one host. They filter
+  every section; narrowed to a host that is out of reach, the Inbox says so instead of "All clear".
+- **Needs you**, one card per kind (`inbox/cards.tsx`), each with its glyph:
+  - **permission**: the workspace; what the agent wants in words ("Claude wants to run a
+    command", from the event's tool or Claude's "needs your permission to use Bash", else the
+    prompt box's header); the model's reason and the command in mono, from the screen
+    (`inbox/permission.ts`); then "No, tell Claude…" and Yes. A link under them ("Always allow
+    node --test…") opens the session, where the tray explains the grant and asks for a confirm.
+    **A persistent grant is never an answer on a card**: the card answers with the menu's first
+    choice only when it is a plain yes (a plan approval that opens on "Yes, and auto-accept edits"
+    gets no Yes here), and its last. "No, tell Claude…" answers, then opens the session with the
+    composer focused.
+  - **question**: a `[y/N]` is one compact row with No and Yes (each the key, then Enter); any other
+    question is the same row with Open.
+  - **error**: the agent's message, and Open.
+- **Finished** (`inbox/FinishedCard.tsx`): the agent's last message clamped to three lines (the
+  Stop's `lastAssistantMessage`, else the screen's last lines), how long it worked when the phone
+  saw the Stop, and a "Reply to Claude" field-button that opens the session with the composer
+  focused.
+- **Working**: a row per running pane with a breathing dot (still under reduced motion), its task
+  (`naming.ts`) and how long it has run.
+- **All clear** when nothing needs the person; with nothing finished or working either, the five
+  most recently active workspaces under it. "Checking…" while a wait is still being read.
+
+Every answer is `prompt-capture.ts` `answerPrompt`: the hotkey, under the revision the screen was
+read at, never offered again after a send with no answer. After a tap the chosen answer says
+Sending, then Sent, the other dims, and the card leaves when the pane stops waiting.
+
+**Seen** (`inbox/seen.ts`). A swipe left on a Finished card (or the check beside its reply field,
+the gesture's visible control) hides it and offers Undo in a snackbar for five seconds. The mark is
+kept in `localStorage` (`kelpi.phone.inbox-seen`) with the pane's turn (`agentStartedAt`), so it
+outlives a reload and lapses when the agent runs again; while the page is open it also lapses as
+soon as the pane leaves its finished wait. Seen is the phone's alone: the desktop still shows the
+pane as waiting. Nothing that answers an agent is ever a swipe.
+
+A polite live region reads out each new Needs you item ("api: grazing days, needs permission");
+what was already waiting when the Inbox opened is not news.
+
+## Workspaces
+
+`workspaces/PhoneWorkspaces.tsx`, prototype `HomeMore`.
+
+- **Hosts** stacked, each with its dot and workspace count. A host that dropped says "offline since
+  14:02" with Retry (`fleet.ts` notes the moment, `offlineSince`), and its rows stay, dimmed, as its
+  last mirror had them: a wait there is "waiting", not a kind the phone could read.
+- **Groups** are blocks that fold, with what their workspaces are doing summed in the header (needs
+  you, finished, working). The fold is remembered on the phone (`workspaces/folds.ts`,
+  `kelpi.phone.group-folds`): a group the phone never touched starts as the daemon has it, and
+  folding it here never folds the desktop's sidebar.
+- **A row** is the avatar, the name, then "branch · 3 tabs · Claude" (`workspaces/describe.ts`), and
+  on the right a dot and a word ("needs you", "your turn", "working", "error"), or, idle, how long
+  ago anything in it moved ("1h", "yesterday"). A muted workspace wears a bell-off mark.
+- **A long press** (or a right-click) opens the workspace's actions: Open, Rename, and Mute or
+  Unmute, each over that workspace's own host, and each only when the host's runtime has the verb.
+  "New agent here" is not offered: the shell's `openNew` takes no workspace yet (B4).
 
 ## Quick replies
 
@@ -129,10 +245,10 @@ for an unmistakable live prompt:
   number;
 - a **`[y/N]` question** as the last line: `y` or `n`, then Enter.
 
-Anything else shows the last lines of the screen with Open only. The question shown runs up to the
-box's top edge, so a card asking "Do you want to proceed?" also shows the command that would
-proceed. A card too small for the whole menu (the Inbox's) shows its first and last answers, never
-the far-reaching ones between ("Yes, and don't ask again"). The session's dock shows them all.
+Anything else is offered Open only. The question runs up to the box's top edge, so a card asking
+"Do you want to proceed?" also shows the command that would proceed. The Inbox's cards show a
+menu's first and last answers, never the far-reaching ones between ("Yes, and don't ask again"),
+and no first answer that is itself a grant; the session's dock shows them all.
 
 An answer is a KEYPRESS (`pane-send-key` with one printable character, not `pane-send`, which would
 wrap it in a bracketed-paste envelope) sent with the revision the capture read (`if_revision`,
@@ -541,7 +657,9 @@ touch `PhoneShell.tsx`:
 
 | For | Where | What it gets |
 | --- | --- | --- |
-| B1, the roots | `inbox/PhoneInbox.tsx`, `workspaces/PhoneWorkspaces.tsx` | `fleet` (every host read as one value), `attention`, `bucket`, and callbacks: `onOpenItem(item, options?)` (`options.autoFocusComposer: true` opens the session with its composer focused, for a card's "Reply to Claude"; `PhoneOpenPaneOptions`), `onRetryHost(hostKey)`; `onOpenWorkspace(hostKey, workspaceID)`, `onSettings()`, `onNewWorkspace(hostKey)`. Both draw inside `PhoneRootScreen` (the title, the safe area, the bar's clearance) |
+| B1, the roots | `inbox/`, `workspaces/` | `fleet` (every host read as one value), `attention` (`usePhoneAttention`: the kinds, Needs you, Finished, pending), `bucket`, `storage` (the shell's host storage seam), and callbacks: `onOpenItem(item, options?)` (`options.autoFocusComposer: true` opens the session with its composer focused, for the Finished card's "Reply to Claude" and a permission card's "No, tell Claude…"; `PhoneOpenPaneOptions`), `onOpenWorkspace(hostKey, workspaceID)`, `onRetryHost(hostKey)`; `onSettings()`, `onNewWorkspace(hostKey)`, and the stack's `sheet`, `onOpenSheet`, `onCloseSheet`, so a root's own sheets (`workspace-actions`, `workspace-rename`) are history entries too. Both draw inside `PhoneRootScreen` (the title, the safe area, the bar's clearance) |
+| Anyone naming a pane | `naming.ts` | `phonePaneName(pane, home)` (`{ name, task }`), `phonePaneLine` ("Claude · Fix the flaky tests"), `phonePaneContext({ workspaceName, branch, hostName, hostCount })`, `agentTaskTitle` |
+| Anyone reading an agent's words | `agent-signals.ts` | `signalFor(key, agentStartedAt)`: the agent's last hook event in the pane's current turn (a Stop's `lastAssistantMessage`, a notification's type, title and body, an error's message) |
 | The dock | `session/PhoneDock.tsx` | `pane`, `hostKey`, `runtime` (the pane's host), `status` (its kit kind), `waitingKey`, `prompt` (read once per wait by the shell and shared with the header), `keyboardUp`, `viewMode`, `workspaceName`, `home`, `autoFocusComposer` with `onAutoFocusComposerDone`, `onComposerFocusChange` |
 | The views | `session/session-view.ts`, `session/PhoneSessionAltView.tsx` | `sessionViewModes(pane)` decides what the header's toggle offers (Terminal and Text for a terminal pane; Chat joins when the transcript verb exists); `usePhoneSessionView` holds the choice per pane kind on the phone; the alt view is drawn OVER the content box with the terminal kept mounted and attached under it (`visibility: hidden`), and gets `mode`, `pane`, `runtime`, `hostKey`, `workspaceID`, `onInputFocusChange` |
 | B4, Search and New | `openSearch` and `openNew` in `PhoneShell.tsx` | One callback each, used by the bottom bar, the switcher's field and anything else that offers them. Today they open `PhoneJumpSheet` and `PhoneNewSheet` |
@@ -552,12 +670,15 @@ touch `PhoneShell.tsx`:
 
 - jsdom: `App.phone-shell.test.tsx` drives the shell through `phone/testing.ts`'s fake phone window
   and the window's real (jsdom) history; the units (`nav.test.ts`, `nav-history.test.ts`,
-  `view.test.ts`, `place.test.ts` and the rest) are beside their files. The session's parts
-  (`session/`) test against a real runtime over a fake socket (`session/testing.ts`): the dock, the
-  tray, the composer, the Text view, the view memory and the banner's rules each have their own
-  file, and the shell file drives them together (the tray's grant confirm, Sent and "The prompt
-  changed", the composer stepping the toolbar and key bar aside, the toggle and its memory, the
-  banner with Fit).
+  `view.test.ts`, `place.test.ts` and the rest) are beside their files. The roots have their own:
+  `inbox/PhoneInbox.test.tsx` runs the real attention pipeline over `testing-hosts.ts` hosts with a
+  fake connection (the agents' events) and fake `pane-capture` and `pane-send-key` (each card kind,
+  the answer path, swipe and Undo), and `workspaces/PhoneWorkspaces.test.tsx` covers hosts, an
+  offline host, folds and the long press. The session's parts (`session/`) test against a real
+  runtime over a fake socket (`session/testing.ts`): the dock, the tray, the composer, the Text
+  view, the view memory and the banner's rules each have their own file, and the shell file drives
+  them together (the tray's grant confirm, Sent and "The prompt changed", the composer stepping the
+  toolbar and key bar aside, the toggle and its memory, the banner with Fit).
 - Real browser: the UI audit's phone lane (`phone-shell`, `phone-view-toggle`, `phone-landing`,
   `phone-keyboard-inset`, `phone-key-bar*`) and the phone halves of the plugin scenarios.
   `phoneShowLayout` (in `audit.mjs`) reaches the grid the way a person does, and `phoneToRoot` and

@@ -163,6 +163,19 @@ export async function answerPrompt(key: string, runtime: KelpiRuntime, paneID: s
     }
 }
 
+/**
+ * Every pane's prompt at once, for the attention model, which classifies every wait from its
+ * reading (`attention.ts`): the version moves whenever any reading does, and `peekPrompt` reads
+ * one without asking for it.
+ */
+export function usePromptsVersion(): number {
+    return useSyncExternalStore(subscribe, () => version, () => version);
+}
+
+export function peekPrompt(key: string): PhonePromptEntry | undefined {
+    return entries.get(key);
+}
+
 /** Test seam: forget every prompt. */
 export function resetPrompts(): void {
     entries.clear();

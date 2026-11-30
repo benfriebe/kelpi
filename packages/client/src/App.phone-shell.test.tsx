@@ -27,9 +27,11 @@ import {
     resetWaitingClock,
     type QrCamera
 } from './phone';
+import { resetAgentSignals } from './phone/agent-signals';
 import { resetPrompts } from './phone/prompt-capture';
 import { SESSION_VIEW_KEY } from './phone/session/session-view';
 import { resetSizeBannerDismissals } from './phone/session/size-banner';
+import { PHONE_GROUP_FOLDS_KEY } from './phone/workspaces/folds';
 import { createFakePhoneWindow } from './phone/testing';
 import { createKelpiRuntime, createKelpiStore, type KelpiRuntime } from './state';
 import { notifyTerminalPanes, registerTerminalPane, type TerminalPaneHandle } from './terminal';
@@ -412,6 +414,8 @@ async function settleHistory(): Promise<void> {
 
 afterEach(async () => {
     cleanup();
+    // What the Inbox heard and was asked for is page state: each test starts on a fresh page.
+    resetAgentSignals();
     // Let a traversal the shell started land before the next test's shell is listening.
     await new Promise((resolve) => setTimeout(resolve, 10));
 });
@@ -1261,7 +1265,7 @@ describe('hosts', () => {
 });
 
 describe('the roots', () => {
-    it('lists every host’s workspaces on the Workspaces root, groups folding as the daemon has them', () => {
+    it('lists every host’s workspaces on the Workspaces root, its groups folding on the phone only', () => {
         const h = setup({ landing: true, state: groupedState() });
         tap('phone-root-workspaces');
         const origin = screen.getByTestId(`phone-workspaces-host-${ORIGIN_HOST_KEY}`);
@@ -1270,7 +1274,24 @@ describe('the roots', () => {
         expect(within(screen.getByTestId(`phone-workspaces-group-${G1}`)).getByTestId(`phone-workspace-row-${W1}`)).toBeTruthy();
         expect(screen.getByTestId(`phone-workspace-row-${W2}`).getAttribute('data-workspace-id')).toBe(W2);
         tap(`phone-workspaces-group-toggle-${G1}`);
-        expect(h.commands().find((command) => command['command'] === 'set-group-collapsed')).toMatchObject({ group_id: G1, collapsed: true });
+        // Folded here, remembered on the phone, and the desktop's sidebar left as it is.
+        expect(screen.queryByTestId(`phone-workspace-row-${W1}`)).toBeNull();
+        expect(JSON.parse(h.hostStorage.map.get(PHONE_GROUP_FOLDS_KEY) ?? '{}')).toEqual({ [`${ORIGIN_HOST_KEY}/${G1}`]: true });
+        expect(h.commands().some((command) => command['command'] === 'set-group-collapsed')).toBe(false);
+    });
+
+    it('opens a workspace’s actions on a long press of its row, as a sheet Back closes', async () => {
+        setup({ landing: true, state: groupedState() });
+        tap('phone-root-workspaces');
+        fireEvent.contextMenu(screen.getByTestId(`phone-workspace-row-${W2}`));
+        expect(screen.getByTestId('phone-shell').getAttribute('data-phone-screen')).toBe('workspaces');
+        const sheet = screen.getByTestId('phone-workspace-actions');
+        expect(within(sheet).getByTestId('phone-workspace-actions-head').textContent).toContain('docs');
+        expect(navHistoryDepth(window.history.state)).toBe(1);
+        act(() => {
+            window.history.back();
+        });
+        await waitFor(() => expect(screen.queryByTestId('phone-workspace-actions')).toBeNull());
     });
 
     it('says a host is still connecting instead of showing a zero before the snapshot lands', () => {
@@ -1509,14 +1530,19 @@ describe('needs you, across hosts', () => {
         expect(studio.calls).toContain(`focus:${REMOTE_WS}:${REMOTE_PANE}`);
     });
 
-    it('raises nothing for a muted workspace', () => {
+    it('raises nothing for a muted workspace', async () => {
         const h = setup({ landing: true });
         waitOn(h.runtime, PANE_A, true);
         expect(screen.getByTestId('phone-inbox-all-clear')).toBeTruthy();
         expect(screen.queryByTestId(`phone-needs-card-${PANE_A}`)).toBeNull();
         expect(screen.queryByTestId('phone-root-inbox-badge')).toBeNull();
+        // Not even its screen is read.
+        expect(h.commands().some((command) => command['command'] === 'pane-capture')).toBe(false);
         waitOn(h.runtime, PANE_A, false);
-        expect(screen.getByTestId(`phone-needs-card-${PANE_A}`)).toBeTruthy();
+        await waitFor(() => expect(h.commands().some((command) => command['command'] === 'pane-capture')).toBe(true));
+        h.answer('pane-capture', { ok: true, text: 'Run the tests?\n❯ 1. Yes\n  2. No', revision: 2 });
+        await waitFor(() => expect(screen.getByTestId(`phone-needs-card-${PANE_A}`)).toBeTruthy());
+        expect(screen.getByTestId('phone-root-inbox-badge').textContent).toBe('1');
     });
 
     it('counts what waits ELSEWHERE on Next: never the pane on screen', () => {
@@ -1630,7 +1656,9 @@ describe('quick replies', () => {
             expect(screen.getByTestId(`phone-reply-${PANE_A}-1`).textContent).toContain('Yes');
         });
         const card = screen.getByTestId(`phone-needs-card-${PANE_A}`);
-        expect(within(card).getByTestId('phone-prompt-text').textContent).toContain('PhoneShell.tsx?');
+        // The question, joined where the pane wrapped it, and what the agent wants in words.
+        expect(within(card).getByTestId(`phone-permission-reason-${PANE_A}`).textContent).toBe('Do you want to make this edit to PhoneShell.tsx?');
+        expect(within(card).getByTestId(`phone-needs-sub-${PANE_A}`).textContent).toBe('Claude wants to edit a file');
         // The kind is read off the screen: a numbered menu is a permission.
         expect(card.getAttribute('data-status-kind')).toBe('permission');
         // The card offers the first answer and the last, never the far-reaching one between.
@@ -1666,13 +1694,14 @@ describe('quick replies', () => {
         });
         h.answer('pane-capture', { ok: true, text: MENU });
         await waitFor(() => {
-            expect(within(screen.getByTestId(`phone-needs-card-${PANE_A}`)).getByTestId('phone-prompt-text').textContent).toContain('PhoneShell.tsx?');
+            expect(within(screen.getByTestId(`phone-needs-card-${PANE_A}`)).getByTestId(`phone-needs-sub-${PANE_A}`).textContent).toContain('PhoneShell.tsx?');
         });
+        expect(screen.getByTestId(`phone-needs-card-${PANE_A}`).getAttribute('data-status-kind')).toBe('question');
         expect(screen.queryByTestId(`phone-reply-${PANE_A}-1`)).toBeNull();
         expect(screen.getByTestId(`phone-reply-open-${PANE_A}`)).toBeTruthy();
     });
 
-    it('offers Open alone for a prompt it cannot read as choices, and opens the session', async () => {
+    it('files an agent whose screen asks nothing under Finished, with the screen’s last words, and opens the session from it', async () => {
         const h = setup({ landing: true });
         waiting(h);
         await waitFor(() => {
@@ -1680,14 +1709,30 @@ describe('quick replies', () => {
         });
         h.answer('pane-capture', { ok: true, text: 'Done. Anything else?\n> ', revision: 3 });
         await waitFor(() => {
-            expect(within(screen.getByTestId(`phone-needs-card-${PANE_A}`)).getByTestId('phone-prompt-text').textContent).toContain('Anything else?');
+            expect(screen.getByTestId(`phone-finished-excerpt-${PANE_A}`).textContent).toBe('Done. Anything else?');
         });
-        // An agent whose screen asks nothing has finished its turn.
-        expect(screen.getByTestId(`phone-needs-card-${PANE_A}`).getAttribute('data-status-kind')).toBe('finished');
-        expect(screen.queryByTestId(`phone-reply-${PANE_A}-1`)).toBeNull();
-        tap(`phone-reply-open-${PANE_A}`);
+        // An agent whose screen asks nothing has finished its turn: not a summons, so no badge.
+        expect(screen.getByTestId(`phone-finished-card-${PANE_A}`).getAttribute('data-excerpt-source')).toBe('screen');
+        expect(screen.queryByTestId(`phone-needs-card-${PANE_A}`)).toBeNull();
+        expect(screen.queryByTestId('phone-root-inbox-badge')).toBeNull();
+        tap(`phone-finished-open-${PANE_A}`);
         expect(screenOf()).toBe('session');
         expect(screen.getByTestId('phone-pane-status').textContent).toBe('finished · your turn');
+    });
+
+    it('shows a finished agent’s own last message from its Stop event, and opens the session with its composer focused on Reply', async () => {
+        const h = setup({ landing: true });
+        waiting(h);
+        act(() => {
+            h.socket().emit({ type: 'plugin-event', event: { name: 'agent.event', data: { type: 'stop', paneID: PANE_A, workspaceID: W1, status: 'waitingForInput', lastAssistantMessage: 'All 42 tests pass.' } } });
+        });
+        expect(screen.getByTestId(`phone-finished-excerpt-${PANE_A}`).textContent).toBe('All 42 tests pass.');
+        tap(`phone-finished-reply-${PANE_A}`);
+        expect(screenOf()).toBe('session');
+        // The shell's own route (`openItem(item, { autoFocusComposer: true })`, PhoneDock).
+        await waitFor(() => {
+            expect(document.activeElement).toBe(screen.getByTestId('phone-composer-field'));
+        });
     });
 
     it('puts the answers in the dock under the waiting pane itself, and names the wait in the header', async () => {

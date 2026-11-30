@@ -5,6 +5,10 @@
  *
  * The roots' INSIDES are their own files (`inbox/PhoneInbox.tsx`, `workspaces/PhoneWorkspaces.tsx`);
  * this is only what they share, so the two cannot drift into two headers.
+ *
+ * The body scrolls vertically only. A Finished card slides sideways when it is swiped away
+ * (`inbox/FinishedCard.tsx`), and a card on its way out must not widen the page into a sideways
+ * scroll under the person's thumb.
  */
 
 import type { ReactElement, ReactNode } from 'react';
@@ -25,7 +29,7 @@ export function PhoneRootScreen(props: PhoneRootScreenProps): ReactElement {
     return (
         <div
             data-testid={props.testID}
-            className="h-full min-h-0 overflow-y-auto overscroll-contain"
+            className="h-full min-h-0 overflow-x-hidden overflow-y-auto overscroll-contain"
             style={{ background: tokens.windowBackground, color: tokens.textPrimary, paddingBottom: PHONE_BOTTOM_BAR_CLEARANCE }}
         >
             {/* A plain block scroller: as a flex column its sections would shrink to fit. */}

@@ -829,18 +829,26 @@ describe('the integration: when the shell wants a bar at all (`show`)', () => {
 
     it('caret: a focus that leaves and comes straight back does not take the bar away', async () => {
         const h = await mount([{ id: 'a', focused: true }], { show: 'caret' });
+        // Well after the engine opened: its own-grab window (§N35) has closed, as it has long
+        // before anyone is typing.
+        await act(async () => {
+            await vi.advanceTimersByTimeAsync(ENGINE_AUTOFOCUS_WINDOW_MS + 50);
+        });
         await keyboardUp(h);
         const input = engineInput(h, 'a');
         act(() => input.focus());
         const other = document.createElement('input');
         document.body.appendChild(other);
-        await act(async () => {
-            other.focus();
-            input.focus();
-            await vi.advanceTimersByTimeAsync(1);
-        });
-        expect(h.bar()).not.toBeNull();
-        other.remove();
+        try {
+            await act(async () => {
+                other.focus();
+                input.focus();
+                await vi.advanceTimersByTimeAsync(1);
+            });
+            expect(h.bar()).not.toBeNull();
+        } finally {
+            other.remove();
+        }
     });
 
     it('caret: a renderer in a frame holding the caret counts, read on the slow clock (no focusin reaches this document)', async () => {

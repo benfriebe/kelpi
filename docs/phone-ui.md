@@ -670,6 +670,12 @@ prototype Approve.dc.html and Running.dc.html). It is the same in the Terminal a
   waiting, or the prompt read again is not a menu. The hand-off holds through that re-read (which
   shows the old prompt while it reads), so the field keeps its focus; a re-read that carries "The
   prompt changed" means the key was refused, and the tray comes straight back.
+- **The engine does not take the composer's caret.** A terminal engine focuses its own textarea
+  as it opens (§N35), and a phone keeps that grab for the shown pane, since a tap would have put
+  the caret there. When a chrome field held the caret as the engine opened (the composer, focused
+  by "Reply to Claude" a moment before the engine finished loading), the grab is undone and the
+  caret goes back to the field (`app/pane-focus.ts` `engineGrabTookChrome`). Otherwise the reply
+  went into the terminal as raw keys. A desktop window's claims are unchanged.
 - **`autoFocusComposer`**: the shell's `openItem(item, { autoFocusComposer: true })` (and
   `openPane`'s same option) opens the session with the composer focused, for an Inbox card's
   "Reply to Claude" (task B1). The shell keeps the request for that host and pane until the dock

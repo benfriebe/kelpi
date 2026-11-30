@@ -32,6 +32,7 @@ import { isPlatformChord } from '@kelpi/core/config';
 import {
     PANE_SURFACE_ATTR,
     armCaretClaim,
+    engineGrabTookChrome,
     isPaneSurfaceCaret,
     mayClaimPaneCaret,
     openEngineFocusWindow,
@@ -643,6 +644,13 @@ function TerminalPaneImpl(props: TerminalPaneProps): ReactElement {
         if (!mayClaimPaneCaret(latest.current.formFactorWindow)) return;
         rendererRef.current?.focus();
     }, []);
+
+    /**
+     * The phone UI rebuild's integration: on a phone, did this engine's own grab take the caret
+     * from a chrome field (`app/pane-focus.ts` `engineGrabTookChrome`)? Always false on a desktop,
+     * whose claims are unchanged.
+     */
+    const phoneGrabTookChrome = useCallback((): boolean => !mayClaimPaneCaret(latest.current.formFactorWindow) && engineGrabTookChrome(), []);
 
     // ── what the WINDOW's key bar does to this pane (C9) ────────────────────────────
     //
@@ -1612,7 +1620,7 @@ function TerminalPaneImpl(props: TerminalPaneProps): ReactElement {
                 // `latest` is written in a LAYOUT effect (§N35 residual (b)), so a pane that
                 // took the ring in this commit reads as focused here rather than one commit
                 // later — the window in which this handed the ring's own caret away.
-                if (latest.current.focused && latest.current.visible && shouldGrabFocus(host)) return;
+                if (latest.current.focused && latest.current.visible && shouldGrabFocus(host) && !phoneGrabTookChrome()) return;
                 undoSurfaceAutoFocus(host);
             };
             let closeUndoWindow: (() => void) | null = null;
@@ -1637,7 +1645,9 @@ function TerminalPaneImpl(props: TerminalPaneProps): ReactElement {
                     // `else` undoes the engine's own grab, and an entitled pane whose claim the
                     // phone rule declines has nothing to undo - the engine put the caret in its
                     // own textarea, which is where a tap on the terminal would have put it.
-                    if (latest.current.focused && latest.current.visible && shouldGrabFocus(host)) claimCaret();
+                    // The integration: on a phone, a grab that took a CHROME field's caret (the
+                    // composer, focused as the session opened) is undone, not kept.
+                    if (latest.current.focused && latest.current.visible && shouldGrabFocus(host) && !phoneGrabTookChrome()) claimCaret();
                     else undoSurfaceAutoFocus(host);
                     // …and the engine's own delayed backup, and anything else it does while it
                     // finishes coming up. Bounded: after this the pane is live and every claim

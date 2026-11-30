@@ -10,8 +10,11 @@
  *   idle        nothing is happening                                            grey, hollow ring
  *
  * The first two are the phone's "needs you" (`phoneStyle.needsYou`), which is why they share a
- * colour and stop sharing the accent's blue. Nothing derives `error` yet: the daemon has no error
- * state for a pane, and B1's cards are where a notification's words will first say so.
+ * colour and stop sharing the accent's blue. `error` is derived by the attention model, not here:
+ * the daemon has no error state for a pane, so `attention.ts` reads it from the agent's last hook
+ * event (`agent-signals.ts`, an agent error in the current turn), and the session header takes
+ * the attention item's kind when there is one. `paneStatusKind` below, which sees only the pane
+ * and its prompt, never answers `error`.
  */
 
 import type { ReactElement } from 'react';

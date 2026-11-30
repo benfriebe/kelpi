@@ -842,7 +842,22 @@ export interface KeyBarProps {
      * gesture closes it. Defaults to the window's; null pushes nothing.
      */
     readonly panelHistory?: KeyPanelHistoryLike | null | undefined;
+    /**
+     * Device round 1, the phone's raw mode: a **Done** key at the bar's trailing end, after Enter,
+     * which ends raw typing (the shell blurs the engine, the keyboard goes down and the composer
+     * comes back). The keyboard toggle stays at the middle's end beside it: Hide puts the keyboard
+     * away and stays in raw mode (a menu still answered with arrows and Enter), Done leaves it.
+     */
+    readonly onDone?: (() => void) | undefined;
+    /**
+     * Whether the middle ends with the keyboard toggle (default true). The phone's compose mode
+     * leaves it out: there the composer's ⌨ is the one way into raw typing.
+     */
+    readonly keyboardToggle?: boolean | undefined;
 }
+
+/** Device round 1: the raw mode's Done key, after Enter at the bar's trailing end. */
+export const KEY_BAR_DONE_ID = 'done';
 
 /** The parts of `window.history` (and the window's `popstate`) the Ctrl panel uses. */
 export interface KeyPanelHistoryLike {
@@ -1104,9 +1119,14 @@ export function KeyBar({
     readClipboard,
     writeClipboard,
     vibrate,
-    panelHistory
+    panelHistory,
+    onDone,
+    keyboardToggle
 }: KeyBarProps): ReactElement {
     const set: KeyBarSet = keySet ?? 'shell';
+    // Device round 1: compose mode drops the keyboard toggle (⌨ is the way into raw typing).
+    const withToggle = keyboardToggle !== false;
+    const middleKeys = withToggle ? KEY_BAR_MIDDLE_KEYS[set] : KEY_BAR_MIDDLE_KEYS[set].filter((key) => key.action !== 'toggleKeyboard');
     const [latches, setLatches] = useState<ModifierLatches>(NO_LATCH);
     /**
      * The ref is the AUTHORITY and the state is only for painting. The interceptor below clears
@@ -1930,7 +1950,7 @@ export function KeyBar({
     }, [set]);
     useLayoutEffect(() => {
         measureFade();
-    }, [set, keyboardShown, measureFade]);
+    }, [set, keyboardShown, withToggle, measureFade]);
     useEffect(() => {
         const win = (globalThis as { window?: Window }).window;
         win?.addEventListener('resize', measureFade);
@@ -2324,10 +2344,48 @@ export function KeyBar({
                             ...(maskImage === undefined ? {} : { maskImage, WebkitMaskImage: maskImage })
                         }}
                     >
-                        {KEY_BAR_MIDDLE_KEYS[set].map((key) => renderKey(key, 'middle'))}
+                        {middleKeys.map((key) => renderKey(key, 'middle'))}
                     </div>
                 </div>
-                <div className="flex shrink-0 items-stretch gap-1">{KEY_BAR_RIGHT_KEYS.map((key) => renderKey(key, 'end'))}</div>
+                <div className="flex shrink-0 items-stretch gap-1">
+                    {KEY_BAR_RIGHT_KEYS.map((key) => renderKey(key, 'end'))}
+                    {onDone === undefined ? null : (
+                        <button
+                            type="button"
+                            data-testid={`terminal-key-${KEY_BAR_DONE_ID}-${paneID}`}
+                            {...{ [KEY_ATTR]: KEY_BAR_DONE_ID }}
+                            aria-label="Done typing into the terminal"
+                            title="Done: back to the message field"
+                            // Never takes the caret: Done blurs the engine itself.
+                            tabIndex={-1}
+                            onPointerDown={(event) => event.preventDefault()}
+                            onMouseDown={(event) => event.preventDefault()}
+                            onContextMenu={(event) => event.preventDefault()}
+                            onClick={onDone}
+                            className="relative flex h-full shrink-0 items-center justify-center"
+                            style={{ padding: 0, border: 0, background: 'transparent', touchAction: 'none' }}
+                        >
+                            <span
+                                aria-hidden
+                                className="flex items-center justify-center whitespace-nowrap"
+                                style={{
+                                    height: 40,
+                                    minWidth: 50,
+                                    padding: '0 10px',
+                                    borderRadius: 8,
+                                    // Enter's accent wash, stronger: the one key that leaves the bar.
+                                    background: `color-mix(in srgb, ${tokens.accent} 42%, ${tokens.headerBackground})`,
+                                    border: `1px solid color-mix(in srgb, ${tokens.accent} 70%, ${tokens.headerBackground})`,
+                                    color: tokens.textPrimary,
+                                    font: '600 14px system-ui, -apple-system, sans-serif',
+                                    lineHeight: 1
+                                }}
+                            >
+                                Done
+                            </span>
+                        </button>
+                    )}
+                </div>
             </div>
         </>
     );

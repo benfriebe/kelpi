@@ -113,6 +113,7 @@ import { sendPushTests, turnPushOff, unregisterPushHost, useHostsDocumentVisibil
 import type { QrCamera } from './qr-camera';
 import { PhoneDock } from './session/PhoneDock';
 import { PhoneKeyboardSpacer } from './session/PhoneKeyboardSpacer';
+import { PHONE_TYPING_ATTR, usePhoneTypingMode } from './session/typing-mode';
 import { PhoneSessionAltView } from './session/PhoneSessionAltView';
 import { PhoneLayoutHeader, PhoneSessionHeader } from './session/PhoneSessionHeader';
 import { PhoneSessionToolbar, type PhoneToolbarDot } from './session/PhoneSessionToolbar';
@@ -1159,29 +1160,57 @@ export function PhoneShell(props: PhoneShellProps): ReactElement {
     const mirror = usePaneMirror(onScreenHost?.runtime ?? props.runtime, shownPane?.id ?? null, terminalView);
 
     /*
-     * The integration - when the key bar is drawn (Settings ▸ Terminal on this phone, stored on the
-     * phone). Auto keeps the bar for raw typing only while a composer is on screen: the bar shows
-     * while the terminal holds the caret (a tap on it, or the composer's Keys key), so an agent's
-     * session is the composer and the toolbar rather than four rows. With no composer (the layout
-     * grid, a content pane hosting `$EDITOR`) Auto is today's rule. Always is today's rule
-     * everywhere; Never draws no bar.
+     * Device round 1, "Composer only, Keys toggle" (`session/typing-mode.ts`). Every terminal pane
+     * in the one-pane session is typed into through its composer (COMPOSE): a tap on the terminal
+     * only scrolls, selects, or clicks in a TUI, and never raises the keyboard (the content box's
+     * `data-phone-typing`, read by `TerminalPane`). The composer's ⌨ (or the tray's Keys) is RAW
+     * mode: the composer goes, the key bar comes with Done, and the caret goes to the engine inside
+     * the tap. Remembered per pane on this phone. The Text view is always compose (it has no
+     * terminal to type into); the layout grid has no composer and no mode.
+     */
+    const composerOnScreen = inSession && view.mode === 'pane' && shownPane !== null && shownPane.type === 'shell' && onScreenHost !== null;
+    const [typingMode, setTypingMode] = usePhoneTypingMode(composerOnScreen ? shownPaneKey : null);
+    const rawMode = composerOnScreen && typingMode === 'raw' && sessionView.mode === 'terminal';
+    const typingAttr = composerOnScreen ? (rawMode ? 'raw' : 'compose') : undefined;
+
+    /*
+     * When the key bar is drawn (Settings ▸ Terminal on this phone, stored on the phone). With the
+     * composer on screen: Auto draws it in raw mode only; Always also in compose mode, above the
+     * composer, with the keyboard down (a composer with the keyboard unmounts it, B2); Never never.
+     * With no composer (the layout grid, a content pane hosting `$EDITOR`) Auto and Always draw it,
+     * today's rule. Raw mode's bar ends with Done after Enter, its keyboard toggle (Hide, Show)
+     * kept at the middle's end; compose mode's has no toggle, since ⌨ is the way into raw typing.
      */
     const keyBarMode = usePhoneKeyBarMode();
-    const composerOnScreen = inSession && view.mode === 'pane' && shownPane !== null && shownPane.type === 'shell' && onScreenHost !== null;
-    const keyBarShow: PhoneKeyBarShow = keyBarMode === 'never' ? 'never' : keyBarMode === 'always' || !composerOnScreen ? 'always' : 'caret';
+    const keyBarShow: PhoneKeyBarShow = keyBarMode === 'never' ? 'never' : !composerOnScreen || rawMode || keyBarMode === 'always' ? 'always' : 'never';
     /*
-     * The composer's Keys key: raw typing, from the field. The caret goes to the shown pane's engine
-     * inside the tap, so iOS keeps the keyboard up, and the Terminal view comes back first when the
-     * Text view is on (a hidden terminal cannot take the caret).
+     * Into raw mode, from the composer's ⌨ or the tray's Keys: the Terminal view comes back first
+     * when the Text view is on (a hidden terminal cannot take the caret), the mode is committed in
+     * the same tap (so the engine's opening rule reads `raw`), and the caret goes to the engine, so
+     * iOS raises the keyboard inside the gesture.
      */
     const keysPaneID = shownPane?.id ?? null;
     const setSessionViewMode = sessionView.setMode;
     const sessionViewMode = sessionView.mode;
-    const typeIntoTerminal = useCallback((): void => {
+    const enterRawMode = useCallback((): void => {
         if (keysPaneID === null) return;
-        if (sessionViewMode !== 'terminal') flushSync(() => setSessionViewMode('terminal'));
+        flushSync(() => {
+            if (sessionViewMode !== 'terminal') setSessionViewMode('terminal');
+            setTypingMode('raw');
+            setComposerFocused(false);
+        });
         paneHandle(keysPaneID)?.showKeyboard();
-    }, [keysPaneID, sessionViewMode, setSessionViewMode]);
+    }, [keysPaneID, sessionViewMode, setSessionViewMode, setTypingMode]);
+    /** Done: the engine lets go (the keyboard goes down with it) and the composer is back. */
+    const exitRawMode = useCallback((): void => {
+        if (keysPaneID !== null) paneHandle(keysPaneID)?.hideKeyboard();
+        setTypingMode('compose');
+    }, [keysPaneID, setTypingMode]);
+    /*
+     * Raw mode with the keyboard put away (Android's back) stays raw: the key bar stays, so a menu
+     * can still be answered with arrows and Enter, and a tap on the terminal raises the keyboard
+     * again (`TerminalPane` lets go of a caret the textarea kept and takes it back in the tap).
+     */
 
     /*
      * Next: straight to the next waiting pane, oldest wait first, from wherever this one sits in
@@ -1325,7 +1354,7 @@ export function PhoneShell(props: PhoneShellProps): ReactElement {
                     onMenu={() => openSheet('menu')}
                 />
             )}
-            <div ref={contentRef} data-testid="phone-content" className="relative flex min-h-0 flex-1 flex-col">
+            <div ref={contentRef} data-testid="phone-content" {...{ [PHONE_TYPING_ATTR]: typingAttr }} className="relative flex min-h-0 flex-1 flex-col">
                 {/* B2 - "Sized for another window", in flow above the terminal (DESIGN.md 4.3). */}
                 {terminalView && onScreenHost !== null && shownPaneKey !== null ? (
                     <PhoneSizeBanner paneKey={shownPaneKey} runtime={onScreenHost.runtime} mirror={mirror} />
@@ -1370,6 +1399,8 @@ export function PhoneShell(props: PhoneShellProps): ReactElement {
                         // B3's middle by the pane's kind: Claude's, Codex's or the shell's keys.
                         agentKind={keyBarPane?.agentKind ?? null}
                         show={keyBarShow}
+                        onDone={rawMode ? exitRawMode : undefined}
+                        keyboardToggle={!composerOnScreen || rawMode}
                     />
                 )}
             </div>
@@ -1389,12 +1420,14 @@ export function PhoneShell(props: PhoneShellProps): ReactElement {
                     autoFocusComposer={composerFocusFor !== null && composerFocusFor === shownPaneKey}
                     onAutoFocusComposerDone={composerAutoFocusDone}
                     onComposerFocusChange={setComposerFocused}
-                    onKeys={typeIntoTerminal}
+                    onKeys={enterRawMode}
+                    raw={rawMode}
                 />
             ) : null}
-            {/* Under a keyboard that shrinks the window, or while a field in the chrome has a
-                keyboard that is actually up, the toolbar steps aside (`keyboard.ts`, B2, device
-                round 1). */}
+            {/* Under a keyboard that shrinks the window (the terminal's in raw mode included), or
+                while a field in the chrome has a keyboard that is actually up, the toolbar steps
+                aside (`keyboard.ts`, B2, device round 1). A keyboard over an unchanged window (iOS)
+                covers it, and the key bar rides that keyboard (`belowPx`). */}
             {keyboardUp || chromeKeyboard ? null : (
                 <PhoneSessionToolbar
                     backTo={backTo}

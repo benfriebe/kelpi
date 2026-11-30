@@ -7,7 +7,8 @@
  *              also writes): − and + step it inside 9 to 20, and "Use the Mac's size" drops it so
  *              the panes follow the daemon again.
  *   Key bar    Auto, Always or Never (`terminal/phone-key-bar-mode.ts`). The shell honours it
- *              (`PhoneShell.tsx`, `PhoneKeyBar`'s `show`).
+ *              (`PhoneShell.tsx`, `PhoneKeyBar`'s `show`): Auto in raw mode only (the composer's
+ *              ⌨), Always in compose mode too with the keyboard down, Never never.
  *
  * B5 kept this section's place between Notifications and More; the integration filled it.
  */
@@ -38,10 +39,12 @@ export interface PhoneTerminalSectionProps {
 
 const MODE_LABEL: Readonly<Record<PhoneKeyBarMode, string>> = { auto: 'Auto', always: 'Always', never: 'Never' };
 
+// Device round 1: the message field is where you type; ⌨ beside it types straight into the
+// terminal (raw mode), and these say when the key bar comes with it.
 const MODE_NOTE: Readonly<Record<PhoneKeyBarMode, string>> = {
-    auto: 'Shows while you type straight into a terminal: tap the terminal, or Keys above the keyboard. Hidden while the message field is in use.',
-    always: 'Shows under every terminal, keyboard up or down.',
-    never: 'Never shows. The message field’s keys and a tap on the terminal still work.'
+    auto: 'Shows when you type straight into the terminal with ⌨ beside the message field. Done puts it away.',
+    always: 'Also shows above the message field while the keyboard is down, so arrows and Enter are one tap away.',
+    never: 'Never shows. ⌨ still types straight into the terminal, with the keyboard alone.'
 };
 
 function StepButton(props: { readonly testID: string; readonly label: string; readonly disabled: boolean; readonly onPress: () => void; readonly children: string }): ReactElement {

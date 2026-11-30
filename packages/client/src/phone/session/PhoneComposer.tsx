@@ -109,9 +109,10 @@ export interface PhoneComposerProps {
      */
     readonly holdSend?: string | null | undefined;
     /**
-     * The accessory row's last key, Keys: raw typing in the terminal. The shell puts the caret on
-     * the pane's engine inside the tap (so the keyboard stays up) and the key bar comes with it.
-     * Left out, the row has no Keys key.
+     * Device round 1: the field row's leading ⌨ ("Type into the terminal"), the way into raw
+     * typing. The shell swaps the composer for the key bar and puts the caret on the pane's engine
+     * inside the tap, so the keyboard comes up (iOS raises it only inside a tap). Left out, the row
+     * has no ⌨.
      */
     readonly onKeys?: (() => void) | undefined;
     /**
@@ -536,6 +537,11 @@ function ComposerBody(props: PhoneComposerProps): ReactElement {
             onBlur={(event) => {
                 // Focus moving between the field and the composer's own buttons is not a blur.
                 if (event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget)) return;
+                // Nor is the WINDOW losing focus (a system shade pulled down, an emulated resize):
+                // the field is still the active element and the keyboard is still its, so the dock
+                // must not take the composer away under it.
+                const active = event.currentTarget.ownerDocument.activeElement;
+                if (active !== null && event.currentTarget.contains(active)) return;
                 setFocused(false);
                 props.onFocusChange?.(false);
             }}
@@ -552,7 +558,6 @@ function ComposerBody(props: PhoneComposerProps): ReactElement {
                         recall('older');
                         field.current?.focus();
                     }}
-                    onKeys={props.onKeys}
                 />
             ) : null}
             {notice !== null || busy !== null || held ? (
@@ -583,6 +588,23 @@ function ComposerBody(props: PhoneComposerProps): ReactElement {
                 </div>
             ) : null}
             <div className={`flex items-end gap-2 ${layout === 'send' ? 'px-2 pt-[6px] pb-2' : 'px-2 pt-2'} ${layout === 'stop' ? 'pb-[6px]' : ''}`}>
+                {props.onKeys === undefined ? null : (
+                    <button
+                        type="button"
+                        data-testid="phone-composer-keys"
+                        aria-label="Type into the terminal"
+                        title="Type into the terminal: keys go straight to the pane"
+                        className="mb-[2px] flex h-[44px] w-[40px] shrink-0 items-center justify-center rounded-[12px]"
+                        style={{ color: tokens.textSecondary }}
+                        // Never takes the focus itself: the shell hands the caret to the engine
+                        // inside this tap, so the keyboard stays up (or comes up) for the terminal.
+                        onPointerDown={(event) => event.preventDefault()}
+                        onMouseDown={(event) => event.preventDefault()}
+                        onClick={props.onKeys}
+                    >
+                        <SessionGlyph name="keyboard" size={22} />
+                    </button>
+                )}
                 <textarea
                     ref={field}
                     data-testid="phone-composer-field"
@@ -694,7 +716,6 @@ function AccessoryRow(props: {
     readonly onShiftTab: () => void;
     readonly onInsert: (text: string) => void;
     readonly onRecall: () => void;
-    readonly onKeys?: (() => void) | undefined;
 }): ReactElement {
     const keys: { id: string; label: string; aria: string; onPress: () => void; disabled?: boolean; trailing?: boolean }[] = [
         { id: 'esc', label: 'Esc', aria: 'Esc', onPress: props.onEsc, disabled: props.held },
@@ -704,8 +725,6 @@ function AccessoryRow(props: {
         { id: 'at', label: '@', aria: 'Type an at sign', onPress: () => props.onInsert('@') },
         { id: 'recall', label: '↑', aria: 'Edit the last message', onPress: props.onRecall, disabled: !props.recallable }
     ];
-    // Raw typing: the caret goes to the terminal, and its key bar with it (the integration, DESIGN.md 3.4).
-    if (props.onKeys !== undefined) keys.push({ id: 'keys', label: 'Keys', aria: 'Type straight into the terminal', onPress: props.onKeys, trailing: true });
     return (
         <div
             role="toolbar"

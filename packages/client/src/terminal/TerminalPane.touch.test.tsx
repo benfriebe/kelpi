@@ -28,6 +28,7 @@ import {
     type FakeRenderer
 } from './testing';
 import { PHONE_TERMINAL_FONT_SIZE_KEY, resetPhoneTerminalFontSizeForTests, writePhoneTerminalFontSize } from './phone-font-size';
+import { PHONE_TYPING_ATTR } from './phone-typing';
 import { TERMINAL_SCROLL_ATTRIBUTE } from './touch-scroll';
 
 /** The cell every phone test in this directory uses: 10x20 CSS px. */
@@ -72,9 +73,20 @@ interface Harness {
 
 type ProbeLinkURL = (paneID: string, row: number, col: number) => Promise<string | null>;
 
-async function mountPane({ coarse = true, probeLinkURL }: { coarse?: boolean; probeLinkURL?: ProbeLinkURL } = {}): Promise<Harness> {
+async function mountPane({
+    coarse = true,
+    probeLinkURL,
+    typing,
+    autoFocusOnOpen
+}: {
+    coarse?: boolean;
+    probeLinkURL?: ProbeLinkURL;
+    /** Device round 1: the phone session's typing mode around the pane (`phone-typing.ts`). */
+    typing?: 'compose' | 'raw';
+    autoFocusOnOpen?: boolean;
+} = {}): Promise<Harness> {
     const win = createFakePhoneWindow({ ...PANE, coarse });
-    const renderers = createFakeRendererFactory({ cell: CELL });
+    const renderers = createFakeRendererFactory({ cell: CELL, ...(autoFocusOnOpen === undefined ? {} : { autoFocusOnOpen }) });
     const pty = createFakePtyApi();
     /*
      * The app's shape: the content row, with the pane in it and the window's one key bar hanging
@@ -84,7 +96,7 @@ async function mountPane({ coarse = true, probeLinkURL }: { coarse?: boolean; pr
     function Row(): ReactElement {
         const row = useRef<HTMLDivElement | null>(null);
         return (
-            <div ref={row} className="relative flex min-h-0 flex-1">
+            <div ref={row} className="relative flex min-h-0 flex-1" {...(typing === undefined ? {} : { [PHONE_TYPING_ATTR]: typing })}>
                 <TerminalPane
                     paneID="pane-touch"
                     ptyApi={pty}
@@ -742,5 +754,80 @@ describe('AND NOT ON DESKTOP: no pinch, and no phone text size', () => {
         expect(renderers.last().options?.fontSize).toBe(15);
         // Nothing was sent on the old engine's stream for a size it never drew.
         expect(pty.streams[0]?.resizes.length ?? 0).toBe(resizesBefore);
+    });
+});
+
+describe('device round 1: a phone session that types through its composer', () => {
+    it('keeps a plain tap off the engine in compose mode, so it never takes the caret or raises the keyboard', async () => {
+        const h = await mountPane({ typing: 'compose' });
+        const tapStart = touch(h.engine, 'touchstart', [finger(400)]);
+        const tapEnd = touch(h.engine, 'touchend', [finger(400)]);
+        expect(tapStart.defaultPrevented).toBe(false);
+        // The engine's own `touchend` is what focuses its textarea: it never sees the tap.
+        expect(tapEnd.defaultPrevented).toBe(true);
+        expect(h.engineEvents).toEqual(['touchstart']);
+        expect(h.host.contains(document.activeElement)).toBe(false);
+
+        // A drag still scrolls, exactly as before.
+        touch(h.engine, 'touchstart', [finger(400)]);
+        touch(h.engine, 'touchmove', [finger(460)]);
+        touch(h.engine, 'touchend', [finger(460)]);
+        expect(h.renderer().scrolls).toEqual([-3]);
+    });
+
+    it('still offers a tapped link in compose mode', async () => {
+        const asked: string[] = [];
+        const h = await mountPane({
+            typing: 'compose',
+            probeLinkURL: (paneID, row, col) => {
+                asked.push(`${paneID}:${String(row)}:${String(col)}`);
+                return Promise.resolve(null);
+            }
+        });
+        touch(h.engine, 'touchstart', [finger(400)]);
+        touch(h.engine, 'touchend', [finger(400)]);
+        expect(asked.length).toBe(1);
+    });
+
+    it('leaves a tap to the engine in raw mode, and takes the caret again for one that kept it with the keyboard down', async () => {
+        const h = await mountPane({ typing: 'raw' });
+        const tapEnd = (): Event => {
+            touch(h.engine, 'touchstart', [finger(400)]);
+            return touch(h.engine, 'touchend', [finger(400)]);
+        };
+        expect(tapEnd().defaultPrevented).toBe(false);
+        expect(h.engineEvents).toEqual(['touchstart', 'touchend']);
+
+        // The textarea kept the caret with no keyboard (Android's back): the tap lets it go and
+        // takes it again, which is what raises a keyboard.
+        const area = document.createElement('textarea');
+        area.setAttribute('aria-label', 'Terminal input');
+        h.host.appendChild(area);
+        act(() => area.focus());
+        const moves: string[] = [];
+        area.addEventListener('blur', () => moves.push('blur'));
+        area.addEventListener('focus', () => moves.push('focus'));
+        // Later than a double tap's window, so this is a tap of its own.
+        act(() => {
+            vi.advanceTimersByTime(400);
+        });
+        tapEnd();
+        expect(moves).toEqual(['blur', 'focus']);
+        expect(document.activeElement).toBe(area);
+    });
+
+    it('undoes the engine’s own grab as it opens in compose mode, and keeps it in raw mode', async () => {
+        const compose = await mountPane({ typing: 'compose', autoFocusOnOpen: true });
+        await act(async () => {
+            await vi.advanceTimersByTimeAsync(50);
+        });
+        expect(compose.host.contains(document.activeElement)).toBe(false);
+        cleanup();
+
+        const raw = await mountPane({ typing: 'raw', autoFocusOnOpen: true });
+        await act(async () => {
+            await vi.advanceTimersByTimeAsync(50);
+        });
+        expect(raw.host.contains(document.activeElement)).toBe(true);
     });
 });

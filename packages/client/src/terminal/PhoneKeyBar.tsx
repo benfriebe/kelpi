@@ -265,6 +265,10 @@ export interface PhoneKeyBarProps {
      * holds the caret) or `never`. See the header.
      */
     readonly show?: PhoneKeyBarShow | undefined;
+    /** Device round 1: the raw mode's Done key (`KeyBar`'s `onDone`), from the phone shell. */
+    readonly onDone?: (() => void) | undefined;
+    /** Device round 1: whether the middle ends with the keyboard toggle (`KeyBar`'s `keyboardToggle`). */
+    readonly keyboardToggle?: boolean | undefined;
 }
 
 export function PhoneKeyBar({
@@ -278,7 +282,9 @@ export function PhoneKeyBar({
     agentKind,
     isPhysicalKey,
     isSoftKey,
-    show
+    show,
+    onDone,
+    keyboardToggle
 }: PhoneKeyBarProps): ReactElement | null {
     const win = formFactorWindow ?? defaultFormFactorWindow();
     const phone = useFormFactor(win) === 'phone';
@@ -578,6 +584,8 @@ export function PhoneKeyBar({
                 hideKeyboard={hideKeyboard}
                 showKeyboard={showKeyboard}
                 pasteText={pasteText}
+                onDone={onDone}
+                keyboardToggle={keyboardToggle}
             />
         </div>
     );

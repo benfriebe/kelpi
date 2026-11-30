@@ -5,12 +5,13 @@
  * **Owner-directed divergence from the shipped Swift app**, like every phone rule in this program
  * (there is no Swift phone UI; `chrome/form-factor.ts` says so once for all of it).
  *
- *   auto    the bar shows while the terminal holds the caret, which is raw typing; with the
- *           session's composer on screen and the caret elsewhere it is not drawn, so an agent's
- *           session is not four rows of chrome (key bar, composer, Steer and Queue, toolbar).
- *           Where there is no composer (the layout grid, a content pane hosting `$EDITOR`) it
- *           keeps the rule below.
- *   always  the rule before Auto: the bar shows for a live terminal pane, keyboard up or down.
+ *   auto    with the session's composer on screen, the bar shows in RAW mode only (device round
+ *           1: the composer's ⌨, `phone/session/typing-mode.ts`), so an agent's session is the
+ *           composer and the toolbar, not four rows of chrome. Where there is no composer (the
+ *           layout grid, a content pane hosting `$EDITOR`) it keeps the rule below.
+ *   always  raw mode too, and in compose mode above the composer with the keyboard down (a
+ *           composer that has the keyboard unmounts it); elsewhere a live terminal pane, keyboard
+ *           up or down.
  *   never   no bar at all. The terminal still takes the keyboard's inset.
  *
  * Kept on the phone (`localStorage`), never in daemon state, as the phone's text size is

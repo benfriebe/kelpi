@@ -84,8 +84,17 @@ export interface PhoneDockProps {
     readonly onAutoFocusComposerDone?: (() => void) | undefined;
     /** Told when the composer gains or loses focus: the shell steps the toolbar and key bar aside. */
     readonly onComposerFocusChange?: ((focused: boolean) => void) | undefined;
-    /** The composer's Keys key: the shell puts the caret on the pane's terminal (raw typing). */
+    /**
+     * Device round 1: raw typing (the composer's ⌨, or the tray's Keys). The shell swaps the
+     * composer for the key bar and puts the caret on the pane's terminal inside the tap.
+     */
     readonly onKeys?: (() => void) | undefined;
+    /**
+     * Device round 1: the pane is in RAW mode (`typing-mode.ts`). The dock steps aside altogether,
+     * the composer and the tray with it: the key bar answers a menu with arrows and Enter, and the
+     * tray is back when Done returns to the composer while the prompt still waits.
+     */
+    readonly raw?: boolean | undefined;
 }
 
 export function PhoneDock(props: PhoneDockProps): ReactElement | null {
@@ -170,6 +179,10 @@ export function PhoneDock(props: PhoneDockProps): ReactElement | null {
     // A pane change (or the dock going) drops the field without a blur too.
     const paneKey = `${hostKey ?? ''}/${pane?.id ?? ''}`;
     useEffect(() => () => setComposerFocus(false), [paneKey]);
+    // …and so does raw mode taking the composer away (a removed field may raise no blur).
+    useLayoutEffect(() => {
+        if (props.raw === true) setComposerFocus(false);
+    }, [props.raw]);
 
     const autoFocus = (props.autoFocusComposer === true && !showTray) || tellLive;
     const autoFocusDone = useRef(props.onAutoFocusComposerDone);
@@ -180,6 +193,8 @@ export function PhoneDock(props: PhoneDockProps): ReactElement | null {
     }, [props.autoFocusComposer]);
 
     if (!terminal) return null;
+    // Raw typing: the key bar is the dock (device round 1).
+    if (props.raw === true) return null;
     // Under a keyboard that shrank the window for the TERMINAL, the dock steps aside with the
     // toolbar; under one that is the composer's own, it is what the keyboard is for.
     if (props.keyboardUp && !focused && !tellLive) return null;
@@ -212,7 +227,7 @@ export function PhoneDock(props: PhoneDockProps): ReactElement | null {
             {showTray && target !== null && entry !== undefined ? (
                 <div className="absolute right-0 bottom-0 left-0 z-20">
                     {/* Keyed by the wait: an armed grant or a chosen answer never carries to another pane. */}
-                    <PhoneTray key={target.key} target={target} entry={entry} asker={asker} place={place} onTell={() => setTell(target.key)} />
+                    <PhoneTray key={target.key} target={target} entry={entry} asker={asker} place={place} onTell={() => setTell(target.key)} onKeys={props.onKeys} />
                 </div>
             ) : null}
         </div>

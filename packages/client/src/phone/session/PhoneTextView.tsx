@@ -468,7 +468,12 @@ function TextViewBody(props: PhoneTextViewProps): ReactElement {
                         style={{ fontSize: 16, background: phoneStyle.card, color: tokens.textPrimary, border: `1px solid ${mix(tokens.textPrimary, 19, tokens.windowBackground)}`, outline: 'none' }}
                         onChange={(event) => changeQuery(event.target.value)}
                         onFocus={() => inputFocus.current?.(true)}
-                        onBlur={() => inputFocus.current?.(false)}
+                        // The WINDOW losing focus (a system shade, an emulated resize) blurs the
+                        // field and leaves it the active element: that is not the person leaving it.
+                        onBlur={(event) => {
+                            if (event.currentTarget.ownerDocument.activeElement === event.currentTarget) return;
+                            inputFocus.current?.(false);
+                        }}
                         onKeyDown={(event) => {
                             if (event.key === 'Enter') {
                                 event.preventDefault();

@@ -30,6 +30,7 @@ import {
 import { resetAgentSignals } from './phone/agent-signals';
 import { resetPrompts } from './phone/prompt-capture';
 import { SESSION_VIEW_KEY } from './phone/session/session-view';
+import { TYPING_MODE_KEY } from './phone/session/typing-mode';
 import { resetSizeBannerDismissals } from './phone/session/size-banner';
 import { PHONE_GROUP_FOLDS_KEY } from './phone/workspaces/folds';
 import { createFakePhoneWindow, type FakePhoneWindow } from './phone/testing';
@@ -378,6 +379,13 @@ function setup(
 
 function tap(testID: string): void {
     fireEvent.click(screen.getByTestId(testID));
+}
+
+/** The tray's answer buttons (its foot's Keys, device round 1, is not an answer). */
+function trayAnswers(): HTMLElement[] {
+    return within(screen.getByTestId('phone-tray'))
+        .getAllByRole('button')
+        .filter((button) => button.getAttribute('data-testid') !== 'phone-tray-keys');
 }
 
 /**
@@ -1941,7 +1949,7 @@ describe('quick replies', () => {
             expect(within(screen.getByTestId('phone-dock')).getByTestId('phone-tray-answer-3').textContent).toContain('No');
         });
         // Every answer, the far-reaching one too, in the screen's order.
-        expect(within(screen.getByTestId('phone-tray')).getAllByRole('button').map((button) => button.getAttribute('data-testid'))).toEqual([
+        expect(trayAnswers().map((button) => button.getAttribute('data-testid'))).toEqual([
             'phone-tray-answer-1',
             'phone-tray-answer-2',
             'phone-tray-answer-3'
@@ -2273,43 +2281,111 @@ describe('the session dock, views and banner (B2)', () => {
         });
     });
 
-    it('shows the key bar under Auto only for raw typing (the caret on the terminal, a keyboard up), and the composer’s Keys key gives it the caret', async () => {
-        const h = setup();
+    describe('one way to type: the composer, and ⌨ for raw typing (device round 1)', () => {
         const bar = (): Element | null => document.querySelector('[data-terminal-key-bar]');
+        const typing = (): string | null => screen.getByTestId('phone-content').getAttribute('data-phone-typing');
         const engine = (): Element | null => document.querySelector(`[data-testid="pane-body-${PANE_A}"] textarea`);
-        await waitFor(() => expect(paneHandle(PANE_A)).not.toBeNull());
-        engineTextarea(PANE_A);
-        // Auto, the composer on screen and the caret elsewhere: two rows (composer, toolbar), no bar.
-        expect(bar()).toBeNull();
-        expect(screen.getByTestId('phone-composer')).toBeTruthy();
-        // The engine holding the caret is not raw typing on its own (it grabs it as it opens, and no
-        // keyboard rises for that)...
-        act(() => paneHandle(PANE_A)?.showKeyboard());
-        await act(async () => {
-            await new Promise((resolve) => setTimeout(resolve, 20));
+
+        it('opens every terminal pane in compose mode: the composer leads with ⌨, no key bar under Auto, and the accessory row has no Keys', async () => {
+            const h = setup();
+            await waitFor(() => expect(paneHandle(PANE_A)).not.toBeNull());
+            expect(typing()).toBe('compose');
+            expect(screen.getByTestId('phone-composer-keys').getAttribute('aria-label')).toBe('Type into the terminal');
+            expect(bar()).toBeNull();
+            act(() => field().focus());
+            act(() => h.win?.raiseKeyboard(320));
+            expect(screen.getByTestId('phone-composer-accessory')).toBeTruthy();
+            expect(screen.queryByTestId('phone-composer-key-keys')).toBeNull();
         });
-        expect(bar()).toBeNull();
-        // ...a tap on the terminal raises the keyboard with it, and that is: the bar comes.
-        act(() => {
-            document.documentElement.dataset['keyboardViewport'] = 'resizes-visual';
-            h.win?.raiseKeyboard(320);
+
+        it('⌨ swaps the composer for the key bar with Done, gives the engine the caret in the tap, and remembers the pane in raw mode', async () => {
+            setup();
+            await waitFor(() => expect(paneHandle(PANE_A)).not.toBeNull());
+            engineTextarea(PANE_A);
+            tap('phone-composer-keys');
+            expect(typing()).toBe('raw');
+            expect(document.activeElement).toBe(engine());
+            expect(screen.queryByTestId('phone-composer')).toBeNull();
+            await waitFor(() => expect(bar()).not.toBeNull());
+            expect(document.querySelector('[data-terminal-key="done"]')).not.toBeNull();
+            // The keyboard toggle stays (Hide puts the keyboard away and stays raw).
+            expect(document.querySelector('[data-terminal-key="hide-keyboard"]')).not.toBeNull();
+            expect(localStorage.getItem(TYPING_MODE_KEY)).toBe(JSON.stringify([`origin/${PANE_A}`]));
         });
-        await waitFor(() => expect(bar()).not.toBeNull());
-        // The composer takes the caret, and the bar steps aside (B2's rule).
-        act(() => field().focus());
-        expect(bar()).toBeNull();
-        // Its Keys key puts the caret on the terminal inside the tap, and the bar comes back.
-        tap('phone-composer-key-keys');
-        expect(document.activeElement).toBe(engine());
-        await waitFor(() => expect(bar()).not.toBeNull());
-        // Letting the caret go (the keyboard dismissed, the bar's Hide) takes the bar with it.
-        act(() => (document.activeElement as HTMLElement).blur());
-        // The bar reads a focus that LEAVES a task later (so a focus that follows it decides).
-        await act(async () => {
-            await new Promise((resolve) => setTimeout(resolve, 10));
+
+        it('Done goes back to compose: the engine lets go, the bar goes and the composer is back', async () => {
+            setup();
+            await waitFor(() => expect(paneHandle(PANE_A)).not.toBeNull());
+            engineTextarea(PANE_A);
+            tap('phone-composer-keys');
+            await waitFor(() => expect(bar()).not.toBeNull());
+            fireEvent.click(document.querySelector('[data-terminal-key="done"]') as HTMLElement);
+            expect(typing()).toBe('compose');
+            expect(document.activeElement).not.toBe(engine());
+            expect(screen.getByTestId('phone-composer')).toBeTruthy();
+            await waitFor(() => expect(bar()).toBeNull());
+            expect(localStorage.getItem(TYPING_MODE_KEY)).toBeNull();
         });
-        expect(bar()).toBeNull();
-        delete document.documentElement.dataset['keyboardViewport'];
+
+        it('in raw mode the toolbar steps aside while the keyboard is up; with it put away the toolbar is back and the bar stays', async () => {
+            const h = setup();
+            await waitFor(() => expect(paneHandle(PANE_A)).not.toBeNull());
+            engineTextarea(PANE_A);
+            tap('phone-composer-keys');
+            // Android's way: the keyboard shrinks the window.
+            act(() => h.win?.shrinkWindow(320));
+            expect(screen.queryByTestId('phone-session-toolbar')).toBeNull();
+            // Android's back: the keyboard goes, the caret stays in the engine's textarea.
+            act(() => h.win?.shrinkWindow(0));
+            await waitFor(() => expect(screen.getByTestId('phone-session-toolbar')).toBeTruthy());
+            // Still raw: arrows and Enter answer a menu with the keyboard down.
+            expect(typing()).toBe('raw');
+            expect(bar()).not.toBeNull();
+            expect(screen.queryByTestId('phone-composer')).toBeNull();
+        });
+
+        it('reopens a pane left in raw mode in raw mode, after a root and after a reload', async () => {
+            const h = setup({ storage: {} });
+            await waitFor(() => expect(paneHandle(PANE_A)).not.toBeNull());
+            tap('phone-composer-keys');
+            expect(typing()).toBe('raw');
+            agentPane(h, { agentKind: 'claude' });
+            // A root and back keeps it: the choice is the pane's, kept on the phone.
+            openWorkspace(W1);
+            await waitFor(() => expect(typing()).toBe('raw'));
+            cleanup();
+            setup();
+            await waitFor(() => expect(typing()).toBe('raw'));
+        });
+
+        it('offers Keys at the foot of the prompt tray, and the tray is back after Done while the prompt waits', async () => {
+            const h = setup();
+            agentPane(h, { status: 'waitingForInput', agentKind: 'claude' });
+            await waitFor(() => expect(h.commands().some((command) => command['command'] === 'pane-capture')).toBe(true));
+            h.answer('pane-capture', {
+                ok: true,
+                revision: 3,
+                text: ['Do you want to proceed?', '❯ 1. Yes', '  2. No, and tell Claude what to do differently (esc)'].join('\n')
+            });
+            await waitFor(() => expect(screen.getByTestId('phone-tray')).toBeTruthy());
+            engineTextarea(PANE_A);
+            tap('phone-tray-keys');
+            expect(typing()).toBe('raw');
+            expect(screen.queryByTestId('phone-tray')).toBeNull();
+            await waitFor(() => expect(bar()).not.toBeNull());
+            fireEvent.click(document.querySelector('[data-terminal-key="done"]') as HTMLElement);
+            expect(screen.getByTestId('phone-tray')).toBeTruthy();
+        });
+
+        it('under Always shows the bar in compose mode too, above the composer and without a keyboard toggle', async () => {
+            writePhoneKeyBarMode('always');
+            setup();
+            await waitFor(() => expect(bar()).not.toBeNull());
+            expect(typing()).toBe('compose');
+            expect(screen.getByTestId('phone-composer')).toBeTruthy();
+            expect(document.querySelector('[data-terminal-key="hide-keyboard"]')).toBeNull();
+            expect(document.querySelector('[data-terminal-key="done"]')).toBeNull();
+        });
     });
 
     it('draws no bar at all under Never, and today’s bar under Always, from the choice kept on the phone', async () => {
@@ -2433,6 +2509,10 @@ describe('the session dock, views and banner (B2)', () => {
         expect(screen.getByTestId('phone-session-toolbar')).toBeTruthy();
 
         tap('phone-text-view-find-open');
+        // Find focuses its field a frame after it opens; let that land first.
+        await act(async () => {
+            await new Promise((resolve) => setTimeout(resolve, 40));
+        });
         act(() => find().focus());
         expect(screen.queryByTestId('phone-session-toolbar')).toBeNull();
         // The keyboard put away with the field still focused (Android's back).
@@ -2557,7 +2637,7 @@ describe('the session dock, views and banner (B2)', () => {
         await waitFor(() => expect(h.commands().some((command) => command['command'] === 'pane-capture')).toBe(true));
         h.answer('pane-capture', { ok: true, revision: 2, text: 'Plan: 0 to add, 1 to change.\n\nDo you want to perform these actions in workspace "prod"? [y/N] ' });
         await waitFor(() => screen.getByTestId('phone-tray-answer-n'));
-        expect(within(screen.getByTestId('phone-tray')).getAllByRole('button').map((button) => button.textContent)).toEqual(['nNo', 'yYes']);
+        expect(trayAnswers().map((button) => button.textContent)).toEqual(['nNo', 'yYes']);
         // The capital letter is the default, and the default is the filled answer.
         expect(screen.getByTestId('phone-tray-answer-n').getAttribute('data-primary')).toBe('true');
         expect(screen.getByTestId('phone-tray-answer-y').getAttribute('data-primary')).toBeNull();

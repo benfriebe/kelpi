@@ -9,7 +9,7 @@
 
 import type { ReactElement } from 'react';
 
-export type SessionGlyphName = 'send' | 'stop' | 'chevron-up' | 'chevron-down' | 'x' | 'search' | 'copy';
+export type SessionGlyphName = 'send' | 'stop' | 'chevron-up' | 'chevron-down' | 'x' | 'search' | 'copy' | 'keyboard';
 
 const PATHS: Readonly<Record<SessionGlyphName, string>> = {
     send: 'M12 19V5M5 12l7-7 7 7',
@@ -18,7 +18,9 @@ const PATHS: Readonly<Record<SessionGlyphName, string>> = {
     'chevron-down': 'M6 9l6 6 6-6',
     x: 'M6 6l12 12M18 6L6 18',
     search: 'M11 4a7 7 0 1 0 0 14a7 7 0 1 0 0-14M16.5 16.5L20 20',
-    copy: 'M9 9h11v11H9zM5 15H4V4h11v1'
+    copy: 'M9 9h11v11H9zM5 15H4V4h11v1',
+    // A keyboard: its body, two rows of keys and the space bar (device round 1's ⌨).
+    keyboard: 'M3 6h18v12H3zM6.5 9.5h1M10 9.5h1M13.5 9.5h1M17 9.5h.5M6.5 12.5h1M10 12.5h1M13.5 12.5h1M17 12.5h.5M8 15.5h8'
 };
 
 export function SessionGlyph(props: {

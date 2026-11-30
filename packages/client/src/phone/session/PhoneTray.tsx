@@ -35,6 +35,7 @@ import { useWaitClock, waitedFor } from '../attention';
 import { answerPrompt, refreshPrompt, type PhonePromptEntry } from '../prompt-capture';
 import type { PhoneReplyTarget } from '../PhoneReplies';
 import { phoneStyle } from '../style';
+import { SessionGlyph } from './glyphs';
 import { mix } from './palette';
 import { GRANT_CONFIRM_MS, trayModel, trayNotice, type TrayAnswer } from './prompt-tray';
 
@@ -49,6 +50,11 @@ export interface PhoneTrayProps {
     readonly place: string | null;
     /** An answer that hands the turn back ("No, and tell Claude what to do") was tapped. */
     readonly onTell: () => void;
+    /**
+     * Device round 1: the tray's foot offers **Keys**, raw typing (the composer and its ⌨ are
+     * under the tray). The tray itself stays until the prompt is answered.
+     */
+    readonly onKeys?: (() => void) | undefined;
     /** Seam: how long a grant stays armed. */
     readonly confirmMs?: number | undefined;
     /** Seam: when the prompt is read again once the tray is on screen. */
@@ -150,7 +156,7 @@ export function PhoneTray(props: PhoneTrayProps): ReactElement {
             aria-label={`${props.asker} is asking`}
             data-testid="phone-tray"
             data-tray-state={answering !== null ? (answering.sent ? 'sent' : 'sending') : armed !== null ? 'confirm' : model === null ? 'notice' : down ? 'reading' : 'ready'}
-            className="flex max-h-[70vh] flex-col overflow-y-auto px-3 pt-[14px] pb-3"
+            className="flex max-h-[70dvh] flex-col overflow-y-auto px-3 pt-[14px] pb-3"
             style={{
                 background: phoneStyle.card,
                 borderTop: `1px solid ${phoneStyle.needsYouBorder}`,
@@ -211,6 +217,24 @@ export function PhoneTray(props: PhoneTrayProps): ReactElement {
                     {status ?? notice}
                 </div>
             ) : null}
+            {props.onKeys === undefined ? null : (
+                <div className="mt-[6px] flex justify-end">
+                    <button
+                        type="button"
+                        data-testid="phone-tray-keys"
+                        aria-label="Answer with keys: type into the terminal"
+                        className="flex h-[44px] items-center gap-[6px] rounded-[10px] px-[10px] text-[13px] font-semibold"
+                        style={{ color: tokens.textSecondary }}
+                        // Never takes the focus: the shell hands the caret to the engine in this tap.
+                        onPointerDown={(event) => event.preventDefault()}
+                        onMouseDown={(event) => event.preventDefault()}
+                        onClick={props.onKeys}
+                    >
+                        <SessionGlyph name="keyboard" size={18} />
+                        Keys
+                    </button>
+                </div>
+            )}
         </div>
     );
 }

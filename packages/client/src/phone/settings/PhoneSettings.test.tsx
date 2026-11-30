@@ -362,7 +362,7 @@ describe('more', () => {
         const checked = (): string[] =>
             ['auto', 'always', 'never'].filter((mode) => screen.getByTestId(`phone-terminal-key-bar-${mode}`).getAttribute('aria-checked') === 'true');
         expect(checked()).toEqual(['auto']);
-        expect(screen.getByTestId('phone-terminal-key-bar-note').textContent).toContain('type straight into a terminal');
+        expect(screen.getByTestId('phone-terminal-key-bar-note').textContent).toContain('type straight into the terminal with ⌨');
         fireEvent.click(screen.getByTestId('phone-terminal-key-bar-never'));
         expect(currentPhoneKeyBarMode()).toBe('never');
         expect(localStorage.getItem(PHONE_KEY_BAR_MODE_KEY)).toBe('never');

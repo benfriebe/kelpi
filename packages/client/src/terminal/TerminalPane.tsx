@@ -51,6 +51,7 @@ import { offerLink, offerSelection } from '../state/clipboard';
 import { dispatchPaste } from './KeyBar';
 import { loadTerminalFonts, onTerminalFontsReady, resolveCellHeightAdjust, terminalFontsReady } from './fonts';
 import { createTerminalIngest } from './ingest';
+import { phoneComposeOnly, phoneRawTyping } from './phone-typing';
 import {
     PHONE_KEYBOARD_SETTLE_MS,
     PHONE_TEXT_INPUT_ATTRIBUTES,
@@ -646,11 +647,16 @@ function TerminalPaneImpl(props: TerminalPaneProps): ReactElement {
     }, []);
 
     /**
-     * The phone UI rebuild's integration: on a phone, did this engine's own grab take the caret
-     * from a chrome field (`app/pane-focus.ts` `engineGrabTookChrome`)? Always false on a desktop,
-     * whose claims are unchanged.
+     * The phone UI rebuild's integration: on a phone, must this engine's own grab be undone? It
+     * took the caret from a chrome field (`app/pane-focus.ts` `engineGrabTookChrome`), or (device
+     * round 1) the pane is drawn in a session that types through its composer
+     * (`phone-typing.ts`), where the terminal never holds the caret until ⌨ asks for it. Always
+     * false on a desktop, whose claims are unchanged.
      */
-    const phoneGrabTookChrome = useCallback((): boolean => !mayClaimPaneCaret(latest.current.formFactorWindow) && engineGrabTookChrome(), []);
+    const phoneGrabTookChrome = useCallback(
+        (): boolean => !mayClaimPaneCaret(latest.current.formFactorWindow) && (engineGrabTookChrome() || phoneComposeOnly(rootRef.current)),
+        []
+    );
 
     // ── what the WINDOW's key bar does to this pane (C9) ────────────────────────────
     //
@@ -2445,6 +2451,23 @@ function TerminalPaneImpl(props: TerminalPaneProps): ReactElement {
                 return;
             }
             if (scroller.end(event)) consume(event);
+            // Device round 1: in a session that types through its composer, a plain tap is the
+            // gesture machine's alone (a scroll stop, a link offer, a click to a TUI that asked for
+            // the mouse, all already answered above). The engine's own `touchend` would focus its
+            // textarea and raise the keyboard, so it never sees the tap (`phone-typing.ts`).
+            else if (phoneComposeOnly(root)) consume(event);
+            // …and in RAW mode a tap must raise the keyboard even when the textarea kept the caret
+            // with the keyboard put away (Android's back; an engine that grabbed it as it opened):
+            // a focus on an element that already has it raises nothing, so it is let go and taken
+            // again inside the tap, as the key bar's Show does.
+            else if (phoneRawTyping(root)) {
+                const input = engineKeyTarget(host);
+                const mode = readKeyboardViewportMode(document);
+                if (input !== null && document.activeElement === input && (mode === null || mode === 'none')) {
+                    input.blur();
+                    input.focus({ preventScroll: true });
+                }
+            }
         };
         const onCancel = (): void => {
             // A cancelled pinch commits nothing: the platform took the gesture, not the person.
@@ -2557,6 +2580,8 @@ function TerminalPaneImpl(props: TerminalPaneProps): ReactElement {
             }
             const target = event.target;
             if (!(target instanceof Node) || !host.contains(target)) return;
+            // Device round 1: a pane typed into through its composer takes no caret from a tap.
+            if (phoneComposeOnly(root)) return;
             const active = document.activeElement;
             // FROM another pane's surface, and from nothing else.
             if (active === null || host.contains(active) || !isPaneSurfaceCaret(active)) return;

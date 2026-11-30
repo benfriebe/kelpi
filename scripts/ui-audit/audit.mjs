@@ -1493,6 +1493,34 @@ async function readPhoneFrame(page) {
  * only, because a scrollbar can legitimately differ by a few px between reads; a shadow left on
  * the instance shows up as a large mismatch, which is what this is looking for.
  */
+/**
+ * Hand the next step a renderer with no input state left over from a synthetic two-finger gesture.
+ *
+ * Found integrating the phone UI rebuild: after `phone-touch-scroll`'s pinch (two touch points
+ * through CDP `Input.dispatchTouchEvent`), a later step's taps still raised pointerdown,
+ * touchstart, pointerup and touchend, none of them prevented, but Chromium synthesized no click,
+ * so `phone-landing`'s switcher row never answered once a content pane's frame was on screen.
+ * It is the harness's input, not the app: with the app consuming nothing, the same pinch left the
+ * same state; the same text-size change made without the gesture left none; CDP's own touch state
+ * was already clean (a touchCancel is refused, "Must send a TouchStart first"); and neither a
+ * cancel nor turning touch emulation off and on cleared it. Reloading the page does, so the step
+ * that makes the gesture reloads before it hands the window on, and waits for the app to be back
+ * on its daemon with a terminal drawn.
+ */
+async function resetRendererInputAfterPinch(page) {
+    await page.send('Page.reload', {});
+    await sleep(1000);
+    await page.waitFor(`document.querySelector('[data-testid="kelpi-app"]')?.getAttribute('data-connection') === 'connected'`, {
+        timeoutMs: 30_000,
+        label: 'the window back on its daemon after the input-reset reload'
+    });
+    await page.waitFor(`document.querySelector('[data-terminal-host] canvas') !== null`, {
+        timeoutMs: 30_000,
+        label: 'a terminal drawn again after the input-reset reload'
+    });
+    await sleep(800);
+}
+
 async function checkPhoneHandback(page, recorder, handedIn) {
     const after = await readPhoneFrame(page);
     recorder.note(`handed in ${JSON.stringify(handedIn)}; handing back ${JSON.stringify(after)}`);
@@ -32446,6 +32474,8 @@ function buildFlows(ctx) {
                         afterClear.marginLeft === '0px' && afterClear.leftGap === 0,
                         `canvas margin-left=${String(afterClear.marginLeft)}, ${String(afterClear.leftGap)} px from the host's left edge`
                     );
+                    // The pinch above was synthetic two-finger input; see `resetRendererInputAfterPinch`.
+                    await resetRendererInputAfterPinch(view);
                     // …and the window itself, which is what the step after this one inherits.
                     await checkPhoneHandback(view, recorder, handedIn);
                 }

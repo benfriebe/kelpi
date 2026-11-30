@@ -959,6 +959,15 @@ Row interactions:
   group rename first, via blur.)
 - Cmd-click → toggle this row in `selectedWorkspaceIDs` (multi-select).
 - Shift-click → range select from the anchor over `visibleWorkspaceOrder`.
+- Double-click (no modifier) → inline rename (§5.4's rules), the same as the context menu's
+  "Rename…". Kelpi addition, main list only (a filtered result row has none). Only a row that
+  was already active when the gesture's first press went down: on any other row the first
+  click switches workspace and the double-click does nothing more, because the incoming
+  terminals take the caret as their engines open and would blur the new field; a second
+  double-click, on the now-active row, renames it. The second click does not activate the
+  workspace again. A double-click with a modifier is two multi-select clicks, one on a control
+  inside the row (the nested-workspaces chevron) is two presses of that control, and one that
+  begins while the row is being renamed only commits the rename.
 - Right-click → context menu (§5.6).
 - Drag (≥5pt) → reorder / regroup (§5.5).
 - A title-bar tab dragged onto the row and released → the tab moves to this workspace (§3.3).
@@ -992,10 +1001,12 @@ Contents: `[icon 22×22] [name 13pt bold] [repo indicator] …spacer… [+ on ho
   group (§10.1, so the group's repository/worktree defaults apply); it does not toggle
   collapse. Remote daemons' group headers have no create sheet and show no `+`.
 - Click header → toggle collapse. Right-click → group context menu (§5.7).
-- **Inline rename**: initiated from the context menu. The name becomes a text field
-  (auto-focused; focus assignment is deferred a tick so it reliably lands). Enter with a
-  non-empty trimmed value commits; Esc cancels; blur commits silently (unless
-  empty/unchanged → cancel), matching Finder folders. While renaming, the drag gesture
+- **Inline rename**: initiated from the context menu (a workspace row also by double-click,
+  §5.3). The name becomes a text field (auto-focused; focus assignment is deferred a tick so
+  it reliably lands). Enter with a non-empty trimmed value commits; Esc cancels; blur commits
+  silently (unless empty/unchanged → cancel), matching Finder folders. "Unchanged" is against
+  the name the field opened with, so a name that changes under an open field (an echo, an
+  agent) is never written back over by the untouched field. While renaming, the drag gesture
   is detached (so text selection works) and clicking elsewhere in the sidebar commits
   via blur. Typing an emoji at the start of the name makes it the workspace's icon and
   drops it from the name, as in Figma: `🔥 auth refactor` commits as `auth refactor`

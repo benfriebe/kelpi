@@ -99,6 +99,33 @@ describe('a parent row', () => {
         expect(row(PARENT).dataset['childrenCollapsed']).toBe('true');
     });
 
+    it('takes a double-click on the chevron as two toggles, never a rename of the row', () => {
+        const onSetWorkspaceChildrenCollapsed = vi.fn();
+        // The parent is the ACTIVE row, so the row itself would rename on a double-click.
+        render(
+            <Sidebar
+                {...baseProps()}
+                activeWorkspaceID={PARENT}
+                entries={entries()}
+                onSetWorkspaceChildrenCollapsed={onSetWorkspaceChildrenCollapsed}
+                onRenameWorkspace={vi.fn()}
+            />
+        );
+        const chevron = within(row(PARENT)).getByTestId('workspace-children-chevron');
+        for (const detail of [1, 2]) {
+            fireEvent.mouseDown(chevron, { detail });
+            fireEvent.mouseUp(chevron, { detail });
+            fireEvent.click(chevron, { detail });
+        }
+        fireEvent.doubleClick(chevron, { detail: 2 });
+
+        expect(onSetWorkspaceChildrenCollapsed.mock.calls).toEqual([
+            [PARENT, true],
+            [PARENT, false]
+        ]);
+        expect(screen.queryByTestId('inline-editor')).toBeNull();
+    });
+
     it('rolls its children’s agent state and count into the row while collapsed', () => {
         render(<Sidebar {...baseProps()} entries={entries({ collapsed: true, waitingChild: true })} />);
         const parent = row(PARENT);

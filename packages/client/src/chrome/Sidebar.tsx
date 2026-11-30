@@ -866,9 +866,16 @@ interface InlineEditorProps {
  * §5.4: auto-focused, Enter commits a non-empty trimmed value, Esc cancels, blur commits
  * silently (empty/unchanged → cancel). Focus is assigned on mount, never stolen by a
  * re-render (§15 "inline editors are never robbed of focus").
+ *
+ * "Unchanged" means unchanged from the name the field OPENED with, not from `props.value` now.
+ * The field keeps the name it was mounted with, so if the name changes under it (the daemon's
+ * echo of the rename just committed, which a quick reopen can beat, or an agent renaming the
+ * workspace), comparing against the new `props.value` would read the untouched field as an
+ * edit and write the old name back over the new one.
  */
 function InlineEditor(props: InlineEditorProps): ReactElement {
     const [value, setValue] = useState(props.value);
+    const opened = useRef(props.value);
     const ref = useRef<HTMLInputElement | null>(null);
     useEffect(() => {
         ref.current?.focus();
@@ -896,7 +903,7 @@ function InlineEditor(props: InlineEditorProps): ReactElement {
     };
     const commit = (): void => {
         const trimmed = value.trim();
-        if (trimmed.length === 0 || trimmed === props.value) finish(props.onCancel);
+        if (trimmed.length === 0 || trimmed === opened.current) finish(props.onCancel);
         else finish(() => props.onCommit(trimmed));
     };
     return (
@@ -1030,7 +1037,11 @@ interface WorkspaceRowProps {
     readonly onDragStart: (workspaceID: string, event: React.MouseEvent) => void;
     readonly onCommitRename: (workspaceID: string, name: string) => void;
     readonly onCancelRename: () => void;
-    /** Double-clicking the row opens the same inline rename as the menu's Rename… item. */
+    /**
+     * Double-clicking the row opens the same inline rename as the menu's Rename… item, on the
+     * rules in `WorkspaceRow`'s `onDoubleClick`. Absent (the filtered list), a double-click is
+     * only its two clicks.
+     */
     readonly onBeginRename?: ((workspaceID: string) => void) | undefined;
     readonly registerRow: (key: string, element: HTMLElement | null) => void;
 }
@@ -1070,8 +1081,22 @@ interface WorkspaceRowProps {
  * opt-out of the gap's inherited invisibility, and both ghost-sanitiser entries that existed
  * only to stop the rule riding the cursor.
  */
+/** True when a mouse event on `row` landed on a control inside it (a button, a field). */
+function fromControlInside(event: React.MouseEvent<HTMLElement>): boolean {
+    const target = event.target;
+    if (!(target instanceof Element)) return false;
+    const control = target.closest('button, a, input, select, textarea');
+    return control !== null && event.currentTarget.contains(control);
+}
+
 export const WorkspaceRow = memo(function WorkspaceRow(props: WorkspaceRowProps): ReactElement {
     const { workspace } = props;
+    /**
+     * What this row was when the press that may become a double-click went down: its FIRST
+     * press, before that click had done anything. Read by `onDoubleClick`, which can only see
+     * the row as the first click left it.
+     */
+    const firstPress = useRef<{ readonly active: boolean; readonly renaming: boolean } | null>(null);
     // A title-bar tab dragged over this row moves here on release (workspace-feature.md §12),
     // when the tab is this row's own daemon's.
     const tabDrag = useTabDragWorkspace();
@@ -1282,14 +1307,31 @@ export const WorkspaceRow = memo(function WorkspaceRow(props: WorkspaceRowProps)
             className="flex cursor-default items-center gap-[9px] px-2 py-1.5"
             style={style}
             onMouseDown={(event) => {
+                if (event.detail <= 1) firstPress.current = { active: props.active, renaming: props.renaming };
                 props.onDragStart(workspace.id, event);
             }}
             onClick={(event) => {
                 props.onActivate(workspace.id, event);
             }}
             onDoubleClick={(event) => {
-                if (props.renaming || event.metaKey || event.ctrlKey || event.shiftKey) return;
-                props.onBeginRename?.(workspace.id);
+                const press = firstPress.current;
+                firstPress.current = null;
+                if (props.onBeginRename === undefined) return;
+                // A modifier double-click is two multi-select clicks.
+                if (event.metaKey || event.ctrlKey || event.shiftKey) return;
+                // Two quick presses of a control in the row (the nested-workspaces chevron) are
+                // two presses of that control, never a rename.
+                if (fromControlInside(event)) return;
+                // A double-click that BEGAN while this row was being renamed is a click away to
+                // commit: its first press blurred the field, so it must not open it again.
+                if (props.renaming || press?.renaming === true) return;
+                // Only a row that was already active. On any other row the first click has just
+                // switched workspace, and the incoming terminals take the caret as their engines
+                // open (`Terminal.open()` focuses itself, `app/pane-focus.ts` §N35), which blurs
+                // a rename field opened in the same gesture and so cancels it. A second
+                // double-click, on the row that is active now, renames it.
+                if (!(press?.active ?? props.active)) return;
+                props.onBeginRename(workspace.id);
             }}
             onContextMenu={(event) => {
                 props.onContextMenu(workspace.id, event);
@@ -2447,6 +2489,8 @@ export function Sidebar(props: SidebarProps): ReactElement {
     const autoScrollTickRef = useRef<() => void>(() => undefined);
     /** A finished drag is followed by a `click` on the row; that click must not activate it. */
     const suppressClickRef = useRef(false);
+    /** The row the latest first click activated, so the clicks after it in a double-click do not. */
+    const activatedByFirstClickRef = useRef<string | null>(null);
     /** Removes the one-shot window listener that retires the flag above, if one is armed. */
     const retireSuppressRef = useRef<(() => void) | null>(null);
     const shadowRef = useRef<SidebarOrderModel | null>(null);
@@ -2791,6 +2835,9 @@ export function Sidebar(props: SidebarProps): ReactElement {
 
     const onActivate = useCallback(
         (workspaceID: string, event: React.MouseEvent): void => {
+            // Only a FIRST click can have activated anything for a later click to repeat, so
+            // every first click starts the record over, swallowed ones included.
+            if (event.detail <= 1) activatedByFirstClickRef.current = null;
             if (dragRef.current?.active === true) return;
             if (suppressClickRef.current) {
                 suppressClickRef.current = false;
@@ -2820,11 +2867,20 @@ export function Sidebar(props: SidebarProps): ReactElement {
                     return;
                 }
             }
+            // The second click of a double-click (or the third of a triple) lands on the row its
+            // first click just activated. Activating again would only repeat the round trip and
+            // the forced git refresh; on the active row the double-click is a rename instead.
+            if (event.detail > 1 && activatedByFirstClickRef.current === workspaceID) return;
+            if (event.detail <= 1) activatedByFirstClickRef.current = workspaceID;
             setSelection(EMPTY_SELECTION);
             props.onActivateWorkspace?.(workspaceID);
         },
         [props, selection, setSelection, visibleOrder]
     );
+    /** A row double-clicked to rename (`WorkspaceRow`), stable so the `memo`'d rows stay put. */
+    const beginWorkspaceRename = useCallback((workspaceID: string): void => {
+        setRename({ kind: 'workspace', id: workspaceID });
+    }, []);
 
     // ── collapse ────────────────────────────────────────────────────────────────
     /** A group header's hover "+": the group menu's "New Workspace", so the sheet preselects the group. */
@@ -5356,9 +5412,7 @@ export function Sidebar(props: SidebarProps): ReactElement {
                             bucket={bucket}
                             presets={presets}
                             renaming={rename?.kind === 'workspace' && rename.id === workspace.id}
-                            onBeginRename={(id) => {
-                                setRename({ kind: 'workspace', id });
-                            }}
+                            onBeginRename={beginWorkspaceRename}
                             dragging={dragID === workspace.id}
                             // §5.5's companions collapse only once the gesture IS a drag, like
                             // the gap below. §WS-093's gate measures every rendered row BEFORE

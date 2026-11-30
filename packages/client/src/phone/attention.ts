@@ -288,6 +288,17 @@ export function phoneAttention(
     };
 }
 
+/**
+ * How many of a host's waits NEED the person (Needs you: permissions, questions, errors), which is
+ * what the Inbox's badge counts. A host's line in Settings and the switcher says this number, so a
+ * finished turn waiting there is never counted against the badge beside it.
+ */
+export function needsYouOnHost(attention: PhoneAttention, hostKey: string): number {
+    let count = 0;
+    for (const item of attention.needsYou) if (item.hostKey === hostKey) count += 1;
+    return count;
+}
+
 /** Everything the model's readers draw, as one string: the same string is the same model. */
 export function attentionDigest(attention: PhoneAttention): string {
     const line = (entry: PhoneAttentionItem): string =>

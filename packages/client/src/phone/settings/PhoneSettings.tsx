@@ -29,7 +29,7 @@ import type { StorageLike } from '../../app/config';
 import { tokens } from '../../chrome/tokens';
 import type { PushDeviceState } from '../../pwa/push';
 import type { PushStateStore } from '../../pwa/push-state';
-import { useWaitClock, type PhoneAttention } from '../attention';
+import { needsYouOnHost, useWaitClock, type PhoneAttention } from '../attention';
 import type { PhoneHostReading } from '../fleet';
 import { PhoneGlyph, type PhoneGlyphName } from '../glyphs';
 import { DEFAULT_FONT_SIZE } from '../../terminal';
@@ -174,7 +174,8 @@ export function PhoneSettings(props: PhoneSettingsProps): ReactElement {
 
     const hosts: readonly HostLine[] = props.fleet.map((reading) => {
         const seenAt = seen.get(reading.host.key);
-        const waiting = props.attention.waitingByHost.get(reading.host.key) ?? 0;
+        // Needs you, as the Inbox's badge counts it: a finished turn is not "waiting" on the person.
+        const waiting = needsYouOnHost(props.attention, reading.host.key);
         const state = hostState(reading, seenAt, now, hostFailedThisPage(reading.host.key));
         return { reading, state, waiting, line: hostStatusLine(state, { workspaces: reading.workspaces.length, waiting, seenAt, now }) };
     });

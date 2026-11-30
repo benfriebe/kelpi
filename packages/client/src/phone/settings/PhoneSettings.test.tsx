@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type { PushDeviceState } from '../../pwa/push';
 import type { PushStateStore } from '../../pwa/push-state';
+import type { PhoneAgentSignal } from '../agent-signals';
 import { phoneAttention } from '../attention';
 import { readHost, type PhoneHostReading } from '../fleet';
 import type { PushHostStatus } from '../push-hosts';
@@ -56,6 +57,20 @@ function memoryStore(): PushStateStore & { readonly map: Map<string, string> } {
 
 const waiting = (id: string) => ({ id, status: 'waitingForInput' as const, agentKind: 'claude' as const });
 
+/** Claude's permission request, the agent event that makes a wait Needs you (`attention.ts`). */
+const ASKING: PhoneAgentSignal = {
+    type: 'permission-request',
+    at: 0,
+    turn: null,
+    notificationType: null,
+    title: null,
+    body: null,
+    message: null,
+    lastAssistantMessage: null,
+    truncated: false,
+    toolName: 'Bash'
+};
+
 /**
  * Three hosts: `studio` (the origin, two workspaces, one waiting), `air` (added on this phone,
  * asleep since a time this phone remembers) and `mini` (added, never reached).
@@ -79,7 +94,8 @@ function setup(overrides: Partial<PhoneSettingsProps> = {}, storage = memoryStor
     const store = memoryStore();
     const props: PhoneSettingsProps = {
         fleet,
-        attention: phoneAttention(fleet),
+        // The origin's wait is Claude asking for a permission: Needs you, which a host's line counts.
+        attention: phoneAttention(fleet, { signal: () => ASKING, prompt: () => undefined }),
         backLabel: 'Workspaces',
         onBack: vi.fn(),
         onRetryHost: vi.fn(),
@@ -121,6 +137,14 @@ function setup(overrides: Partial<PhoneSettingsProps> = {}, storage = memoryStor
 }
 
 describe('hosts', () => {
+    it('counts a host’s Needs you, as the Inbox’s badge does: a finished turn is not waiting on the person', () => {
+        const { studio, air, mini } = hosts();
+        const fleet: readonly PhoneHostReading[] = [readHost(studio), { ...readHost(air), known: true }, { ...readHost(mini), known: false }];
+        const finished: PhoneAgentSignal = { ...ASKING, type: 'stop', toolName: null, lastAssistantMessage: 'Done.' };
+        setup({ fleet, attention: phoneAttention(fleet, { signal: () => finished, prompt: () => undefined }) });
+        expect(screen.getByTestId('phone-host-summary-origin').textContent).toBe('2 workspaces');
+    });
+
     it('lists every host with its state in words', () => {
         const at = new Date(2026, 10, 30, 14, 2).getTime();
         vi.useFakeTimers({ toFake: ['Date'], now: at + 2 * 3_600_000 });

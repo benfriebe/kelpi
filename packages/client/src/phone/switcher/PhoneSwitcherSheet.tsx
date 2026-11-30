@@ -26,7 +26,7 @@ import type { ChromeBucket } from '../../chrome/theme';
 import { tokens } from '../../chrome/tokens';
 import type { WorkspaceTabView } from '../../chrome/workspace-tabs';
 import type { PaneModel } from '../../grid';
-import { useWaitClock, waitedFor, workspaceKey, type PhoneAttention } from '../attention';
+import { needsYouOnHost, useWaitClock, waitedFor, workspaceKey, type PhoneAttention } from '../attention';
 import type { PhoneHostReading } from '../fleet';
 import { PhoneGlyph } from '../glyphs';
 import { Avatar, Card, Chip, IconButton, PHONE_STATUS, Row, RowDivider, Sheet, StatusDot, paneStatusKind, useLongPress, type PhoneStatusKind } from '../kit';
@@ -318,7 +318,8 @@ export function PhoneSwitcherSheet(props: PhoneSwitcherSheetProps): ReactElement
                         <Label>Other hosts</Label>
                         <Card variant="group">
                             {otherHosts.flatMap((entry, index) => {
-                                const waiting = props.attention.waitingByHost.get(entry.host.key) ?? 0;
+                                // Needs you, as the Inbox's badge counts it.
+                                const waiting = needsYouOnHost(props.attention, entry.host.key);
                                 const reachable = entry.connection === 'connected';
                                 return [
                                     ...(index === 0 ? [] : [<RowDivider key={`d-${entry.host.key}`} />]),

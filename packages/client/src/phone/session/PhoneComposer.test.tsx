@@ -111,6 +111,104 @@ describe('sending', () => {
         expect(h.sends().filter((payload) => payload['command'] === 'pane-send-key')).toEqual([]);
     });
 
+    it('sends once however fast Send is tapped twice', async () => {
+        const h = setup();
+        h.type('only once');
+        const send = screen.getByTestId('phone-composer-send');
+        // Both taps in one batch, before React re-renders and disables the button.
+        act(() => {
+            send.click();
+            send.click();
+        });
+        await waitFor(() => expect(h.onSent).toHaveBeenCalledTimes(1));
+        expect(h.sends().filter((payload) => payload['command'] === 'pane-send')).toHaveLength(1);
+    });
+
+    it('waits on a send still in flight when mounted again, and never offers the text twice', async () => {
+        const memory = createComposerMemory({ storage: createMemoryStorage() });
+        const h = setup({ agentKind: 'claude' }, { memory });
+        let release: (reply: Record<string, unknown>) => void = () => {};
+        h.host.answer((payload) => (payload['command'] === 'pane-send' ? new Promise((resolve) => (release = resolve)) : { ok: true }));
+        h.type('sent from the first composer');
+        fireEvent.click(screen.getByTestId('phone-composer-send'));
+        await waitFor(() => expect(screen.getByTestId('phone-composer-notice').textContent).toBe('Sending…'));
+
+        // The shell swaps views mid-send: a new composer for the same pane.
+        h.view.unmount();
+        render(<PhoneComposer runtime={h.host.runtime} hostKey="origin" paneID={SESSION_PANE} memory={memory} sleep={instant} />);
+        expect(h.field().value).toBe('');
+        expect(screen.getByTestId('phone-composer-notice').textContent).toBe('Sending…');
+
+        act(() => release({ ok: true }));
+        await waitFor(() => expect(screen.queryByTestId('phone-composer-notice')).toBeNull());
+        expect(h.field().value).toBe('');
+        expect(memory.get(composerKey('origin', SESSION_PANE))).toMatchObject({ draft: '', sending: null, sent: ['sent from the first composer'] });
+        expect(h.sends().filter((payload) => payload['command'] === 'pane-send')).toHaveLength(1);
+    });
+
+    it('puts a failed send back in the composer mounted since, with what was typed there', async () => {
+        const memory = createComposerMemory({ storage: createMemoryStorage() });
+        const h = setup({ agentKind: 'claude' }, { memory });
+        h.host.answer(() => 'hang');
+        h.type('first');
+        fireEvent.click(screen.getByTestId('phone-composer-send'));
+        await waitFor(() => expect(screen.getByTestId('phone-composer-notice').textContent).toBe('Sending…'));
+        h.view.unmount();
+        render(<PhoneComposer runtime={h.host.runtime} hostKey="origin" paneID={SESSION_PANE} memory={memory} sleep={instant} />);
+        h.type('second');
+        act(() => h.host.socket.serverClose());
+        await waitFor(() => expect(h.field().value).toBe('first\n\nsecond'));
+        expect(screen.getByTestId('phone-composer-notice').textContent).toMatch(/may have reached the pane/);
+        expect(memory.get(composerKey('origin', SESSION_PANE))).toMatchObject({ draft: 'first\n\nsecond', sending: null, notice: null });
+    });
+
+    it('keeps the reason a send failed for when the person comes back to the pane', async () => {
+        const memory = createComposerMemory({ storage: createMemoryStorage() });
+        const h = setup({ agentKind: 'claude' }, { memory });
+        h.host.answer(() => 'hang');
+        h.type('sent, then I left');
+        fireEvent.click(screen.getByTestId('phone-composer-send'));
+        await waitFor(() => expect(screen.getByTestId('phone-composer-notice').textContent).toBe('Sending…'));
+        // Off to another pane; the link drops while nobody is looking at this one.
+        h.view.unmount();
+        act(() => h.host.socket.serverClose());
+        await waitFor(() => expect(memory.get(composerKey('origin', SESSION_PANE)).sending).toBeNull());
+
+        render(<PhoneComposer runtime={h.host.runtime} hostKey="origin" paneID={SESSION_PANE} memory={memory} sleep={instant} />);
+        expect(h.field().value).toBe('sent, then I left');
+        expect(screen.getByTestId('phone-composer-notice').textContent).toMatch(/may have reached the pane/);
+        // Shown once: taken from the memory.
+        expect(memory.get(composerKey('origin', SESSION_PANE)).notice).toBeNull();
+    });
+
+    it('offers Enter on return to a pane whose message was typed but not submitted', async () => {
+        const memory = createComposerMemory({ storage: createMemoryStorage() });
+        const h = setup({ agentKind: 'claude' }, { memory });
+        let release: (reply: Record<string, unknown>) => void = () => {};
+        h.host.answer((payload) => (payload['key'] === 'enter' ? new Promise((resolve) => (release = resolve)) : { ok: true }));
+        h.type('typed, not submitted');
+        fireEvent.click(screen.getByTestId('phone-composer-send'));
+        await waitFor(() => expect(h.sends().at(-1)).toMatchObject({ key: 'enter' }));
+        h.view.unmount();
+        act(() => release({ ok: false, error: 'busy' }));
+        await waitFor(() => expect(memory.get(composerKey('origin', SESSION_PANE)).notice?.pressEnter).toBe(true));
+
+        render(<PhoneComposer runtime={h.host.runtime} hostKey="origin" paneID={SESSION_PANE} memory={memory} sleep={instant} />);
+        expect(h.field().value).toBe('');
+        expect(screen.getByTestId('phone-composer-press-enter')).toBeTruthy();
+    });
+
+    it('sends nothing while the link is down, and keeps the text in the field', async () => {
+        const h = setup();
+        act(() => h.host.socket.serverClose());
+        h.type('wait for the link');
+        fireEvent.click(screen.getByTestId('phone-composer-send'));
+        expect(screen.getByTestId('phone-composer-notice').textContent).toBe('Not connected to the host. Nothing was sent.');
+        expect(h.field().value).toBe('wait for the link');
+        expect(h.sends()).toEqual([]);
+        expect(h.memory.get(composerKey('origin', SESSION_PANE))).toMatchObject({ draft: 'wait for the link', sending: null });
+    });
+
     it('keeps a message whose Enter failed out of the field, and offers Enter', async () => {
         const h = setup();
         h.host.answer((payload) => (payload['command'] === 'pane-send-key' && payload['key'] === 'enter' && h.sends().length < 3 ? { ok: false, error: 'busy' } : { ok: true }));
@@ -150,10 +248,11 @@ describe('drafts', () => {
 
     it('brings back a message a dead page was sending, with a note to check the pane', () => {
         const memory = createComposerMemory({ storage: createMemoryStorage() });
-        memory.setDraft(composerKey('origin', SESSION_PANE), 'the next thought');
+        // The page sent one message, the person kept typing, and the page died.
         memory.beginSend(composerKey('origin', SESSION_PANE), 'the one in flight');
+        memory.setDraft(composerKey('origin', SESSION_PANE), 'the next thought');
         const h = setup({ agentKind: 'claude' }, { memory });
-        expect(h.field().value).toBe('the one in flight');
+        expect(h.field().value).toBe('the one in flight\n\nthe next thought');
         expect(screen.getByTestId('phone-composer-notice').textContent).toBe('Kelpi closed while this was sending. Check the pane before sending it again.');
         expect(memory.get(composerKey('origin', SESSION_PANE)).sending).toBeNull();
     });

@@ -1,6 +1,7 @@
 /**
  * What the composer remembers on this phone, per pane: the draft, a message that was on its way
- * when the page went away, and the last twenty messages sent.
+ * when the page went away, how the last send ended if nobody has been told, and the last twenty
+ * messages sent.
  *
  * DESIGN.md 3.4: "A draft is kept per pane across reloads and app kills". iOS kills a Home Screen
  * app in the background without warning, so the draft is written on every change rather than on
@@ -28,6 +29,13 @@ export interface ComposerStorage {
     setItem(key: string, value: string): void;
 }
 
+/** What the composer has to tell the person about a send that ended badly. */
+export interface PaneNotice {
+    readonly text: string;
+    /** The text is in the pane's input, unsent: offer Enter rather than the text again. */
+    readonly pressEnter: boolean;
+}
+
 export interface PaneMemory {
     /** What is in the field, as the person left it. */
     readonly draft: string;
@@ -37,13 +45,19 @@ export interface PaneMemory {
      * reached the pane.
      */
     readonly sending: string | null;
+    /**
+     * How the last send ended, when it ended badly and nobody has been told yet. The composer
+     * that sent it may be gone (the person moved to another pane), so the next one to mount for
+     * this pane shows it: a failed send's text never comes back without its reason.
+     */
+    readonly notice: PaneNotice | null;
     /** Messages sent to this pane, oldest first, at most `HISTORY_LIMIT`. */
     readonly sent: readonly string[];
     /** Last change, epoch ms, for the least-recently-used cap. */
     readonly at: number;
 }
 
-const EMPTY: PaneMemory = { draft: '', sending: null, sent: [], at: 0 };
+const EMPTY: PaneMemory = { draft: '', sending: null, notice: null, sent: [], at: 0 };
 
 /** The record key for one pane on one host. */
 export function composerKey(hostKey: string, paneID: string): string {
@@ -59,18 +73,25 @@ function defaultStorage(): ComposerStorage | null {
     }
 }
 
+function parseNotice(value: unknown): PaneNotice | null {
+    if (value === null || typeof value !== 'object') return null;
+    const raw = value as Record<string, unknown>;
+    return typeof raw['text'] === 'string' ? { text: raw['text'], pressEnter: raw['pressEnter'] === true } : null;
+}
+
 function parseRecord(value: unknown): PaneMemory | null {
     if (value === null || typeof value !== 'object') return null;
     const raw = value as Record<string, unknown>;
     const draft = typeof raw['draft'] === 'string' ? raw['draft'] : '';
     const sending = typeof raw['sending'] === 'string' ? raw['sending'] : null;
+    const notice = parseNotice(raw['notice']);
     const sent = Array.isArray(raw['sent']) ? raw['sent'].filter((entry): entry is string => typeof entry === 'string').slice(-HISTORY_LIMIT) : [];
     const at = typeof raw['at'] === 'number' && Number.isFinite(raw['at']) ? raw['at'] : 0;
-    return { draft, sending, sent, at };
+    return { draft, sending, notice, sent, at };
 }
 
 function isEmpty(memory: PaneMemory): boolean {
-    return memory.draft === '' && memory.sending === null && memory.sent.length === 0;
+    return memory.draft === '' && memory.sending === null && memory.notice === null && memory.sent.length === 0;
 }
 
 export interface ComposerMemory {
@@ -78,51 +99,62 @@ export interface ComposerMemory {
     setDraft(key: string, draft: string): void;
     /** The text leaves the field for the host: written down as `sending`, the draft emptied. */
     beginSend(key: string, text: string): void;
-    /** The host took it: `sending` cleared, the text added to the history. */
-    sendSucceeded(key: string, text: string): void;
-    /** The host did not take it: `sending` cleared and the draft set to what goes back in the field. */
-    sendFailed(key: string, draft: string): void;
-    /** A leftover `sending` from a page that died has been dealt with (put back in the field). */
-    clearSending(key: string): void;
+    /**
+     * The text reached the pane: `sending` cleared, the text added to the history. A notice is
+     * kept when it reached the pane's input but its Enter did not go through.
+     */
+    sendSucceeded(key: string, text: string, notice?: PaneNotice | null): void;
+    /** The host did not take it: `sending` cleared, the draft set to what goes back in the field. */
+    sendFailed(key: string, draft: string, notice?: PaneNotice | null): void;
+    /** The pane's pending notice, removed: whoever takes it is the one who shows it. */
+    takeNotice(key: string): PaneNotice | null;
 }
 
 /**
  * The memory over a storage. `storage` defaults to `localStorage`; pass `null` for memory only.
  * `now` is a seam for the least-recently-used order in tests.
+ *
+ * Storage is read again before every read and write, so two tabs (or a Home Screen app and a
+ * Safari tab) composing to different panes do not write back each other's stale copies. Only
+ * after a write has failed (storage full) does the in-memory copy lead, because it then holds
+ * text that storage does not.
  */
 export function createComposerMemory(options: { storage?: ComposerStorage | null; now?: () => number } = {}): ComposerMemory {
     const storage = options.storage === undefined ? defaultStorage() : options.storage;
     const now = options.now ?? Date.now;
-    let records: Map<string, PaneMemory> | null = null;
+    let records = new Map<string, PaneMemory>();
+    let unsaved = false;
 
     const load = (): Map<string, PaneMemory> => {
-        if (records !== null) return records;
-        records = new Map();
+        if (storage === null || unsaved) return records;
         try {
-            const raw = storage?.getItem(COMPOSER_STORAGE_KEY);
-            const parsed = raw === null || raw === undefined ? null : (JSON.parse(raw) as unknown);
+            const raw = storage.getItem(COMPOSER_STORAGE_KEY);
+            const parsed = raw === null ? null : (JSON.parse(raw) as unknown);
+            const fresh = new Map<string, PaneMemory>();
             if (parsed !== null && typeof parsed === 'object') {
                 for (const [key, value] of Object.entries(parsed as Record<string, unknown>)) {
                     const record = parseRecord(value);
-                    if (record !== null) records.set(key, record);
+                    if (record !== null) fresh.set(key, record);
                 }
             }
+            records = fresh;
         } catch {
-            // Unreadable or corrupt: start empty rather than refuse to compose.
+            // Unreadable or corrupt: keep what this page has rather than refuse to compose.
         }
         return records;
     };
 
-    const save = (): void => {
-        const all = load();
+    const save = (all: Map<string, PaneMemory>): void => {
         if (all.size > MAX_PANES) {
             const oldest = [...all.entries()].sort((a, b) => a[1].at - b[1].at).slice(0, all.size - MAX_PANES);
             for (const [key] of oldest) all.delete(key);
         }
         try {
             storage?.setItem(COMPOSER_STORAGE_KEY, JSON.stringify(Object.fromEntries(all)));
+            unsaved = false;
         } catch {
-            // Full or blocked: the in-memory copy still serves this page.
+            // Full or blocked: the in-memory copy still serves this page, and now leads.
+            unsaved = true;
         }
     };
 
@@ -131,7 +163,7 @@ export function createComposerMemory(options: { storage?: ComposerStorage | null
         const next = { ...change(all.get(key) ?? EMPTY), at: now() };
         if (isEmpty(next)) all.delete(key);
         else all.set(key, next);
-        save();
+        save(all);
     };
 
     return {
@@ -140,10 +172,14 @@ export function createComposerMemory(options: { storage?: ComposerStorage | null
             if ((load().get(key) ?? EMPTY).draft === draft) return;
             update(key, (memory) => ({ ...memory, draft }));
         },
-        beginSend: (key, text) => update(key, (memory) => ({ ...memory, draft: '', sending: text })),
-        sendSucceeded: (key, text) => update(key, (memory) => ({ ...memory, sending: null, sent: pushSent(memory.sent, text) })),
-        sendFailed: (key, draft) => update(key, (memory) => ({ ...memory, sending: null, draft })),
-        clearSending: (key) => update(key, (memory) => ({ ...memory, sending: null }))
+        beginSend: (key, text) => update(key, (memory) => ({ ...memory, draft: '', sending: text, notice: null })),
+        sendSucceeded: (key, text, notice = null) => update(key, (memory) => ({ ...memory, sending: null, notice, sent: pushSent(memory.sent, text) })),
+        sendFailed: (key, draft, notice = null) => update(key, (memory) => ({ ...memory, sending: null, draft, notice })),
+        takeNotice: (key) => {
+            const notice = (load().get(key) ?? EMPTY).notice;
+            if (notice !== null) update(key, (memory) => ({ ...memory, notice: null }));
+            return notice;
+        }
     };
 }
 

@@ -58,6 +58,9 @@ describe('the prompt rule', () => {
         'Note: the total is 12 % higher',
         'see http://example.com/a $ b',
         '│ ❯ 1. Yes',
+        ' ❯ 1. Yes',
+        '  $ npm install',
+        '  % Total    % Received % Xferd  Average Speed',
         '  at test/grazing.test.js:31:10',
         'ℹ tests 4 · pass 3 · fail 1',
         ''
@@ -70,6 +73,11 @@ describe('Copy last output', () => {
     it('takes what the last command printed when the shell is back at its prompt', () => {
         const text = ['$ ls', 'old.txt', '$ npm test', '', '> paddock@1.0.0 test', '✔ 12 passed', '', '$ '].join('\n');
         expect(lastOutput(text, null)).toEqual({ text: '> paddock@1.0.0 test\n✔ 12 passed', from: 'prompt', lines: 2 });
+    });
+
+    it('is not fooled by usage text in the output', () => {
+        const text = ['$ cat README.md', '# Kelpi', 'Install it:', '  $ npm install -g kelpi', 'Then run kelpi.', '$ '].join('\n');
+        expect(lastOutput(text, null)).toMatchObject({ from: 'prompt', lines: 4 });
     });
 
     it('takes everything after the last prompt while a command is still running', () => {

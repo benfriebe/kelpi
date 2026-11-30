@@ -184,7 +184,10 @@ yet; task B2 puts it in the session dock. Until then the phone lab shows it (bel
     store keeps at most 100 panes, dropping the least recently used.
   - A send writes the text down as `sending` before the field empties. A page that dies mid-send
     comes back with the text in the field and "Kelpi closed while this was sending. Check the pane
-    before sending it again."
+    before sending it again." A composer mounted again for the same pane while this page still
+    has the send in flight (the shell swapped views) waits on that send instead, and then shows
+    what it came to, so the text is never offered twice. A second tap on Send before the first
+    has settled does nothing.
   - If the host refuses the paste, nothing was typed: the text goes back in the field, ahead of
     anything typed since, with the reason under it.
   - If the paste gets no answer (a timeout or a dropped link), the text goes back too, with "It may
@@ -192,6 +195,15 @@ yet; task B2 puts it in the session dock. Until then the phone lab shows it (bel
   - If the paste went in but its Enter failed, the text is in the pane's input, unsent. It does not
     go back in the field, because sending it again would type it twice. The dock says so and offers
     **Press Enter**.
+  - The reason a send failed is kept with the pane's record until it is shown, so a person who
+    moved to another pane mid-send sees it on coming back, instead of text that silently
+    reappeared.
+  - Nothing is sent, and no key is pressed, while the host's link is down: the composer says "Not
+    connected to the host. Nothing was sent." and keeps the text. The connection queues a command
+    sent while it reconnects and flushes it when the link returns, even after the command has
+    timed out, so a paste sent then could arrive after its text was handed back, and a second
+    Send would type it twice. (The connection layer could drop a queued command when it times
+    out; that is outside this change.)
 - **History.** The last 20 messages sent to each pane (consecutive repeats kept once). ↑ in the
   accessory row, or the ↑ key on the first line of an empty field, recalls them newest first, and
   ↓ walks back to an empty field. ↑ never replaces text the person typed: it only acts on an empty
@@ -227,7 +239,11 @@ the session's Text view, and Chat shows it until the transcript view exists.
 - **What it cannot reflow.** A TUI that lays out its own text has no soft wraps to join. Claude
   Code draws with Ink and Codex with ratatui: each wraps a paragraph itself and starts every row
   with a cursor move. Their paragraphs therefore come back as rows of the width the pane had when
-  they were drawn, and on a phone those rows wrap again, raggedly. A full-screen program (the
+  they were drawn, and on a phone those rows wrap again, raggedly. Box-drawn regions fare worst:
+  Claude Code's permission box is drawn as wide as the pane, so each border line is longer than
+  the phone's width and wraps onto a line of its own. Keeping runs of box-drawing lines unwrapped
+  inside a horizontally scrolling block would fix the frame, at the cost of panning to read what
+  is inside it (DESIGN.md principle 7), so it is left for B2 to decide. A full-screen program (the
   alternate screen) has no scrollback, and the view says so. Reflowing agent output properly needs
   the daemon to keep the text the program meant: either the transcript (the planned Chat view, D3)
   or a capture mode that reports each row's hard and soft line ends together with the width it
@@ -238,14 +254,21 @@ the session's Text view, and Chat shows it until the transcript view exists.
   viewport capture whose only use is the screen `revision`, the daemon's per-pane counter that
   moves with every byte of output. Only when the revision moves does it read the whole buffer
   again, together with the viewport. While hidden, or while `visible` is false, it asks nothing and
-  keeps what it read. When the host stops answering it keeps the text and says "Showing what was
-  read at 14:02".
+  keeps what it read. When the host stops answering, or the link is down (when it asks nothing,
+  so no stale asks pile up for the reconnect), it keeps the text and says "Showing what was read
+  at 14:02".
+- **Selecting.** A new reading replaces the text, which would collapse a selection, and a working
+  agent changes its screen every second. So while a selection is open inside the view, new
+  readings are held ("New output is held while you select", shown below the text so nothing above
+  the selection moves) and the newest is shown when the selection closes.
 - **Scrolling** follows new output while the reader is within a line of the bottom. Otherwise the
   reading position stays where it is.
 - **Copy last output** copies the text after the last shell prompt line. A prompt line has a prompt
   glyph (`$ % # ❯ ➜ λ »`) followed by a space or the end of the line, within its first 80
-  characters. Before the glyph there is either nothing (except for `#`, which on its own is a
-  comment or a heading), or at most four words including a `user@host`, a `host:folder` (macOS
+  characters. Before the glyph there is either nothing at all, so the glyph starts the line (and
+  is not `#`, which on its own is a comment or a heading; an indented glyph is usage text such as
+  `  $ npm install`, curl's `  % Total` header or a menu's `❯ 1. Yes`), or at most four words
+  including a `user@host`, a `host:folder` (macOS
   bash's default) or a trailing path, or a shell's version tag, or a virtualenv's `(name)`. When
   the last line is a prompt (the shell is waiting), the output is the lines between the last two
   prompts. Otherwise (a command still running) it is everything after the last prompt. With no

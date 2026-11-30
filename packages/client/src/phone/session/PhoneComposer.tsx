@@ -38,6 +38,7 @@ import {
     stopKeyFor,
     type ComposerAgent,
     type ComposerPaneStatus,
+    type DeliveryOutcome,
     type DeliveryPhase,
     type DeliveryPorts,
     type SendMode
@@ -55,6 +56,8 @@ const FIELD_PAD_Y = 10;
 
 /** How long a notice after a successful send stays up. */
 const NOTICE_MS = 4000;
+
+const NOT_CONNECTED = 'Not connected to the host. Nothing was sent.';
 
 export interface PhoneComposerSent {
     readonly text: string;
@@ -103,6 +106,14 @@ interface Notice {
 
 const realSleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
+/**
+ * The sends this page has in flight, by composer key, each settling once the memory says how it
+ * ended. Module state because a send outlives the component that started it: the shell may swap
+ * views and mount a new composer for the same pane mid-send, and that composer must wait on the
+ * send rather than read its `sending` record as a page that died (and offer the text again).
+ */
+const inFlight = new Map<string, Promise<DeliveryOutcome>>();
+
 function phaseText(busy: Busy, name: string): string {
     if (busy === null) return '';
     switch (busy.phase) {
@@ -136,25 +147,32 @@ function ComposerBody(props: PhoneComposerProps): ReactElement {
     const status: ComposerPaneStatus = props.status ?? pane?.status ?? 'idle';
     const name = agentName(agent);
 
-    // The field, seeded from this pane's draft. A send left in flight by a page that died goes
-    // back in front of the draft, with a note: it may or may not have reached the pane.
+    // The field, seeded from this pane's draft. A `sending` record is one of two things: a send
+    // this page still has in flight (the shell remounted the composer mid-send), which this body
+    // waits on; or one left by a page that died, which goes back in front of the draft with a
+    // note, because it may or may not have reached the pane. A notice left by a send whose
+    // composer has gone (the person moved to another pane) is shown here.
     const [initial] = useState(() => {
         const remembered = memory.get(key);
-        if (remembered.sending === null) return { text: remembered.draft, recovered: false, notice: null as Notice | null };
+        if (remembered.sending === null || inFlight.has(key)) {
+            const left = remembered.notice;
+            return {
+                text: remembered.draft,
+                recovered: false,
+                waiting: remembered.sending !== null,
+                notice: left === null ? null : ({ tone: 'error', text: left.text, pressEnter: left.pressEnter } as Notice)
+            };
+        }
         return {
             text: restoreInto(remembered.draft, remembered.sending),
             recovered: true,
+            waiting: false,
             notice: { tone: 'error', text: 'Kelpi closed while this was sending. Check the pane before sending it again.' } as Notice
         };
     });
-    // Written back once mounted (the initializer stays pure): the leftover is now the draft.
-    useEffect(() => {
-        if (initial.recovered) memory.sendFailed(key, initial.text);
-        // Mount only, on purpose: running it again would put the old text back over a newer draft.
-    }, []);
     const [value, setValue] = useState(initial.text);
     const [notice, setNotice] = useState<Notice | null>(initial.notice);
-    const [busy, setBusy] = useState<Busy>(null);
+    const [busy, setBusy] = useState<Busy>(initial.waiting ? { mode: 'send', phase: 'pasting' } : null);
     const [focused, setFocused] = useState(false);
     const [history, setHistory] = useState(() => memory.get(key).sent);
     const cursor = useRef<RecallCursor>(null);
@@ -163,6 +181,7 @@ function ComposerBody(props: PhoneComposerProps): ReactElement {
     const field = useRef<HTMLTextAreaElement | null>(null);
     const caret = useRef<number | null>(null);
     const noticeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+    const stopping = useRef(false);
 
     const layout = composerLayout(status, value);
     const sending = busy !== null && busy.mode !== 'stop';
@@ -175,6 +194,50 @@ function ComposerBody(props: PhoneComposerProps): ReactElement {
     }, []);
     useEffect(() => () => {
         if (noticeTimer.current !== null) clearTimeout(noticeTimer.current);
+    }, []);
+
+    // Whether this body is still on screen when its send settles; if not, the send's notice stays
+    // in the memory for the next composer to mount for this pane.
+    const mounted = useRef(true);
+    useEffect(() => {
+        mounted.current = true;
+        return () => {
+            mounted.current = false;
+        };
+    }, []);
+
+    // The field and the notice as the memory has them once a send settled: what the sending
+    // body wrote down, and its notice if it ended badly (taken, so it is shown once).
+    const settleFromMemory = useCallback(() => {
+        setBusy(null);
+        const remembered = memory.get(key);
+        valueRef.current = remembered.draft;
+        setValue(remembered.draft);
+        setHistory(remembered.sent);
+        const left = memory.takeNotice(key);
+        showNotice(left === null ? null : { tone: 'error', text: left.text, pressEnter: left.pressEnter });
+    }, [key, memory, showNotice]);
+
+    // Mount only, on purpose (running any of it again would put old text over a newer draft).
+    // A recovered leftover is now the draft and a left notice is taken; a send still in flight is
+    // shown as such until it settles. If it settled between the render and this effect, there is
+    // nothing to wait on and the memory already says how it ended.
+    useEffect(() => {
+        if (initial.recovered) memory.sendFailed(key, initial.text);
+        else if (!initial.waiting && initial.notice !== null) memory.takeNotice(key);
+        if (!initial.waiting) return;
+        const pending = inFlight.get(key);
+        if (pending === undefined) {
+            settleFromMemory();
+            return;
+        }
+        let live = true;
+        void pending.then(() => {
+            if (live) settleFromMemory();
+        });
+        return () => {
+            live = false;
+        };
     }, []);
 
     // Every change is written down at once: iOS kills a backgrounded app without a `pagehide`.
@@ -238,41 +301,68 @@ function ComposerBody(props: PhoneComposerProps): ReactElement {
     const submit = useCallback(
         async (mode: SendMode) => {
             const text = outgoingText(valueRef.current);
-            if (text === '' || busy !== null) return;
+            // `inFlight` and the refs are set before anything awaits, so a second tap that lands
+            // before React re-renders finds the send already under way and an empty field.
+            if (text === '' || inFlight.has(key) || stopping.current) return;
+            // Not while the link is down. A command sent now is queued by the connection and
+            // flushed when the link returns, even after this send has timed out and handed the
+            // text back, so a second Send would type it twice. Nothing has left the field yet.
+            if (!runtime.connection.isConnected) {
+                showNotice({ tone: 'error', text: NOT_CONNECTED });
+                return;
+            }
             // Written down before the field empties: a page that dies from here on comes back
             // with this text in the field.
             memory.beginSend(key, text);
             cursor.current = null;
+            valueRef.current = '';
             setValue('');
             showNotice(null);
             setBusy({ mode, phase: mode === 'steer' ? 'interrupting' : 'pasting' });
-            const outcome = await deliver(mode, text, agent, ports((phase) => setBusy({ mode, phase })));
-            setBusy(null);
+            // The memory is brought up to date, notice and all, BEFORE the send counts as
+            // settled, so a body that mounted for this pane meanwhile reads the outcome from it.
+            // A failed send is put back in front of the memory's draft, which every keystroke in
+            // any body has written.
+            const run: Promise<DeliveryOutcome> = deliver(mode, text, agent, ports((phase) => setBusy({ mode, phase })))
+                .then((outcome) => {
+                    if (outcome.ok) memory.sendSucceeded(key, text);
+                    else if (outcome.reach === 'typed') memory.sendSucceeded(key, text, { text: outcome.message, pressEnter: true });
+                    else memory.sendFailed(key, restoreInto(memory.get(key).draft, text), { text: outcome.message, pressEnter: false });
+                    return outcome;
+                })
+                .finally(() => {
+                    if (inFlight.get(key) === run) inFlight.delete(key);
+                });
+            inFlight.set(key, run);
+            let outcome: DeliveryOutcome;
+            try {
+                outcome = await run;
+            } finally {
+                if (mounted.current) setBusy(null);
+            }
+            // Gone from the screen: the notice waits in the memory for this pane's next composer.
+            if (!mounted.current) {
+                if (outcome.ok) props.onSent?.({ text, mode });
+                return;
+            }
+            // A typed-but-unsent message stays out of the field (it would be typed twice) and in
+            // the history, so ↑ still has it; a failed one is back in the field.
+            settleFromMemory();
             if (outcome.ok) {
-                memory.sendSucceeded(key, text);
-                setHistory(memory.get(key).sent);
                 if (mode === 'queue') showNotice({ tone: 'info', text: `Queued for ${name}` }, true);
                 props.onSent?.({ text, mode });
-                return;
             }
-            if (outcome.reach === 'typed') {
-                // In the pane's input, unsent: not back in the field (it would be typed twice),
-                // but in the history, so ↑ still has it.
-                memory.sendSucceeded(key, text);
-                setHistory(memory.get(key).sent);
-                showNotice({ tone: 'error', text: outcome.message, pressEnter: true });
-                return;
-            }
-            const restored = restoreInto(valueRef.current, text);
-            setValue(restored);
-            memory.sendFailed(key, restored);
-            showNotice({ tone: 'error', text: outcome.message });
         },
-        [agent, busy, key, memory, name, ports, props, showNotice]
+        [agent, key, memory, name, ports, props, runtime, settleFromMemory, showNotice]
     );
 
     const stop = useCallback(async () => {
-        if (busy !== null) return;
+        if (stopping.current || inFlight.has(key)) return;
+        if (!runtime.connection.isConnected) {
+            showNotice({ tone: 'error', text: NOT_CONNECTED });
+            return;
+        }
+        stopping.current = true;
         setBusy({ mode: 'stop', phase: 'stopping' });
         showNotice(null);
         try {
@@ -281,12 +371,19 @@ function ComposerBody(props: PhoneComposerProps): ReactElement {
         } catch {
             showNotice({ tone: 'error', text: `No answer from the host while stopping ${name}.` });
         } finally {
+            stopping.current = false;
             setBusy(null);
         }
-    }, [agent, busy, name, paneID, runtime, showNotice]);
+    }, [agent, key, name, paneID, runtime, showNotice]);
 
     const pressKey = useCallback(
         async (keyName: string, label: string) => {
+            // A key queued while the link is down would land whenever it came back: an Esc
+            // minutes later interrupts whatever the agent is doing then.
+            if (!runtime.connection.isConnected) {
+                showNotice({ tone: 'error', text: NOT_CONNECTED });
+                return;
+            }
             try {
                 const reply = await runtime.commands.sendKey({ target: paneID, key: keyName });
                 if (!isOkReply(reply)) showNotice({ tone: 'error', text: `${label} did not go through: ${replyError(reply)}.` });
@@ -336,6 +433,8 @@ function ComposerBody(props: PhoneComposerProps): ReactElement {
     );
 
     const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>): void => {
+        // Keys inside an IME composition (dictation, Japanese input) belong to the IME.
+        if (event.nativeEvent.isComposing || event.keyCode === 229) return;
         // A hardware keyboard: ⌘↩ or ⌃↩ sends (Return alone is a newline, as on the glass).
         if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
             event.preventDefault();

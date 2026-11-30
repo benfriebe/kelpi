@@ -23,8 +23,11 @@ export interface SessionPaneFields {
     readonly agentKind?: 'claude' | 'codex' | null;
 }
 
-/** What a test answers a command with: a reply, or `hang` (never answered, like a dead link). */
-export type SessionAnswer = Record<string, unknown> | 'hang';
+/**
+ * What a test answers a command with: a reply, a promise of one (answered when it resolves, so a
+ * test can hold a command and let it go), or `hang` (never answered, like a dead link).
+ */
+export type SessionAnswer = Record<string, unknown> | Promise<Record<string, unknown>> | 'hang';
 
 export interface SessionHost {
     readonly runtime: KelpiRuntime;
@@ -68,6 +71,10 @@ export function createSessionHost(fields: SessionPaneFields = {}): SessionHost {
         if (frame.type !== 'command') return;
         const reply = handler(frame.payload);
         if (reply === 'hang') return;
+        if (reply instanceof Promise) {
+            void reply.then((value) => socket.emit({ type: 'command-reply', id: frame.id, reply: value }));
+            return;
+        }
         queueMicrotask(() => socket.emit({ type: 'command-reply', id: frame.id, reply }));
     };
 

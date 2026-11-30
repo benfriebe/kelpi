@@ -42,6 +42,34 @@ describe('the composer memory', () => {
         expect(memory.get(key)).toMatchObject({ draft: 'first', sending: null, sent: [] });
     });
 
+    it('lets two tabs keep drafts for different panes without writing over each other', () => {
+        const storage = createMemoryStorage();
+        const tab = createComposerMemory({ storage });
+        const other = createComposerMemory({ storage });
+        tab.get(composerKey('origin', 'pane-1'));
+        other.get(composerKey('origin', 'pane-2'));
+        tab.setDraft(composerKey('origin', 'pane-1'), 'from the first tab');
+        other.setDraft(composerKey('origin', 'pane-2'), 'from the second tab');
+        tab.setDraft(composerKey('origin', 'pane-1'), 'from the first tab, more');
+        const reloaded = createComposerMemory({ storage });
+        expect(reloaded.get(composerKey('origin', 'pane-1')).draft).toBe('from the first tab, more');
+        expect(reloaded.get(composerKey('origin', 'pane-2')).draft).toBe('from the second tab');
+    });
+
+    it('keeps the reason a send failed until it is taken, once', () => {
+        const storage = createMemoryStorage();
+        const key = composerKey('origin', 'pane-1');
+        const memory = createComposerMemory({ storage });
+        memory.beginSend(key, 'x');
+        memory.sendFailed(key, 'x', { text: 'Not sent: busy.', pressEnter: false });
+        const reloaded = createComposerMemory({ storage });
+        expect(reloaded.takeNotice(key)).toEqual({ text: 'Not sent: busy.', pressEnter: false });
+        expect(reloaded.takeNotice(key)).toBeNull();
+        memory.beginSend(key, 'y');
+        memory.sendSucceeded(key, 'y', { text: 'Typed into the pane, but Enter did not go through.', pressEnter: true });
+        expect(memory.get(key)).toMatchObject({ draft: '', sending: null, sent: ['y'], notice: { pressEnter: true } });
+    });
+
     it('forgets the least recently used panes past the cap', () => {
         const storage = createMemoryStorage();
         let clock = 0;

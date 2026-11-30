@@ -67,7 +67,8 @@ function promptContext(prefix: string): boolean {
  *
  *   - within its first 80 characters the line has a prompt glyph followed by a space or the end
  *     of the line;
- *   - and what comes before that glyph is empty (except for `#`), or is at most four words with a
+ *   - and what comes before that glyph is nothing at all (the glyph starts the line, and is not
+ *     `#`), or is at most four words with a
  *     `user@host`, a `host:folder` or a trailing path among them, or is a shell's version tag or a
  *     virtualenv's `(name)`.
  *
@@ -80,7 +81,9 @@ export function isPromptLine(line: string): boolean {
     if (match === null) return false;
     const prefix = match[1] ?? '';
     const glyph = match[2] ?? '';
-    if (prefix.trim() === '' && !BARE_GLYPHS.has(glyph)) return false;
+    // A bare glyph is a prompt only at the start of the line: indented, it is usage text
+    // (`  $ npm install`), curl's `  % Total` header, or a menu's `❯ 1. Yes`.
+    if (prefix.trim() === '') return prefix === '' && BARE_GLYPHS.has(glyph);
     return promptContext(prefix);
 }
 

@@ -142,6 +142,43 @@ function TextViewBody(props: PhoneTextViewProps): ReactElement {
     const findField = useRef<HTMLInputElement | null>(null);
     const noticeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
+    // ── holding output while the reader selects ───────────────────────────────────────────────
+    // A new reading replaces the text node, which collapses any selection in it; an agent that
+    // is working changes its screen every second (its timer), so selecting would be impossible
+    // exactly when it matters. While a selection is open inside the view, readings are held and
+    // the newest is shown the moment the selection closes.
+    const held = useRef<Reading | null>(null);
+    const [holding, setHolding] = useState(false);
+    const selecting = useCallback((): boolean => {
+        const selection = typeof document === 'undefined' ? null : document.getSelection();
+        if (selection === null || selection.isCollapsed || selection.anchorNode === null) return false;
+        return scroller.current?.contains(selection.anchorNode) === true;
+    }, []);
+    const offer = useCallback(
+        (next: Reading) => {
+            if (selecting()) {
+                held.current = next;
+                setHolding(true);
+                return;
+            }
+            held.current = null;
+            setHolding(false);
+            setReading(next);
+        },
+        [selecting]
+    );
+    useEffect(() => {
+        const onSelection = (): void => {
+            if (held.current === null || selecting()) return;
+            const next = held.current;
+            held.current = null;
+            setHolding(false);
+            setReading(next);
+        };
+        document.addEventListener('selectionchange', onSelection);
+        return () => document.removeEventListener('selectionchange', onSelection);
+    }, [selecting]);
+
     // ── reading ───────────────────────────────────────────────────────────────────────────────
     useEffect(() => {
         if (!visible) return;
@@ -163,7 +200,7 @@ function TextViewBody(props: PhoneTextViewProps): ReactElement {
                 return;
             }
             revision = replyNumber(full, 'revision') ?? null;
-            setReading({
+            offer({
                 text: textOf(full),
                 screen: isOkReply(screen) ? textOf(screen) : null,
                 revision,
@@ -174,6 +211,12 @@ function TextViewBody(props: PhoneTextViewProps): ReactElement {
         };
 
         const tick = async (): Promise<void> => {
+            // Not while the link is down: the connection queues a command sent now and flushes
+            // it on reconnect, so a second of polling would pile up a backlog of stale reads.
+            if (!runtime.connection.isConnected) {
+                setProblem({ kind: 'unreachable' });
+                return;
+            }
             try {
                 if (revision !== null) {
                     // The cheap ask: one line of the viewport, for its revision alone.
@@ -217,7 +260,7 @@ function TextViewBody(props: PhoneTextViewProps): ReactElement {
             if (timer !== null) clearTimeout(timer);
             document.removeEventListener('visibilitychange', onVisibility);
         };
-    }, [paneID, pollMs, runtime, visible]);
+    }, [offer, paneID, pollMs, runtime, visible]);
 
     // ── scrolling ─────────────────────────────────────────────────────────────────────────────
     const text = reading?.text ?? '';
@@ -374,15 +417,17 @@ function TextViewBody(props: PhoneTextViewProps): ReactElement {
                     </div>
                 )}
             </div>
-            {notice !== null ? (
+            {notice !== null || holding ? (
+                // Below the text, never above it: a line appearing above would shift the text,
+                // and the selection's handles with it, under the reader's finger.
                 <div
                     role="status"
                     aria-live="polite"
                     data-testid="phone-text-view-notice"
                     className="shrink-0 px-[14px] py-[6px] text-[13px]"
-                    style={{ color: notice.error ? mix(STOP_RED, 72, tokens.textPrimary) : tokens.textSecondary, background: phoneStyle.sunken }}
+                    style={{ color: notice?.error === true ? mix(STOP_RED, 72, tokens.textPrimary) : tokens.textSecondary, background: phoneStyle.sunken }}
                 >
-                    {notice.text}
+                    {notice?.text ?? 'New output is held while you select.'}
                 </div>
             ) : null}
             {findOpen ? (

@@ -125,6 +125,10 @@ describe('reading the pane', () => {
         act(() => h.host.socket.serverClose());
         await waitFor(() => expect(screen.getByTestId('phone-text-view-banner').textContent).toMatch(/^Can't reach the host\. Showing what was read at \d\d:\d\d\.$/));
         expect(h.text().textContent).toContain('watching');
+        // Nothing is asked while the link is down: a queued ask would be flushed on reconnect.
+        const asked = h.captures().length;
+        await new Promise((resolve) => setTimeout(resolve, 80));
+        expect(h.captures().length).toBe(asked);
     });
 
     it('says a full-screen program has no scrollback', async () => {
@@ -158,6 +162,33 @@ describe('following output', () => {
         act(() => h.fake.print('even more'));
         await waitFor(() => expect(h.text().textContent).toContain('even more'));
         expect(box.scrollTop).toBe(300);
+    });
+});
+
+describe('selecting', () => {
+    it('holds new output while a selection is open in the view, then shows the newest', async () => {
+        const h = setup();
+        await waitFor(() => expect(h.text().textContent).toContain('watching'));
+        const node = h.text().querySelector('span')?.firstChild;
+        if (node === null || node === undefined) throw new Error('no text node');
+        const range = document.createRange();
+        range.setStart(node, 2);
+        range.setEnd(node, 12);
+        document.getSelection()?.removeAllRanges();
+        document.getSelection()?.addRange(range);
+
+        act(() => h.fake.print('a line printed while selecting'));
+        await waitFor(() => expect(screen.getByTestId('phone-text-view-notice').textContent).toBe('New output is held while you select.'));
+        expect(h.text().textContent).not.toContain('a line printed while selecting');
+        // The selection survives: its text node was not replaced.
+        expect(document.getSelection()?.toString()).toBe(LOG.replace(/\u001b\[[0-9;]*m/g, '').slice(2, 12));
+
+        act(() => {
+            document.getSelection()?.removeAllRanges();
+            document.dispatchEvent(new Event('selectionchange'));
+        });
+        await waitFor(() => expect(h.text().textContent).toContain('a line printed while selecting'));
+        expect(screen.queryByTestId('phone-text-view-notice')).toBeNull();
     });
 });
 

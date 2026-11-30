@@ -483,6 +483,9 @@ export default async function ({ page, cli, sandbox, rec, d, harness, sleep }) {
         await tapPhone(phoneRow, 'the remote workspace row');
         rec.check('phone remote workspace mounts the same replacement contract', await ready(remote.paneID) && alive(remote));
         await tapPhone(pill, 'its switcher pill');
+        // Device round 1: the switcher's actions sit behind its + chip.
+        await d.settleDom(page, `document.querySelector('[data-testid="phone-switcher-more"]')`);
+        await tapPhone('[data-testid="phone-switcher-more"]', 'the switcher’s +');
         await d.settleDom(page, `document.querySelector(${JSON.stringify(showLayout)})`);
         await tapPhone(showLayout, 'the switcher’s Show layout'); if (!await ready(remote.paneID)) throw new Error('Phone layout renderer did not attach');
         await tapPhone(layoutDone, 'the layout’s Done');

@@ -1381,6 +1381,12 @@ async function phoneShowLayout(page, show) {
         return;
     }
     await page.tap('[data-testid="phone-switcher-pill"]');
+    // Device round 1: the switcher keeps its actions behind its + chip, after the pane chips.
+    await page.waitFor(`document.querySelector('[data-testid="phone-switcher-more"]') !== null`, {
+        timeoutMs: 8000,
+        label: "the switcher's +"
+    });
+    await page.tap('[data-testid="phone-switcher-more"]');
     await page.waitFor(`document.querySelector('[data-testid="phone-switcher-show-layout"]') !== null`, {
         timeoutMs: 8000,
         label: "the switcher's Show layout"
@@ -35059,7 +35065,7 @@ function buildFlows(ctx) {
                      */
                     const notReachable = ['unreachable', 'connecting…', 'reconnecting…', 'refused'];
                     recorder.check(
-                        'the unreachable host is listed under Other hosts and says how to reach it',
+                        'the unreachable host has its own section in the switcher\'s grouped list and says how to reach it',
                         switcher.second !== null && notReachable.some((word) => switcher.second.text.includes(word)) && switcher.second.h >= 44,
                         JSON.stringify(switcher.second)
                     );

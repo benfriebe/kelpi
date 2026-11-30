@@ -91,13 +91,13 @@ function Label(props: { readonly children: ReactNode; readonly testID?: string }
 }
 
 /** A strip that scrolls sideways, edge to edge of the sheet. */
-function Strip(props: { readonly testID: string; readonly label: string; readonly children: ReactNode }): ReactElement {
+function Strip(props: { readonly testID: string; readonly label: string; readonly children: ReactNode; readonly bleedRight?: boolean }): ReactElement {
     return (
         <div
             role="group"
             aria-label={props.label}
             data-testid={props.testID}
-            className="-mx-3 flex gap-2 overflow-x-auto px-3 pb-1"
+            className={`flex gap-2 overflow-x-auto pb-1 ${props.bleedRight === false ? '-ml-3 pl-3' : '-mx-3 px-3'}`}
             style={{ scrollbarWidth: 'none', overscrollBehaviorX: 'contain' }}
         >
             {props.children}
@@ -306,7 +306,9 @@ export function PhoneSwitcherSheet(props: PhoneSwitcherSheetProps): ReactElement
             );
         }
     }
-    chips.push(
+    // + is pinned at the row's end, outside the strip's scroll, so it is reachable however many
+    // panes the strip holds.
+    const more = (
         <button
             key="more"
             type="button"
@@ -370,9 +372,14 @@ export function PhoneSwitcherSheet(props: PhoneSwitcherSheetProps): ReactElement
 
                 <section aria-label={`This workspace, ${workspace.name}`} data-testid="phone-switcher-this-workspace">
                     <Label>{`This workspace · ${String(workspace.panes.length)} pane${workspace.panes.length === 1 ? '' : 's'}`}</Label>
-                    <Strip testID="phone-pane-list" label="Panes">
-                        {chips}
-                    </Strip>
+                    <div className="flex items-center gap-2">
+                        <div className="min-w-0 flex-1">
+                            <Strip testID="phone-pane-list" label="Panes" bleedRight={false}>
+                                {chips}
+                            </Strip>
+                        </div>
+                        <div className="shrink-0 pb-1">{more}</div>
+                    </div>
                     {actionsOpen ? (
                         // Wrapped, not scrolled: an action off the edge of a row is an action nobody finds.
                         <div data-testid="phone-switcher-actions" className="flex flex-wrap gap-2 pt-2">

@@ -30308,7 +30308,9 @@ function buildFlows(ctx) {
                     );
 
                 try {
-                    await emulatePhone(view);
+                    // Always: this step reads the key bar with no software keyboard up, which Auto (the
+                    // default) leaves off with the composer on screen; phone-key-bar checks Auto itself.
+                    await emulatePhone(view, { keyBar: 'always' });
                     const signal = JSON.parse(
                         String(
                             await view.eval(
@@ -31799,7 +31801,9 @@ function buildFlows(ctx) {
 
                 let took = '(not reached)';
                 try {
-                    await emulatePhone(view);
+                    // Always: this step reads the key bar with no software keyboard up, which Auto (the
+                    // default) leaves off with the composer on screen; phone-key-bar checks Auto itself.
+                    await emulatePhone(view, { keyBar: 'always' });
                     await view.waitFor(`document.querySelector('[data-terminal-key="paste"]') !== null`, {
                         timeoutMs: 20_000,
                         label: 'the key bar to mount under the phone viewport'
@@ -32079,7 +32083,9 @@ function buildFlows(ctx) {
                 const handedIn = await readPhoneFrame(view);
 
                 try {
-                    await emulatePhone(view);
+                    // Always: this step reads the key bar with no software keyboard up, which Auto (the
+                    // default) leaves off with the composer on screen; phone-key-bar checks Auto itself.
+                    await emulatePhone(view, { keyBar: 'always' });
                     await view.waitFor(`document.querySelector('[data-terminal-key-bar]') !== null`, {
                         timeoutMs: 20_000,
                         label: 'the key bar to mount under the phone viewport'
@@ -32643,7 +32649,9 @@ function buildFlows(ctx) {
                         ready ? 'PROBE-READY in the trail' : 'no PROBE-READY - the fixture never started'
                     );
 
-                    await emulatePhone(view);
+                    // Always: this step reads the key bar with no software keyboard up, which Auto (the
+                    // default) leaves off with the composer on screen; phone-key-bar checks Auto itself.
+                    await emulatePhone(view, { keyBar: 'always' });
                     await view.waitFor(`document.querySelector('[data-terminal-key-bar]') !== null`, {
                         timeoutMs: 20_000,
                         label: 'the key bar to mount under the phone viewport'
@@ -32805,7 +32813,9 @@ function buildFlows(ctx) {
                     await clearPhoneEmulation(view);
                     await stopProbe();
                     const controlReady = await startProbe('control', "--modes ''");
-                    await emulatePhone(view);
+                    // Always: this step reads the key bar with no software keyboard up, which Auto (the
+                    // default) leaves off with the composer on screen; phone-key-bar checks Auto itself.
+                    await emulatePhone(view, { keyBar: 'always' });
                     await sleep(600);
                     const control = await readPane();
                     recorder.check(
@@ -35337,7 +35347,9 @@ function buildFlows(ctx) {
 
                 try {
                     // ── the first open: nothing remembered, so the Inbox ────────────────
-                    await emulatePhone(view, { place: null });
+                    // Always: this step reads the key bar with no software keyboard up, which Auto (the
+                    // default) leaves off with the composer on screen; phone-key-bar checks Auto itself.
+                    await emulatePhone(view, { place: null, keyBar: 'always' });
                     await view.waitFor(`document.querySelector('[data-testid="phone-root"]') !== null`, {
                         timeoutMs: 10_000,
                         label: 'the Inbox'

@@ -903,7 +903,9 @@ which the shell turns into `PhoneKeyBar`'s `show`:
   itself, since Android may move focus to a key it was asked not to take). A tap on the terminal
   puts the caret there, and so does **Keys**, the last key of the composer's accessory row; the
   keyboard's own dismissal, the bar's Hide or a tap on the composer takes it away (a focus that
-  leaves is read a task later, so one that comes straight back does not blink the bar). So an
+  leaves is read a task later, so one that comes straight back does not blink the bar). A renderer
+  in a frame (a plugin's terminal) takes the caret inside its own document, which raises no focus
+  event here, so the window's blur and focus and a 500 ms clock read it too. So an
   agent's session is the composer and the toolbar, not key bar, composer, Steer and Queue, and
   toolbar. With no composer on screen (the layout grid, a content pane hosting `$EDITOR`) Auto
   keeps the Always rule.

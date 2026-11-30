@@ -485,6 +485,9 @@ export default async function ({ page, cli, sandbox, rec, d, harness, sleep }) {
         rec.check('phone remote pane/layout toggles preserve the process and screen', await ready(remote.paneID) && alive(remote) && await sameScreen(remote, 'HIDDEN-QUERY-COMPLETE'));
         const key = `[data-testid="terminal-key-left-${remote.paneID}"]`;
         await phoneAlive('the phone key bar');
+        // The phone's key bar is Auto by default: with the session's composer on screen it shows
+        // only while the terminal holds the caret (raw typing), so the terminal takes it first.
+        await focus(remote.paneID);
         if (!await d.settleDom(page, `document.querySelector(${JSON.stringify(key)})`)) throw new Error('Remote terminal has no phone key bar');
         offset = input(remote).length; await page.click(key);
         rec.check('phone key bar dispatches application cursor keys through the plugin renderer', await d.settle(() => input(remote).subarray(offset).includes(Buffer.from('\x1bOD'))));

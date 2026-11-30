@@ -809,6 +809,25 @@ describe('the integration: when the shell wants a bar at all (`show`)', () => {
         other.remove();
     });
 
+    it('caret: a renderer in a frame holding the caret counts, read on the slow clock (no focusin reaches this document)', async () => {
+        const h = await mount([{ id: 'a', focused: true }], { show: 'caret' });
+        const frame = document.createElement('iframe');
+        h.host('a').appendChild(frame);
+        // What a browser does when the caret goes inside a frame: this document's activeElement is
+        // the frame, and nothing here hears a focusin.
+        const active = vi.spyOn(document, 'activeElement', 'get').mockReturnValue(frame);
+        expect(h.bar()).toBeNull();
+        await act(async () => {
+            await vi.advanceTimersByTimeAsync(600);
+        });
+        expect(h.bar()).not.toBeNull();
+        active.mockRestore();
+        await act(async () => {
+            await vi.advanceTimersByTimeAsync(600);
+        });
+        expect(h.bar()).toBeNull();
+    });
+
     it('always (the default): the bar with the caret anywhere, as before', async () => {
         const h = await mount([{ id: 'a', focused: true }]);
         expect(document.activeElement === document.body || document.activeElement === null).toBe(true);

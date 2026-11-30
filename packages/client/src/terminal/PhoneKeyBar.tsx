@@ -169,6 +169,9 @@ export const PHONE_KEY_BAR_SLOT_ATTR = 'data-phone-key-bar-slot';
  */
 export const PHONE_HARDWARE_KEYBOARD_ATTR = 'data-phone-hardware-keyboard';
 
+/** How often the `caret` rule reads the caret again, for a renderer in a frame (see the effect). */
+const CARET_RECHECK_MS = 500;
+
 /** When the window's bar is drawn (see the header): the shell decides, from the person's setting. */
 export type PhoneKeyBarShow = 'always' | 'caret' | 'never';
 
@@ -349,10 +352,25 @@ export function PhoneKeyBar({
         };
         document.addEventListener('focusin', read, true);
         document.addEventListener('focusout', onFocusOut, true);
+        /*
+         * A renderer in a frame (a plugin's terminal) takes the caret INSIDE its own document: this
+         * document raises no focusin for that, only the window's blur, and its `activeElement`
+         * becomes the frame, which is inside the pane's root. So the window's blur and focus are
+         * read too, the blur a task later like any focus that leaves.
+         */
+        const view = document.defaultView;
+        view?.addEventListener('blur', onFocusOut);
+        view?.addEventListener('focus', onFocusOut);
+        // …and a window that has never had the system's focus raises neither, so the answer is
+        // also read on a slow clock. One `activeElement` read; an unchanged answer renders nothing.
+        const clock = setInterval(read, CARET_RECHECK_MS);
         return () => {
+            clearInterval(clock);
             if (later !== null) clearTimeout(later);
             document.removeEventListener('focusin', read, true);
             document.removeEventListener('focusout', onFocusOut, true);
+            view?.removeEventListener('blur', onFocusOut);
+            view?.removeEventListener('focus', onFocusOut);
         };
     }, [phone, showMode, target]);
     /** The shell wants a bar now: always, never, or while the caret is the terminal's. */

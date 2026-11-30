@@ -47,18 +47,47 @@ export function titleIsAPlace(title: string, workingDirectory: string | null, ho
     return false;
 }
 
+/** Shell operators: a title holding one is a command line (`clear; cat …`, `make && …`, `… | less`). */
+const SHELL_OPERATORS = /;|&&|\|/;
+/**
+ * A program a shell runs, at the start of a title: what the shell integration's default title
+ * echoes while a command runs (`sleep 99999`, `claude --resume`, `npm run dev`). An agent's task
+ * reads as prose ("Fix the flaky tests") and never starts with one of these, lower case.
+ */
+const COMMAND_ECHO =
+    /^(sudo\s+)?(claude|codex|node|npx|npm|pnpm|yarn|bun|deno|python3?|pip3?|uv|git|gh|make|cargo|go|sleep|cat|less|more|tail|head|tee|grep|rg|ls|cd|clear|echo|watch|vim?|nvim|nano|emacs|ssh|docker|kubectl|terraform|tmux|bash|zsh|sh|fish|nu|kelpi)(\s|$)/;
+/** A lower-case first word followed somewhere by a flag (`-v`, `--resume`): a command and its options. */
+const COMMAND_WITH_FLAG = /^[a-z][\w.-]*\s(.*\s)?--?[A-Za-z]/;
+
+/**
+ * Device round 1: true when a title reads as a COMMAND LINE or a path rather than a task. A
+ * Working row showed `clear; cat /Users/ben/tmp/…` as an agent's task: the shell's title was the
+ * command it was running, and the agent never set one of its own. A title is a command when it
+ * holds `;`, `&&` or `|`, starts with `/` or `~/`, or is the shell integration's echo of the
+ * command it runs (a program a shell runs, then its arguments, or a command and its flags).
+ */
+export function titleIsACommand(title: string): boolean {
+    const text = title.trim();
+    if (text.length === 0) return false;
+    if (SHELL_OPERATORS.test(text)) return true;
+    if (text.startsWith('/') || text.startsWith('~/') || text === '~') return true;
+    return COMMAND_ECHO.test(text) || COMMAND_WITH_FLAG.test(text);
+}
+
 /**
  * The task an agent set as its terminal title, or null. The marks before it go (a spinner frame
- * is not part of the task), and a title that is only the agent's name, a shell or a place is no
- * task at all.
+ * is not part of the task), and a title that is only the agent's name, a shell, a place or a
+ * command line is no task at all.
  */
 export function agentTaskTitle(title: string | null, agentKind: string | null, workingDirectory: string | null, homeDirectory: string): string | null {
     if (agentKind === null || title === null) return null;
     // A path's own `/` or `~` would go with the marks, so a place is caught before they come off.
     if (titleIsAPlace(title.trim(), workingDirectory, homeDirectory)) return null;
+    if (titleIsACommand(title)) return null;
     const task = title.replace(LEADING_MARKS, '').trim();
     if (task.length === 0) return null;
     if (BARE_PROCESS.test(task)) return null;
+    if (titleIsACommand(task)) return null;
     if (task.toLowerCase() === agentKind.toLowerCase() || task.toLowerCase() === agentName(agentKind).toLowerCase()) return null;
     if (titleIsAPlace(task, workingDirectory, homeDirectory)) return null;
     return task;
@@ -70,6 +99,17 @@ export function phonePaneName(pane: PaneModel, homeDirectory: string): PhonePane
         name: phonePaneTitle(pane, homeDirectory),
         task: agentTaskTitle(pane.title, pane.agentKind, pane.workingDirectory, homeDirectory)
     };
+}
+
+/**
+ * What a Working row says a running pane is doing (device round 1): an agent's task; else, for an
+ * agent, its name ("Claude"); else the pane's name, unless that name is itself a command line or a
+ * path (a shell's title while it runs `clear; cat …`), which says "Working".
+ */
+export function phoneWorkingTitle(input: { readonly paneTitle: string; readonly taskTitle: string | null; readonly agentKind: string | null }): string {
+    if (input.taskTitle !== null) return input.taskTitle;
+    if (input.agentKind !== null) return agentName(input.agentKind);
+    return titleIsACommand(input.paneTitle) ? 'Working' : input.paneTitle;
 }
 
 /** The name and the task as one line: "Claude · Fix the flaky rotation tests", or just "Claude". */

@@ -33,8 +33,12 @@ A pane is named in words, never by a path (`naming.ts`, over `parts.tsx` `phoneP
   `~`, `user@host:path`), in which case it is "Terminal";
 - **task**: for an agent, the title it set on its terminal with the spinner and status marks taken
   off ("✳ Fix the flaky tests" is "Fix the flaky tests"), and nothing when that title is only the
-  agent's name, a shell or a path (`phonePaneName`, `phonePaneLine` for "Claude · Fix the flaky
-  tests");
+  agent's name, a shell, a path or a command line (`phonePaneName`, `phonePaneLine` for "Claude ·
+  Fix the flaky tests"). A command line is a title holding `;`, `&&` or `|`, starting with `/` or
+  `~/`, or the shell integration's echo of what it runs (a program a shell runs and its arguments,
+  or a command and its flags: `titleIsACommand`), so `clear; cat …` is never a task. A Working row
+  falls back to the agent's name, and for a pane that is no agent's to "Working" when its name is
+  itself a command line (`phoneWorkingTitle`, device round 1);
 - **context**: the workspace, the branch, then the host when there is more than one
   (`phonePaneContext`).
 

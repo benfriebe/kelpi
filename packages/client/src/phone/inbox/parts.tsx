@@ -13,6 +13,7 @@ import { tokens } from '../../chrome/tokens';
 import { ageWords, type PhoneAttentionItem } from '../attention';
 import type { PhoneHostReading } from '../fleet';
 import { PhoneGlyph } from '../glyphs';
+import { phoneWorkingTitle } from '../naming';
 import { Avatar, Card, Chip, StatusGlyph } from '../kit';
 import { PHONE_BOTTOM_BAR_HEIGHT_PX, PHONE_BOTTOM_BAR_OFFSET } from '../PhoneBottomBar';
 import { phoneStyle } from '../style';
@@ -59,7 +60,8 @@ export const WORKING_PULSE_CSS = `
 
 export function WorkingRow(props: { readonly item: PhoneAttentionItem; readonly hosts: number; readonly now: number; readonly onOpen: () => void }): ReactElement {
     const { item } = props;
-    const what = item.taskTitle ?? item.paneTitle;
+    // Never a command line or a path: an agent's name, or "Working" (device round 1, `naming.ts`).
+    const what = phoneWorkingTitle(item);
     return (
         <button
             type="button"

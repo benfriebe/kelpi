@@ -113,7 +113,7 @@ import { sendPushTests, turnPushOff, unregisterPushHost, useHostsDocumentVisibil
 import type { QrCamera } from './qr-camera';
 import { PhoneDock } from './session/PhoneDock';
 import { PhoneKeyboardSpacer } from './session/PhoneKeyboardSpacer';
-import { PHONE_TYPING_ATTR, usePhoneTypingMode } from './session/typing-mode';
+import { PHONE_TYPING_ATTR, typingModeKey, usePhoneTypingMode, writeTypingMode } from './session/typing-mode';
 import { PhoneSessionAltView } from './session/PhoneSessionAltView';
 import { PhoneLayoutHeader, PhoneSessionHeader } from './session/PhoneSessionHeader';
 import { PhoneSessionToolbar, type PhoneFlipTarget, type PhoneWorkspaceFlip } from './session/PhoneSessionToolbar';
@@ -848,6 +848,8 @@ export function PhoneShell(props: PhoneShellProps): ReactElement {
             const host = hosts.find((entry) => entry.key === hostKey);
             if (host === undefined) return;
             setComposerFocusFor(options.autoFocusComposer === true ? `${hostKey}/${paneID}` : null);
+            // "Reply to Claude" asks for the composer: a pane left in raw mode comes back to it.
+            if (options.autoFocusComposer === true) writeTypingMode(typingModeKey(hostKey, paneID), 'compose');
             onSelectWorkspace({ host: hostKey, workspaceID }, options);
             host.runtime.focusPane(workspaceID, paneID);
         },

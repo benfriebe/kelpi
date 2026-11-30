@@ -2019,6 +2019,20 @@ describe('quick replies', () => {
         });
     });
 
+    it('brings a pane left in raw mode back to its composer for Reply (device round 1)', async () => {
+        const h = setup({ landing: true, storage: {} });
+        localStorage.setItem(TYPING_MODE_KEY, JSON.stringify([`origin/${PANE_A}`]));
+        waiting(h);
+        act(() => {
+            h.socket().emit({ type: 'plugin-event', event: { name: 'agent.event', data: { type: 'stop', paneID: PANE_A, workspaceID: W1, status: 'waitingForInput', lastAssistantMessage: 'All 42 tests pass.' } } });
+        });
+        tap(`phone-finished-reply-${PANE_A}`);
+        expect(screen.getByTestId('phone-content').getAttribute('data-phone-typing')).toBe('compose');
+        await waitFor(() => {
+            expect(document.activeElement).toBe(screen.getByTestId('phone-composer-field'));
+        });
+    });
+
     it('puts the answers in the dock under the waiting pane itself, and names the wait in the header', async () => {
         const h = setup();
         // The dock (the composer) is there before anything waits, so the answers resize nothing.

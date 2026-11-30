@@ -1030,6 +1030,8 @@ interface WorkspaceRowProps {
     readonly onDragStart: (workspaceID: string, event: React.MouseEvent) => void;
     readonly onCommitRename: (workspaceID: string, name: string) => void;
     readonly onCancelRename: () => void;
+    /** Double-clicking the row opens the same inline rename as the menu's Rename… item. */
+    readonly onBeginRename?: ((workspaceID: string) => void) | undefined;
     readonly registerRow: (key: string, element: HTMLElement | null) => void;
 }
 
@@ -1284,6 +1286,10 @@ export const WorkspaceRow = memo(function WorkspaceRow(props: WorkspaceRowProps)
             }}
             onClick={(event) => {
                 props.onActivate(workspace.id, event);
+            }}
+            onDoubleClick={(event) => {
+                if (props.renaming || event.metaKey || event.ctrlKey || event.shiftKey) return;
+                props.onBeginRename?.(workspace.id);
             }}
             onContextMenu={(event) => {
                 props.onContextMenu(workspace.id, event);
@@ -5350,6 +5356,9 @@ export function Sidebar(props: SidebarProps): ReactElement {
                             bucket={bucket}
                             presets={presets}
                             renaming={rename?.kind === 'workspace' && rename.id === workspace.id}
+                            onBeginRename={(id) => {
+                                setRename({ kind: 'workspace', id });
+                            }}
                             dragging={dragID === workspace.id}
                             // §5.5's companions collapse only once the gesture IS a drag, like
                             // the gap below. §WS-093's gate measures every rendered row BEFORE

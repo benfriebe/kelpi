@@ -522,6 +522,23 @@ describe('context menus (portal-based)', () => {
         expect(screen.getByTestId('chrome-caret').getAttribute('data-held')).toBe('false');
     });
 
+    it('opens inline rename when a workspace row is double-clicked', () => {
+        const onRenameWorkspace = vi.fn();
+        render(<Sidebar {...noopProps()} entries={entries()} onRenameWorkspace={onRenameWorkspace} />);
+        fireEvent.doubleClick(screen.getAllByTestId('workspace-row')[0] as HTMLElement);
+
+        const input = screen.getByLabelText('Rename alpha') as HTMLInputElement;
+        fireEvent.change(input, { target: { value: 'renamed' } });
+        fireEvent.keyDown(input, { key: 'Enter' });
+        expect(onRenameWorkspace).toHaveBeenCalledExactlyOnceWith(W1, 'renamed');
+    });
+
+    it('leaves a modifier double-click to multi-select rather than renaming', () => {
+        render(<Sidebar {...noopProps()} entries={entries()} />);
+        fireEvent.doubleClick(screen.getAllByTestId('workspace-row')[0] as HTMLElement, { metaKey: true });
+        expect(screen.queryByTestId('inline-editor')).toBeNull();
+    });
+
     it('commits an Escaped rename exactly once, and lets the caret go (#174)', () => {
         const onRenameWorkspace = vi.fn();
         render(<Sidebar {...noopProps()} entries={entries()} onRenameWorkspace={onRenameWorkspace} />);

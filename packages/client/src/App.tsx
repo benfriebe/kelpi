@@ -388,6 +388,9 @@ export interface AppProps {
  * every pane fill in the tree (terminal, markdown, diff, scratchpad, the placeholder cards)
  * already resolves that variable, so one assignment tints all of them (§3.8).
  */
+/** The notification kinds an agent raises, which a phone shows in its Inbox rather than as a toast. */
+const PHONE_AGENT_TOAST_KINDS: ReadonlySet<string> = new Set(['agent-waiting', 'agent-notification', 'agent-error']);
+
 export function App(props: AppProps): ReactElement {
     const settings = useStore(props.runtime.store, (state) => state.settings);
     const appearance = settings.value.appearance;
@@ -1141,6 +1144,14 @@ function Shell(props: AppProps): ReactElement {
      */
     const formFactor = useFormFactor(props.formFactorWindow ?? defaultFormFactorWindow());
     const phoneActive = formFactor === 'phone';
+    /*
+     * The phone's toasts (the integration of the phone UI rebuild): an agent's notification
+     * (waiting, a prompt, an error) is what the Inbox, the bottom bar's badge and Web Push are
+     * for, so the page draws no toast for it on a phone, where it would sit over the bottom bar
+     * and the Undo snackbar until the pane was visited. Everything else (a copy, an error, a
+     * program's own OSC notification) still shows, above the phone's bottom chrome.
+     */
+    const phoneToasts = useMemo(() => ui.toasts.filter((toast) => !PHONE_AGENT_TOAST_KINDS.has(toast.kind)), [ui.toasts]);
     /** Read by the tab actions and the key gate, which are built once. */
     const phoneActiveRef = useRef(phoneActive);
     phoneActiveRef.current = phoneActive;
@@ -6107,7 +6118,11 @@ function Shell(props: AppProps): ReactElement {
             )}
 
             <ToastStack
-                toasts={ui.toasts}
+                // The phone (the integration of its UI rebuild): an agent's toast is the Inbox's,
+                // the badge's and Web Push's to show, so the page draws none; the rest sit above
+                // the phone's bottom chrome. A desktop window is unchanged.
+                toasts={phoneActive ? phoneToasts : ui.toasts}
+                phone={phoneActive}
                 oldHosts={oldHostsNotice}
                 onDismiss={clickToast}
                 onRestartOldHosts={restartOldTerminals}

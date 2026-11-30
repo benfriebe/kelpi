@@ -132,6 +132,7 @@ import {
 } from 'react';
 
 import { defaultFormFactorWindow, useFormFactor, type FormFactorWindow } from '../chrome/form-factor';
+import { TOAST_FLOOR_ATTR } from '../chrome/toast-floor';
 import { watchHardwareKeyboard } from './hardware-keyboard';
 import { KEY_BAR_HEIGHT_PX, KeyBar, keyBarSetFor, type StickyModifiers } from './KeyBar';
 import { PHONE_KEYBOARD_SETTLE_MS, keyboardBoxInset, watchSoftKeyboardMotion } from './keyboard-inset';
@@ -509,6 +510,8 @@ export function PhoneKeyBar({
         <div
             ref={slotRef}
             {...{ [PHONE_KEY_BAR_SLOT_ATTR]: '' }}
+            // The phone's toast stack sits above the bar (`chrome/toast-floor.ts`).
+            {...{ [TOAST_FLOOR_ATTR]: '' }}
             /*
              * Out of flow at the bottom of the content row, spanning it edge to edge, with the row
              * padded by exactly this element's height so nothing is drawn over a terminal (see the

@@ -294,9 +294,17 @@ Notifications section (`settings/PhoneNotificationsSection.tsx`) turns push on a
   (`origin`, `configured:<name>`, `phone:<id>`), which is how a tap knows where to go.
 - **Pushed only while the phone is not looking.** The phone tells every host whether its page is
   on screen (`push-presence`); while it is, hosts push it nothing, and the app's own surfaces
-  (the Inbox and its badge, Next, the origin's toasts) show what waits. The remote hosts' runtimes also report
+  (the Inbox and its badge, Next) show what waits. The remote hosts' runtimes also report
   the page hidden now, so a host stops treating a pocketed phone as watching the pane it last
   showed.
+- **No agent toasts on a phone.** The page's in-page notification toasts for an agent
+  (`agent-waiting`, `agent-notification`, `agent-error`) are not drawn on the phone form factor:
+  the Inbox, the badge and Web Push say the same thing, and a toast sat over the bottom bar and
+  the Undo snackbar until the pane was visited. Every other toast (a copy, an error, a program's
+  own OSC notification, New's undelivered prompt) still shows, across the screen's width and above
+  the phone's bottom chrome: the bottom bar, the snackbar, and in a session the toolbar, the dock
+  and the key bar, each of which carries `data-toast-floor` (`chrome/toast-floor.ts`). A desktop
+  window keeps every toast in its corner.
 - **A tap opens the pane.** The service worker writes the target down in cache storage
   (`kelpi-push-open`, taken by the shell on load and on coming back on screen, for at most a
   minute), then focuses an open window and posts the target to it, or opens a fresh one on

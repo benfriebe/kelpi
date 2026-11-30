@@ -6,12 +6,13 @@
  * has the why). One component, one stylesheet, so the two cannot drift.
  */
 
-import { useMemo, useRef, type CSSProperties, type ReactElement } from 'react';
+import { useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactElement } from 'react';
 
 import { useCornerLayer, type CornerAction, type CornerContent, type CornerLeftovers, type CornerOldHosts, type CornerToast } from './corner-layer';
 import { LeftoverServicesNotice } from './LeftoverServicesNotice';
 import { useOverlayPresence } from './modal-presence';
 import { OldTerminalHostNotice } from './OldTerminalHostNotice';
+import { toastFloorPx } from './toast-floor';
 import { tokens } from './tokens';
 
 export interface ToastCardsProps {
@@ -98,9 +99,24 @@ function cornerToast(toast: CornerToast & { readonly copyText?: string | undefin
  */
 const DRAWN_BY_LAYER: CSSProperties = { opacity: 0 };
 
+/** How often a phone's stack looks again for the chrome it must sit above, while it shows. */
+const FLOOR_RECHECK_MS = 400;
+/** Before the first look: the bottom bar's clearance, roughly. */
+const FLOOR_FALLBACK_PX = 96;
+
+export interface ToastStackProps extends ToastCardsProps {
+    /**
+     * The phone form factor: the stack sits above the phone's bottom chrome (`toast-floor.ts`)
+     * across the screen's width, rather than in the window's corner. False (the default) is the
+     * desktop's corner, unchanged.
+     */
+    readonly phone?: boolean | undefined;
+}
+
 /** The in-app fallback for a notification the browser would not (or could not) show. */
-export function ToastStack(props: ToastCardsProps): ReactElement | null {
+export function ToastStack(props: ToastStackProps): ReactElement | null {
     const root = useRef<HTMLDivElement | null>(null);
+    const phone = props.phone === true;
     const { toasts, oldHosts } = props;
     const leftovers = props.leftovers ?? null;
     const content = useMemo<CornerContent | null>(
@@ -145,14 +161,35 @@ export function ToastStack(props: ToastCardsProps): ReactElement | null {
      * still parks every pane, so H1's guarantee is unchanged.
      */
     useOverlayPresence(root, content !== null && !layer);
+    /*
+     * The integration of the phone UI rebuild: on a phone, above the bottom bar, the Undo snackbar
+     * and the session's toolbar, dock and key bar (`toast-floor.ts`), looked up again while the
+     * stack shows, since those come and go without this component hearing of it.
+     */
+    const [floor, setFloor] = useState<number | null>(null);
+    const showing = content !== null;
+    useLayoutEffect(() => {
+        if (!phone || !showing || typeof document === 'undefined') return;
+        const look = (): void => setFloor(toastFloorPx(root.current?.ownerDocument ?? document));
+        look();
+        const timer = setInterval(look, FLOOR_RECHECK_MS);
+        const win = root.current?.ownerDocument.defaultView ?? null;
+        win?.addEventListener('resize', look);
+        return () => {
+            clearInterval(timer);
+            win?.removeEventListener('resize', look);
+        };
+    }, [phone, showing]);
     if (content === null) return null;
+    const placement: CSSProperties | undefined = phone ? { bottom: (floor ?? FLOOR_FALLBACK_PX) + 8, left: 12, right: 12, alignItems: 'flex-end' } : undefined;
     return (
         <div
             ref={root}
             data-testid="toast-stack"
             data-drawn-by={layer ? 'shell' : 'page'}
-            className="absolute bottom-8 right-3 z-40 flex flex-col gap-2"
-            style={layer ? DRAWN_BY_LAYER : undefined}
+            data-placement={phone ? 'phone' : 'corner'}
+            className={phone ? 'absolute z-40 flex flex-col gap-2' : 'absolute bottom-8 right-3 z-40 flex flex-col gap-2'}
+            style={layer ? { ...placement, ...DRAWN_BY_LAYER } : placement}
         >
             <ToastCards {...props} toasts={content.toasts} />
         </div>

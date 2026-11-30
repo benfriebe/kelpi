@@ -14,6 +14,7 @@
 
 import type { ReactElement } from 'react';
 
+import { TOAST_FLOOR_ATTR } from '../chrome/toast-floor';
 import { tokens } from '../chrome/tokens';
 import { PhoneGlyph } from './glyphs';
 import type { PhoneRoot } from './nav';
@@ -76,6 +77,7 @@ export function PhoneBottomBar(props: PhoneBottomBarProps): ReactElement {
             <nav
                 aria-label="Main"
                 data-testid="phone-bottom-bar"
+                {...{ [TOAST_FLOOR_ATTR]: '' }}
                 className="absolute flex items-center gap-2"
                 style={{ left: `calc(${PHONE_SAFE_AREA.left} + 12px)`, right: `calc(${PHONE_SAFE_AREA.right} + 12px)`, bottom: PHONE_BOTTOM_BAR_OFFSET }}
             >

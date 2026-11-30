@@ -21,6 +21,7 @@ import { useRef, type ReactElement, type TouchEvent } from 'react';
 import type { WorkspaceState } from '@kelpi/daemon/store';
 
 import type { ChromeBucket } from '../../chrome/theme';
+import { TOAST_FLOOR_ATTR } from '../../chrome/toast-floor';
 import { tokens } from '../../chrome/tokens';
 import { PhoneGlyph } from '../glyphs';
 import { Avatar, type PhoneStatusKind } from '../kit';
@@ -113,6 +114,7 @@ export function PhoneSessionToolbar(props: PhoneSessionToolbarProps): ReactEleme
         <nav
             aria-label="Session"
             data-testid="phone-session-toolbar"
+            {...{ [TOAST_FLOOR_ATTR]: '' }}
             className="flex shrink-0 items-center gap-[6px] border-t px-2"
             style={{ height: PHONE_SESSION_TOOLBAR_PX, borderColor: tokens.divider, background: phoneStyle.sunken }}
         >

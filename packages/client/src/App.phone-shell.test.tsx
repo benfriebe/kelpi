@@ -437,6 +437,50 @@ afterEach(async () => {
     await new Promise((resolve) => setTimeout(resolve, 10));
 });
 
+describe('toasts on a phone (the integration)', () => {
+    const toast = (kind: 'agent-waiting' | 'agent-notification' | 'agent-error' | 'osc' | 'info', id: string) => ({
+        id,
+        kind,
+        title: `${kind} title`,
+        body: 'body',
+        paneID: kind === 'info' ? null : PANE_A,
+        workspaceID: kind === 'info' ? null : W1,
+        createdAt: Date.now()
+    });
+
+    it('draws no agent toast on a phone, where the Inbox, the badge and Web Push say it, and lifts the rest above the bottom chrome', () => {
+        const h = setup({ landing: true });
+        act(() => {
+            h.runtime.store.getState().pushToast(toast('agent-waiting', 'kelpi-a'));
+            h.runtime.store.getState().pushToast(toast('agent-notification', 'kelpi-b'));
+            h.runtime.store.getState().pushToast(toast('agent-error', 'kelpi-c'));
+        });
+        expect(screen.queryByTestId('toast-stack')).toBeNull();
+        act(() => {
+            h.runtime.store.getState().pushToast(toast('info', 'copied'));
+            h.runtime.store.getState().pushToast(toast('osc', 'kelpi-osc'));
+        });
+        const stack = screen.getByTestId('toast-stack');
+        expect(stack.getAttribute('data-placement')).toBe('phone');
+        expect(within(stack).queryByTestId('toast-kelpi-a')).toBeNull();
+        expect(within(stack).getByTestId('toast-copied')).toBeTruthy();
+        expect(within(stack).getByTestId('toast-kelpi-osc')).toBeTruthy();
+        // The chrome it sits above marks itself.
+        expect(screen.getByTestId('phone-bottom-bar').hasAttribute('data-toast-floor')).toBe(true);
+    });
+
+    it('leaves a desktop window’s toasts as they were: every kind, in the corner', () => {
+        const h = setup({ phone: false });
+        act(() => {
+            h.runtime.store.getState().pushToast(toast('agent-waiting', 'kelpi-a'));
+        });
+        const stack = screen.getByTestId('toast-stack');
+        expect(stack.getAttribute('data-placement')).toBe('corner');
+        expect(stack.className).toContain('bottom-8');
+        expect(within(stack).getByTestId('toast-kelpi-a')).toBeTruthy();
+    });
+});
+
 describe('the root split', () => {
     it('renders the desktop tree, and no phone shell, for a desktop window', () => {
         setup({ phone: false });

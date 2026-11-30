@@ -8,6 +8,7 @@ import { useEffect, type ReactElement } from 'react';
 import type { WorkspaceState } from '@kelpi/daemon/store';
 
 import type { ChromeBucket } from '../../chrome/theme';
+import { TOAST_FLOOR_ATTR } from '../../chrome/toast-floor';
 import { tokens } from '../../chrome/tokens';
 import { ageWords, type PhoneAttentionItem } from '../attention';
 import type { PhoneHostReading } from '../fleet';
@@ -251,6 +252,7 @@ export function Snackbar(props: { readonly text: string; readonly action: string
         <div
             role="status"
             data-testid={props.testID}
+            {...{ [TOAST_FLOOR_ATTR]: '' }}
             className="fixed right-3 left-3 z-20 flex min-h-[48px] items-center gap-3 rounded-[14px] border pr-2 pl-4 text-[14.5px]"
             style={{
                 bottom: `calc(${PHONE_BOTTOM_BAR_OFFSET} + ${String(PHONE_BOTTOM_BAR_HEIGHT_PX + 12)}px)`,

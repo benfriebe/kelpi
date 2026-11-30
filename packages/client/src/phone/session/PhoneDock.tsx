@@ -34,6 +34,7 @@
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactElement } from 'react';
 
+import { TOAST_FLOOR_ATTR } from '../../chrome/toast-floor';
 import type { PaneModel } from '../../grid';
 import type { KelpiRuntime } from '../../state';
 import type { PhoneStatusKind } from '../kit';
@@ -183,7 +184,7 @@ export function PhoneDock(props: PhoneDockProps): ReactElement | null {
     const place = grantPlace(pane.workingDirectory, props.home, props.workspaceName ?? null);
 
     return (
-        <div data-testid="phone-dock" data-dock={showTray ? 'tray' : 'composer'} data-status-kind={props.status} data-view={props.viewMode} className="relative shrink-0">
+        <div data-testid="phone-dock" {...{ [TOAST_FLOOR_ATTR]: '' }} data-dock={showTray ? 'tray' : 'composer'} data-status-kind={props.status} data-view={props.viewMode} className="relative shrink-0">
             <div
                 ref={composerBox}
                 data-testid="phone-dock-composer"

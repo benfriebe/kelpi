@@ -195,6 +195,119 @@ export function stepMatch(current: number, count: number, direction: 1 | -1): nu
     return (((current + direction) % count) + count) % count;
 }
 
+// ── Box-drawn frames ────────────────────────────────────────────────────────────────────────────
+
+/**
+ * A TUI draws a frame (Claude Code's permission box, a table, a rule) as wide as the pane it was
+ * drawn in, so on a phone every border line is wider than the screen and `pre-wrap` folds each one
+ * onto a line of its own: the frame comes apart into a ladder of dashes. The view keeps such a
+ * frame whole instead. A run of consecutive FRAME LINES that holds at least one EDGE is drawn as a
+ * block that does not wrap and scrolls sideways on its own; everything around it still reflows.
+ *
+ *   - an EDGE is a line whose non-space characters are at least half box drawing (U+2500 to
+ *     U+257F: `╭╮╰╯│─┌┐└┘├┤┬┴┼` and friends), three or more of them: a frame's top or bottom, a
+ *     table's rule, a horizontal rule;
+ *   - a FRAMED line starts and ends (spaces aside) with a vertical bar (`│┃║`): a frame's side.
+ *
+ * A run with no edge (two `│ a │` lines on their own) is left to wrap: without an edge nothing
+ * says it is a frame.
+ */
+const BOX_CHAR = /[\u2500-\u257F]/u;
+const VERTICAL_BAR = /^[│┃║╎╏┆┇┊┋]$/u;
+const MIN_EDGE_CHARS = 3;
+
+export function isFrameEdge(line: string): boolean {
+    const chars = [...line.replace(/\s/gu, '')];
+    if (chars.length < MIN_EDGE_CHARS) return false;
+    const box = chars.filter((char) => BOX_CHAR.test(char)).length;
+    return box >= MIN_EDGE_CHARS && box * 2 >= chars.length;
+}
+
+export function isFramedLine(line: string): boolean {
+    const chars = [...line.trim()];
+    if (chars.length < 2) return false;
+    return VERTICAL_BAR.test(chars[0] ?? '') && VERTICAL_BAR.test(chars[chars.length - 1] ?? '');
+}
+
+/** A stretch of the text: `frame` blocks keep their lines whole; the rest reflows. */
+export interface TextBlock {
+    readonly start: number;
+    readonly end: number;
+    readonly frame: boolean;
+}
+
+/**
+ * The text cut into reflowing stretches and frames, covering it end to end. A frame block runs
+ * from its first line's start to its last line's end; the newlines either side of it stay in the
+ * reflowing stretches, so the frame sits on lines of its own and copying a selection that crosses
+ * it gives back exactly the text that was captured.
+ */
+export function textBlocks(text: string): readonly TextBlock[] {
+    const lines = text.split('\n');
+    const starts: number[] = [];
+    let at = 0;
+    for (const line of lines) {
+        starts.push(at);
+        at += line.length + 1;
+    }
+    const frames: { start: number; end: number }[] = [];
+    let index = 0;
+    while (index < lines.length) {
+        const line = lines[index] ?? '';
+        if (!isFrameEdge(line) && !isFramedLine(line)) {
+            index += 1;
+            continue;
+        }
+        let last = index;
+        let edge = isFrameEdge(line);
+        while (last + 1 < lines.length && (isFrameEdge(lines[last + 1] ?? '') || isFramedLine(lines[last + 1] ?? ''))) {
+            last += 1;
+            if (isFrameEdge(lines[last] ?? '')) edge = true;
+        }
+        if (edge) frames.push({ start: starts[index] ?? 0, end: (starts[last] ?? 0) + (lines[last] ?? '').length });
+        index = last + 1;
+    }
+    const blocks: TextBlock[] = [];
+    let cursor = 0;
+    for (const frame of frames) {
+        if (frame.start > cursor) blocks.push({ start: cursor, end: frame.start, frame: false });
+        blocks.push({ start: frame.start, end: frame.end, frame: true });
+        cursor = frame.end;
+    }
+    if (cursor < text.length || blocks.length === 0) blocks.push({ start: cursor, end: text.length, frame: false });
+    return blocks;
+}
+
+export interface SegmentBlock {
+    readonly frame: boolean;
+    readonly segments: readonly TextSegment[];
+}
+
+/**
+ * The Find segments (`segmentText`) cut again at the block edges, so a match inside a frame is
+ * marked inside the frame's own scroller. A match that straddles an edge is cut in two, both
+ * halves keeping its index, so stepping to it still lands on it.
+ */
+export function segmentBlocks(text: string, segments: readonly TextSegment[]): readonly SegmentBlock[] {
+    const blocks = textBlocks(text);
+    const out: { frame: boolean; segments: TextSegment[] }[] = blocks.map((block) => ({ frame: block.frame, segments: [] }));
+    let which = 0;
+    let offset = 0;
+    for (const segment of segments) {
+        const end = offset + segment.text.length;
+        let from = offset;
+        while (from < end) {
+            while (which < blocks.length - 1 && (blocks[which]?.end ?? 0) <= from) which += 1;
+            const blockEnd = which === blocks.length - 1 ? end : Math.min(end, blocks[which]?.end ?? end);
+            const cut = blockEnd > from ? blockEnd : end;
+            out[which]?.segments.push({ text: segment.text.slice(from - offset, cut - offset), match: segment.match });
+            from = cut;
+        }
+        offset = end;
+    }
+    return out;
+}
+
 // ── Text size ───────────────────────────────────────────────────────────────────────────────────
 
 export const TEXT_SIZE_KEY = 'kelpi.phone.text-view.size';

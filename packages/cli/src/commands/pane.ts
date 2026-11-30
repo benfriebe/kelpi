@@ -472,7 +472,8 @@ async function handlePaneSendKey(args: string[]): Promise<void> {
     if (key === undefined || keyTokens.length !== 1) {
         errLine(SEND_KEY_USAGE);
         errLine(
-            '       <key> is one of: enter, return, tab, escape, esc, space, backspace, up, down, left, right, ctrl-c'
+            '       <key> is one of: enter, return, tab, escape, esc, space, backspace, up, down, left, right, ctrl-c,\n' +
+                '       shift-tab, pageup, pagedown, or one printable character'
         );
         exit(1);
     }

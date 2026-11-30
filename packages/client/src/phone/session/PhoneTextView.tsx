@@ -3,12 +3,15 @@
  * Copy last output, Find, and a text size of its own (DESIGN.md 3.4 "Text" and 4.3, prototype
  * Reader.dc.html).
  *
- * NOT MOUNTED YET. Task B2 mounts it as the session's Text view (and as Chat until the phase 2
- * transcript view); until then `lab/` renders it at phone size against a real daemon.
+ * Mounted as the session's Text view (`PhoneSessionAltView.tsx`), over the terminal, which stays
+ * mounted under it; `lab/` also renders it at phone size against a real daemon.
  *
  * READING. The text is `pane-capture` with `scrollback`, which the daemon already returns as
  * logical lines (soft-wrapped rows joined, `text-view.ts` says exactly what it can and cannot
- * rejoin), so the view reflows it with `pre-wrap` and never needs Fit or a pan. It is plain text:
+ * rejoin), so the view reflows it with `pre-wrap` and never needs Fit or a pan, except inside a
+ * box-drawn frame: a run of frame lines is kept whole in a block that scrolls sideways on its own
+ * (`textBlocks`), because folding each border onto lines of its own leaves a ladder of dashes
+ * that reads worse than a frame you can pan. It is plain text:
  * native selection gives the handles, the loupe, Copy and Share for free, and nothing is coloured
  * in this first version.
  *
@@ -24,7 +27,7 @@
  * the reading position alone.
  */
 
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactElement, type ReactNode } from 'react';
+import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactElement, type ReactNode } from 'react';
 
 import { tokens } from '../../chrome/tokens';
 import { isOkReply, replyError, replyNumber, type CommandReply } from '../../connection';
@@ -39,12 +42,14 @@ import {
     lastOutput,
     MAX_MATCHES,
     readTextSize,
+    segmentBlocks,
     segmentText,
     stepMatch,
     stripAnsi,
     TEXT_SIZE_MAX,
     TEXT_SIZE_MIN,
     writeTextSize,
+    type TextSegment,
     type TextSizeStorage
 } from './text-view';
 
@@ -67,6 +72,11 @@ export interface PhoneTextViewProps {
     readonly storage?: TextSizeStorage | null | undefined;
     /** Seam: the clipboard (defaults to the page's). */
     readonly copyText?: ((text: string) => Promise<void>) | undefined;
+    /**
+     * Told when Find's field gains or loses focus, so the shell can let the software keyboard
+     * take the bottom chrome's place (the composer's rule, `PhoneShell.tsx`).
+     */
+    readonly onInputFocusChange?: ((focused: boolean) => void) | undefined;
 }
 
 interface Reading {
@@ -141,6 +151,10 @@ function TextViewBody(props: PhoneTextViewProps): ReactElement {
     const stick = useRef(true);
     const findField = useRef<HTMLInputElement | null>(null);
     const noticeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+    // A field that goes away with focus in it fires no blur, so its going is said here too.
+    const inputFocus = useRef(props.onInputFocusChange);
+    inputFocus.current = props.onInputFocusChange;
+    useEffect(() => () => inputFocus.current?.(false), []);
 
     // ── holding output while the reader selects ───────────────────────────────────────────────
     // A new reading replaces the text node, which collapses any selection in it; an agent that
@@ -271,7 +285,7 @@ function TextViewBody(props: PhoneTextViewProps): ReactElement {
 
     // ── find ──────────────────────────────────────────────────────────────────────────────────
     const matches = useMemo(() => (findOpen ? findMatches(text, query) : []), [findOpen, query, text]);
-    const segments = useMemo(() => segmentText(text, matches), [matches, text]);
+    const blocks = useMemo(() => segmentBlocks(text, segmentText(text, matches)), [matches, text]);
     const shown = matches.length === 0 ? 0 : Math.min(current, matches.length - 1);
     useLayoutEffect(() => {
         if (matches.length === 0) return;
@@ -287,6 +301,7 @@ function TextViewBody(props: PhoneTextViewProps): ReactElement {
         requestAnimationFrame(() => findField.current?.focus());
     };
     const closeFind = (): void => {
+        inputFocus.current?.(false);
         setFindOpen(false);
         setQuery('');
         setCurrent(0);
@@ -395,22 +410,22 @@ function TextViewBody(props: PhoneTextViewProps): ReactElement {
                     >
                         {text === ''
                             ? null
-                            : segments.map((segment, index) =>
-                                  segment.match === null ? (
-                                      <span key={index}>{segment.text}</span>
-                                  ) : (
-                                      <mark
+                            : blocks.map((block, index) =>
+                                  block.frame ? (
+                                      // A frame, whole: no wrapping, its own sideways scroll. Inline
+                                      // so the newlines either side (kept in the text around it) put
+                                      // it on lines of its own and a copied selection is exactly
+                                      // the captured text.
+                                      <span
                                           key={index}
-                                          data-match={segment.match}
-                                          data-current={segment.match === shown ? 'true' : undefined}
-                                          style={{
-                                              background: segment.match === shown ? phoneStyle.accentFill : mix(tokens.accent, 30, 'transparent'),
-                                              color: segment.match === shown ? phoneStyle.onAccent : 'inherit',
-                                              borderRadius: 2
-                                          }}
+                                          data-testid="phone-text-view-frame"
+                                          className="inline-block max-w-full overflow-x-auto overflow-y-hidden align-top"
+                                          style={{ whiteSpace: 'pre', overflowWrap: 'normal', overscrollBehaviorX: 'contain', scrollbarWidth: 'thin' }}
                                       >
-                                          {segment.text}
-                                      </mark>
+                                          {renderSegments(block.segments, shown)}
+                                      </span>
+                                  ) : (
+                                      <Fragment key={index}>{renderSegments(block.segments, shown)}</Fragment>
                                   )
                               )}
                         {text === '' ? <span style={{ color: tokens.textSecondary }}>Nothing on this pane yet.</span> : null}
@@ -452,6 +467,8 @@ function TextViewBody(props: PhoneTextViewProps): ReactElement {
                         // 16 px, or iOS zooms the page in when the field takes focus.
                         style={{ fontSize: 16, background: phoneStyle.card, color: tokens.textPrimary, border: `1px solid ${mix(tokens.textPrimary, 19, tokens.windowBackground)}`, outline: 'none' }}
                         onChange={(event) => changeQuery(event.target.value)}
+                        onFocus={() => inputFocus.current?.(true)}
+                        onBlur={() => inputFocus.current?.(false)}
                         onKeyDown={(event) => {
                             if (event.key === 'Enter') {
                                 event.preventDefault();
@@ -497,6 +514,28 @@ function TextViewBody(props: PhoneTextViewProps): ReactElement {
                 </div>
             )}
         </div>
+    );
+}
+
+/** A run of segments: plain text, and Find's matches marked (the current one filled). */
+function renderSegments(segments: readonly TextSegment[], shown: number): ReactNode {
+    return segments.map((segment, index) =>
+        segment.match === null ? (
+            <span key={index}>{segment.text}</span>
+        ) : (
+            <mark
+                key={index}
+                data-match={segment.match}
+                data-current={segment.match === shown ? 'true' : undefined}
+                style={{
+                    background: segment.match === shown ? phoneStyle.accentFill : mix(tokens.accent, 30, 'transparent'),
+                    color: segment.match === shown ? phoneStyle.onAccent : 'inherit',
+                    borderRadius: 2
+                }}
+            >
+                {segment.text}
+            </mark>
+        )
     );
 }
 

@@ -1307,7 +1307,7 @@ submit keystroke after the paste. This ordering/framing is the load-bearing cont
 Wire: `pane-send-key` with a key name. The handler validates the name against the allowlist
 **before** resolving the target (unknown key → `UnknownNamedKeyError`, `input.ts:33-45`,
 which the handler turns into the structured error
-`unknown key '<k>' (valid: enter, return, tab, escape, esc, space, backspace, up, down, left, right, ctrl-c)`).
+`unknown key '<k>' (valid: enter, return, tab, escape, esc, space, backspace, up, down, left, right, ctrl-c, shift-tab, pageup, pagedown)`).
 Names are lowercased for lookup (`Enter`/`ENTER`/`enter` all work).
 
 Each named key is written straight to the PTY with `writeDirect` (`encodeNamedKey`,
@@ -1322,6 +1322,9 @@ DECCKM state. The full table:
 | `space` | `" "` | |
 | `backspace` | `"\x7F"` | DEL byte, the PTY byte for the Delete key |
 | `ctrl-c` | `"\x03"` | see below |
+| `shift-tab` | `ESC [ Z` | back tab; the phone composer's ⇧⇥ (Claude Code's mode cycle) |
+| `pageup` | `ESC [ 5 ~` | the same in both cursor-key modes |
+| `pagedown` | `ESC [ 6 ~` | |
 | `up` | `ESC [ A` / `ESC O A` | mode-dependent, see below |
 | `down` | `ESC [ B` / `ESC O B` | |
 | `left` | `ESC [ D` / `ESC O D` | |

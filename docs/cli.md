@@ -880,8 +880,9 @@ kelpi pane send-key [--if-revision <n>] --target <name-or-uuid> [--workspace <na
   An ack without a numeric `revision` keeps its stdout and exit 0 and adds
   `kelpi pane send-key: this Kelpi did not check --if-revision; the key was sent unguarded` on stderr.
 - Remaining dash-prefixed tokens => `kelpi pane send-key: unknown option <tok>` + usage,
-  exit 1. Exactly one positional key token required, else usage + the valid-key list line:
-  `       <key> is one of: enter, return, tab, escape, esc, space, backspace, up, down, left, right, ctrl-c`.
+  exit 1. Exactly one positional key token required, else usage + the valid-key list, on two
+  lines: `       <key> is one of: enter, return, tab, escape, esc, space, backspace, up, down, left, right, ctrl-c,`
+  then `       shift-tab, pageup, pagedown, or one printable character`.
 - The CLI does **not** validate the key name; the server rejects unknown names with a
   structured error before touching the surface.
 - Payload: `{"command":"pane-send-key","target":...,"key":<verbatim>, pane_id?, workspace?, if_revision?}`.

@@ -28,9 +28,11 @@ import {
     type QrCamera
 } from './phone';
 import { resetPrompts } from './phone/prompt-capture';
+import { SESSION_VIEW_KEY } from './phone/session/session-view';
+import { resetSizeBannerDismissals } from './phone/session/size-banner';
 import { createFakePhoneWindow } from './phone/testing';
 import { createKelpiRuntime, createKelpiStore, type KelpiRuntime } from './state';
-import { registerTerminalPane, type TerminalPaneHandle } from './terminal';
+import { notifyTerminalPanes, registerTerminalPane, type TerminalPaneHandle } from './terminal';
 import { createFakePtyApi, createFakeRendererFactory, type FakePtyApi, type FakeRendererFactory } from './terminal/testing';
 
 const W1 = 'AAAAAAAA-0000-4000-8000-000000000001';
@@ -458,9 +460,10 @@ describe('the session: one pane at a time', () => {
         expect(pill.getAttribute('data-pane-id')).toBe(PANE_A);
         expect(screen.getByTestId('phone-switcher-pill-title').textContent).toBe('dev');
         expect(pill.getAttribute('aria-label')).toBe('dev, pane 1 of 2. Switch');
-        // The view toggle offers the terminal alone until B2's views land.
+        // A terminal pane is offered as the terminal and as text (B2); no Chat until D3.
         expect(within(screen.getByTestId('phone-session-views')).getAllByRole('button').map((button) => button.getAttribute('data-testid'))).toEqual([
-            'phone-session-view-terminal'
+            'phone-session-view-terminal',
+            'phone-session-view-text'
         ]);
         await waitFor(() => {
             expect(h.lastOfType('visibility-report')).toMatchObject({ workspaceID: W1, visiblePaneIDs: [PANE_A] });
@@ -1689,7 +1692,8 @@ describe('quick replies', () => {
 
     it('puts the answers in the dock under the waiting pane itself, and names the wait in the header', async () => {
         const h = setup();
-        // The dock is held for an agent pane before anything waits, so the answers resize nothing.
+        // The dock (the composer) is there before anything waits, so the answers resize nothing.
+        expect(screen.getByTestId('phone-dock').getAttribute('data-dock')).toBe('composer');
         waiting(h);
         expect(screen.getByTestId('phone-dock')).toBeTruthy();
         await waitFor(() => {
@@ -1697,8 +1701,17 @@ describe('quick replies', () => {
         });
         h.answer('pane-capture', { ok: true, text: MENU, revision: 4 });
         await waitFor(() => {
-            expect(within(screen.getByTestId('phone-dock')).getByTestId(`phone-chip-${PANE_A}-3`).textContent).toContain('No');
+            expect(within(screen.getByTestId('phone-dock')).getByTestId('phone-tray-answer-3').textContent).toContain('No');
         });
+        // Every answer, the far-reaching one too, in the screen's order.
+        expect(within(screen.getByTestId('phone-tray')).getAllByRole('button').map((button) => button.getAttribute('data-testid'))).toEqual([
+            'phone-tray-answer-1',
+            'phone-tray-answer-2',
+            'phone-tray-answer-3'
+        ]);
+        // While the tray is up the composer is hidden and inert: nothing can be typed into the menu.
+        expect(screen.getByTestId('phone-dock').getAttribute('data-dock')).toBe('tray');
+        expect(screen.getByTestId('phone-dock-composer').hasAttribute('inert')).toBe(true);
         const status = screen.getByTestId('phone-pane-status');
         expect(status.getAttribute('data-waiting')).toBe('true');
         expect(status.getAttribute('data-status-kind')).toBe('permission');
@@ -1879,5 +1892,258 @@ describe('workspace tabs on the phone (workspace-feature.md §12)', () => {
         expect(calls.every((call) => call['workspace_id'] === REMOTE_WS)).toBe(true);
         expect(calls[1]).toMatchObject({ tab_id: REMOTE_TAB });
         expect(tabCommands(h).length).toBe(before);
+    });
+});
+
+/**
+ * B2 - the session dock (the composer and the prompt tray), the view toggle, the keyboard's chrome
+ * and the wide-pane banner, at the assembly (docs/phone-ui.md "The dock", "Wide panes"). The
+ * dock's own rules (the held height, a lost answer, autoFocusComposer) are in
+ * `phone/session/PhoneDock.test.tsx`.
+ */
+describe('the session dock, views and banner (B2)', () => {
+    afterEach(() => {
+        resetPrompts();
+        resetSizeBannerDismissals();
+        localStorage.removeItem(SESSION_VIEW_KEY);
+    });
+
+    function agentPane(h: Harness, fields: Record<string, unknown>): void {
+        act(() => {
+            const daemon = h.runtime.store.getState().daemon;
+            const state = {
+                ...daemon.state,
+                workspaces: daemon.state.workspaces.map((workspace) => ({
+                    ...workspace,
+                    panes: workspace.panes.map((pane) => (pane.id === PANE_A ? { ...pane, ...fields } : pane))
+                }))
+            };
+            h.runtime.store.getState().applySnapshot(daemon.seq + 1, state as never);
+        });
+    }
+
+    const field = (): HTMLTextAreaElement => screen.getByTestId('phone-composer-field') as HTMLTextAreaElement;
+
+    it('mounts the composer for a shell and for an agent pane, and none for a content or web pane', () => {
+        const h = setup({ everyPaneType: true });
+        expect(field().placeholder).toBe('Run a command');
+        agentPane(h, { agentKind: 'claude' });
+        expect(field().placeholder).toBe('Reply to Claude');
+        tap('phone-switcher-pill');
+        tap(`phone-pane-show-${PANE_MD}`);
+        expect(screen.queryByTestId('phone-dock')).toBeNull();
+        tap('phone-switcher-pill');
+        tap(`phone-pane-show-${PANE_WEB}`);
+        expect(screen.queryByTestId('phone-dock')).toBeNull();
+    });
+
+    it('steps the toolbar and the key bar aside while the composer has focus, and takes the keyboard under the dock', async () => {
+        setup();
+        const bar = (): Element | null => document.querySelector('[data-terminal-key-bar]');
+        await waitFor(() => expect(bar()).not.toBeNull());
+        expect(screen.getByTestId('phone-session-toolbar')).toBeTruthy();
+        expect(screen.queryByTestId('phone-keyboard-spacer')).toBeNull();
+
+        act(() => field().focus());
+        expect(screen.queryByTestId('phone-session-toolbar')).toBeNull();
+        expect(bar()).toBeNull();
+        expect(screen.getByTestId('phone-keyboard-spacer')).toBeTruthy();
+        expect(screen.getByTestId('phone-composer-accessory')).toBeTruthy();
+
+        act(() => field().blur());
+        expect(screen.getByTestId('phone-session-toolbar')).toBeTruthy();
+        await waitFor(() => expect(bar()).not.toBeNull());
+        expect(screen.queryByTestId('phone-keyboard-spacer')).toBeNull();
+    });
+
+    it('steps the chrome aside for the Text view’s Find field too', () => {
+        setup();
+        tap('phone-session-view-text');
+        tap('phone-text-view-find-open');
+        act(() => (screen.getByTestId('phone-text-view-find-field') as HTMLInputElement).focus());
+        expect(screen.queryByTestId('phone-session-toolbar')).toBeNull();
+        expect(screen.getByTestId('phone-keyboard-spacer')).toBeTruthy();
+        tap('phone-text-view-find-done');
+        expect(screen.getByTestId('phone-session-toolbar')).toBeTruthy();
+    });
+
+    it('answers a persistent grant only on a second tap, marks what was sent, and clears when the screen moves on', async () => {
+        const h = setup();
+        agentPane(h, { status: 'waitingForInput', agentKind: 'claude' });
+        await waitFor(() => expect(h.commands().some((command) => command['command'] === 'pane-capture')).toBe(true));
+        h.answer('pane-capture', {
+            ok: true,
+            revision: 12,
+            text: [
+                '╭────────────────────────────────────────╮',
+                '│ Bash command                           │',
+                '│                                        │',
+                '│   node --test test/grazing.test.js     │',
+                '│   Run the grazing maths tests          │',
+                '│                                        │',
+                '│ Do you want to proceed?                │',
+                '│ ❯ 1. Yes                               │',
+                "│   2. Yes, and don't ask again for node --test commands │",
+                '│   3. No, and tell Claude what to do differently (esc) │',
+                '╰────────────────────────────────────────╯'
+            ].join('\n')
+        });
+        await waitFor(() => expect(screen.getByTestId('phone-tray-title').textContent).toBe('Run this command?'));
+        expect(screen.getByTestId('phone-tray-command').textContent).toBe('node --test test/grazing.test.js');
+        const grant = (): HTMLElement => screen.getByTestId('phone-tray-answer-2');
+        expect(grant().getAttribute('data-grant')).toBe('true');
+        expect(within(grant()).getByTestId('phone-tray-grant-allows').textContent).toBe('Allows every node --test command in test. Tap, then confirm.');
+
+        tap('phone-tray-answer-2');
+        expect(grant().textContent).toContain('Tap again to allow always');
+        expect(screen.getByTestId('phone-tray').getAttribute('data-tray-state')).toBe('confirm');
+        expect(h.commands().some((command) => command['command'] === 'pane-send-key')).toBe(false);
+        tap('phone-tray-answer-2');
+        expect(h.commands().find((command) => command['command'] === 'pane-send-key')).toMatchObject({ target: PANE_A, key: '2', if_revision: 12 });
+        expect(grant().getAttribute('data-state')).toBe('sending');
+        expect(screen.getByTestId('phone-tray-answer-1').getAttribute('data-state')).toBe('dimmed');
+        h.answer('pane-send-key', { ok: true, key: '2', revision: 12 });
+        await waitFor(() => expect(screen.getByTestId('phone-tray-status').textContent).toBe('Sent'));
+        expect(grant().getAttribute('data-state')).toBe('sent');
+
+        // The screen moves on: the pane stops waiting, and the tray goes.
+        agentPane(h, { status: 'running' });
+        await waitFor(() => expect(screen.queryByTestId('phone-tray')).toBeNull());
+        expect(screen.getByTestId('phone-dock').getAttribute('data-dock')).toBe('composer');
+    });
+
+    it('hands "No, and tell Claude" to the composer inside the tap, holding Send until the menu has gone', async () => {
+        const h = setup();
+        agentPane(h, { status: 'waitingForInput', agentKind: 'claude' });
+        await waitFor(() => expect(h.commands().some((command) => command['command'] === 'pane-capture')).toBe(true));
+        h.answer('pane-capture', {
+            ok: true,
+            revision: 3,
+            text: ['Do you want to make this edit to grazing.js?', '❯ 1. Yes', '  2. No, and tell Claude what to do differently (esc)'].join('\n')
+        });
+        await waitFor(() => screen.getByTestId('phone-tray-answer-2'));
+        expect(screen.getByTestId('phone-tray-title').textContent).toBe('Do you want to make this edit to grazing.js?');
+        tap('phone-tray-answer-2');
+        expect(h.commands().find((command) => command['command'] === 'pane-send-key')).toMatchObject({ key: '2', if_revision: 3 });
+        // At once: the tray has gone, the composer has the focus, and its Send is held.
+        expect(screen.queryByTestId('phone-tray')).toBeNull();
+        expect(document.activeElement).toBe(field());
+        expect(screen.getByTestId('phone-composer-notice').textContent).toBe('Waiting for Claude to leave the prompt…');
+        fireEvent.change(field(), { target: { value: 'use the paddock colour' } });
+        expect((screen.getByTestId('phone-composer-send') as HTMLButtonElement).disabled).toBe(true);
+
+        // Claude leaves its menu: the pane stops waiting, and the composer is live.
+        agentPane(h, { status: 'running' });
+        await waitFor(() => expect((screen.getByTestId('phone-composer-steer') as HTMLButtonElement).disabled).toBe(false));
+        expect(document.activeElement).toBe(field());
+    });
+
+    it('says the prompt changed and reads it again when the screen moved before the answer', async () => {
+        const h = setup();
+        agentPane(h, { status: 'waitingForInput', agentKind: 'claude' });
+        await waitFor(() => expect(h.commands().some((command) => command['command'] === 'pane-capture')).toBe(true));
+        h.answer('pane-capture', { ok: true, revision: 5, text: ['Run this?', '❯ 1. Yes', '  2. No'].join('\n') });
+        await waitFor(() => screen.getByTestId('phone-tray-answer-1'));
+        tap('phone-tray-answer-1');
+        h.answer('pane-send-key', { ok: false, error: 'screen changed', code: 'SCREEN_CHANGED', revision: 6 });
+        await waitFor(() => expect(screen.getByTestId('phone-tray-status').textContent).toBe('The prompt changed. Check it again.'));
+        expect(screen.getByTestId('phone-tray').getAttribute('data-tray-state')).toBe('reading');
+        expect(h.commands().filter((command) => command['command'] === 'pane-capture')).toHaveLength(2);
+        h.answer('pane-capture', { ok: true, revision: 6, text: ['Run this?', '❯ 1. Yes', '  2. No'].join('\n') });
+        await waitFor(() => expect(screen.getByTestId('phone-tray').getAttribute('data-tray-state')).toBe('ready'));
+    });
+
+    it('offers a [y/N] question as No, then Yes', async () => {
+        const h = setup();
+        agentPane(h, { status: 'waitingForInput', agentKind: 'codex' });
+        await waitFor(() => expect(h.commands().some((command) => command['command'] === 'pane-capture')).toBe(true));
+        h.answer('pane-capture', { ok: true, revision: 2, text: 'Plan: 0 to add, 1 to change.\n\nDo you want to perform these actions in workspace "prod"? [y/N] ' });
+        await waitFor(() => screen.getByTestId('phone-tray-answer-n'));
+        expect(within(screen.getByTestId('phone-tray')).getAllByRole('button').map((button) => button.textContent)).toEqual(['nNo', 'yYes']);
+        expect(screen.getByTestId('phone-tray-title').textContent).toBe('Do you want to perform these actions in workspace "prod"?');
+    });
+
+    it('toggles Terminal and Text over the one mounted terminal, and remembers the choice per pane kind on the phone', () => {
+        setup();
+        const terminal = screen.getByTestId(`pane-body-${PANE_A}`);
+        tap('phone-session-view-text');
+        expect(screen.getByTestId('phone-session-text-view')).toBeTruthy();
+        expect(screen.getByTestId('phone-text-view')).toBeTruthy();
+        // The terminal is still mounted under the text, hidden, never rebuilt.
+        expect(screen.getByTestId(`pane-body-${PANE_A}`)).toBe(terminal);
+        expect(screen.getByTestId('phone-session-content').style.visibility).toBe('hidden');
+        expect(JSON.parse(localStorage.getItem(SESSION_VIEW_KEY) ?? '{}')).toEqual({ shell: 'text' });
+        // The composer stays in the Text view too.
+        expect(screen.getByTestId('phone-composer')).toBeTruthy();
+
+        // Another shell opens as text, and so does the next page.
+        tap('phone-switcher-pill');
+        tap(`phone-pane-show-${PANE_B}`);
+        expect(screen.getByTestId('phone-session-view-text').getAttribute('aria-pressed')).toBe('true');
+        cleanup();
+        setup();
+        expect(screen.getByTestId('phone-session-view-text').getAttribute('aria-pressed')).toBe('true');
+        tap('phone-session-view-terminal');
+        expect(screen.queryByTestId('phone-text-view')).toBeNull();
+        expect(JSON.parse(localStorage.getItem(SESSION_VIEW_KEY) ?? '{}')).toEqual({ shell: 'terminal' });
+    });
+
+    it('shows the wide-pane banner while another window owns the size and the pane is clipped, with Fit and a dismissal that holds until the clip grows', () => {
+        const h = setup();
+        act(() => {
+            h.socket().emit({ type: 'size-control', ownerClientID: 'another-window' });
+        });
+        expect(screen.queryByTestId('phone-size-banner')).toBeNull();
+
+        let clip = { cols: 112, rows: 0 };
+        const root = document.createElement('div');
+        root.setAttribute('data-terminal-mirror', '160x40');
+        const handle: TerminalPaneHandle = {
+            selection: () => '',
+            write: () => undefined,
+            root: () => root,
+            dispatchKey: () => false,
+            pasteText: () => false,
+            showKeyboard: () => undefined,
+            hideKeyboard: () => undefined,
+            cellHeight: () => 0,
+            focusedOnScreen: () => true,
+            mirrorClip: () => clip
+        };
+        let release = (): void => undefined;
+        act(() => {
+            release = registerTerminalPane(PANE_A, handle);
+        });
+        try {
+            const banner = screen.getByTestId('phone-size-banner');
+            expect(banner.textContent).toContain('Sized for another window. 112 of 160 columns are off to the right.');
+            tap('phone-size-banner-fit');
+            expect(h.lastOfType('take-size-control')).toEqual({ type: 'take-size-control' });
+
+            tap('phone-size-banner-dismiss');
+            expect(screen.queryByTestId('phone-size-banner')).toBeNull();
+            // The same clip again says nothing new; a bigger one does.
+            act(() => notifyTerminalPanes());
+            expect(screen.queryByTestId('phone-size-banner')).toBeNull();
+            clip = { cols: 120, rows: 0 };
+            act(() => notifyTerminalPanes());
+            expect(screen.getByTestId('phone-size-banner').textContent).toContain('120 of 160 columns');
+
+            // Not over the Text view, which reflows.
+            tap('phone-session-view-text');
+            expect(screen.queryByTestId('phone-size-banner')).toBeNull();
+            tap('phone-session-view-terminal');
+            expect(screen.getByTestId('phone-size-banner')).toBeTruthy();
+
+            // This phone takes the size back: no banner.
+            act(() => {
+                h.socket().emit({ type: 'size-control', ownerClientID: 'client-1' });
+            });
+            expect(screen.queryByTestId('phone-size-banner')).toBeNull();
+        } finally {
+            act(() => {
+                release();
+            });
+        }
     });
 });

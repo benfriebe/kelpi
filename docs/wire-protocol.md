@@ -429,7 +429,13 @@ dropped.
 ### 5.6 Named keys (`key` on `pane-send-key`)
 
 Validated (after lowercasing) against:
-`enter, return, tab, escape, esc, space, backspace, up, down, left, right, ctrl-c`.
+`enter, return, tab, escape, esc, space, backspace, up, down, left, right, ctrl-c, shift-tab, pageup, pagedown`.
+The last three are fixed sequences, the same whatever the pane's cursor-key mode: `shift-tab` is
+back tab (`ESC [ Z`), `pageup` and `pagedown` are xterm's `ESC [ 5 ~` and `ESC [ 6 ~`. They were
+appended (not sorted in) so the names before them keep their place in the error text. `shift-tab`
+exists for the phone composer's ⇧⇥ (Claude Code's mode cycle): a `pane-send` of `ESC [ Z` loses
+its ESC to the paste filter, and this key needs no attached terminal stream. A daemon from before
+these three answers the unknown-key error below for them.
 A `key` that is none of those but is exactly ONE printable ASCII character (`!` to `~`) is a key
 too, typed as itself: the phone's quick replies answer an agent's menu with its hotkey (`1`, `y`),
 which `pane-send` would deliver inside a bracketed-paste envelope. Anything else →
@@ -924,8 +930,8 @@ Deliver one named keystroke, or one printable character (§5.6), outside any bra
 envelope. Key name is
 lowercased then validated **before** target resolution. Byte-mapped keys
 (enter/tab/escape/space/backspace/ctrl-c) are injected as their raw byte through the
-key-event path (so ctrl-c → `0x03` → SIGINT); arrow keys are translated per terminal
-mode (DECCKM).
+key-event path (so ctrl-c → `0x03` → SIGINT); shift-tab, pageup and pagedown as their fixed
+sequences; arrow keys are translated per terminal mode (DECCKM).
 
 ```json
 {"command":"pane-send-key","target":"worker","workspace":"beta","key":"enter"}

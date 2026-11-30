@@ -106,9 +106,11 @@ import { forgetPrompts } from './prompt-capture';
 import { sendPushTests, turnPushOff, unregisterPushHost, useHostsDocumentVisibility, usePushDeviceState, usePushHosts } from './push-hosts';
 import type { QrCamera } from './qr-camera';
 import { PhoneDock } from './session/PhoneDock';
+import { PhoneKeyboardSpacer } from './session/PhoneKeyboardSpacer';
 import { PhoneSessionAltView } from './session/PhoneSessionAltView';
 import { PhoneLayoutHeader, PhoneSessionHeader } from './session/PhoneSessionHeader';
 import { PhoneSessionToolbar, type PhoneToolbarDot } from './session/PhoneSessionToolbar';
+import { PhoneMirrorScroll, PhoneSizeBanner, usePaneMirror } from './session/PhoneSizeBanner';
 import { usePhoneSessionView } from './session/session-view';
 import { PhoneSettings } from './settings/PhoneSettings';
 import { phoneStyle, phoneThemeVars } from './style';
@@ -132,6 +134,16 @@ export interface PhoneShellActions {
      */
     runTabCommand(label: string, command: Promise<CommandReply>): boolean;
     confirmTabClose(workspace: WorkspaceState, tabIDs: readonly string[], close: () => boolean, owner?: TabCloseOwner): boolean;
+}
+
+/**
+ * How a pane is opened from a list (`openItem`, docs/phone-ui.md "Extension points"):
+ * `autoFocusComposer` focuses the session's composer as it opens, for an Inbox card's "Reply to
+ * Claude"; `fromPush` lands it from a notification, with the Inbox beneath.
+ */
+export interface PhoneOpenPaneOptions {
+    readonly fromPush?: boolean;
+    readonly autoFocusComposer?: boolean;
 }
 
 /** The desktop grid's props that are NOT the workspace itself: assembly's bindings pass through. */
@@ -787,17 +799,31 @@ export function PhoneShell(props: PhoneShellProps): ReactElement {
 
     // ── moving around ───────────────────────────────────────────────────────────────
 
+    /*
+     * B2 - the pane whose composer takes the focus as its session opens (`PhoneDock`'s
+     * `autoFocusComposer`): the Inbox card's "Reply to Claude" opens the session this way. Keyed by
+     * host and pane, because the session shows the daemon's focused pane and the focus arrives a
+     * moment after the open; spent by the dock once it has offered the focus, and forgotten on any
+     * other open and on the way back to a root.
+     */
+    const [composerFocusFor, setComposerFocusFor] = useState<string | null>(null);
+
     /** Open a workspace on any host and show one of its panes there. */
     const openPane = useCallback(
-        (hostKey: string, workspaceID: string, paneID: string, options: { readonly fromPush?: boolean } = {}): void => {
+        (hostKey: string, workspaceID: string, paneID: string, options: PhoneOpenPaneOptions = {}): void => {
             const host = hosts.find((entry) => entry.key === hostKey);
             if (host === undefined) return;
+            setComposerFocusFor(options.autoFocusComposer === true ? `${hostKey}/${paneID}` : null);
             onSelectWorkspace({ host: hostKey, workspaceID }, options);
             host.runtime.focusPane(workspaceID, paneID);
         },
         [hosts, onSelectWorkspace]
     );
-    const openItem = useCallback((item: PhoneAttentionItem): void => openPane(item.hostKey, item.workspaceID, item.paneID), [openPane]);
+    /** An attention item's pane; `{ autoFocusComposer: true }` is the card's "Reply to Claude". */
+    const openItem = useCallback(
+        (item: PhoneAttentionItem, options?: PhoneOpenPaneOptions): void => openPane(item.hostKey, item.workspaceID, item.paneID, options),
+        [openPane]
+    );
 
     // ── push (agent-lifecycle.md §7.8) ──────────────────────────────────────────────
 
@@ -953,6 +979,30 @@ export function PhoneShell(props: PhoneShellProps): ReactElement {
     const sessionView = usePhoneSessionView(shownPane);
 
     /*
+     * B2 - a field in the session's chrome has the keyboard: the composer (`PhoneDock`), or the
+     * Text view's Find. While it does, the toolbar steps aside, the terminal's key bar goes (its keys
+     * would type into a pane the person is not typing into), and `PhoneKeyboardSpacer` takes the
+     * keyboard's height under the dock so the field rides the keyboard. The key bar's own keyboard
+     * rule (`PhoneKeyBar`: pad the content row by the part of the keyboard above the chrome) is
+     * for the TERMINAL's keyboard, and it is not mounted to fight this one.
+     */
+    const [composerFocused, setComposerFocused] = useState(false);
+    const [viewInputFocused, setViewInputFocused] = useState(false);
+    const chromeInputFocused = inSession && view.mode === 'pane' && (composerFocused || viewInputFocused);
+    const shownPaneKey = shownPane === null ? null : `${sessionHostKey}/${shownPane.id}`;
+    useEffect(() => {
+        if (!inSession) setComposerFocusFor(null);
+    }, [inSession]);
+    const composerAutoFocusDone = useCallback((): void => setComposerFocusFor(null), []);
+
+    /*
+     * B2 - the wide-pane banner (DESIGN.md 4.3): the shown pane mirroring another client's grid
+     * with cells cut off, on its own host's size control. Terminal view only: Text reflows.
+     */
+    const terminalView = inSession && view.mode === 'pane' && sessionView.mode === 'terminal' && shownPane !== null;
+    const mirror = usePaneMirror(onScreenHost?.runtime ?? props.runtime, shownPane?.id ?? null, terminalView);
+
+    /*
      * Next: straight to the next waiting pane, oldest wait first, from wherever this one sits in
      * that order (so a run of Nexts walks the whole list rather than bouncing between the two
      * oldest). Its count is everything else that waits.
@@ -1054,14 +1104,24 @@ export function PhoneShell(props: PhoneShellProps): ReactElement {
     }
 
     /*
-     * B2's slot: a non-terminal view (Text, Chat) drawn OVER the content box, with the terminal
-     * kept mounted and attached under it, hidden rather than removed.
+     * B2's slot: a non-terminal view (Text) drawn OVER the content box, with the terminal kept
+     * mounted and attached under it, hidden rather than removed. It covers the key bar's strip too
+     * (z-20 over the bar's z-10) rather than unmounting the bar: the bar's 45 px stay in the row,
+     * so toggling views never changes the terminal's box, and a PTY the phone sizes is never
+     * resized (and its agent never redrawn) by a look at the text.
      */
     const altMode = view.mode === 'pane' && sessionView.mode !== 'terminal' ? sessionView.mode : null;
     const altView =
         altMode === null || shownPane === null || onScreenHost === null || workspace === null ? null : (
-            <div className="absolute inset-0 z-10">
-                <PhoneSessionAltView mode={altMode} pane={shownPane} runtime={onScreenHost.runtime} hostKey={onScreenHost.key} workspaceID={workspace.id} />
+            <div className="absolute inset-0 z-20">
+                <PhoneSessionAltView
+                    mode={altMode}
+                    pane={shownPane}
+                    runtime={onScreenHost.runtime}
+                    hostKey={onScreenHost.key}
+                    workspaceID={workspace.id}
+                    onInputFocusChange={setViewInputFocused}
+                />
             </div>
         );
 
@@ -1084,9 +1144,14 @@ export function PhoneShell(props: PhoneShellProps): ReactElement {
                     onMenu={() => openSheet('menu')}
                 />
             )}
-            <div ref={contentRef} data-testid="phone-content" className="relative min-h-0 flex-1">
-                <div className="h-full w-full" data-testid="phone-session-content" style={altView === null ? undefined : { visibility: 'hidden' }}>
+            <div ref={contentRef} data-testid="phone-content" className="relative flex min-h-0 flex-1 flex-col">
+                {/* B2 - "Sized for another window", in flow above the terminal (DESIGN.md 4.3). */}
+                {terminalView && onScreenHost !== null && shownPaneKey !== null ? (
+                    <PhoneSizeBanner paneKey={shownPaneKey} runtime={onScreenHost.runtime} mirror={mirror} />
+                ) : null}
+                <div className="relative min-h-0 w-full flex-1" data-testid="phone-session-content" style={altView === null ? undefined : { visibility: 'hidden' }}>
                     {content}
+                    {terminalView && shownPaneKey !== null ? <PhoneMirrorScroll mirror={mirror} paneKey={shownPaneKey} /> : null}
                 </div>
                 {altView}
                 {/*
@@ -1113,8 +1178,10 @@ export function PhoneShell(props: PhoneShellProps): ReactElement {
                       )}
                 {/* Last in the box, so it paints over the pane. The bar aims at the pane that holds
                     the caret's claim: the shown pane, or the focused one in the grid, on whichever
-                    host is on screen. */}
-                <PhoneKeyBar paneID={keyBarPaneID} contentRow={contentRef} reserve={keyBarReserve} formFactorWindow={props.formFactorWindow} belowPx={belowPx} />
+                    host is on screen. Not while a field in the chrome has the keyboard (B2). */}
+                {chromeInputFocused ? null : (
+                    <PhoneKeyBar paneID={keyBarPaneID} contentRow={contentRef} reserve={keyBarReserve} formFactorWindow={props.formFactorWindow} belowPx={belowPx} />
+                )}
             </div>
             {view.mode === 'pane' ? (
                 <PhoneDock
@@ -1126,10 +1193,16 @@ export function PhoneShell(props: PhoneShellProps): ReactElement {
                     prompt={prompt}
                     keyboardUp={keyboardUp}
                     viewMode={sessionView.mode}
+                    workspaceName={workspace?.name ?? null}
+                    home={onScreenHost?.runtime.store.getState().daemon.info?.home ?? screenHome}
+                    autoFocusComposer={composerFocusFor !== null && composerFocusFor === shownPaneKey}
+                    onAutoFocusComposerDone={composerAutoFocusDone}
+                    onComposerFocusChange={setComposerFocused}
                 />
             ) : null}
-            {/* Under a keyboard that shrinks the window, the toolbar steps aside (`keyboard.ts`). */}
-            {keyboardUp ? null : (
+            {/* Under a keyboard that shrinks the window, or while a field in the chrome has the
+                keyboard, the toolbar steps aside (`keyboard.ts`, B2). */}
+            {keyboardUp || chromeInputFocused ? null : (
                 <PhoneSessionToolbar
                     backTo={backTo}
                     onBack={view.back}
@@ -1147,8 +1220,13 @@ export function PhoneShell(props: PhoneShellProps): ReactElement {
                     onNext={goNext}
                 />
             )}
-            {/* The home indicator's inset, in the toolbar's own colour. */}
-            <div aria-hidden className="shrink-0" style={{ height: PHONE_SAFE_AREA.bottom, background: keyboardUp ? 'transparent' : phoneStyle.sunken }} />
+            {/* The home indicator's inset, in the toolbar's own colour; the keyboard's height while
+                a field in the chrome has it (B2). */}
+            {chromeInputFocused ? (
+                <PhoneKeyboardSpacer formFactorWindow={props.formFactorWindow} />
+            ) : (
+                <div aria-hidden className="shrink-0" style={{ height: PHONE_SAFE_AREA.bottom, background: keyboardUp ? 'transparent' : phoneStyle.sunken }} />
+            )}
         </div>
     );
 

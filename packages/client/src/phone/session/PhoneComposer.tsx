@@ -2,10 +2,10 @@
  * The session's composer: a real text field for talking to an agent or a shell, where
  * autocorrect and dictation work and nothing reaches the pane until Send (DESIGN.md 2.6 and 3.4).
  *
- * NOT MOUNTED YET. Task B2 mounts it in the session dock; until then `lab/` renders it at phone
- * size against a real daemon. It is host-agnostic: everything it says to a pane goes through the
- * `runtime` it is given (the origin's or a paired host's), and everything it reads about the pane
- * (status, agent kind) comes from that runtime's store.
+ * Mounted by the session dock (`PhoneDock.tsx`) for every terminal pane, agent or shell; `lab/`
+ * also renders it at phone size against a real daemon. It is host-agnostic: everything it says to a
+ * pane goes through the `runtime` it is given (the origin's or a paired host's), and everything it
+ * reads about the pane (status, agent kind) comes from that runtime's store.
  *
  * The rules live in plain modules beside it, each with its own tests:
  *
@@ -59,6 +59,17 @@ const NOTICE_MS = 4000;
 
 const NOT_CONNECTED = 'Not connected to the host. Nothing was sent.';
 
+/**
+ * What Queue promises, under its button. Not "next turn": Claude Code consumes a queued prompt
+ * mid-turn (`absorbed_mid_turn`), so it can read the message at its next tool round. Codex gets
+ * the same sentence; it was not checked against a running Codex. A shell's running command gets
+ * the text on its input.
+ */
+export function queueHelp(agent: ComposerAgent): string {
+    if (agent === null) return 'The running command gets it';
+    return `${agentName(agent)} reads it at its next step`;
+}
+
 export interface PhoneComposerSent {
     readonly text: string;
     readonly mode: SendMode;
@@ -84,11 +95,19 @@ export interface PhoneComposerProps {
     /** Told when the field gains or loses focus, so the shell can step its toolbar aside. */
     readonly onFocusChange?: ((focused: boolean) => void) | undefined;
     /**
-     * Writes raw bytes to the pane's terminal, for ⇧⇥ (no `pane-send-key` name exists for it).
-     * Returns false when it cannot. Defaults to this client's PTY stream for the pane, which only
-     * works while something on the page (the Terminal view) has the pane attached.
+     * Writes raw bytes to the pane's terminal: ⇧⇥'s fallback for a host whose daemon does not know
+     * the `shift-tab` key yet (it answers "unknown key"). Returns false when it cannot. Defaults to
+     * this client's PTY stream for the pane, which only works while something on the page (the
+     * Terminal view) has the pane attached.
      */
     readonly writeRaw?: ((bytes: string) => boolean) | undefined;
+    /**
+     * Hold every send (Send, Queue, Steer, ⌘↩) and say why, while the field stays usable. The dock
+     * sets it right after "No, and tell Claude what to do": the field is focused at once, inside
+     * the tap, but nothing may be sent until the agent has left its menu, because text typed into
+     * a permission menu answers it.
+     */
+    readonly holdSend?: string | null | undefined;
     /** Seam: the memory (defaults to the page's one, over `localStorage`). */
     readonly memory?: ComposerMemory | undefined;
     /** Seam: how the send waits (the Enter gap and Steer's timeout). */
@@ -178,6 +197,9 @@ function ComposerBody(props: PhoneComposerProps): ReactElement {
     const cursor = useRef<RecallCursor>(null);
     const valueRef = useRef(value);
     valueRef.current = value;
+    // Read at send time: the hold lifts while a tap's closure is still the old one.
+    const heldRef = useRef(false);
+    heldRef.current = props.holdSend !== undefined && props.holdSend !== null;
     const field = useRef<HTMLTextAreaElement | null>(null);
     const caret = useRef<number | null>(null);
     const noticeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -185,6 +207,7 @@ function ComposerBody(props: PhoneComposerProps): ReactElement {
 
     const layout = composerLayout(status, value);
     const sending = busy !== null && busy.mode !== 'stop';
+    const held = props.holdSend !== undefined && props.holdSend !== null;
 
     const showNotice = useCallback((next: Notice | null, fade = false) => {
         if (noticeTimer.current !== null) clearTimeout(noticeTimer.current);
@@ -303,7 +326,7 @@ function ComposerBody(props: PhoneComposerProps): ReactElement {
             const text = outgoingText(valueRef.current);
             // `inFlight` and the refs are set before anything awaits, so a second tap that lands
             // before React re-renders finds the send already under way and an empty field.
-            if (text === '' || inFlight.has(key) || stopping.current) return;
+            if (text === '' || inFlight.has(key) || stopping.current || heldRef.current) return;
             // Not while the link is down. A command sent now is queued by the connection and
             // flushed when the link returns, even after this send has timed out and handed the
             // text back, so a second Send would type it twice. Nothing has left the field yet.
@@ -395,15 +418,36 @@ function ComposerBody(props: PhoneComposerProps): ReactElement {
         [paneID, runtime, showNotice]
     );
 
-    const shiftTab = useCallback(() => {
-        const write =
-            props.writeRaw ??
-            ((bytes: string): boolean => {
-                if (runtime.pty.stats(paneID)?.attached !== true) return false;
-                runtime.pty.write(paneID, bytes);
-                return true;
-            });
-        if (!write(SHIFT_TAB_BYTES)) showNotice({ tone: 'error', text: 'Open the Terminal view to send ⇧⇥.' }, true);
+    /*
+     * ⇧⇥ is the daemon's `shift-tab` key (ESC [ Z, wire-protocol.md §5.6), so it reaches the pane
+     * with the Text view on and no terminal attached. A daemon from before that key answers
+     * "unknown key", and only then are the bytes written to this page's PTY stream for the pane,
+     * which needs the Terminal view to have it attached.
+     */
+    const shiftTab = useCallback(async () => {
+        const writeRaw = (): void => {
+            const write =
+                props.writeRaw ??
+                ((bytes: string): boolean => {
+                    if (runtime.pty.stats(paneID)?.attached !== true) return false;
+                    runtime.pty.write(paneID, bytes);
+                    return true;
+                });
+            if (!write(SHIFT_TAB_BYTES)) showNotice({ tone: 'error', text: 'Open the Terminal view to send ⇧⇥.' }, true);
+        };
+        if (!runtime.connection.isConnected) {
+            showNotice({ tone: 'error', text: NOT_CONNECTED });
+            return;
+        }
+        try {
+            const reply = await runtime.commands.sendKey({ target: paneID, key: 'shift-tab' });
+            if (isOkReply(reply)) return;
+            const reason = replyError(reply);
+            if (/unknown key/i.test(reason)) writeRaw();
+            else showNotice({ tone: 'error', text: `⇧⇥ did not go through: ${reason}.` });
+        } catch {
+            showNotice({ tone: 'error', text: 'No answer from the host for ⇧⇥.' });
+        }
     }, [paneID, props.writeRaw, runtime, showNotice]);
 
     const insert = useCallback(
@@ -438,7 +482,7 @@ function ComposerBody(props: PhoneComposerProps): ReactElement {
         // A hardware keyboard: ⌘↩ or ⌃↩ sends (Return alone is a newline, as on the glass).
         if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
             event.preventDefault();
-            void submit(status === 'running' ? 'queue' : 'send');
+            if (!held) void submit(status === 'running' ? 'queue' : 'send');
             return;
         }
         const element = event.currentTarget;
@@ -485,7 +529,7 @@ function ComposerBody(props: PhoneComposerProps): ReactElement {
                     recallable={recallable}
                     onEsc={() => void pressKey('escape', 'Esc')}
                     onCtrlC={() => void pressKey('ctrl-c', '⌃C')}
-                    onShiftTab={shiftTab}
+                    onShiftTab={() => void shiftTab()}
                     onInsert={insert}
                     onRecall={() => {
                         recall('older');
@@ -493,16 +537,16 @@ function ComposerBody(props: PhoneComposerProps): ReactElement {
                     }}
                 />
             ) : null}
-            {notice !== null || busy !== null ? (
+            {notice !== null || busy !== null || held ? (
                 <div
                     role="status"
                     aria-live="polite"
                     data-testid="phone-composer-notice"
-                    data-tone={busy !== null ? 'info' : notice?.tone}
+                    data-tone={busy !== null || notice === null ? 'info' : notice.tone}
                     className="flex min-h-[28px] items-center gap-2 px-[14px] pt-[6px] text-[13px] leading-[17px]"
-                    style={{ color: busy === null && notice?.tone === 'error' ? mix(STOP_RED, 72, tokens.textPrimary) : tokens.textSecondary }}
+                    style={{ color: busy === null && notice !== null && notice.tone === 'error' ? mix(STOP_RED, 72, tokens.textPrimary) : tokens.textSecondary }}
                 >
-                    <span className="min-w-0 flex-1">{busy !== null ? phaseText(busy, name) : notice?.text}</span>
+                    <span className="min-w-0 flex-1">{busy !== null ? phaseText(busy, name) : (notice?.text ?? props.holdSend)}</span>
                     {busy === null && notice?.pressEnter === true ? (
                         <button
                             type="button"
@@ -542,9 +586,9 @@ function ComposerBody(props: PhoneComposerProps): ReactElement {
                         type="button"
                         data-testid="phone-composer-send"
                         aria-label={`Send to ${name}`}
-                        disabled={!hasText || sending}
+                        disabled={!hasText || sending || held}
                         className="mb-[2px] flex h-[40px] w-[40px] shrink-0 items-center justify-center rounded-full"
-                        style={{ background: phoneStyle.accentFill, color: phoneStyle.onAccent, opacity: !hasText || sending ? 0.4 : 1 }}
+                        style={{ background: phoneStyle.accentFill, color: phoneStyle.onAccent, opacity: !hasText || sending || held ? 0.4 : 1 }}
                         onPointerDown={(event) => event.preventDefault()}
                         onClick={() => void submit('send')}
                     >
@@ -572,13 +616,13 @@ function ComposerBody(props: PhoneComposerProps): ReactElement {
                 )}
             </div>
             {layout === 'steer-or-queue' ? (
-                <div className="grid grid-cols-2 gap-2 px-2 pt-2 pb-[6px]">
+                <div className="grid grid-cols-2 gap-x-2 px-2 pt-2 pb-[6px]">
                     <button
                         type="button"
                         data-testid="phone-composer-steer"
-                        disabled={sending}
+                        disabled={sending || held}
                         className="flex h-[42px] items-center justify-center rounded-[12px] text-[14px] font-semibold"
-                        style={{ background: phoneStyle.well, border: `1px solid ${mix(tokens.textPrimary, 19, tokens.windowBackground)}`, color: tokens.textPrimary, opacity: sending ? 0.5 : 1 }}
+                        style={{ background: phoneStyle.well, border: `1px solid ${mix(tokens.textPrimary, 19, tokens.windowBackground)}`, color: tokens.textPrimary, opacity: sending || held ? 0.5 : 1 }}
                         onPointerDown={(event) => event.preventDefault()}
                         onClick={() => void submit('steer')}
                     >
@@ -587,14 +631,23 @@ function ComposerBody(props: PhoneComposerProps): ReactElement {
                     <button
                         type="button"
                         data-testid="phone-composer-queue"
-                        disabled={sending}
+                        aria-describedby={`phone-composer-queue-help-${paneID}`}
+                        disabled={sending || held}
                         className="flex h-[42px] items-center justify-center rounded-[12px] text-[14px] font-semibold"
-                        style={{ background: phoneStyle.accentFill, color: phoneStyle.onAccent, opacity: sending ? 0.5 : 1 }}
+                        style={{ background: phoneStyle.accentFill, color: phoneStyle.onAccent, opacity: sending || held ? 0.5 : 1 }}
                         onPointerDown={(event) => event.preventDefault()}
                         onClick={() => void submit('queue')}
                     >
-                        Queue for next turn
+                        Queue
                     </button>
+                    <span
+                        id={`phone-composer-queue-help-${paneID}`}
+                        data-testid="phone-composer-queue-help"
+                        className="col-start-2 pt-[5px] text-center text-[12px] leading-[15px]"
+                        style={{ color: tokens.textSecondary }}
+                    >
+                        {queueHelp(agent)}
+                    </span>
                 </div>
             ) : null}
         </div>

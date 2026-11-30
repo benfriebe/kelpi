@@ -7,8 +7,9 @@
  *
  * The name follows "words, not paths" (`parts.ts` `phonePaneTitle`). The status is a word in its
  * kind's colour (`kit/status.tsx`), with how long: waiting since the phone first saw it, working
- * since the agent's run began. The toggle is B2's (`session-view.ts`): one segment until B2 adds
- * Text and Chat. ⋯ opens the pane's actions.
+ * since the agent's run began. The toggle (`session-view.ts`) is the prototype's segmented control:
+ * `>_` for Terminal and `Aa` for Text, drawn only when the pane offers more than one view. ⋯ opens
+ * the pane's actions.
  *
  * In the layout grid the same row says so, and its Done takes the person back to one pane.
  */
@@ -27,7 +28,8 @@ import type { PhoneSessionViewMode } from './session-view';
 export const PHONE_SESSION_HEADER_PX = 48;
 
 const VIEW_LABEL: Readonly<Record<PhoneSessionViewMode, string>> = { terminal: 'Terminal view', text: 'Text view', chat: 'Chat view' };
-const VIEW_GLYPH: Readonly<Record<PhoneSessionViewMode, PhoneGlyphName>> = { terminal: 'terminal', text: 'doc', chat: 'bubble' };
+/** Terminal and Chat are icons; Text is the prototype's `Aa` (Reader.dc.html, Mirror.dc.html). */
+const VIEW_GLYPH: Readonly<Record<PhoneSessionViewMode, PhoneGlyphName | 'Aa'>> = { terminal: 'terminal', text: 'Aa', chat: 'bubble' };
 
 export interface PhoneSessionHeaderProps {
     /** The pane's type glyph (`parts.ts` `paneTypeGlyph`): the agent's mark for an agent. */
@@ -82,33 +84,39 @@ export function PhoneSessionHeader(props: PhoneSessionHeaderProps): ReactElement
                     <StatusLine kind={props.status} waitingKey={props.waitingKey} startedAt={props.startedAt} />
                 </span>
                 {/* Drawn as a 32 pt segmented control, but every segment is a full 44 pt target:
-                    the well is painted behind the buttons rather than being their box. */}
+                    the well is painted behind the buttons rather than being their box. A pane
+                    with one view gets no control at all. */}
+                {props.views.length < 2 ? null : (
                 <div role="group" aria-label="View" data-testid="phone-session-views" className="relative flex h-[44px] shrink-0 items-center px-[2px]">
                     <span
                         aria-hidden
                         className="absolute inset-x-0 top-[6px] bottom-[6px] rounded-[9px] border"
                         style={{ background: phoneStyle.sunken, borderColor: phoneStyle.cardBorder }}
                     />
-                    {props.views.map((mode) => (
-                        <button
-                            key={mode}
-                            type="button"
-                            data-testid={`phone-session-view-${mode}`}
-                            aria-label={VIEW_LABEL[mode]}
-                            aria-pressed={props.view === mode}
-                            className="relative flex h-[44px] w-[44px] items-center justify-center"
-                            style={{ color: props.view === mode ? tokens.textPrimary : tokens.textSecondary }}
-                            onClick={() => props.onView(mode)}
-                        >
-                            <span
-                                className="flex h-[28px] w-[40px] items-center justify-center rounded-[7px]"
-                                style={{ background: props.view === mode ? phoneStyle.selected : 'transparent' }}
+                    {props.views.map((mode) => {
+                        const glyph = VIEW_GLYPH[mode];
+                        return (
+                            <button
+                                key={mode}
+                                type="button"
+                                data-testid={`phone-session-view-${mode}`}
+                                aria-label={VIEW_LABEL[mode]}
+                                aria-pressed={props.view === mode}
+                                className="relative flex h-[44px] w-[42px] items-center justify-center"
+                                style={{ color: props.view === mode ? tokens.textPrimary : tokens.textSecondary }}
+                                onClick={() => props.onView(mode)}
                             >
-                                <PhoneGlyph name={VIEW_GLYPH[mode]} size={18} weight={2} />
-                            </span>
-                        </button>
-                    ))}
+                                <span
+                                    className="flex h-[28px] w-[40px] items-center justify-center rounded-[7px] text-[13px] font-bold"
+                                    style={{ background: props.view === mode ? phoneStyle.selected : 'transparent' }}
+                                >
+                                    {glyph === 'Aa' ? <span aria-hidden>Aa</span> : <PhoneGlyph name={glyph} size={18} weight={2} />}
+                                </span>
+                            </button>
+                        );
+                    })}
                 </div>
+                )}
                 <IconButton testID="phone-more" label="Pane actions" expanded={props.menuOpen} haspopup onClick={props.onMenu}>
                     <PhoneGlyph name="ellipsis" size={22} />
                 </IconButton>

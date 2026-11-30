@@ -83,6 +83,29 @@ export function requestPrompt(key: string, runtime: KelpiRuntime, paneID: string
     void read(key, runtime, paneID, null);
 }
 
+/**
+ * Read a READY prompt again without standing its buttons down, and take the new reading only if
+ * the screen moved. The session's tray asks this once its pane is on screen: a prompt read before
+ * the phone attached the pane (the Inbox's reading, or one taken as the session opened) predates
+ * the resize the attach makes, which moves the revision, so the first tap would be refused as
+ * `SCREEN_CHANGED`. Nothing is offered that the screen does not show: the new reading replaces the
+ * old one only if no answer and no other read has started meanwhile (the entry is still the very
+ * one it set out to refresh), and a failed or sending entry is never touched.
+ */
+export async function refreshPrompt(key: string, runtime: KelpiRuntime, paneID: string): Promise<void> {
+    const before = entries.get(key);
+    if (before === undefined || before.state !== 'ready' || before.sending || before.revision === null) return;
+    try {
+        const reply = await runtime.commands.capturePane({ target: paneID, lines: CAPTURE_LINES });
+        if (entries.get(key) !== before || !isOkReply(reply)) return;
+        const revision = replyNumber(reply, 'revision') ?? null;
+        if (revision === null || revision === before.revision) return;
+        publish(key, { state: 'ready', prompt: parsePrompt(replyText(reply, 'text') ?? ''), revision, sending: false, notice: before.notice });
+    } catch {
+        // Nothing changes: the reading it has is still the last one taken.
+    }
+}
+
 /** Drop the prompts of panes that are no longer waiting; their next wait reads afresh. */
 export function forgetPrompts(liveKeys: ReadonlySet<string>): void {
     for (const key of [...entries.keys()]) if (!liveKeys.has(key)) publish(key, null);

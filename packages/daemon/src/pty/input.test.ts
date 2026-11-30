@@ -92,6 +92,18 @@ describe('encodeNamedKey — the §9.2 table', () => {
         expect(Buffer.from(encodeNamedKey('ctrl-c', OFF), 'utf8')).toEqual(Buffer.from([0x03]));
     });
 
+    const sequences: Array<[NamedKey, string]> = [
+        ['shift-tab', '\x1b[Z'],
+        ['pageup', '\x1b[5~'],
+        ['pagedown', '\x1b[6~']
+    ];
+
+    it.each(sequences)('%s → %j, identical in every mode (DECCKM changes only the arrows)', (key, expected) => {
+        expect(encodeNamedKey(key, OFF)).toBe(expected);
+        expect(encodeNamedKey(key, DECCKM)).toBe(expected);
+        expect(encodeNamedKey(key, BRACKETED)).toBe(expected);
+    });
+
     const arrows: Array<[NamedKey, string, string]> = [
         ['up', '\x1b[A', '\x1bOA'],
         ['down', '\x1b[B', '\x1bOB'],
@@ -126,6 +138,16 @@ describe('sendNamedKey', () => {
         expect(writes).toEqual(['\r', '\r', '\x1b']);
     });
 
+    it('sends shift-tab as back tab (CSI Z) whatever its case, never through the paste filter', () => {
+        const { input, writes } = inputWith(BRACKETED);
+        input.sendNamedKey('pane-1', 'shift-tab');
+        input.sendNamedKey('pane-1', 'Shift-Tab');
+        input.sendNamedKey('pane-1', 'PageUp');
+        input.sendNamedKey('pane-1', 'pagedown');
+        // No bracketed-paste envelope, and the ESC survives (the paste filter would drop it).
+        expect(writes).toEqual(['\x1b[Z', '\x1b[Z', '\x1b[5~', '\x1b[6~']);
+    });
+
     it('consults live DECCKM state per call', () => {
         const { pty, writes } = recorder();
         let application = false;
@@ -153,7 +175,7 @@ describe('sendNamedKey', () => {
         expect(isUnknownNamedKeyError(thrown)).toBe(true);
         expect((thrown as UnknownNamedKeyError).message).toBe(unknownNamedKeyError('F13'));
         expect((thrown as UnknownNamedKeyError).message).toBe(
-            "unknown key 'f13' (valid: enter, return, tab, escape, esc, space, backspace, up, down, left, right, ctrl-c)"
+            "unknown key 'f13' (valid: enter, return, tab, escape, esc, space, backspace, up, down, left, right, ctrl-c, shift-tab, pageup, pagedown)"
         );
         expect((thrown as UnknownNamedKeyError).key).toBe('F13');
         expect(writes).toEqual([]);

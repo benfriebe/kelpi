@@ -246,3 +246,46 @@ describe('the tools', () => {
         expect(h.host.commands().filter((payload) => payload['command'] !== 'pane-capture')).toEqual([]);
     });
 });
+
+describe('box-drawn frames', () => {
+    const BOXED = [
+        '● Now I will run the grazing tests.',
+        '',
+        `╭${'─'.repeat(58)}╮`,
+        `│ Bash command${' '.repeat(45)}│`,
+        `│   node --test test/grazing.test.js${' '.repeat(23)}│`,
+        `╰${'─'.repeat(58)}╯`,
+        'after the box'
+    ].join('\n');
+
+    it('keeps a frame whole in its own sideways scroller while the rest reflows, and marks Find inside it', async () => {
+        const h = setup(BOXED);
+        await waitFor(() => expect(h.text().textContent).toContain('after the box'));
+        const frames = screen.getAllByTestId('phone-text-view-frame');
+        expect(frames).toHaveLength(1);
+        const frame = frames[0];
+        if (frame === undefined) throw new Error('no frame');
+        expect(frame.style.whiteSpace).toBe('pre');
+        expect(frame.className).toContain('overflow-x-auto');
+        expect(frame.textContent).toBe(BOXED.split('\n').slice(2, 6).join('\n'));
+        // The text around it still wraps, and the whole is exactly what was captured.
+        expect(h.text().style.whiteSpace).toBe('pre-wrap');
+        expect(h.text().textContent).toBe(BOXED);
+
+        fireEvent.click(screen.getByTestId('phone-text-view-find-open'));
+        fireEvent.change(screen.getByTestId('phone-text-view-find-field'), { target: { value: 'grazing' } });
+        expect(screen.getByTestId('phone-text-view-find-count').textContent).toBe('2 of 2');
+        expect(frame.querySelector('mark[data-current="true"]')?.textContent).toBe('grazing');
+    });
+
+    it('says when its Find field takes and leaves the keyboard', async () => {
+        const focus: boolean[] = [];
+        const h = setup(LOG, { onInputFocusChange: (focused) => focus.push(focused) });
+        await waitFor(() => expect(h.text().textContent).toContain('watching'));
+        fireEvent.click(screen.getByTestId('phone-text-view-find-open'));
+        act(() => (screen.getByTestId('phone-text-view-find-field') as HTMLInputElement).focus());
+        expect(focus).toEqual([true]);
+        fireEvent.click(screen.getByTestId('phone-text-view-find-done'));
+        expect(focus.at(-1)).toBe(false);
+    });
+});

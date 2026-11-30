@@ -10,12 +10,16 @@ import {
     clampTextSize,
     findMatches,
     isAtBottom,
+    isFrameEdge,
+    isFramedLine,
     isPromptLine,
     lastOutput,
     readTextSize,
+    segmentBlocks,
     segmentText,
     stepMatch,
     stripAnsi,
+    textBlocks,
     writeTextSize
 } from './text-view';
 import { createMemoryStorage } from './testing';
@@ -157,5 +161,69 @@ describe('following output', () => {
         expect(isAtBottom({ scrollTop: 900, scrollHeight: 1000, clientHeight: 100 })).toBe(true);
         expect(isAtBottom({ scrollTop: 880, scrollHeight: 1000, clientHeight: 100 })).toBe(true);
         expect(isAtBottom({ scrollTop: 500, scrollHeight: 1000, clientHeight: 100 })).toBe(false);
+    });
+});
+
+describe('box-drawn frames', () => {
+    const BOX = [
+        '● Now I will run the grazing tests.',
+        '',
+        '╭──────────────────────────────╮',
+        '│ Bash command                 │',
+        '│                              │',
+        '│   node --test test/          │',
+        '╰──────────────────────────────╯',
+        'after the box'
+    ].join('\n');
+
+    it('knows a frame’s edges and sides, and nothing else', () => {
+        expect(isFrameEdge('╭──────────╮')).toBe(true);
+        expect(isFrameEdge('  ──────────────  ')).toBe(true);
+        expect(isFrameEdge('╭─ Title ─────────╮')).toBe(true);
+        expect(isFrameEdge('┌──┬──┐')).toBe(true);
+        expect(isFrameEdge('──')).toBe(false);
+        expect(isFrameEdge('a ─ b ─ c, and some prose')).toBe(false);
+        expect(isFramedLine('│ Bash command   │')).toBe(true);
+        expect(isFramedLine('  │ a │ b │')).toBe(true);
+        expect(isFramedLine('│ open on the right')).toBe(false);
+        expect(isFramedLine('  ⎿  Read 42 lines')).toBe(false);
+    });
+
+    it('cuts the text into reflowing stretches and whole frames, covering it end to end', () => {
+        const blocks = textBlocks(BOX);
+        expect(blocks.map((block) => [block.frame, BOX.slice(block.start, block.end)])).toEqual([
+            [false, '● Now I will run the grazing tests.\n\n'],
+            [true, BOX.split('\n').slice(2, 7).join('\n')],
+            [false, '\nafter the box']
+        ]);
+        // Nothing is lost or doubled: the pieces are the text.
+        expect(blocks.map((block) => BOX.slice(block.start, block.end)).join('')).toBe(BOX);
+    });
+
+    it('leaves side bars with no edge to wrap, and keeps a lone rule whole', () => {
+        const sides = '│ a │\n│ b │';
+        expect(textBlocks(sides)).toEqual([{ start: 0, end: sides.length, frame: false }]);
+        const rule = `> \n${'─'.repeat(120)}\n  ? for shortcuts`;
+        expect(textBlocks(rule).map((block) => block.frame)).toEqual([false, true, false]);
+        expect(textBlocks('')).toEqual([{ start: 0, end: 0, frame: false }]);
+        const top = `${'─'.repeat(40)}\nbelow`;
+        expect(textBlocks(top).map((block) => [block.frame, top.slice(block.start, block.end)])).toEqual([
+            [true, '─'.repeat(40)],
+            [false, '\nbelow']
+        ]);
+    });
+
+    it('cuts Find’s segments at the frames, keeping each match’s index on both halves', () => {
+        const matches = findMatches(BOX, 'node');
+        const blocks = segmentBlocks(BOX, segmentText(BOX, matches));
+        expect(blocks.map((block) => block.frame)).toEqual([false, true, false]);
+        expect(blocks[1]?.segments.some((segment) => segment.match === 0 && segment.text === 'node')).toBe(true);
+        expect(blocks.flatMap((block) => block.segments.map((segment) => segment.text)).join('')).toBe(BOX);
+
+        // A match across the frame's edge is cut in two; both pieces keep its index.
+        const across = findMatches(BOX, 'tests.\n\n╭');
+        const cut = segmentBlocks(BOX, segmentText(BOX, across));
+        expect(cut[0]?.segments.at(-1)).toEqual({ text: 'tests.\n\n', match: 0 });
+        expect(cut[1]?.segments[0]).toEqual({ text: '╭', match: 0 });
     });
 });

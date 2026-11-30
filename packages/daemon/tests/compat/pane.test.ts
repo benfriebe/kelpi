@@ -314,7 +314,7 @@ describe.skipIf(!swiftCLIAvailable())('compat: kelpi pane', () => {
         [
             'unknown key name',
             ['pane', 'send-key', '--target', 'worker-1', '--workspace', 'alpha', 'frobnicate'],
-            "unknown key 'frobnicate' (valid: enter, return, tab, escape, esc, space, backspace, up, down, left, right, ctrl-c)"
+            "unknown key 'frobnicate' (valid: enter, return, tab, escape, esc, space, backspace, up, down, left, right, ctrl-c, shift-tab, pageup, pagedown)"
         ]
     ])('rejects %s with exit 1 and a one-line reason', async (_label, args, expected) => {
         await seedPane('alpha', 'worker-1');

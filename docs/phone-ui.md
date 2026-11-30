@@ -255,7 +255,9 @@ for an unmistakable live prompt:
 - a **`[y/N]` question** as the last line: `y` or `n`, then Enter. The capital letter is the
   prompt's default (what a bare Enter gives), recorded as the choice's `isDefault`: `[y/N]` is No,
   `[Y/n]` is Yes, and both letters in one case mark none. The tray and the Inbox's row offer No,
-  then Yes, and fill the default (`yesNoPrimary`), or Yes when the prompt marks none.
+  then Yes, and fill the default (`yesNoPrimary`). A prompt that marks none fills neither: both
+  answers have the same weight, so a tap is always a choice. A numbered menu is unchanged: its
+  first answer, the one its cursor is on, is filled.
 
 Anything else is offered Open only. The question runs up to the box's top edge, so a card asking
 "Do you want to proceed?" also shows the command that would proceed. The Inbox's cards show a
@@ -619,8 +621,8 @@ prototype Approve.dc.html and Running.dc.html). It is the same in the Terminal a
     question, less the last (the command's one-line description);
   - every answer, the screen's own words in its order and with its number, each at least 48 pt
     tall, the first filled. A `[y/N]` question is offered as No, then Yes, as the Inbox's row
-    offers it, and the prompt's default is the filled one: No for `[y/N]`, Yes for `[Y/n]`, Yes
-    when the prompt marks none (Quick replies, above);
+    offers it, and the prompt's default is the filled one: No for `[y/N]`, Yes for `[Y/n]`, and
+    neither when the prompt marks none (Quick replies, above);
   - a **persistent grant** ("don't ask again", "allow all … during this session", "always") is
     outlined dashed and says what it allows, from its own words and the place: "Allows every
     node --test command in paddock-api." The place is the directory Claude Code names in the

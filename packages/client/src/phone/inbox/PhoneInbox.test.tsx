@@ -241,6 +241,15 @@ describe('Needs you', () => {
         await waitFor(() => expect(origin.keys).toEqual([{ target: 'p-tf', key: 'n', ifRevision: 7 }, { target: 'p-tf', key: 'enter' }]));
     });
 
+    it('fills neither answer on the row for a prompt that marks no default, so a tap is always a choice', async () => {
+        const origin = testHost('origin', [TF]);
+        origin.screens.set('p-tf', 'Install the missing packages? (y/n)');
+        setup([origin]);
+        await waitFor(() => expect(screen.getByTestId('phone-reply-p-tf-y')).toBeTruthy());
+        expect(screen.getByTestId('phone-reply-p-tf-y').getAttribute('data-primary')).toBeNull();
+        expect(screen.getByTestId('phone-reply-p-tf-n').getAttribute('data-primary')).toBeNull();
+    });
+
     it('fills Yes on the row for a [Y/n], whose default is Yes', async () => {
         const origin = testHost('origin', [TF]);
         origin.screens.set('p-tf', 'Install the missing packages? [Y/n]');

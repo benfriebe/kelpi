@@ -281,8 +281,8 @@ export function QuestionCard(props: NeedsYouCardProps): ReactElement {
     const pair = entry?.revision !== null && entry?.revision !== undefined ? yesNoChoices(choices) : null;
     const yes = pair?.yes;
     const no = pair?.no;
-    // The prompt's default (its capital letter) is the filled one; Yes when it marks none.
-    const primary = pair === null ? undefined : yesNoPrimary(pair);
+    // The prompt's default (its capital letter) is the filled one; with none marked, neither is.
+    const primary = pair === null ? null : yesNoPrimary(pair);
     const fallback = item.signal?.body ?? (item.agentKind === null ? 'Waiting for you' : `${agentName(item.agentKind)} has a question`);
     const sub = withHost(item, props.hosts, [askingLine(entry, fallback)]);
     return (

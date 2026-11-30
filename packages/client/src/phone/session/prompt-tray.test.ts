@@ -123,7 +123,7 @@ describe('the answers', () => {
         ]);
     });
 
-    it('fills Yes for a [Y/n], and Yes for a line prompt that marks no default, keeping No first', () => {
+    it('fills Yes for a [Y/n], and neither answer for a line prompt that marks no default, keeping No first', () => {
         const filled = (screen: string): readonly (readonly [string, boolean])[] => {
             const prompt = parsePrompt(screen);
             if (prompt === null) throw new Error('no prompt');
@@ -135,7 +135,7 @@ describe('the answers', () => {
         ]);
         expect(filled('Install the missing packages? (y/n)')).toEqual([
             ['No', false],
-            ['Yes', true]
+            ['Yes', false]
         ]);
     });
 

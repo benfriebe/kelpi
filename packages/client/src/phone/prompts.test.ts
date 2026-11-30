@@ -130,14 +130,15 @@ describe('parsePrompt', () => {
         expect(defaults(['Do you want to proceed?', '❯ 1. Yes', '  2. No'].join('\n'))).toEqual([]);
     });
 
-    it('makes the default the primary of a Yes and No pair, and Yes when the prompt marks none', () => {
-        const primary = (screen: string): string | undefined => {
+    it('makes the default the primary of a Yes and No pair, and neither when the prompt marks none', () => {
+        const primary = (screen: string): string | null | undefined => {
             const pair = yesNoChoices(parsePrompt(screen)?.choices ?? []);
-            return pair === null ? undefined : yesNoPrimary(pair).label;
+            return pair === null ? undefined : (yesNoPrimary(pair)?.label ?? null);
         };
         expect(primary('Apply? [y/N]')).toBe('No');
         expect(primary('Apply? [Y/n]')).toBe('Yes');
-        expect(primary('Apply? (y/n)')).toBe('Yes');
+        expect(primary('Apply? (y/n)')).toBeNull();
+        expect(primary('Apply? [Y/N]')).toBeNull();
         expect(primary(['Do you want to proceed?', '❯ 1. Yes', '  2. No'].join('\n'))).toBeUndefined();
     });
 

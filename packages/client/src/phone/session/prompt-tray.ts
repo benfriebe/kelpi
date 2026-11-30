@@ -182,9 +182,10 @@ export function grantAllows(label: string, givenPlace: string | null): string {
 
 /**
  * The answers in the order the tray offers them: the prompt's own order, numbered as the screen
- * numbers them, the first filled, except a `[y/N]` question, which is offered as No, then Yes, as
- * the Inbox's row offers it, with its default filled: the capital letter (`[y/N]` fills No, `[Y/n]`
- * fills Yes), or Yes when the prompt marks none (`prompts.ts` `yesNoPrimary`).
+ * numbers them, the first filled (a menu's first is the choice its cursor is on), except a `[y/N]`
+ * question, which is offered as No, then Yes, as the Inbox's row offers it, with its default
+ * filled: the capital letter (`[y/N]` fills No, `[Y/n]` fills Yes). A prompt that marks no default
+ * fills neither, so both answers have the same weight (`prompts.ts` `yesNoPrimary`).
  */
 export function trayAnswers(prompt: PhonePrompt, place: string | null): readonly TrayAnswer[] {
     const pair = yesNoChoices(prompt.choices);

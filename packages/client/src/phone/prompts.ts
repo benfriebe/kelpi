@@ -19,7 +19,8 @@
  *     letter in a trailing `(y)` when EVERY choice prints a different one, else its number;
  *   - a `[y/N]` QUESTION as the last line: `y` or `n`, then Enter. The capital letter is the
  *     answer a bare Enter gives (`[y/N]` defaults to No, `[Y/n]` to Yes), and that choice is marked
- *     `isDefault` so the tray and the Inbox can make it the primary button.
+ *     `isDefault` so the tray and the Inbox can make it the primary button. A prompt whose letters
+ *     are one case marks none, and neither answer is primary.
  *
  * The question carries everything between the menu and the box's top edge (or a rule), blank
  * lines dropped, so a card asking "Do you want to proceed?" also shows WHAT would proceed.
@@ -166,11 +167,13 @@ export function yesNoChoices(choices: readonly PhonePromptChoice[]): { readonly 
 
 /**
  * Which of a line prompt's two answers is the primary button: the prompt's own default when it
- * marks one (`[y/N]` is No, `[Y/n]` is Yes), else Yes, as the prototype draws a question row.
+ * marks one (`[y/N]` is No, `[Y/n]` is Yes), else neither. A prompt that marks no default gets two
+ * answers of the same weight, so a tap is always a choice and never the one the phone suggested.
  */
-export function yesNoPrimary(pair: { readonly yes: PhonePromptChoice; readonly no: PhonePromptChoice }): PhonePromptChoice {
+export function yesNoPrimary(pair: { readonly yes: PhonePromptChoice; readonly no: PhonePromptChoice }): PhonePromptChoice | null {
     if (pair.no.isDefault === true) return pair.no;
-    return pair.yes;
+    if (pair.yes.isDefault === true) return pair.yes;
+    return null;
 }
 
 /** The last few non-empty lines, for a prompt this file does not recognise. */

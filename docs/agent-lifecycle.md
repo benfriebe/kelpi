@@ -1382,8 +1382,8 @@ like an agent notification. Unknown pane → ignored.
   (`packages/client/src/state/bridge.ts:390-391`).
 - **Permission**: the browser client asks on the first `pointerdown` in the window
   (browsers grant only from a user gesture; `packages/client/src/App.tsx:619-627`) and
-  posts in-app toasts until granted. Not on a phone, which asks from its Notifications
-  sheet instead (§7.8). The Electron shell needs no permission request:
+  posts in-app toasts until granted. Not on a phone, which asks from the switch in its
+  Settings' Notifications section instead (§7.8). The Electron shell needs no permission request:
   `Notification.isSupported()` is the only gate (`notify.ts:26-30`).
 - Suppression is decided in the daemon (`packages/core/src/agent/notifications.ts`,
   fed by client focus/visibility reports), which simply does not broadcast a
@@ -1537,7 +1537,10 @@ A phone whose page is closed, in the background or locked has no socket to hear 
   a 429's or 503's `Retry-After` (30 s when it names none).
 - **Not done.** Nothing is withdrawn from a phone when a pane stops waiting elsewhere (a
   silent push would cost an iOS subscription); the phone clears a pane's notifications when it
-  shows that pane.
+  shows that pane. Every kind is pushed to every registered phone: a phone that turned
+  finished turns off ("When an agent finishes", phone-ui.md "Notifications") shows an
+  `agent-waiting` push quietly, because its service worker may not drop one. Skipping them
+  here would need `push-subscribe` to carry that choice and `deliver` to honour it.
 
 ## 8. External indicators (menu bar + dock)
 

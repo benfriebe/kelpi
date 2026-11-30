@@ -54,8 +54,13 @@ export interface PushDisplay {
     readonly options: {
         readonly body: string;
         readonly tag: string;
-        /** A newer notification replacing one still shown alerts again; without it Chrome swaps the text silently. */
-        readonly renotify: true;
+        /**
+         * A newer notification replacing one still shown alerts again; without it Chrome swaps the
+         * text silently. False only for a finished turn shown quietly (`sw-state.ts`).
+         */
+        readonly renotify: boolean;
+        /** No sound or vibration: a finished turn the person did not ask to be alerted for. */
+        readonly silent?: boolean;
         readonly icon: string;
         readonly data: PushNotificationData;
     };

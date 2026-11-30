@@ -27,12 +27,17 @@ describe('the worker, as source', () => {
      * would quietly persist one under `/` or `/icon-192.png`. Nothing would notice until an
      * installed app opened to a Bad Gateway page it was serving to itself.
      *
-     * The one `put` there is goes to another cache and holds no response from anywhere: the tap
-     * on a notification, written down for the page to take (`push-payload.ts` `PUSH_OPEN_CACHE`).
+     * The two `put`s there are go to other caches and hold no response from anywhere: the tap
+     * on a notification, written down for the page to take (`push-payload.ts` `PUSH_OPEN_CACHE`),
+     * and the panes the Home Screen badge counts (`sw-state.ts` `PUSH_STATE_CACHE`, a cache the
+     * push handler opens by that name and nothing else).
      */
     it('writes to the cache exactly once, in install, and never puts', () => {
-        expect(source.match(/\.put\s*\(/g)).toHaveLength(1);
+        expect(source.match(/\.put\s*\(/g)).toHaveLength(2);
         expect(source).toMatch(/const records = await caches\.open\(PUSH_OPEN_CACHE\);\s*await records\.put\(PUSH_OPEN_RECORD_PATH, new Response\(pushOpenRecord\(/);
+        expect(source).toMatch(/await cache\.put\(PUSH_BADGE_PATH, new Response\(badgeRecordBody\(next\)/);
+        expect(source).toMatch(/const state = await caches\.open\(PUSH_STATE_CACHE\)/);
+        expect(source.match(/caches\.open\(/g)?.length).toBe(source.match(/caches\.open\((CACHE_NAME|PUSH_OPEN_CACHE|PUSH_STATE_CACHE)\)/g)?.length);
         expect(source.match(/\.addAll\s*\(/g)).toHaveLength(1);
         const install = source.slice(source.indexOf("addEventListener('install'"), source.indexOf("addEventListener('activate'"));
         expect(install).toMatch(/\.addAll\s*\(/);
@@ -47,6 +52,22 @@ describe('the worker, as source', () => {
     it('carries the two tokens the build injects', () => {
         expect(source).toContain("JSON.parse('__KELPI_SW_PRECACHE__')");
         expect(source).toContain('__KELPI_SW_VERSION__');
+    });
+
+    /**
+     * Every push ends in a shown notification (iOS takes the subscription away after a few that
+     * do not), inside `waitUntil`, and before anything else that could fail: the badge is counted
+     * after it, and a failure there is swallowed. `sw-state.ts` decides how it is shown.
+     */
+    it('shows every push, inside waitUntil, before counting it on the badge', () => {
+        const handler = source.slice(source.indexOf("addEventListener('push'"), source.indexOf('async function readText'));
+        expect(handler).toMatch(/event\.waitUntil\(/);
+        const show = handler.indexOf('await worker.registration.showNotification(shown.title, shown.options);');
+        const count = handler.indexOf('await countOnBadge(state, shown.options.data).catch(() => undefined);');
+        expect(show).toBeGreaterThan(0);
+        expect(count).toBeGreaterThan(show);
+        expect(handler).toMatch(/const shown = displayUnderPrefs\(display, prefs\);/);
+        expect(handler).not.toMatch(/return;/);
     });
 
     /** The bypass rule is a `return` with no `respondWith`, not a fetch-and-return. */

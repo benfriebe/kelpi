@@ -1236,12 +1236,17 @@ describe('hosts', () => {
 
         tap('phone-more');
         tap('phone-menu-settings');
+        // Remove lives in the host's sheet, opened from its row.
+        fireEvent.click(screen.getByTestId(/^phone-host-open-phone:/));
+        expect(screenOf()).toBe('settings');
+        expect(screen.getByTestId('phone-shell').getAttribute('data-phone-sheet')).toBe('settings-host');
         fireEvent.click(screen.getByTestId(/^phone-host-remove-phone:/));
         // One tap asks; nothing is forgotten until the second.
         expect(screen.getByTestId(/^phone-host-phone:/)).toBeTruthy();
         expect(h.remotes.get(PAIRING_URL)?.calls).not.toContain('dispose');
         fireEvent.click(screen.getByTestId(/^phone-host-remove-confirm-phone:/));
         expect(screen.queryByTestId(/^phone-host-phone:/)).toBeNull();
+        expect(screen.queryByTestId('phone-host-detail')).toBeNull();
         expect(h.remotes.get(PAIRING_URL)?.calls).toContain('dispose');
         expect(h.hostStorage.map.has(PHONE_HOSTS_KEY)).toBe(false);
         tap('phone-settings-back');
@@ -1423,7 +1428,7 @@ describe('scanning a pairing code', () => {
         tap('phone-host-scan');
         await waitFor(() => expect(screen.getByTestId('phone-qr-error').textContent).toBe('camera access was refused - allow it in the browser settings, or paste the link'));
 
-        tap('phone-qr-sheet-header-close');
+        tap('phone-qr-sheet-close');
         expect(screen.queryByTestId('phone-qr-sheet')).toBeNull();
         expect(screen.getByTestId('phone-host-url')).toBeTruthy();
     });
@@ -1435,13 +1440,13 @@ describe('scanning a pairing code', () => {
         tap('phone-settings-paste');
         tap('phone-host-scan');
         await waitFor(() => expect(qr.live()).toBe(true));
-        tap('phone-qr-sheet-header-close');
+        tap('phone-qr-sheet-close');
         expect(qr.stops()).toBe(1);
         expect(screen.getByTestId('phone-host-sheet')).toBeTruthy();
 
         tap('phone-host-scan');
         await waitFor(() => expect(qr.live()).toBe(true));
-        tap('phone-host-sheet-header-close');
+        tap('phone-host-sheet-close');
         expect(qr.stops()).toBe(2);
         expect(screen.queryByTestId('phone-qr-sheet')).toBeNull();
     });

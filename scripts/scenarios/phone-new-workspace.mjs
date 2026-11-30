@@ -237,6 +237,9 @@ export default async function ({ page, cli, sandbox, rec, d, sleep }) {
             child && (childRow?.parent_id ?? '').toUpperCase() === String(docs.workspace_id).toUpperCase() && (childRow?.group_name ?? null) === null && (childRow?.repos?.length ?? 0) === 0,
             JSON.stringify(childRow)
         );
+        // Created workspaces open their session; Back is the way to the list that now holds them.
+        if (await d.settleDom(page, `document.querySelector('${sel('phone-back')}') !== null`, { ceilingMs: 5_000 })) await page.tap(sel('phone-back'));
+        await d.settleDom(page, `document.querySelector('${sel('phone-root-workspaces')}') !== null`, { ceilingMs: 5_000 });
         await page.tap(sel('phone-root-workspaces'));
         await sleep(400);
         await rec.shot(page, 'phone-workspaces-after');
@@ -244,6 +247,8 @@ export default async function ({ page, cli, sandbox, rec, d, sleep }) {
         await page.send('Emulation.setTouchEmulationEnabled', { enabled: false, maxTouchPoints: 1 });
         await page.send('Emulation.clearDeviceMetricsOverride');
         await page.eval(savedPlace === null ? `localStorage.removeItem('${PLACE_KEY}')` : `localStorage.setItem('${PLACE_KEY}', ${JSON.stringify(savedPlace)})`);
+        // The bottom bar's choice is the phone's too: the next phone scenario opens on the Inbox.
+        await page.eval(`localStorage.removeItem('kelpi.phone.root')`);
         for (const id of created.reverse()) await cli.run(['workspace', 'delete', id, '--force']);
     }
 }

@@ -18,7 +18,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { onClipboardOffer, resetClipboardOffersForTests, type ClipboardOffer } from '../state/clipboard';
 import { PhoneKeyBar } from './PhoneKeyBar';
-import { TerminalPane } from './TerminalPane';
+import { PINCH_ATTRIBUTE, TerminalPane } from './TerminalPane';
 import {
     createFakePhoneWindow,
     createFakePtyApi,
@@ -27,6 +27,7 @@ import {
     type FakePhoneWindow,
     type FakeRenderer
 } from './testing';
+import { PHONE_TERMINAL_FONT_SIZE_KEY, resetPhoneTerminalFontSizeForTests, writePhoneTerminalFontSize } from './phone-font-size';
 import { TERMINAL_SCROLL_ATTRIBUTE } from './touch-scroll';
 
 /** The cell every phone test in this directory uses: 10x20 CSS px. */
@@ -45,6 +46,7 @@ afterEach(() => {
     cleanup();
     observers.restore();
     resetClipboardOffersForTests();
+    resetPhoneTerminalFontSizeForTests();
     vi.useRealTimers();
 });
 
@@ -541,5 +543,170 @@ describe('AND NOT ON DESKTOP', () => {
         expect(h.renderer().wordPresses).toEqual([]);
         expect(offers).toEqual([]);
         off();
+    });
+});
+
+/**
+ * B3: a double tap selects the word under it and offers it, exactly as a long press does, and it
+ * never pastes: the second tap is consumed, so the engine (whose own `touchend` would focus its
+ * textarea, and on iOS offer the platform's Paste) never sees it.
+ */
+describe('a phone pane selects a word on a double tap (B3)', () => {
+    it('selects at the first tap, offers it on the Copy pill, and keeps the second tap off the engine', async () => {
+        const h = await mountPane();
+        h.renderer().wordAtPoint = 'grazingDays';
+        const offers: ClipboardOffer[] = [];
+        const off = onClipboardOffer((offer) => offers.push(offer));
+
+        touch(h.engine, 'touchstart', [finger(400)]);
+        const first = touch(h.engine, 'touchend', [finger(400)]);
+        await act(async () => {
+            await vi.advanceTimersByTimeAsync(120);
+        });
+        touch(h.engine, 'touchstart', [finger(404, 124)]);
+        const second = touch(h.engine, 'touchend', [finger(404, 124)]);
+
+        // The first tap was a tap: the engine had it. The second is the selection's.
+        expect(first.defaultPrevented).toBe(false);
+        expect(second.defaultPrevented).toBe(true);
+        expect(h.engineEvents).toEqual(['touchstart', 'touchend', 'touchstart']);
+        expect(h.renderer().wordPresses).toEqual([{ clientX: 120, clientY: 400 }]);
+        expect(offers).toEqual([{ paneID: 'pane-touch', text: 'grazingDays', bytes: 11 }]);
+        // Nothing was pasted or typed.
+        expect(h.pty.last().input).toEqual([]);
+        off();
+    });
+
+    it('is two taps when the second comes too late', async () => {
+        const h = await mountPane();
+        h.renderer().wordAtPoint = 'grazingDays';
+        touch(h.engine, 'touchstart', [finger(400)]);
+        touch(h.engine, 'touchend', [finger(400)]);
+        await act(async () => {
+            await vi.advanceTimersByTimeAsync(400);
+        });
+        touch(h.engine, 'touchstart', [finger(400)]);
+        const second = touch(h.engine, 'touchend', [finger(400)]);
+        expect(second.defaultPrevented).toBe(false);
+        expect(h.renderer().wordPresses).toEqual([]);
+    });
+});
+
+/**
+ * B3: a pinch sets THIS PHONE's text size: a live scale while the fingers move, the size in words
+ * over the pane, and on release the size is committed to the phone's store (never the daemon's),
+ * the live engine is re-measured at it, and the scale comes off.
+ */
+describe('a pinch sets this phone s text size (B3)', () => {
+    /** A two-finger frame: both fingers in `touches`, as a browser reports them. */
+    function twoFingers(target: HTMLElement, type: 'touchstart' | 'touchmove' | 'touchend', points: { clientX: number; clientY: number }[], changed = points): Event {
+        const event = new Event(type, { bubbles: true, cancelable: true });
+        Object.defineProperty(event, 'touches', { value: points });
+        Object.defineProperty(event, 'changedTouches', { value: changed });
+        act(() => {
+            target.dispatchEvent(event);
+        });
+        return event;
+    }
+    const spread = (half: number): { clientX: number; clientY: number }[] => [
+        { clientX: 195 - half, clientY: 400 },
+        { clientX: 195 + half, clientY: 400 }
+    ];
+
+    async function pinch(h: Awaited<ReturnType<typeof mountPane>>, from: number, to: number): Promise<void> {
+        twoFingers(h.engine, 'touchstart', spread(from).slice(0, 1));
+        twoFingers(h.engine, 'touchstart', spread(from), spread(from).slice(1));
+        twoFingers(h.engine, 'touchmove', spread(to));
+        twoFingers(h.engine, 'touchend', spread(to).slice(0, 1), spread(to).slice(1));
+        twoFingers(h.engine, 'touchend', [], spread(to).slice(0, 1));
+        await act(async () => {
+            await vi.advanceTimersByTimeAsync(200);
+        });
+    }
+
+    it('previews with a scale and the size in words, before anything is committed', async () => {
+        const h = await mountPane();
+        twoFingers(h.engine, 'touchstart', spread(50).slice(0, 1));
+        twoFingers(h.engine, 'touchstart', spread(50), spread(50).slice(1));
+        // Under the pinch slop it is nobody's yet: nothing scales.
+        twoFingers(h.engine, 'touchmove', spread(55));
+        expect(h.host.style.transform).toBe('');
+        twoFingers(h.engine, 'touchmove', spread(65));
+        // 13 x 130/100 is 16.9, which is 17.
+        expect(h.host.style.transform).toMatch(/^scale\(1\.3/);
+        expect(h.root.getAttribute(PINCH_ATTRIBUTE)).toBe('17');
+        expect(h.root.querySelector('[data-testid="terminal-pinch-size-pane-touch"]')?.textContent).toBe('Text size 17');
+        expect(h.renderer().fontSizes).toEqual([]);
+        expect(localStorage.getItem(PHONE_TERMINAL_FONT_SIZE_KEY)).toBeNull();
+    });
+
+    it('commits on release: the phone store, the live engine, and a new grid on a pane this phone sizes', async () => {
+        const h = await mountPane();
+        const resizesBefore = h.pty.last().resizes.length;
+        const rowsBefore = h.renderer().rows;
+        await pinch(h, 50, 65);
+        expect(localStorage.getItem(PHONE_TERMINAL_FONT_SIZE_KEY)).toBe('17');
+        expect(h.renderer().fontSizes).toEqual([17]);
+        // The pane owns its PTY, so the bigger cell is fewer rows, and the daemon is told.
+        expect(h.renderer().rows).toBeLessThan(rowsBefore);
+        expect(h.pty.last().resizes.length).toBeGreaterThan(resizesBefore);
+        expect(h.pty.last().resizes.at(-1)).toEqual(expect.objectContaining({ rows: h.renderer().rows, cols: h.renderer().cols }));
+        // …and the preview is gone, in words and in scale.
+        expect(h.host.style.transform).toBe('');
+        expect(h.root.hasAttribute(PINCH_ATTRIBUTE)).toBe(false);
+        expect(h.root.querySelector('[data-testid="terminal-pinch-size-pane-touch"]')).toBeNull();
+        // A pinch is not input: nothing went to the PTY and the engine never saw the second finger.
+        expect(h.pty.last().input).toEqual([]);
+        expect(h.engineEvents).toEqual(['touchstart']);
+    });
+
+    it('clamps to 9 and 20', async () => {
+        const h = await mountPane();
+        await pinch(h, 40, 160);
+        expect(localStorage.getItem(PHONE_TERMINAL_FONT_SIZE_KEY)).toBe('20');
+        await pinch(h, 160, 20);
+        expect(localStorage.getItem(PHONE_TERMINAL_FONT_SIZE_KEY)).toBe('9');
+    });
+
+    it('a pinch that ends where it started commits nothing and pins nothing', async () => {
+        const h = await mountPane();
+        twoFingers(h.engine, 'touchstart', spread(50).slice(0, 1));
+        twoFingers(h.engine, 'touchstart', spread(50), spread(50).slice(1));
+        twoFingers(h.engine, 'touchmove', spread(70));
+        twoFingers(h.engine, 'touchmove', spread(50));
+        twoFingers(h.engine, 'touchend', spread(50).slice(0, 1), spread(50).slice(1));
+        twoFingers(h.engine, 'touchend', [], spread(50).slice(0, 1));
+        expect(localStorage.getItem(PHONE_TERMINAL_FONT_SIZE_KEY)).toBeNull();
+        expect(h.renderer().fontSizes).toEqual([]);
+        expect(h.host.style.transform).toBe('');
+    });
+
+    it('a cancelled pinch commits nothing', async () => {
+        const h = await mountPane();
+        twoFingers(h.engine, 'touchstart', spread(50).slice(0, 1));
+        twoFingers(h.engine, 'touchstart', spread(50), spread(50).slice(1));
+        twoFingers(h.engine, 'touchmove', spread(80));
+        touch(h.engine, 'touchcancel', []);
+        expect(localStorage.getItem(PHONE_TERMINAL_FONT_SIZE_KEY)).toBeNull();
+        expect(h.host.style.transform).toBe('');
+        expect(h.root.hasAttribute(PINCH_ATTRIBUTE)).toBe(false);
+    });
+
+    it('follows a size set elsewhere on the phone (Settings), live, without a rebuild', async () => {
+        const h = await mountPane();
+        const built = h.renderer();
+        act(() => writePhoneTerminalFontSize(11));
+        await settle();
+        expect(h.renderer()).toBe(built);
+        expect(built.fontSizes).toEqual([11]);
+    });
+});
+
+describe('AND NOT ON DESKTOP: no pinch, and no phone text size', () => {
+    it('ignores the phone size and builds at the size it was given', async () => {
+        writePhoneTerminalFontSize(18);
+        const h = await mountPane({ coarse: false });
+        expect(h.renderer().options?.fontSize).toBeUndefined();
+        expect(h.renderer().fontSizes).toEqual([]);
     });
 });

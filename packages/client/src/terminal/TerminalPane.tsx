@@ -94,10 +94,36 @@ import {
     type TerminalTheme
 } from './renderer';
 import { attachSelectionBuffer, recordSelection } from './selection-buffer';
-import { clearTouchScrollOffset, createTouchScroll, publishTouchScrollOffset } from './touch-scroll';
+import {
+    PHONE_TERMINAL_FONT_SIZE_MAX,
+    PHONE_TERMINAL_FONT_SIZE_MIN,
+    clampPhoneTerminalFontSize,
+    usePhoneTerminalFontSize,
+    writePhoneTerminalFontSize
+} from './phone-font-size';
+import {
+    classifyTwoFinger,
+    clearTouchScrollOffset,
+    createTouchScroll,
+    publishTouchScrollOffset,
+    twoFingerSample,
+    type TwoFingerSample
+} from './touch-scroll';
 
 /** Coalescing window for interactive resizes (terminal-surface.md §5, §15.4). */
 export const DEFAULT_RESIZE_DEBOUNCE_MS = 100;
+
+/**
+ * B3 - on the pane ROOT while a pinch is in flight, with the size it would commit (phone only).
+ * The audit's read, because a CSS scale on the host is otherwise invisible to anything but pixels.
+ */
+export const PINCH_ATTRIBUTE = 'data-terminal-pinch';
+
+/**
+ * B3 - the longest a committed pinch's preview scale may outlive the commit, if nothing redraws
+ * the pane at the new size. The ordinary path takes it off in the same frame as the new size.
+ */
+export const PINCH_PREVIEW_FALLBACK_MS = 600;
 
 /**
  * The longest a CONTINUOUS resize may go without a sync — the debounce's ceiling.
@@ -774,6 +800,26 @@ function TerminalPaneImpl(props: TerminalPaneProps): ReactElement {
     const formFactorWindow = props.formFactorWindow ?? defaultFormFactorWindow();
     const phone = useFormFactor(formFactorWindow) === 'phone';
     const keyboardSettleMs = props.keyboardSettleMs ?? PHONE_KEYBOARD_SETTLE_MS;
+
+    /**
+     * B3 - the size this pane's engine is drawn at: this PHONE's own text size when a pinch has set
+     * one (`terminal/phone-font-size.ts`), else the size the app passed, which is the daemon's.
+     *
+     * The phone's size is local and never reaches the daemon: `pane-font-size` and the ghostty
+     * `font-size` are both shared with the desktop, and a phone 30 cm from an eye wants a different
+     * size from the Mac it is talking to. Off the phone form factor `phoneFontSize` is always null
+     * (the hook subscribes to nothing there), so a desktop pane's font is the prop, as it always was.
+     *
+     * Every place the engine is BUILT reads it through the ref, so a rebuild (a daemon font change, a
+     * retry) builds at the phone's size; a change of the phone's size itself is applied to the live
+     * engine instead, without a rebuild (the layout effect after the engine's).
+     */
+    const phoneFontSize = usePhoneTerminalFontSize(phone);
+    const fontSize = phone && phoneFontSize !== null ? phoneFontSize : props.fontSize;
+    const fontSizeRef = useRef(fontSize);
+    fontSizeRef.current = fontSize;
+    /** The size the live engine is drawn at, so the live change below knows when there is nothing to do. */
+    const appliedFontSizeRef = useRef<number | undefined>(undefined);
     /** The inset the pane's BOX is shrunk by right now; the DOM's own copy of it is the padding. */
     const keyboardInsetRef = useRef(0);
     /**
@@ -804,6 +850,10 @@ function TerminalPaneImpl(props: TerminalPaneProps): ReactElement {
     const [trackingMode, setTrackingMode] = useState<PaneVtModes['mouseTracking']>('none');
     /** Characters currently selected in the engine (§TERM-034); mirrored to the DOM. */
     const [selectionLength, setSelectionLength] = useState(0);
+    /** B3 - the size a pinch in flight would commit, shown over the pane; null when no pinch is. */
+    const [pinchSize, setPinchSize] = useState<number | null>(null);
+    /** B3 - takes a COMMITTED pinch's preview scale off; set by the touch effect, called by the font effect. */
+    const endPinchPreviewRef = useRef<(() => void) | null>(null);
     /**
      * `WxH` at 2 dp — the same `cellSize()` the reporter measures with, published so the audit
      * can compute the cell a pixel lands in and assert a mouse report byte for byte instead of
@@ -1279,10 +1329,10 @@ function TerminalPaneImpl(props: TerminalPaneProps): ReactElement {
             const factory = current.createRenderer ?? createTerminalRenderer;
             const renderer = factory({
                 ...(current.fontFamily !== undefined ? { fontFamily: current.fontFamily } : {}),
-                ...(current.fontSize !== undefined ? { fontSize: current.fontSize } : {}),
+                ...(fontSizeRef.current !== undefined ? { fontSize: fontSizeRef.current } : {}),
                 cellHeightAdjust: resolveCellHeightAdjust(
                     current.cellHeightAdjust,
-                    current.fontSize ?? DEFAULT_FONT_SIZE,
+                    fontSizeRef.current ?? DEFAULT_FONT_SIZE,
                     current.fontFamily ?? DEFAULT_FONT_FAMILY
                 ),
                 // §N17: only when assembly says the pane fill is translucent. Absent (a test
@@ -1293,6 +1343,8 @@ function TerminalPaneImpl(props: TerminalPaneProps): ReactElement {
                     : { allowTransparency: current.allowTransparency }),
                 theme: current.theme ?? resolveTerminalTheme(host)
             });
+            // B3: the size it was built at, which the live change compares against.
+            appliedFontSizeRef.current = fontSizeRef.current;
             // §N17: report what the engine was BUILT with, not what the prop says now.
             setEngineTransparent(current.allowTransparency === true);
             // The poster stays up until THIS engine has the whole screen (see the poster block).
@@ -1657,7 +1709,7 @@ function TerminalPaneImpl(props: TerminalPaneProps): ReactElement {
         // wherever there is no FontFaceSet to wait on (jsdom, an old browser), and it does for
         // every pane after the first. Only a genuinely pending fetch costs a microtask hop, so
         // mounting stays synchronous everywhere it can be.
-        const fonts = loadTerminalFonts(latest.current.fontSize);
+        const fonts = loadTerminalFonts(fontSizeRef.current);
         if (terminalFontsReady()) start();
         else void fonts.then(start, start);
 
@@ -1683,6 +1735,44 @@ function TerminalPaneImpl(props: TerminalPaneProps): ReactElement {
         props.fontSize
     ]);
 
+    /**
+     * B3 - this phone's text size changed (a pinch, or Settings): apply it to the LIVE engine.
+     *
+     * A rebuild is what every other font change gets, and it is wrong here: the person has just
+     * watched the pinch preview the size, and a rebuild would answer with a blank pane, a re-attach
+     * and a replay. Both engines take a size after `open()` (`renderer.setFontSize`), so the engine
+     * re-measures its cell and its canvas in place, and then the pane re-measures its GRID the way
+     * the row-height change below does. What that grid change means depends on who sizes the PTY:
+     *
+     *   - this client OWNS the size: the new cell gives a new grid, the engine and the PTY both
+     *     follow it, and the program in the pane reflows to the phone's new columns;
+     *   - another client owns it (the pane is MIRRORING, #166): the engine stays on the owner's
+     *     grid, so only the canvas changes size, and the clip and pan edges follow it (#178).
+     *
+     * A LAYOUT effect, so the new size is drawn in the same frame the pinch's preview scale comes
+     * off (`pinchPreview` below): no frame shows the old size unscaled. An engine without the live
+     * setter (a fake, a third engine) is rebuilt instead.
+     */
+    useLayoutEffect(() => {
+        const renderer = rendererRef.current;
+        if (renderer === null || appliedFontSizeRef.current === fontSize) {
+            endPinchPreviewRef.current?.();
+            return;
+        }
+        appliedFontSizeRef.current = fontSize;
+        if (renderer.setFontSize === undefined) {
+            endPinchPreviewRef.current?.();
+            restartRef.current?.();
+            return;
+        }
+        const size = fontSize ?? DEFAULT_FONT_SIZE;
+        const current = latest.current;
+        renderer.setFontSize(size, resolveCellHeightAdjust(current.cellHeightAdjust, size, current.fontFamily ?? DEFAULT_FONT_FAMILY));
+        syncGeometry(true);
+        renderer.repaint();
+        endPinchPreviewRef.current?.();
+    }, [fontSize, syncGeometry]);
+
     const cellHeightAdjust = props.cellHeightAdjust;
     const previousCellHeightAdjust = useRef(cellHeightAdjust);
     useEffect(() => {
@@ -1695,7 +1785,7 @@ function TerminalPaneImpl(props: TerminalPaneProps): ReactElement {
         const current = latest.current;
         renderer.remeasure?.(resolveCellHeightAdjust(
             cellHeightAdjust,
-            current.fontSize ?? DEFAULT_FONT_SIZE,
+            fontSizeRef.current ?? DEFAULT_FONT_SIZE,
             current.fontFamily ?? DEFAULT_FONT_FAMILY
         ));
         syncGeometry(true);
@@ -1791,7 +1881,7 @@ function TerminalPaneImpl(props: TerminalPaneProps): ReactElement {
                     ? undefined
                     : resolveCellHeightAdjust(
                           current.cellHeightAdjust,
-                          current.fontSize ?? DEFAULT_FONT_SIZE,
+                          fontSizeRef.current ?? DEFAULT_FONT_SIZE,
                           current.fontFamily ?? DEFAULT_FONT_FAMILY
                       )
             );
@@ -2064,6 +2154,24 @@ function TerminalPaneImpl(props: TerminalPaneProps): ReactElement {
         if (host === null) return;
         const reporter = mouseRef.current;
 
+        /** The word under a point, offered on the Copy pill: the long press's, and the double tap's. */
+        const selectWord = (point: { clientX: number; clientY: number }): void => {
+            const renderer = rendererRef.current;
+            if (renderer === null) return;
+            // `selectWordAt` is optional on the interface: the fallback engine has no
+            // long-press selection, and a pane on it simply does not select (see
+            // `renderer.ts`). A press on blank space returns true and selects nothing, which
+            // is why the read below is what decides whether anything happened.
+            if (renderer.selectWordAt?.(point.clientX, point.clientY) !== true) return;
+            const text = renderer.selection();
+            if (text === '') return;
+            // The pill, not the clipboard: a long press has no transient activation behind
+            // it, so `navigator.clipboard.writeText` is refused on every mobile browser. C4's
+            // Copy pill IS the tap that has one, and this reuses it rather than growing a
+            // second surface (`state/clipboard.ts`).
+            offerSelection(paneID, text);
+        };
+
         const scroller = createTouchScroll({
             scrollLines: (delta) => rendererRef.current?.scrollLines(delta),
             scrollOffset: () => rendererRef.current?.scrollOffset() ?? 0,
@@ -2106,22 +2214,10 @@ function TerminalPaneImpl(props: TerminalPaneProps): ReactElement {
                 reporter?.down(at);
                 reporter?.up(at);
             },
-            onLongPress: (point) => {
-                const renderer = rendererRef.current;
-                if (renderer === null) return;
-                // `selectWordAt` is optional on the interface: the fallback engine has no
-                // long-press selection, and a pane on it simply does not select (see
-                // `renderer.ts`). A press on blank space returns true and selects nothing, which
-                // is why the read below is what decides whether anything happened.
-                if (renderer.selectWordAt?.(point.clientX, point.clientY) !== true) return;
-                const text = renderer.selection();
-                if (text === '') return;
-                // The pill, not the clipboard: a long press has no transient activation behind
-                // it, so `navigator.clipboard.writeText` is refused on every mobile browser. C4's
-                // Copy pill IS the tap that has one, and this reuses it rather than growing a
-                // second surface (`state/clipboard.ts`).
-                offerSelection(paneID, text);
-            },
+            onLongPress: selectWord,
+            // B3: a double tap is the same word and the same pill, and never a paste (see
+            // `touch-scroll.ts`'s header for why the first tap is still a tap).
+            onDoubleTap: selectWord,
             /*
              * A tap on a link offers it: the owner, 2026-10-18, "you also can't click a link to
              * open it". The question is the plain-click menu's (`probe-terminal-target`, no side
@@ -2162,16 +2258,110 @@ function TerminalPaneImpl(props: TerminalPaneProps): ReactElement {
          * value is unchanged in meaning - "the engine must not also see this" - and it says yes
          * for every event of a reported gesture, which is what the old branch did too.
          */
-        let panTouch: { x: number; y: number; remainder: number; reportsMouse: boolean } | null = null;
-        const midpoint = (event: TouchEvent): { x: number; y: number } => ({
-            x: (event.touches[0]!.clientX + event.touches[1]!.clientX) / 2,
-            y: (event.touches[0]!.clientY + event.touches[1]!.clientY) / 2
-        });
+        /*
+         * TWO FINGERS: a pinch, or a pan of a mirrored grid (B3, and #178 before it).
+         *
+         * The pan was the only two-finger gesture (terminal-surface.md §5.1): over a grid sized by
+         * another client, a two-finger drag pans the canvas. B3 adds the pinch, which sets THIS
+         * PHONE's text size, and the two are told apart by what moves first
+         * (`touch-scroll.ts` `classifyTwoFinger`): the distance between the fingers (a pinch) or
+         * their midpoint with the distance holding (a pan). The answer is held for the gesture.
+         * Nothing moves until it is decided, so a pinch never pans and a pan never zooms; the pan
+         * then catches up from where the fingers started, so it loses no distance to the decision.
+         * A pane that is not mirroring has nothing to pan, and two fingers there can only pinch.
+         *
+         * A two-finger gesture is consumed from its second touch to the last lift, in both mouse
+         * modes: the engine never sees it, an application is told nothing about a pinch, and the
+         * finger left on the glass after the other lifts never becomes a tap.
+         */
+        let twoFinger: {
+            readonly start: TwoFingerSample;
+            readonly panAllowed: boolean;
+            readonly reportsMouse: boolean;
+            mode: 'undecided' | 'pan' | 'pinch';
+            /** The pan's last midpoint, which the next move's delta is measured from. */
+            x: number;
+            y: number;
+            remainder: number;
+        } | null = null;
+
+        /*
+         * The pinch's live preview: a CSS scale on the host, about the point between the fingers.
+         * A transform rather than a font change per frame, because a transform costs the engine
+         * nothing (it does not know it is being scaled), and the size the person is choosing is
+         * also shown in words (the pane's `pinchSize`, below). On release the size is committed to
+         * the phone's store, the live engine is re-measured at it (the layout effect above), and
+         * THAT effect takes the scale off, so the frame that drops the preview is the frame that
+         * draws the new size.
+         */
+        let pinch: { readonly startSize: number; size: number; committing: boolean; fallback: ReturnType<typeof setTimeout> | null } | null = null;
+        const endPinchPreview = (): void => {
+            if (pinch === null) return;
+            if (pinch.fallback !== null) clearTimeout(pinch.fallback);
+            pinch = null;
+            host.style.removeProperty('transform');
+            host.style.removeProperty('transform-origin');
+            host.style.removeProperty('will-change');
+            root?.removeAttribute(PINCH_ATTRIBUTE);
+            setPinchSize(null);
+        };
+        // Only a COMMITTED pinch is ended from outside: the layout effect runs on renders that
+        // have nothing to do with a pinch still under the person's fingers.
+        endPinchPreviewRef.current = () => {
+            if (pinch?.committing === true) endPinchPreview();
+        };
+        const beginPinch = (start: TwoFingerSample): void => {
+            const startSize = fontSizeRef.current ?? DEFAULT_FONT_SIZE;
+            const box = host.getBoundingClientRect();
+            pinch = { startSize, size: clampPhoneTerminalFontSize(startSize), committing: false, fallback: null };
+            host.style.transformOrigin = `${String(start.x - box.left)}px ${String(start.y - box.top)}px`;
+            host.style.willChange = 'transform';
+            root?.setAttribute(PINCH_ATTRIBUTE, String(pinch.size));
+            setPinchSize(pinch.size);
+        };
+        const updatePinch = (ratio: number): void => {
+            if (pinch === null || pinch.committing || !Number.isFinite(ratio) || ratio <= 0) return;
+            const wanted = pinch.startSize * ratio;
+            // The preview stops where the clamp does, so the scale shown is a size that can be had.
+            const shown = Math.max(PHONE_TERMINAL_FONT_SIZE_MIN, Math.min(PHONE_TERMINAL_FONT_SIZE_MAX, wanted));
+            host.style.transform = `scale(${String(shown / pinch.startSize)})`;
+            const size = clampPhoneTerminalFontSize(wanted);
+            if (size === pinch.size) return;
+            pinch.size = size;
+            root?.setAttribute(PINCH_ATTRIBUTE, String(size));
+            setPinchSize(size);
+        };
+        const commitPinch = (): void => {
+            if (pinch === null || pinch.committing) return;
+            pinch.committing = true;
+            // A pinch that ends where it started changes nothing, and in particular does not pin
+            // the phone to the daemon's current size: a phone with no size of its own keeps none.
+            if (pinch.size === pinch.startSize) {
+                endPinchPreview();
+                return;
+            }
+            // The phone's store, never the daemon's: see `phone-font-size.ts`. Every phone pane
+            // follows; this one ends its preview when its engine has drawn the new size.
+            writePhoneTerminalFontSize(pinch.size);
+            // …and if no render comes (nothing changed after all), the preview must not stick.
+            pinch.fallback = setTimeout(endPinchPreview, PINCH_PREVIEW_FALLBACK_MS);
+        };
+
         const onStart = (event: TouchEvent): void => {
-            if (panTouch !== null || (event.touches.length === 2 && mirrorRef.current !== null && clipRef.current !== null)) {
+            if (twoFinger !== null || event.touches.length >= 2) {
                 scroller.cancel();
-                if (event.touches.length === 2) {
-                    panTouch = { ...midpoint(event), remainder: 0, reportsMouse: reporter?.active === true };
+                if (twoFinger === null && event.touches.length === 2) {
+                    const start = twoFingerSample(event.touches[0]!, event.touches[1]!);
+                    twoFinger = {
+                        start,
+                        // The pan is #178's: only over a mirrored grid that this box is clipping.
+                        panAllowed: mirrorRef.current !== null && clipRef.current !== null,
+                        reportsMouse: reporter?.active === true,
+                        mode: 'undecided',
+                        x: start.x,
+                        y: start.y,
+                        remainder: 0
+                    };
                 }
                 consume(event);
                 return;
@@ -2190,40 +2380,54 @@ function TerminalPaneImpl(props: TerminalPaneProps): ReactElement {
             if (scroller.start(event)) consume(event);
         };
         const onMove = (event: TouchEvent): void => {
-            if (panTouch !== null) {
-                if (event.touches.length === 2 && mirrorRef.current !== null) {
-                    const point = midpoint(event);
-                    const axes = panMirror(panTouch.x - point.x, panTouch.y - point.y);
-                    if (!axes.y) {
-                        const height = rendererRef.current?.cellSize().height ?? 0;
-                        panTouch.remainder += panTouch.y - point.y;
-                        const lines = height > 0 ? Math.trunc(panTouch.remainder / height) : 0;
-                        panTouch.remainder -= lines * height;
-                        if (lines !== 0) {
-                            if (panTouch.reportsMouse) reporter?.wheel({ clientX: point.x, clientY: point.y,
-                                deltaX: 0, deltaY: lines, deltaMode: 1 });
-                            else rendererRef.current?.scrollLines(lines);
-                        }
-                    }
-                    panTouch.x = point.x;
-                    panTouch.y = point.y;
-                }
+            if (twoFinger !== null) {
                 consume(event);
+                if (event.touches.length < 2) return;
+                const now = twoFingerSample(event.touches[0]!, event.touches[1]!);
+                if (twoFinger.mode === 'undecided') {
+                    const kind = classifyTwoFinger(twoFinger.start, now, twoFinger.panAllowed);
+                    if (kind === 'undecided') return;
+                    twoFinger.mode = kind;
+                    if (kind === 'pinch') beginPinch(twoFinger.start);
+                }
+                if (twoFinger.mode === 'pinch') {
+                    updatePinch(twoFinger.start.distance > 0 ? now.distance / twoFinger.start.distance : 1);
+                    return;
+                }
+                if (mirrorRef.current === null) return;
+                const axes = panMirror(twoFinger.x - now.x, twoFinger.y - now.y);
+                if (!axes.y) {
+                    const height = rendererRef.current?.cellSize().height ?? 0;
+                    twoFinger.remainder += twoFinger.y - now.y;
+                    const lines = height > 0 ? Math.trunc(twoFinger.remainder / height) : 0;
+                    twoFinger.remainder -= lines * height;
+                    if (lines !== 0) {
+                        if (twoFinger.reportsMouse) reporter?.wheel({ clientX: now.x, clientY: now.y,
+                            deltaX: 0, deltaY: lines, deltaMode: 1 });
+                        else rendererRef.current?.scrollLines(lines);
+                    }
+                }
+                twoFinger.x = now.x;
+                twoFinger.y = now.y;
                 return;
             }
             if (scroller.move(event)) consume(event);
         };
         const onEnd = (event: TouchEvent): void => {
-            if (panTouch !== null) {
+            if (twoFinger !== null) {
+                // The pinch ends when the first finger lifts: that is the release the person meant.
+                if (twoFinger.mode === 'pinch' && event.touches.length < 2) commitPinch();
                 // Consume through the final lift; the remaining finger must never become a tap.
-                if (event.touches.length === 0) panTouch = null;
+                if (event.touches.length === 0) twoFinger = null;
                 consume(event);
                 return;
             }
             if (scroller.end(event)) consume(event);
         };
         const onCancel = (): void => {
-            panTouch = null;
+            // A cancelled pinch commits nothing: the platform took the gesture, not the person.
+            if (pinch !== null && !pinch.committing) endPinchPreview();
+            twoFinger = null;
             scroller.cancel();
             reporter?.reset();
         };
@@ -2248,6 +2452,10 @@ function TerminalPaneImpl(props: TerminalPaneProps): ReactElement {
             host.removeEventListener('touchend', onEnd, { capture: true });
             host.removeEventListener('touchcancel', onCancel, { capture: true });
             scroller.cancel();
+            // A pinch in flight when the engine goes (a restart, the form factor flipping) leaves
+            // no scale behind on the host; one already committed has been written to the store.
+            endPinchPreview();
+            endPinchPreviewRef.current = null;
             offScroll?.();
             clearTouchScrollOffset(rootRef.current);
         };
@@ -3005,6 +3213,26 @@ function TerminalPaneImpl(props: TerminalPaneProps): ReactElement {
                     className="pointer-events-none absolute top-0 right-0 left-0 h-2"
                     style={{ background: 'linear-gradient(to top, transparent, var(--kelpi-border, #24242B))',
                         borderTop: '1px solid var(--kelpi-fg-tertiary, #6A6A72)' }} />
+            ) : null}
+            {pinchSize !== null ? (
+                /*
+                 * B3 - the size a pinch would commit, in words, at the top of the pane where the
+                 * fingers are not. The scale preview shows what it will look like; this says what
+                 * it IS, which a scale cannot (a phone only, since only a phone pinches).
+                 */
+                <div
+                    role="status"
+                    data-testid={`terminal-pinch-size-${paneID}`}
+                    className="pointer-events-none absolute top-3 left-1/2 -translate-x-1/2 rounded-full px-3 py-1 text-sm font-semibold whitespace-nowrap shadow-lg"
+                    style={{
+                        zIndex: 5,
+                        border: '1px solid var(--kelpi-border, #24242B)',
+                        color: 'var(--kelpi-fg, #E6E6EA)',
+                        backgroundColor: 'var(--kelpi-header-bg, #13131A)'
+                    }}
+                >
+                    {`Text size ${String(pinchSize)}`}
+                </div>
             ) : null}
             {status === 'error' ? (
                 // Interactive on purpose (it used to be `pointer-events-none`): the placeholder

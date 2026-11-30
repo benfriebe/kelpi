@@ -70,6 +70,25 @@
  * already receiving turn into a scrollback scroll under it, and the reverse is worse: a tail that
  * started as a viewport scroll must not start writing bytes to a PTY halfway through.
  *
+ * ## B3: a double tap selects a word, and two fingers either pan or pinch
+ *
+ * The phone UI rebuild (kelpi-docs `mobile-ui-rebuild/DESIGN.md` §4.2) added two gestures, and
+ * this file holds the arithmetic for both; the pane does what they mean (`TerminalPane`).
+ *
+ *   - **A double tap selects the word under it, and never pastes.** Double tap to paste is the
+ *     most complained-about default in the mobile terminals the research read ("I accidentally
+ *     paste my clipboard into random files"), so a second tap that lands within
+ *     {@link DOUBLE_TAP_MS} and {@link DOUBLE_TAP_SLOP_PX} of the first is the long press's word
+ *     selection instead ({@link TouchScrollHost.onDoubleTap}), and it is CONSUMED: the engine does
+ *     not see it (no second focus, no synthesized click, no platform paste callout), and an
+ *     application that reports the mouse is not told about it either, as it is not told about a
+ *     long press. The FIRST tap was an ordinary tap when it happened and stays one: telling a
+ *     single tap from the first of two would mean holding every tap for 300 ms, and a terminal
+ *     that waits that long to raise its keyboard reads as broken.
+ *   - **Two fingers**: {@link classifyTwoFinger} tells a pinch from a two-finger pan by what moved
+ *     first, the DISTANCE between the fingers or their MIDPOINT, so the pan of a mirrored grid
+ *     (terminal-surface.md §5.1, #178) keeps working and a pinch changes this phone's text size.
+ *
  * ## The numbers, and where they come from
  *
  * Everything below is a constant with a reason, because a gesture threshold with no reason is a
@@ -138,6 +157,63 @@ export const MOMENTUM_MAX_VELOCITY = 6;
  */
 export const MOMENTUM_DECAY_MS = 325;
 
+/**
+ * B3: the longest gap between two taps that makes them a double tap, release to release. 300 ms is
+ * the platforms' own (Android's `ViewConfiguration` double-tap timeout is 300 ms; iOS is close to
+ * it), so a person's double tap here is the same speed as everywhere else on the phone.
+ */
+export const DOUBLE_TAP_MS = 300;
+
+/**
+ * B3: how far apart the two taps may land. 24 px is about one fingertip: a second tap that lands
+ * a word away is a second tap somewhere else, not a double tap.
+ */
+export const DOUBLE_TAP_SLOP_PX = 24;
+
+/**
+ * B3: how much the distance between two fingers must change before they are a PINCH. 24 px is
+ * three touch slops: fingers that move together (a pan) wobble apart by a few pixels, and a pinch
+ * that means anything changes the distance by far more.
+ */
+export const PINCH_SLOP_PX = 24;
+
+/**
+ * B3: how far the two fingers' midpoint must travel, with the distance holding, before they are a
+ * PAN. The same 24 px, so neither reading is favoured: whichever moves that far first decides.
+ */
+export const PAN_SLOP_PX = 24;
+
+/** Two contacts, reduced to what the two-finger rule reads. */
+export interface TwoFingerSample {
+    readonly distance: number;
+    readonly x: number;
+    readonly y: number;
+}
+
+/** The midpoint of two contacts and the distance between them. */
+export function twoFingerSample(a: TouchPointLike, b: TouchPointLike): TwoFingerSample {
+    return {
+        distance: Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY),
+        x: (a.clientX + b.clientX) / 2,
+        y: (a.clientY + b.clientY) / 2
+    };
+}
+
+/**
+ * B3: what two fingers are doing, from where they started and where they are.
+ *
+ * A PINCH changes the distance between the fingers; a PAN moves both fingers the same way and
+ * keeps it. So: past {@link PINCH_SLOP_PX} of distance change it is a pinch, past
+ * {@link PAN_SLOP_PX} of midpoint travel with the distance still inside the pinch slop it is a pan
+ * (when there is anything to pan: `panAllowed` is the pane mirroring another client's grid), and
+ * otherwise nobody knows yet. The caller decides once and holds the answer for the gesture.
+ */
+export function classifyTwoFinger(start: TwoFingerSample, now: TwoFingerSample, panAllowed: boolean): 'pinch' | 'pan' | 'undecided' {
+    if (Math.abs(now.distance - start.distance) >= PINCH_SLOP_PX) return 'pinch';
+    if (panAllowed && Math.hypot(now.x - start.x, now.y - start.y) >= PAN_SLOP_PX) return 'pan';
+    return 'undecided';
+}
+
 /** A frame loop. Returns a cancel; the default is `requestAnimationFrame`. */
 export type FrameScheduler = (frame: (now: number) => void) => () => void;
 
@@ -167,6 +243,12 @@ export interface TouchScrollHost {
      * pane asks the daemon whether a link is under it (`TerminalPane`'s link offer).
      */
     onTap?(point: TouchPointLike): void;
+    /**
+     * B3: a second tap within {@link DOUBLE_TAP_MS} and {@link DOUBLE_TAP_SLOP_PX} of the first, at
+     * the FIRST tap's origin. In both modes: the second tap is consumed and neither `reportClick`
+     * nor `onTap` is called for it. Absent, a second tap is a tap like any other.
+     */
+    onDoubleTap?(point: TouchPointLike): void;
     /**
      * Is an application reporting the mouse right now? Read ONCE, at the start of each gesture,
      * and held for the whole of it including its momentum tail - see the header.
@@ -267,6 +349,12 @@ export function createTouchScroll(host: TouchScrollHost, options: TouchScrollOpt
     let cancelFrame: (() => void) | null = null;
     let velocity = 0;
     let lastFrameAt = 0;
+    /**
+     * B3: the last plain tap, for the double tap. Cleared by the double tap it starts, and by any
+     * gesture that is not a tap (a drag, a long press, a second finger), so "tap, drag, tap" is
+     * two taps and not a double tap.
+     */
+    let lastTap: { at: number; x: number; y: number } | null = null;
 
     const clearPressTimer = (): void => {
         cancelPress?.();
@@ -287,6 +375,7 @@ export function createTouchScroll(host: TouchScrollHost, options: TouchScrollOpt
         reporting = false;
         residual = 0;
         samples = [];
+        lastTap = null;
     };
 
     /**
@@ -375,10 +464,12 @@ export function createTouchScroll(host: TouchScrollHost, options: TouchScrollOpt
             return pressed;
         },
         start(event): boolean {
-            // A second finger is not a gesture this terminal has: pinch does nothing (the font
-            // size is a setting), and a two-finger drag is not a scroll either. Whatever was in
-            // flight stops, and nothing takes its place.
+            // A second finger is not a gesture THIS MACHINE has: two fingers are the pane's (B3:
+            // a pinch sets the phone's text size, and over a mirrored grid a two-finger drag pans
+            // it, `classifyTwoFinger`), and the pane takes them before they reach here. Whatever
+            // was in flight stops, and nothing takes its place.
             const point = only(event.touches);
+            if (point === null) lastTap = null;
             stopMomentum();
             clearPressTimer();
             residual = 0;
@@ -457,6 +548,8 @@ export function createTouchScroll(host: TouchScrollHost, options: TouchScrollOpt
                 gesture = 'scroll';
                 clearPressTimer();
                 pressed = false;
+                // A drag between two taps makes them two taps.
+                lastTap = null;
             }
             residual += point.clientY - lastY;
             lastX = point.clientX;
@@ -482,9 +575,32 @@ export function createTouchScroll(host: TouchScrollHost, options: TouchScrollOpt
                 reporting = false;
                 // A long press is ours in both modes, because the word it selected must not be
                 // cleared by the tap that made it - and an application is told nothing about it.
-                if (wasPressed) return true;
+                if (wasPressed) {
+                    lastTap = null;
+                    return true;
+                }
                 if (!wasPress) return false;
                 const origin = { clientX: originX, clientY: originY };
+                /*
+                 * B3: THE SECOND TAP OF A DOUBLE TAP is the word under the first, and nobody else's
+                 * business: consumed (so the engine raises no keyboard, the browser synthesizes no
+                 * click and the platform offers no paste), and not reported to an application, as
+                 * a long press is not. The selection is at the FIRST tap's point, which is where
+                 * the person aimed; the second lands wherever the thumb came down again.
+                 */
+                const time = now();
+                const previous = lastTap;
+                if (
+                    host.onDoubleTap !== undefined &&
+                    previous !== null &&
+                    time - previous.at <= DOUBLE_TAP_MS &&
+                    Math.hypot(originX - previous.x, originY - previous.y) <= DOUBLE_TAP_SLOP_PX
+                ) {
+                    lastTap = null;
+                    host.onDoubleTap({ clientX: previous.x, clientY: previous.y });
+                    return true;
+                }
+                lastTap = { at: time, x: originX, y: originY };
                 // #123: THE ONE GESTURE AN APPLICATION IS TOLD IS A CLICK. A contact that never
                 // passed the slop is a tap, and an application that turned mouse reporting on
                 // asked to be told about clicks. A drag - the other branch - is told nothing

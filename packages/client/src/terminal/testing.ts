@@ -433,6 +433,23 @@ export class FakeRenderer implements TerminalRenderer {
         this.remeasures.push(cellHeightAdjust);
     }
 
+    /**
+     * B3 - every live font size change (the phone's pinch), in order.
+     *
+     * The cell follows it in proportion to the size the renderer was BUILT with (13 when the
+     * options named none, which is `DEFAULT_FONT_SIZE`), so the pane's re-measure after a pinch
+     * sees a different grid exactly as it would against a real engine.
+     */
+    readonly fontSizes: number[] = [];
+
+    setFontSize(size: number): void {
+        if (this.disposed) return;
+        const built = this.options?.fontSize ?? 13;
+        const previous = this.fontSizes.at(-1) ?? built;
+        this.fontSizes.push(size);
+        this.cell = { width: (this.cell.width * size) / previous, height: (this.cell.height * size) / previous };
+    }
+
     revealMatch(match: TerminalMatchLocation): void {
         this.revealed.push(match);
     }

@@ -36,7 +36,7 @@ import { PhoneGlyph } from '../glyphs';
 import { Avatar, Card, RowDivider } from '../kit';
 import { HostDot } from '../parts';
 import { phoneStyle } from '../style';
-import { PHONE_SAFE_AREA, useDialogFocus } from '../ui';
+import { PHONE_BOTTOM_GUTTER, PHONE_SAFE_AREA, useDialogFocus } from '../ui';
 import { phoneSearchActions, type PhoneSearchAction, type PhoneSearchActionContext } from './actions';
 import type { MatchRange } from './fuzzy';
 import { useKeyboardInset } from './keyboard-room';
@@ -315,7 +315,7 @@ export function PhoneSearchSheet(props: PhoneSearchSheetProps): ReactElement {
                 color: tokens.textPrimary,
                 paddingTop: `calc(${PHONE_SAFE_AREA.top} + 8px)`,
                 // Above the keyboard while it is up; above the home indicator while it is not.
-                paddingBottom: inset > 0 ? `${String(inset)}px` : PHONE_SAFE_AREA.bottom,
+                paddingBottom: inset > 0 ? `${String(inset)}px` : PHONE_BOTTOM_GUTTER,
                 paddingLeft: PHONE_SAFE_AREA.left,
                 paddingRight: PHONE_SAFE_AREA.right
             }}

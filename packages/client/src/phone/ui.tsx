@@ -35,6 +35,17 @@ export const PHONE_SAFE_AREA = {
     right: 'calc(env(safe-area-inset-right))'
 } as const;
 
+/**
+ * The space under anything docked to the bottom edge: the home indicator's inset, but never less
+ * than 16 px.
+ *
+ * Android reports no safe area for a display's rounded corners, so a control docked flush to the
+ * bottom (New's Create, the session toolbar's Next, Search's field) had its corner clipped by the
+ * glass on the owner's phone (device round, 2026-12-01). 16 px keeps a pill button inside a corner
+ * radius of about 60 px; a phone with a home indicator already reports more and gets that.
+ */
+export const PHONE_BOTTOM_GUTTER = 'max(env(safe-area-inset-bottom), 16px)';
+
 export interface PhoneButtonProps {
     readonly testID: string;
     readonly onClick: () => void;
@@ -176,7 +187,7 @@ export function PhoneSheet(props: PhoneSheetProps): ReactElement | null {
                     background: tokens.surfaceBackground,
                     color: tokens.textPrimary,
                     boxShadow: '0 -4px 24px rgba(0, 0, 0, 0.35)',
-                    paddingBottom: PHONE_SAFE_AREA.bottom,
+                    paddingBottom: PHONE_BOTTOM_GUTTER,
                     ...(bottom
                         ? { paddingLeft: PHONE_SAFE_AREA.left, paddingRight: PHONE_SAFE_AREA.right }
                         : { paddingTop: PHONE_SAFE_AREA.top, paddingLeft: PHONE_SAFE_AREA.left })

@@ -115,7 +115,7 @@ export function PhoneSessionToolbar(props: PhoneSessionToolbarProps): ReactEleme
             aria-label="Session"
             data-testid="phone-session-toolbar"
             {...{ [TOAST_FLOOR_ATTR]: '' }}
-            className="flex shrink-0 items-center gap-[6px] border-t px-2"
+            className="flex shrink-0 items-center gap-[6px] border-t px-3"
             style={{ height: PHONE_SESSION_TOOLBAR_PX, borderColor: tokens.divider, background: phoneStyle.sunken }}
         >
             <button

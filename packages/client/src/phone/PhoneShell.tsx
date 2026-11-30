@@ -122,7 +122,7 @@ import { useNoteHostsSeen } from './settings/host-status';
 import { PHONE_SETTINGS_SHEETS, PhoneSettings } from './settings/PhoneSettings';
 import { phoneStyle, phoneThemeVars } from './style';
 import { PhoneSwitcherSheet } from './switcher/PhoneSwitcherSheet';
-import { PHONE_SAFE_AREA, PhoneButton } from './ui';
+import { PHONE_BOTTOM_GUTTER, PHONE_SAFE_AREA, PhoneButton } from './ui';
 import type { PhoneView } from './view';
 import { PhoneWorkspaces } from './workspaces/PhoneWorkspaces';
 
@@ -1385,7 +1385,7 @@ export function PhoneShell(props: PhoneShellProps): ReactElement {
             {chromeInputFocused ? (
                 <PhoneKeyboardSpacer formFactorWindow={props.formFactorWindow} />
             ) : (
-                <div aria-hidden className="shrink-0" style={{ height: PHONE_SAFE_AREA.bottom, background: keyboardUp ? 'transparent' : phoneStyle.sunken }} />
+                <div aria-hidden className="shrink-0" style={{ height: keyboardUp ? PHONE_SAFE_AREA.bottom : PHONE_BOTTOM_GUTTER, background: keyboardUp ? 'transparent' : phoneStyle.sunken }} />
             )}
         </div>
     );

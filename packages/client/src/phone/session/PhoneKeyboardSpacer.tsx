@@ -21,7 +21,7 @@ import type { ReactElement } from 'react';
 
 import { defaultFormFactorWindow, useSoftKeyboardInset, type FormFactorWindow } from '../../chrome/form-factor';
 import { phoneStyle } from '../style';
-import { PHONE_SAFE_AREA } from '../ui';
+import { PHONE_BOTTOM_GUTTER } from '../ui';
 
 export function PhoneKeyboardSpacer(props: { readonly formFactorWindow?: FormFactorWindow | undefined }): ReactElement {
     const inset = useSoftKeyboardInset(props.formFactorWindow ?? defaultFormFactorWindow());
@@ -32,7 +32,7 @@ export function PhoneKeyboardSpacer(props: { readonly formFactorWindow?: FormFac
             data-inset={inset}
             className="shrink-0"
             // Over a keyboard the home indicator's inset is under the keyboard too.
-            style={{ height: inset > 0 ? inset : PHONE_SAFE_AREA.bottom, background: phoneStyle.sunken }}
+            style={{ height: inset > 0 ? inset : PHONE_BOTTOM_GUTTER, background: phoneStyle.sunken }}
         />
     );
 }

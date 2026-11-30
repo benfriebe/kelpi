@@ -21,7 +21,7 @@ import { useModalPresence } from '../../chrome/modal-presence';
 import { tokens } from '../../chrome/tokens';
 import { PhoneGlyph } from '../glyphs';
 import { phoneStyle } from '../style';
-import { PHONE_SAFE_AREA, useDialogFocus } from '../ui';
+import { PHONE_BOTTOM_GUTTER, PHONE_SAFE_AREA, useDialogFocus } from '../ui';
 import { IconButton } from './parts';
 
 /**
@@ -172,7 +172,7 @@ export function Sheet(props: SheetProps): ReactElement | null {
                     borderColor: phoneStyle.raisedBorder,
                     color: tokens.textPrimary,
                     boxShadow: '0 -16px 40px rgba(0, 0, 0, 0.45)',
-                    paddingBottom: PHONE_SAFE_AREA.bottom,
+                    paddingBottom: PHONE_BOTTOM_GUTTER,
                     paddingLeft: PHONE_SAFE_AREA.left,
                     paddingRight: PHONE_SAFE_AREA.right
                 }}

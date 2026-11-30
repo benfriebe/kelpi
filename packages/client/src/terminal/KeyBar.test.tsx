@@ -988,7 +988,7 @@ describe('KeyBar in a terminal pane', () => {
      * (modifiers 46, arrows 34, Enter 40); the BUTTON is the bar's full height, so the target a thumb
      * has is 49 px tall whatever the drawn key is.
      */
-    it('draws 40 px keys on a 50 px bar, each key a full-height target, at the prototype widths', async () => {
+    it('draws 40 px keys on a 50 px bar, each key a full-height target, at the integration widths', async () => {
         const h = await mountPane();
         expect(h.bar?.style.height).toBe(`${KEY_BAR_HEIGHT_PX}px`);
         expect(KEY_BAR_HEIGHT_PX).toBe(50);
@@ -1000,10 +1000,10 @@ describe('KeyBar in a terminal pane', () => {
             widths[button.getAttribute('data-terminal-key') ?? ''] = Number.parseInt(cap.style.minWidth, 10);
         }
         expect(KEY_CAP_HEIGHT_PX).toBe(40);
-        expect([widths['esc'], widths['ctrl'], widths['alt']]).toEqual([46, 46, 46]);
-        expect([widths['left'], widths['down'], widths['up'], widths['right']]).toEqual([34, 34, 34, 34]);
-        expect(widths['enter']).toBe(40);
-        for (const width of Object.values(widths)) expect(width).toBeGreaterThanOrEqual(34);
+        expect([widths['esc'], widths['ctrl'], widths['alt']]).toEqual([40, 40, 40]);
+        expect([widths['left'], widths['down'], widths['up'], widths['right']]).toEqual([30, 30, 30, 30]);
+        expect(widths['enter']).toBe(36);
+        for (const width of Object.values(widths)) expect(width).toBeGreaterThanOrEqual(30);
     });
 
     /**

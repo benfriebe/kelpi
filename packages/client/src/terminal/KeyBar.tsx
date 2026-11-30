@@ -210,11 +210,16 @@ export const KEY_BAR_HEIGHT_PX = 50;
 export const KEY_CAP_HEIGHT_PX = 40;
 
 /**
- * The drawn key's minimum width by kind (B3, the prototype's measurements). The modifiers are the
- * widest because they carry a word and a state; the four arrows are the narrowest because there are
- * four of them in a fixed cluster and each is one glyph; Enter sits between.
+ * The drawn key's minimum width by kind. The modifiers are the widest because they carry a word and
+ * a state; the four arrows are the narrowest because there are four of them in a fixed cluster and
+ * each is one glyph; Enter sits between.
+ *
+ * The integration of the phone UI rebuild narrowed the fixed ends from B3's prototype widths (46,
+ * 34 and 40): at 393 pt those left the scrolling middle about one and a half keys of an agent's
+ * set. At 40, 30 and 36 it shows about three. A target is still the bar's full height (49 px), and
+ * the narrowest, an arrow, is still 30 px wide with 4 px between it and the next.
  */
-export const KEY_CAP_WIDTH_PX = { modifier: 46, arrow: 34, enter: 40, key: 34 } as const;
+export const KEY_CAP_WIDTH_PX = { modifier: 40, arrow: 30, enter: 36, key: 34 } as const;
 
 /** The stable hook the audit and the sibling lanes query the bar by. */
 export const KEY_BAR_ATTR = 'data-terminal-key-bar';
@@ -1061,7 +1066,8 @@ function capStyle(key: KeyBarKey, state: { readonly down: boolean; readonly latc
     return {
         minWidth: KEY_CAP_WIDTH_PX[key.width ?? 'key'],
         height: KEY_CAP_HEIGHT_PX,
-        padding: arrowLike ? 0 : '0 8px',
+        // A modifier's word ("Ctrl") fits its 40 px with 6 px either side; the rest keep 8.
+        padding: arrowLike ? 0 : key.width === 'modifier' ? '0 6px' : '0 8px',
         borderRadius: 9,
         // Longhands only: React warns (and can mis-style on a rerender) when the `border` shorthand
         // and a longhand both change. The 2 px bottom is the key's depth.

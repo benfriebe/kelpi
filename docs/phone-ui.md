@@ -881,8 +881,10 @@ for a live terminal pane with the keyboard up or down. It has three zones:
     [Esc][Ctrl] | middle: scrolls, chosen by the pane's kind | [←][↓][↑][→][⏎]
 
 - **The ends are fixed.** Esc and Ctrl on the left; the four arrows and Enter on the right, so any
-  agent menu can be answered with the keyboard down. Keys are drawn 40 px tall (46 wide for a
-  modifier, 34 for an arrow, 40 for Enter); each key's button is the bar's full height.
+  agent menu can be answered with the keyboard down. Keys are drawn 40 px tall (40 wide for a
+  modifier, 30 for an arrow, 36 for Enter, 34 for a middle key); each key's button is the bar's
+  full height. B3 drew the ends at the prototype's 46, 34 and 40, which left the middle about one
+  and a half keys of an agent's set at 393 pt; the narrower ends show about three.
 - **The middle follows the pane's agent kind** (`keyBarSetFor`), which the shell passes to
   `PhoneKeyBar` as `agentKind` (omitted is the shell set). Claude Code: ⇧Tab ⌃C / @ ⌃J ⌃O ⌃R !
   PgUp PgDn. Codex: ⌃C / @ ⌃J ⌃G ⌃O ⌃R. Shell: Tab Alt | / - ~ ` ⌃R ⌃D ⌃Z ⌃L Home End PgUp PgDn.

@@ -489,7 +489,12 @@ export default async function ({ page, cli, sandbox, rec, d, harness, sleep }) {
         rec.check('phone remote pane/layout toggles preserve the process and screen', await ready(remote.paneID) && alive(remote) && await sameScreen(remote, 'HIDDEN-QUERY-COMPLETE'));
         const key = `[data-testid="terminal-key-left-${remote.paneID}"]`;
         await phoneAlive('the phone key bar');
-        // The terminal takes the caret first, as a person's tap would.
+        // Device round 1: the one-pane session types through its composer, so a person gives the
+        // terminal the caret through the composer's ⌨ (raw mode), never with a tap on it.
+        await tapPhone('[data-testid="phone-composer-keys"]', 'the composer’s ⌨');
+        if (!await d.settleDom(page, `document.querySelector('[data-testid="phone-content"][data-phone-typing="raw"]')`)) throw new Error('the composer’s ⌨ did not put the session in raw mode');
+        rec.check('the composer’s ⌨ puts the plugin terminal’s session in raw mode', true);
+        // The terminal takes the caret, as raw mode hands it over.
         await focus(remote.paneID);
         if (!await d.settleDom(page, `document.querySelector(${JSON.stringify(key)})`)) throw new Error('Remote terminal has no phone key bar');
         offset = input(remote).length; await page.click(key);
@@ -505,6 +510,9 @@ export default async function ({ page, cli, sandbox, rec, d, harness, sleep }) {
         rec.check('the following phone key is unmodified', await d.settle(() => input(remote).subarray(offset).equals(Buffer.from([3, 99]))));
         const alt = `[data-testid="terminal-key-alt-${remote.paneID}"]`;
         for (const [modifier, character, expected] of [['ctrl', '[', '\x1b'], ['ctrl', '\\', '\x1c'], ['alt', '/', '\x1b/'], ['alt', 'X', '\x1bX']]) {
+            // Alt lives in the bar's scrolling middle, which raw mode's Done (after Enter) leaves
+            // narrow on a 390 px phone: bring it into view first, as a thumb scrolls to it.
+            if (modifier === 'alt') await page.eval(`(() => { document.querySelector(${JSON.stringify(alt)})?.scrollIntoView({ inline: 'start', block: 'nearest' }); return true; })()`);
             await tapPhone(modifier === 'ctrl' ? ctrl : alt, `its ${modifier} key`);
             if (!await check(remote.paneID, `terminalLab.modifiers.${modifier} === true`)) throw new Error('Phone modifier did not reach the renderer');
             offset = input(remote).length;
@@ -526,7 +534,7 @@ export default async function ({ page, cli, sandbox, rec, d, harness, sleep }) {
         // mounted: it is the one tap that forgets where this scenario took the phone (#205).
         if (!await phoneToRoot(page, d, { note: rec.note })) rec.note('the phone shell did not return to a root; the next phone scenario may open where this one left it');
         await page.send('Emulation.clearDeviceMetricsOverride'); await page.send('Emulation.setTouchEmulationEnabled', { enabled: false });
-        await page.eval(`(() => { localStorage.removeItem('kelpi.phone.key-bar'); return true; })()`).catch(() => {});
+        await page.eval(`(() => { localStorage.removeItem('kelpi.phone.key-bar'); localStorage.removeItem('kelpi.phone.typing-mode'); return true; })()`).catch(() => {});
         await page.send('Page.navigate', { url: `${remoteSandbox.base}/?token=${token}` });
         await choose(remote.paneID); rec.check('direct browser attachment preserves the remote process', await ready(remote.paneID) && alive(remote) && await sameScreen(remote, 'HIDDEN-QUERY-COMPLETE'));
         await page.send('Emulation.setUserAgentOverride', { userAgent: originalAgent.userAgent, platform: 'Linux x86_64' });

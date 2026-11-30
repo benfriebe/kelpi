@@ -230,6 +230,160 @@ phone that owns the pane's size would resize its PTY, the agent would redraw, an
 an answer would be refused as `SCREEN_CHANGED`. A shell rarely waits, so it gets the row only when
 it has something to answer.
 
+## The composer (built, not yet mounted)
+
+`phone/session/PhoneComposer.tsx`: the session dock's text field (DESIGN.md 3.4). Nothing mounts it
+yet; task B2 puts it in the session dock. Until then the phone lab shows it (below).
+
+- **The field** is a real textarea, 16 px so iOS does not zoom, growing from one line to six and
+  then scrolling. Return is a newline (`enterkeyhint="enter"`) and Send sends; ⌘↩ or ⌃↩ sends from
+  a hardware keyboard. For an agent it is a prose field (`autocapitalize="sentences"`, autocorrect
+  and spellcheck on, so dictation works); for a shell it is a command field with all three off.
+  The placeholder says who it talks to: "Reply to Claude", "Message Codex", "Run a command".
+- **Sending** pastes the text with `pane-send` and `bare`, then presses Enter 30 ms later with
+  `pane-send-key enter`. It does not use one `pane-send` that pastes and presses Enter in the same
+  daemon turn. The bundled `kelpi-agentic` skill warns that with a bracketed-paste TUI the Enter
+  from one `pane send` is "intermittently captured inside the paste envelope", so the message lands
+  without being submitted. Claude Code does the same split itself: when it types a reply into
+  another Claude Code's PTY it writes `ESC[200~text ESC[201~` and then `\r` 10 ms later in a
+  separate write (read from the installed 2.1.332 binary). Trailing blank lines and spaces are
+  dropped before sending.
+- **While the agent works** (the pane is `running`) the trailing button is **Stop**: Esc for Claude
+  and Codex, ⌃C for a shell. Once the field has text, **Steer now** and **Queue for next turn**
+  appear under it (prototype Running.dc.html).
+  - Queue sends at once, exactly like Send. Claude Code accepts typed input while it works: Enter
+    puts the message in its command queue and shows it under the input ("Press up to edit queued
+    messages"). It does not always wait for the end of the turn: the binary consumes queued prompts
+    with the reason `absorbed_mid_turn` and attaches them as `queued_command`, so Claude can read a
+    queued message at its next tool round. A queued message that is absorbed and then interrupted
+    shortly after is put back in the queue (`requeueIfInterruptedWithinMs`). For Codex the phone
+    makes no claim. Nothing here was tried against a running agent.
+  - Steer sends the stop key, waits until the pane leaves `running` or 1.5 s pass, then sends.
+    Claude Code runs no hook when it is interrupted (its Stop hook skips user interrupts, and
+    agent-lifecycle.md §5.1 already treats a missed `stop` as an interrupted agent), so a Claude
+    pane stays `running` and the wait is the full 1.5 s. Esc takes effect at once, so the
+    message arrives at Claude's "what should Claude do instead" prompt. If messages were queued,
+    Claude Code moves them back into its input when it is interrupted (`input_queue_pop_to_edit`),
+    and the steer text joins them there.
+- **Never lose text.**
+  - The draft is written to `localStorage` on every change (`kelpi.phone.composer`, keyed by host
+    key and pane id), because iOS kills a backgrounded Home Screen app without a `pagehide`. The
+    store keeps at most 100 panes, dropping the least recently used.
+  - A send writes the text down as `sending` before the field empties. A page that dies mid-send
+    comes back with the text in the field and "Kelpi closed while this was sending. Check the pane
+    before sending it again." A composer mounted again for the same pane while this page still
+    has the send in flight (the shell swapped views) waits on that send instead, and then shows
+    what it came to, so the text is never offered twice. A second tap on Send before the first
+    has settled does nothing.
+  - If the host refuses the paste, nothing was typed: the text goes back in the field, ahead of
+    anything typed since, with the reason under it.
+  - If the paste gets no answer (a timeout or a dropped link), the text goes back too, with "It may
+    have reached the pane, so check before sending again".
+  - If the paste went in but its Enter failed, the text is in the pane's input, unsent. It does not
+    go back in the field, because sending it again would type it twice. The dock says so and offers
+    **Press Enter**.
+  - The reason a send failed is kept with the pane's record until it is shown, so a person who
+    moved to another pane mid-send sees it on coming back, instead of text that silently
+    reappeared.
+  - Nothing is sent, and no key is pressed, while the host's link is down: the composer says "Not
+    connected to the host. Nothing was sent." and keeps the text. The connection queues a command
+    sent while it reconnects and flushes it when the link returns, even after the command has
+    timed out, so a paste sent then could arrive after its text was handed back, and a second
+    Send would type it twice. (The connection layer could drop a queued command when it times
+    out; that is outside this change.)
+- **History.** The last 20 messages sent to each pane (consecutive repeats kept once). ↑ in the
+  accessory row, or the ↑ key on the first line of an empty field, recalls them newest first, and
+  ↓ walks back to an empty field. ↑ never replaces text the person typed: it only acts on an empty
+  field or on an entry it recalled that has not been edited.
+- **The accessory row** shows while the field has focus: Esc, ⌃C, ⇧⇥, `/`, `@`, ↑. Esc and ⌃C go to
+  the pane with `pane-send-key`. `/` and `@` go into the draft at the caret. Every key keeps the
+  field focused, so a tap does not drop the keyboard. ⇧⇥ has no `pane-send-key` name: the daemon
+  takes `enter, tab, escape, space, backspace, arrows, ctrl-c` and single printable characters, and
+  a `pane-send` of `ESC [ Z` would lose its ESC to the paste filter. So ⇧⇥ writes `ESC [ Z` to the
+  pane's PTY stream, which works only while this page has the pane attached (the Terminal view is
+  mounted); otherwise the composer says "Open the Terminal view to send ⇧⇥". Adding a `shift-tab`
+  named key to the daemon (`NAMED_KEYS`, `encodeNamedKey`) would make it work everywhere.
+- **Props**: `runtime` (the host's), `hostKey`, `paneID`; optional `agentKind` and `status`
+  (read from the runtime's store when left out), `autoFocus`, `onSent`, `onFocusChange`,
+  `writeRaw` (the ⇧⇥ path), and test seams `memory` and `sleep`.
+- **Code**: the rules are plain modules with their own tests: `composer-send.ts` (layout, stop
+  key, the send sequence including Steer), `composer-memory.ts` (drafts, in-flight sends, history
+  storage), `composer-history.ts` (the ↑ walk).
+
+## The Text view (built, not yet mounted)
+
+`phone/session/PhoneTextView.tsx`: the pane's screen and scrollback as selectable, wrapping text
+(DESIGN.md 3.4 "Text" and 4.3, prototype Reader.dc.html). Nothing mounts it yet; task B2 makes it
+the session's Text view, and Chat shows it until the transcript view exists.
+
+- **Reading.** `pane-capture` with `scrollback`. The daemon already joins soft-wrapped rows
+  (`term/service.ts` `readRegion` appends every `isWrapped` row to the one before it), so the text
+  arrives as the lines the program printed, and the view reflows them with `pre-wrap`. The join
+  keeps a space that fell on the wrap: xterm trims only cells nothing was written to. Measured on a
+  sandbox daemon: 79 `a`s, a space and `bbbb` at 80 columns capture as one 84-character line. ANSI
+  sequences are stripped if any arrive (today's capture has none), and nothing is coloured.
+  Ligatures are off, so `<=` reads as two characters.
+- **What it cannot reflow.** A TUI that lays out its own text has no soft wraps to join. Claude
+  Code draws with Ink and Codex with ratatui: each wraps a paragraph itself and starts every row
+  with a cursor move. Their paragraphs therefore come back as rows of the width the pane had when
+  they were drawn, and on a phone those rows wrap again, raggedly. Box-drawn regions fare worst:
+  Claude Code's permission box is drawn as wide as the pane, so each border line is longer than
+  the phone's width and wraps onto a line of its own. Keeping runs of box-drawing lines unwrapped
+  inside a horizontally scrolling block would fix the frame, at the cost of panning to read what
+  is inside it (DESIGN.md principle 7), so it is left for B2 to decide. A full-screen program (the
+  alternate screen) has no scrollback, and the view says so. Reflowing agent output properly needs
+  the daemon to keep the text the program meant: either the transcript (the planned Chat view, D3)
+  or a capture mode that reports each row's hard and soft line ends together with the width it
+  was drawn at.
+- **Staying current.** The client has no cheap per-pane output signal. The only one is the pane's
+  PTY stream, and attaching it replays the screen and claims a size, which is a renderer's job.
+  So while the view and the page are both visible it asks once a second, cheaply: a one-line
+  viewport capture whose only use is the screen `revision`, the daemon's per-pane counter that
+  moves with every byte of output. Only when the revision moves does it read the whole buffer
+  again, together with the viewport. While hidden, or while `visible` is false, it asks nothing and
+  keeps what it read. When the host stops answering, or the link is down (when it asks nothing,
+  so no stale asks pile up for the reconnect), it keeps the text and says "Showing what was read
+  at 14:02".
+- **Selecting.** A new reading replaces the text, which would collapse a selection, and a working
+  agent changes its screen every second. So while a selection is open inside the view, new
+  readings are held ("New output is held while you select", shown below the text so nothing above
+  the selection moves) and the newest is shown when the selection closes.
+- **Scrolling** follows new output while the reader is within a line of the bottom. Otherwise the
+  reading position stays where it is.
+- **Copy last output** copies the text after the last shell prompt line. A prompt line has a prompt
+  glyph (`$ % # ❯ ➜ λ »`) followed by a space or the end of the line, within its first 80
+  characters. Before the glyph there is either nothing at all, so the glyph starts the line (and
+  is not `#`, which on its own is a comment or a heading; an indented glyph is usage text such as
+  `  $ npm install`, curl's `  % Total` header or a menu's `❯ 1. Yes`), or at most four words
+  including a `user@host`, a `host:folder` (macOS
+  bash's default) or a trailing path, or a shell's version tag, or a virtualenv's `(name)`. When
+  the last line is a prompt (the shell is waiting), the output is the lines between the last two
+  prompts. Otherwise (a command still running) it is everything after the last prompt. With no
+  prompt, or nothing between the two, it copies the last screenful, minus the idle prompt at its
+  foot. A `clear` before the command lands there, because the clear took the command's own prompt
+  line with it. The copy happens inside the tap, which Safari requires.
+- **Find** marks every case-insensitive match (at most 2000), starts at the newest, and steps with
+  ↑ and ↓, wrapping at both ends. Enter in the field steps to the previous (older) match.
+- **A− and A+** set the text size from 10 to 24 px (default 14). The size is kept on this phone
+  (`kelpi.phone.text-view.size`), never in daemon state.
+- **Props**: `runtime`, `paneID`, `visible`; test seams `pollMs`, `storage`, `copyText`.
+
+## The phone lab
+
+`phone/session/lab/` renders the composer and the Text view at phone size against a real daemon,
+before they are mounted in the shell. It is a second HTML page rather than a flag inside the app:
+nothing in `App.tsx` or `main.tsx` changes, so it cannot affect a shipped build. Vite's dev server
+serves any HTML file under the client's root. The production build lists its entries by name (the
+app, the overlay and the service worker), and the lab is not one of them, so it never ships. It
+also refuses to render on a desktop window. With `node scripts/dev-hmr.mjs --state /tmp/<dir>`
+running, open:
+
+- `/src/phone/session/lab/index.html?token=<token>&form=phone&phone-lab=composer` to pick a
+  terminal pane, then the Text view with the composer under it (`&pane=<id>` goes straight there);
+- `&phone-lab=text` for the Text view alone;
+- `&focus=1` to focus the composer, so its accessory row shows;
+- `&fault=refuse` or `&fault=timeout` to make the lab's `pane-send` fail, to see the failure states.
+
 ## Theming
 
 Colours are tokens and mixes of the chrome tokens (`style.ts`), so the shell follows the light and

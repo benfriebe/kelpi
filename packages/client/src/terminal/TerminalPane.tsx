@@ -820,6 +820,12 @@ function TerminalPaneImpl(props: TerminalPaneProps): ReactElement {
     fontSizeRef.current = fontSize;
     /** The size the live engine is drawn at, so the live change below knows when there is nothing to do. */
     const appliedFontSizeRef = useRef<number | undefined>(undefined);
+    /**
+     * The APP's size (`props.fontSize`) when the live engine was built. A change of THAT is the
+     * engine effect's to answer with a rebuild, exactly as before B3, and the live change below
+     * stands aside for it; only a change of the phone's own size is applied in place.
+     */
+    const builtPropsFontSizeRef = useRef<number | undefined>(undefined);
     /** The inset the pane's BOX is shrunk by right now; the DOM's own copy of it is the padding. */
     const keyboardInsetRef = useRef(0);
     /**
@@ -1345,6 +1351,7 @@ function TerminalPaneImpl(props: TerminalPaneProps): ReactElement {
             });
             // B3: the size it was built at, which the live change compares against.
             appliedFontSizeRef.current = fontSizeRef.current;
+            builtPropsFontSizeRef.current = current.fontSize;
             // §N17: report what the engine was BUILT with, not what the prop says now.
             setEngineTransparent(current.allowTransparency === true);
             // The poster stays up until THIS engine has the whole screen (see the poster block).
@@ -1752,10 +1759,15 @@ function TerminalPaneImpl(props: TerminalPaneProps): ReactElement {
      * A LAYOUT effect, so the new size is drawn in the same frame the pinch's preview scale comes
      * off (`pinchPreview` below): no frame shows the old size unscaled. An engine without the live
      * setter (a fake, a third engine) is rebuilt instead.
+     *
+     * A change of the APP's size is not this effect's. Layout effects run before passive ones, so
+     * without the check below a desktop font change (⌘=, Settings) would first be set on the
+     * engine about to be thrown away, with a forced resize to the PTY, and then rebuilt anyway. A
+     * desktop pane's `fontSize` IS `props.fontSize`, so on a desktop this effect never acts.
      */
     useLayoutEffect(() => {
         const renderer = rendererRef.current;
-        if (renderer === null || appliedFontSizeRef.current === fontSize) {
+        if (renderer === null || appliedFontSizeRef.current === fontSize || props.fontSize !== builtPropsFontSizeRef.current) {
             endPinchPreviewRef.current?.();
             return;
         }
@@ -1771,7 +1783,7 @@ function TerminalPaneImpl(props: TerminalPaneProps): ReactElement {
         syncGeometry(true);
         renderer.repaint();
         endPinchPreviewRef.current?.();
-    }, [fontSize, syncGeometry]);
+    }, [fontSize, props.fontSize, syncGeometry]);
 
     const cellHeightAdjust = props.cellHeightAdjust;
     const previousCellHeightAdjust = useRef(cellHeightAdjust);

@@ -709,4 +709,38 @@ describe('AND NOT ON DESKTOP: no pinch, and no phone text size', () => {
         expect(h.renderer().options?.fontSize).toBeUndefined();
         expect(h.renderer().fontSizes).toEqual([]);
     });
+
+    /**
+     * The live size change is the phone's alone. A desktop font change (⌘=, Settings) is answered
+     * the way it always was, by a rebuild, and the engine being thrown away is never resized first.
+     */
+    it('answers a desktop font change with a rebuild, as before, never the live change', async () => {
+        const win = createFakePhoneWindow({ ...PANE, coarse: false });
+        const renderers = createFakeRendererFactory({ cell: CELL });
+        const pty = createFakePtyApi();
+        const pane = (fontSize: number): ReactElement => (
+            <TerminalPane
+                paneID="pane-desktop"
+                ptyApi={pty}
+                focused
+                visible
+                fontSize={fontSize}
+                createRenderer={renderers.factory}
+                measure={() => ({ width: PANE.width, height: PANE.height })}
+                formFactorWindow={win}
+            />
+        );
+        const view = render(pane(13));
+        await settle();
+        const first = renderers.last();
+        const resizesBefore = pty.streams[0]?.resizes.length ?? 0;
+        view.rerender(pane(15));
+        await settle();
+        expect(first.fontSizes).toEqual([]);
+        expect(first.disposed).toBe(true);
+        expect(renderers.last()).not.toBe(first);
+        expect(renderers.last().options?.fontSize).toBe(15);
+        // Nothing was sent on the old engine's stream for a size it never drew.
+        expect(pty.streams[0]?.resizes.length ?? 0).toBe(resizesBefore);
+    });
 });

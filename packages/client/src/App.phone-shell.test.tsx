@@ -433,6 +433,8 @@ afterEach(async () => {
     resetAgentSignals();
     // The key bar choice is the phone's (`localStorage`, cleared per test); forget this page's copy too.
     resetPhoneKeyBarModeForTests();
+    // A test that played a software keyboard (C7's published mode) leaves none behind.
+    delete document.documentElement.dataset['keyboardViewport'];
     // Let a traversal the shell started land before the next test's shell is listening.
     await new Promise((resolve) => setTimeout(resolve, 10));
 });
@@ -2191,7 +2193,7 @@ describe('the session dock, views and banner (B2)', () => {
         expect(screen.queryByTestId('phone-keyboard-spacer')).toBeNull();
     });
 
-    it('shows the key bar under Auto only while the terminal holds the caret, and the composer’s Keys key gives it the caret', async () => {
+    it('shows the key bar under Auto only for raw typing (the caret on the terminal, a keyboard up), and the composer’s Keys key gives it the caret', async () => {
         setup();
         const bar = (): Element | null => document.querySelector('[data-terminal-key-bar]');
         const engine = (): Element | null => document.querySelector(`[data-testid="pane-body-${PANE_A}"] textarea`);
@@ -2200,8 +2202,17 @@ describe('the session dock, views and banner (B2)', () => {
         // Auto, the composer on screen and the caret elsewhere: two rows (composer, toolbar), no bar.
         expect(bar()).toBeNull();
         expect(screen.getByTestId('phone-composer')).toBeTruthy();
-        // A tap on the terminal is raw typing: the bar comes with the caret.
+        // The engine holding the caret is not raw typing on its own (it grabs it as it opens, and no
+        // keyboard rises for that)...
         act(() => paneHandle(PANE_A)?.showKeyboard());
+        await act(async () => {
+            await new Promise((resolve) => setTimeout(resolve, 20));
+        });
+        expect(bar()).toBeNull();
+        // ...a tap on the terminal raises the keyboard with it, and that is: the bar comes.
+        act(() => {
+            document.documentElement.dataset['keyboardViewport'] = 'resizes-visual';
+        });
         await waitFor(() => expect(bar()).not.toBeNull());
         // The composer takes the caret, and the bar steps aside (B2's rule).
         act(() => field().focus());
@@ -2217,6 +2228,7 @@ describe('the session dock, views and banner (B2)', () => {
             await new Promise((resolve) => setTimeout(resolve, 10));
         });
         expect(bar()).toBeNull();
+        delete document.documentElement.dataset['keyboardViewport'];
     });
 
     it('draws no bar at all under Never, and today’s bar under Always, from the choice kept on the phone', async () => {
@@ -2226,6 +2238,9 @@ describe('the session dock, views and banner (B2)', () => {
         await waitFor(() => expect(paneHandle(PANE_A)).not.toBeNull());
         engineTextarea(PANE_A);
         act(() => paneHandle(PANE_A)?.showKeyboard());
+        act(() => {
+            document.documentElement.dataset['keyboardViewport'] = 'resizes-visual';
+        });
         await act(async () => {
             await new Promise((resolve) => setTimeout(resolve, 20));
         });
@@ -2237,6 +2252,7 @@ describe('the session dock, views and banner (B2)', () => {
             await new Promise((resolve) => setTimeout(resolve, 20));
         });
         expect(bar()).not.toBeNull();
+        delete document.documentElement.dataset['keyboardViewport'];
     });
 
     it('closes the Ctrl panel with Back first, then a sheet, then the session', async () => {

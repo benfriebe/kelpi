@@ -898,14 +898,18 @@ One bar per window (`terminal/PhoneKeyBar.tsx` mounts `terminal/KeyBar.tsx`), 50
 live terminal pane. When it is drawn is the person's choice (Settings, Terminal on this phone),
 which the shell turns into `PhoneKeyBar`'s `show`:
 
-- **Auto** (the default): with the session's composer on screen, the bar shows only while the
-  terminal holds the caret, which is raw typing (the engine's textarea has it, or a key of the bar
-  itself, since Android may move focus to a key it was asked not to take). A tap on the terminal
-  puts the caret there, and so does **Keys**, the last key of the composer's accessory row; the
-  keyboard's own dismissal, the bar's Hide or a tap on the composer takes it away (a focus that
-  leaves is read a task later, so one that comes straight back does not blink the bar). A renderer
-  in a frame (a plugin's terminal) takes the caret inside its own document, which raises no focus
-  event here, so the window's blur and focus and a 500 ms clock read it too. So an
+- **Auto** (the default): with the session's composer on screen, the bar shows only for raw
+  typing: the terminal holding the caret (the engine's textarea, a renderer's frame, or a key of
+  the bar itself, since Android may move focus to a key it was asked not to take) WITH a software
+  keyboard up (C7's published `data-keyboard-viewport`). The keyboard is part of the rule because
+  the engine takes the caret on its own as it opens, and a phone keeps that grab for the shown
+  pane (`TerminalPane`, §N35) with no keyboard: on the caret alone the bar would come with every
+  session. A tap on the terminal raises the keyboard with the caret, and so does **Keys**, the last
+  key of the composer's accessory row; the keyboard's dismissal (Android's back included, which
+  leaves the caret where it was), the bar's Hide or a tap on the composer takes the bar away. A
+  focus that leaves is read a task later, so one that comes straight back does not blink the bar,
+  and a renderer in a frame (a plugin's terminal) takes the caret inside its own document, which
+  raises no focus event here, so the window's blur and focus and a 500 ms clock read it too. So an
   agent's session is the composer and the toolbar, not key bar, composer, Steer and Queue, and
   toolbar. With no composer on screen (the layout grid, a content pane hosting `$EDITOR`) Auto
   keeps the Always rule.

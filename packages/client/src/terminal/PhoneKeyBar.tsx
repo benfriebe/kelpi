@@ -101,11 +101,15 @@
  * Always or Never (`phone-key-bar-mode.ts`) and whether its composer is on screen:
  *
  *   - `always` (the default, and every caller before the integration): the rules above;
- *   - `caret`: only while the caret is in the terminal, which is raw typing (the engine's textarea
- *     holds it), or on the bar itself (Android may move focus to a key it was told not to take;
- *     the keystroke lands anyway, and the bar must not vanish under the thumb that typed it). A
- *     tap on the terminal or the composer's Keys key puts the caret there; the keyboard's own
- *     dismissal, the bar's Hide, or a tap on the composer takes it away;
+ *   - `caret`: only for raw typing, which is the terminal holding the caret (the engine's
+ *     textarea, a renderer's frame, or a key of the bar itself, since Android may move focus to a
+ *     key it was told not to take) WITH a software keyboard up. The keyboard is part of it because
+ *     the engine takes the caret on its own when it opens (`TerminalPane`'s §N35 grab, which a
+ *     phone keeps for the shown pane) and a phone raises no keyboard for that: a caret alone would
+ *     put the bar on every session the moment it opened. A tap on the terminal or the composer's
+ *     Keys key raises the keyboard with the caret; the keyboard's dismissal (Android's back
+ *     included, which leaves the caret where it was), the bar's Hide, or a tap on the composer
+ *     takes the bar away;
  *   - `never`: no bar.
  *
  * A bar that is not wanted is exactly a bar a hardware keyboard put away: no element, and no room
@@ -132,6 +136,7 @@ import {
 } from 'react';
 
 import { defaultFormFactorWindow, useFormFactor, type FormFactorWindow } from '../chrome/form-factor';
+import { readKeyboardViewportMode, watchKeyboardViewportMode } from '../chrome/keyboard-viewport';
 import { TOAST_FLOOR_ATTR } from '../chrome/toast-floor';
 import { watchHardwareKeyboard } from './hardware-keyboard';
 import { KEY_BAR_HEIGHT_PX, KeyBar, keyBarSetFor, type StickyModifiers } from './KeyBar';
@@ -171,6 +176,15 @@ export const PHONE_HARDWARE_KEYBOARD_ATTR = 'data-phone-hardware-keyboard';
 
 /** How often the `caret` rule reads the caret again, for a renderer in a frame (see the effect). */
 const CARET_RECHECK_MS = 500;
+
+/**
+ * The `caret` rule's keyboard: C7's published viewport mode where it is bound (`none` is no
+ * keyboard), else the inset this bar measured (a window `main.tsx` never bound, such as a test's).
+ */
+export function softKeyboardUp(mode: 'none' | 'resizes-content' | 'resizes-visual' | null, measuredInset: number): boolean {
+    if (mode !== null) return mode !== 'none';
+    return measuredInset > 0;
+}
 
 /** When the window's bar is drawn (see the header): the shell decides, from the person's setting. */
 export type PhoneKeyBarShow = 'always' | 'caret' | 'never';
@@ -330,6 +344,8 @@ export function PhoneKeyBar({
      */
     const slotRef = useRef<HTMLDivElement | null>(null);
     const [caretHeld, setCaretHeld] = useState(false);
+    /** The keyboard's inset as last applied to the row (set below), for the `caret` rule's fallback. */
+    const [keyboardInsetForRule, setKeyboardInsetForRule] = useState(0);
     useEffect(() => {
         if (!phone || showMode !== 'caret' || typeof document === 'undefined') {
             setCaretHeld(false);
@@ -373,8 +389,19 @@ export function PhoneKeyBar({
             view?.removeEventListener('focus', onFocusOut);
         };
     }, [phone, showMode, target]);
-    /** The shell wants a bar now: always, never, or while the caret is the terminal's. */
-    const wanted = showMode === 'always' || (showMode === 'caret' && caretHeld);
+    /*
+     * …and a software keyboard up: C7's published mode where `main.tsx` binds it (`none`, or how
+     * the keyboard moves the viewport), else this bar's own measured inset (a test's window).
+     */
+    const [viewportMode, setViewportMode] = useState(() => (typeof document === 'undefined' ? null : readKeyboardViewportMode(document)));
+    useEffect(() => {
+        if (!phone || showMode !== 'caret' || typeof document === 'undefined') return;
+        const read = (): void => setViewportMode(readKeyboardViewportMode(document));
+        read();
+        return watchKeyboardViewportMode(document, read);
+    }, [phone, showMode]);
+    /** The shell wants a bar now: always, never, or for raw typing (the caret and a keyboard). */
+    const wanted = showMode === 'always' || (showMode === 'caret' && caretHeld && softKeyboardUp(viewportMode, keyboardInsetForRule));
 
     /** What the row's KEYBOARD inset currently is, so a frame that changes nothing writes nothing. */
     const insetRef = useRef(0);
@@ -450,6 +477,7 @@ export function PhoneKeyBar({
             insetRef.current = next;
             writeRowBox();
             setKeyboardInset(next);
+            setKeyboardInsetForRule(next);
         },
         [contentRow, writeRowBox]
     );

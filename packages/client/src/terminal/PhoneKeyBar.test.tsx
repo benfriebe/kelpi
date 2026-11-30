@@ -770,14 +770,38 @@ describe('the integration: when the shell wants a bar at all (`show`)', () => {
         expect(h.bar()).toBeNull();
     });
 
+    /** A software keyboard up, as raw typing has one (the window is the test's, so it is measured). */
+    async function keyboardUp(h: Harness): Promise<void> {
+        await act(async () => {
+            h.win.raiseKeyboard(KEYBOARD_HEIGHT, 1);
+            await vi.advanceTimersByTimeAsync(PHONE_KEYBOARD_SETTLE_MS);
+        });
+    }
+
+    it('caret: the engine holding the caret with no keyboard up is not raw typing (its own grab as it opens)', async () => {
+        const h = await mount([{ id: 'a', focused: true }], { show: 'caret' });
+        const input = engineInput(h, 'a');
+        act(() => input.focus());
+        await act(async () => {
+            await vi.advanceTimersByTimeAsync(600);
+        });
+        expect(h.bar()).toBeNull();
+        expect(h.padding()).toBe(0);
+        // The keyboard is what makes it raw typing.
+        await keyboardUp(h);
+        expect(h.bar()).not.toBeNull();
+    });
+
     it('caret: the bar comes with the caret on the terminal, stays while a key holds it, and goes with it', async () => {
         const h = await mount([{ id: 'a', focused: true }], { show: 'caret' });
         expect(h.bar()).toBeNull();
         expect(h.padding()).toBe(0);
+        await keyboardUp(h);
+        expect(h.bar()).toBeNull();
         const input = engineInput(h, 'a');
         act(() => input.focus());
         expect(h.bar()).not.toBeNull();
-        expect(h.padding()).toBe(KEY_BAR_HEIGHT_PX);
+        expect(h.padding()).toBe(KEY_BAR_HEIGHT_PX + KEYBOARD_HEIGHT);
         // Android may move focus to a key it was asked not to take: the bar stays under the thumb.
         const esc = h.key('esc');
         await act(async () => {
@@ -785,17 +809,27 @@ describe('the integration: when the shell wants a bar at all (`show`)', () => {
             await vi.advanceTimersByTimeAsync(1);
         });
         expect(h.bar()).not.toBeNull();
-        // The caret goes (the keyboard dismissed, Hide): a task later, so does the bar and its room.
+        // The caret goes (Hide, a tap on the composer): a task later, so does the bar and its room.
         await act(async () => {
             esc.blur();
             await vi.advanceTimersByTimeAsync(1);
         });
         expect(h.bar()).toBeNull();
-        expect(h.padding()).toBe(0);
+        expect(h.padding()).toBe(KEYBOARD_HEIGHT);
+        // Android's back gesture: the keyboard goes and the caret stays. No bar either.
+        act(() => input.focus());
+        expect(h.bar()).not.toBeNull();
+        await act(async () => {
+            h.win.lowerKeyboard(1);
+            await vi.advanceTimersByTimeAsync(PHONE_KEYBOARD_SETTLE_MS);
+        });
+        expect(document.activeElement).toBe(input);
+        expect(h.bar()).toBeNull();
     });
 
     it('caret: a focus that leaves and comes straight back does not take the bar away', async () => {
         const h = await mount([{ id: 'a', focused: true }], { show: 'caret' });
+        await keyboardUp(h);
         const input = engineInput(h, 'a');
         act(() => input.focus());
         const other = document.createElement('input');
@@ -811,6 +845,7 @@ describe('the integration: when the shell wants a bar at all (`show`)', () => {
 
     it('caret: a renderer in a frame holding the caret counts, read on the slow clock (no focusin reaches this document)', async () => {
         const h = await mount([{ id: 'a', focused: true }], { show: 'caret' });
+        await keyboardUp(h);
         const frame = document.createElement('iframe');
         h.host('a').appendChild(frame);
         // What a browser does when the caret goes inside a frame: this document's activeElement is

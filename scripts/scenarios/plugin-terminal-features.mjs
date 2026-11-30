@@ -437,6 +437,10 @@ export default async function ({ page, cli, sandbox, rec, d, harness, sleep }) {
         // desktop layout at 390px and remount into the phone one frame later, on the path already
         // under test. This order has no transient at the natural 1280x820 lane window, whose narrow
         // side is 820, and the wait below is what keeps that true for a window that is shorter.
+        // The phone's key bar is Auto by default: it shows only for raw typing (the terminal holding
+        // the caret with a software keyboard up), and a lane window has no software keyboard. This
+        // half drives the bar's keys, which is Always's rule (Settings ▸ Terminal on this phone).
+        await page.eval(`(() => { localStorage.setItem('kelpi.phone.key-bar', 'always'); window.dispatchEvent(new StorageEvent('storage', { key: 'kelpi.phone.key-bar' })); return true; })()`);
         await page.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 });
         await page.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
         /*
@@ -485,8 +489,7 @@ export default async function ({ page, cli, sandbox, rec, d, harness, sleep }) {
         rec.check('phone remote pane/layout toggles preserve the process and screen', await ready(remote.paneID) && alive(remote) && await sameScreen(remote, 'HIDDEN-QUERY-COMPLETE'));
         const key = `[data-testid="terminal-key-left-${remote.paneID}"]`;
         await phoneAlive('the phone key bar');
-        // The phone's key bar is Auto by default: with the session's composer on screen it shows
-        // only while the terminal holds the caret (raw typing), so the terminal takes it first.
+        // The terminal takes the caret first, as a person's tap would.
         await focus(remote.paneID);
         if (!await d.settleDom(page, `document.querySelector(${JSON.stringify(key)})`)) throw new Error('Remote terminal has no phone key bar');
         offset = input(remote).length; await page.click(key);
@@ -523,6 +526,7 @@ export default async function ({ page, cli, sandbox, rec, d, harness, sleep }) {
         // mounted: it is the one tap that forgets where this scenario took the phone (#205).
         if (!await phoneToRoot(page, d, { note: rec.note })) rec.note('the phone shell did not return to a root; the next phone scenario may open where this one left it');
         await page.send('Emulation.clearDeviceMetricsOverride'); await page.send('Emulation.setTouchEmulationEnabled', { enabled: false });
+        await page.eval(`(() => { localStorage.removeItem('kelpi.phone.key-bar'); return true; })()`).catch(() => {});
         await page.send('Page.navigate', { url: `${remoteSandbox.base}/?token=${token}` });
         await choose(remote.paneID); rec.check('direct browser attachment preserves the remote process', await ready(remote.paneID) && alive(remote) && await sameScreen(remote, 'HIDDEN-QUERY-COMPLETE'));
         await page.send('Emulation.setUserAgentOverride', { userAgent: originalAgent.userAgent, platform: 'Linux x86_64' });

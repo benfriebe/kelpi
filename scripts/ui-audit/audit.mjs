@@ -30927,7 +30927,7 @@ function buildFlows(ctx) {
         {
             id: 'phone-key-bar',
             expect:
-                'Under a 390x844 phone viewport the window grows exactly ONE key bar, at the bottom of the content area rather than inside a pane (C9), in B3\'s three zones: Esc and Ctrl fixed on the left, the four arrows and Enter fixed on the right, and the shell set (it is a shell pane) scrolling between them, every key a target at least 44 CSS px tall and 30 wide with the fixed seven inside the bar\'s box, spanning the area, with the area padded by the bar\'s height so the terminal SHRINKS by the bar instead of being covered by it. Under Auto, the default, the bar goes when the engine lets the caret go and comes back when it takes it again; the rest of the step runs under Always, the rule it drives the bar by. Tapping Ctrl latches it (aria-pressed) without taking the caret off the engine textarea, and the next key typed reaches the PTY as an interrupt - a running `cat` dies and the shell is back at a prompt. The two shapes an Android soft keyboard actually sends work too: a keydown with `key` Enter and an EMPTY `code` runs the command in front of it, and a letter delivered by `Input.insertText` after a keyCode 229 placeholder keydown spends a latched Ctrl and arrives as the interrupt rather than as a letter. The keyboard-viewport detector is probed before anything is tapped (none, resizes-visual under a fake keyboard, none again), so a label failure below can never be confused with a baseline inherited from the step before. The keyboard key names the KEYBOARD and not the caret: it opens on Show with the caret on the engine textarea and nothing taking viewport space, turns into Hide the moment a keyboard faked at the visual viewport does take space, stays Hide across the tap that drops the caret (a tap is a request; the label is what is on screen) and reads Show again when that keyboard goes, including when it goes with the caret STILL in the textarea, which is Android\'s back gesture. The bar works with the keyboard down throughout: Esc and an arrow tapped with the caret off the engine still reach the PTY without the caret coming back, and tapping Show returns it. B3\'s key gestures reach the PTY through the real touch recognizer: a swipe up on ↑ is Page Up, holding Ctrl opens the Ctrl panel and choosing its F5 sends F5 and closes it, and holding ← repeats it. With the emulation cleared the bar is gone and the desktop pane is exactly what it was.',
+                'Under a 390x844 phone viewport the window grows exactly ONE key bar, at the bottom of the content area rather than inside a pane (C9), in B3\'s three zones: Esc and Ctrl fixed on the left, the four arrows and Enter fixed on the right, and the shell set (it is a shell pane) scrolling between them, every key a target at least 44 CSS px tall and 30 wide with the fixed seven inside the bar\'s box, spanning the area, with the area padded by the bar\'s height so the terminal SHRINKS by the bar instead of being covered by it. Under Auto, the default, the engine\'s own caret with no keyboard up draws no bar, a keyboard with the caret on the terminal brings it, and it goes and comes back with the caret; the rest of the step runs under Always, the rule it drives the bar by. Tapping Ctrl latches it (aria-pressed) without taking the caret off the engine textarea, and the next key typed reaches the PTY as an interrupt - a running `cat` dies and the shell is back at a prompt. The two shapes an Android soft keyboard actually sends work too: a keydown with `key` Enter and an EMPTY `code` runs the command in front of it, and a letter delivered by `Input.insertText` after a keyCode 229 placeholder keydown spends a latched Ctrl and arrives as the interrupt rather than as a letter. The keyboard-viewport detector is probed before anything is tapped (none, resizes-visual under a fake keyboard, none again), so a label failure below can never be confused with a baseline inherited from the step before. The keyboard key names the KEYBOARD and not the caret: it opens on Show with the caret on the engine textarea and nothing taking viewport space, turns into Hide the moment a keyboard faked at the visual viewport does take space, stays Hide across the tap that drops the caret (a tap is a request; the label is what is on screen) and reads Show again when that keyboard goes, including when it goes with the caret STILL in the textarea, which is Android\'s back gesture. The bar works with the keyboard down throughout: Esc and an arrow tapped with the caret off the engine still reach the PTY without the caret coming back, and tapping Show returns it. B3\'s key gestures reach the PTY through the real touch recognizer: a swipe up on ↑ is Page Up, holding Ctrl opens the Ctrl panel and choosing its F5 sends F5 and closes it, and holding ← repeats it. With the emulation cleared the bar is gone and the desktop pane is exactly what it was.',
             needsEyes: true,
             async run(recorder) {
                 // `reattach-after-relaunch` replaces the CDP session, and this step is after it.
@@ -31007,28 +31007,42 @@ function buildFlows(ctx) {
 
                 try {
                     await emulatePhone(view);
-                    await view.waitFor(`document.querySelector('${bar}') !== null`, {
+                    await view.waitFor(`document.querySelector('${body} [data-terminal-host] textarea') !== null`, {
                         timeoutMs: 20_000,
-                        label: 'the key bar to mount under the phone viewport'
+                        label: 'the terminal under the phone viewport'
                     });
 
                     /*
                      * ── AUTO, THE DEFAULT (the phone UI rebuild's integration) ─────────────
                      *
-                     * With the session's composer on screen, Auto draws the bar only while the
-                     * terminal holds the caret: raw typing. The step focused the pane at desktop
-                     * size, so the caret is the engine's and the bar is up. Letting it go takes the
-                     * bar (and its room) away; giving it back brings both back.
+                     * With the session's composer on screen, Auto draws the bar only for raw
+                     * typing: the terminal holding the caret WITH a software keyboard up. The
+                     * engine took the caret on its own as it opened (no keyboard rises for that),
+                     * so there is no bar yet; a keyboard brings it; letting the caret go takes it
+                     * away again, and giving it back with the keyboard still up brings it back.
                      */
                     const engine = `${body} [data-terminal-host] textarea`;
+                    await view.eval(`document.querySelector('${engine}')?.focus()`);
+                    await sleep(700);
+                    const grabbed = String(await view.eval(`document.querySelector('${bar}') === null ? 'no bar' : 'bar'`));
+                    recorder.check('under Auto the engine holding the caret with no keyboard up draws no bar (the engine grabs the caret as it opens)', grabbed === 'no bar', grabbed);
+                    await fakeKeyboard(true);
+                    await view.waitFor(`document.querySelector('${bar}') !== null`, { timeoutMs: 5000, label: 'Auto: the bar with the caret and a keyboard' });
+                    recorder.check('a keyboard up with the caret on the terminal is raw typing, and the bar comes', true, 'bar on screen');
                     const caretGone = String(await view.eval(`(() => { document.activeElement?.blur?.(); return (document.activeElement?.tagName ?? '(none)').toLowerCase(); })()`));
                     await view.waitFor(`document.querySelector('${bar}') === null`, { timeoutMs: 5000, label: 'Auto: the bar to go with the caret' });
-                    recorder.check('under Auto the bar goes with the caret: no bar while the terminal does not hold it', true, `caret on ${caretGone}`);
+                    recorder.check('under Auto the bar goes with the caret', true, `caret on ${caretGone}`);
                     await view.eval(`document.querySelector('${engine}')?.focus()`);
                     await view.waitFor(`document.querySelector('${bar}') !== null`, { timeoutMs: 5000, label: 'Auto: the bar to come back with the caret' });
                     recorder.check('and comes back with it, so raw typing always has its keys', true, 'the engine textarea holds the caret');
-                    // The rest of this step drives the bar with the caret away, which is Always.
+                    await fakeKeyboard(false);
+                    // The rest of this step drives the bar with the caret and the keyboard away,
+                    // which is Always's rule.
                     await seedPhoneKeyBar(view, 'always');
+                    await view.waitFor(`document.querySelector('${bar}') !== null`, {
+                        timeoutMs: 20_000,
+                        label: 'the key bar to mount under the phone viewport'
+                    });
                     await sleep(300);
 
                     /*

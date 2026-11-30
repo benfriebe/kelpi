@@ -225,7 +225,8 @@ export function PhoneSwitcherSheet(props: PhoneSwitcherSheetProps): ReactElement
     // Recent: Search's record, the place on screen left out, and a workspace gone from a host that
     // answers (or a host the phone no longer knows) left out too.
     const recents = props.open
-        ? readRecentPlaces(props.storage ?? null)
+        ? // Left out, the page's own storage (`readRecentPlaces`' default), as the shell writes it.
+          (props.storage === undefined ? readRecentPlaces() : readRecentPlaces(props.storage))
               .filter((place) => !(place.host === host.key && place.workspaceID === workspace.id))
               .filter((place) => {
                   const reading = props.fleet.find((entry) => entry.host.key === place.host);

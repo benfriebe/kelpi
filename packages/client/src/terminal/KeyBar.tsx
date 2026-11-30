@@ -2370,14 +2370,14 @@ export function KeyBar({
                                 className="flex items-center justify-center whitespace-nowrap"
                                 style={{
                                     height: 40,
-                                    minWidth: 50,
-                                    padding: '0 10px',
+                                    minWidth: 44,
+                                    padding: '0 7px',
                                     borderRadius: 8,
                                     // Enter's accent wash, stronger: the one key that leaves the bar.
                                     background: `color-mix(in srgb, ${tokens.accent} 42%, ${tokens.headerBackground})`,
                                     border: `1px solid color-mix(in srgb, ${tokens.accent} 70%, ${tokens.headerBackground})`,
                                     color: tokens.textPrimary,
-                                    font: '600 14px system-ui, -apple-system, sans-serif',
+                                    font: '600 13.5px system-ui, -apple-system, sans-serif',
                                     lineHeight: 1
                                 }}
                             >

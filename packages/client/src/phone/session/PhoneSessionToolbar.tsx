@@ -301,17 +301,22 @@ export function PhoneSessionToolbar(props: PhoneSessionToolbarProps): ReactEleme
                     {props.group === null ? null : (
                         <>
                             <span aria-hidden data-testid="phone-switcher-pill-color" className="h-[10px] w-[10px] shrink-0 rounded-[3px]" style={{ background: props.group.color }} />
-                            {/* The group gives way first: the workspace's name is what has to stay readable. */}
-                            <span
-                                data-testid="phone-switcher-pill-group"
-                                className="min-w-0 truncate text-[13px]"
-                                style={{ color: tokens.textSecondary, flex: '0 1000 auto', maxWidth: '45%' }}
-                            >
+                            {/*
+                             * The group gives way first, all the way, before the workspace's name
+                             * loses a pixel: only the group shrinks, and the name is capped at the
+                             * pill's width (less the colour mark) so a name too long for it alone
+                             * truncates rather than overflowing.
+                             */}
+                            <span data-testid="phone-switcher-pill-group" className="min-w-0 truncate text-[13px]" style={{ color: tokens.textSecondary, flex: '0 1 auto' }}>
                                 {`${props.group.name} ›`}
                             </span>
                         </>
                     )}
-                    <span className="min-w-[4ch] truncate text-left text-[14.5px] font-bold" style={{ flex: '0 1 auto' }} data-testid="phone-switcher-pill-title">
+                    <span
+                        className="truncate text-left text-[14.5px] font-bold"
+                        style={{ flex: '0 0 auto', maxWidth: props.group === null ? '100%' : 'calc(100% - 17px)' }}
+                        data-testid="phone-switcher-pill-title"
+                    >
                         {props.workspaceLabel}
                     </span>
                 </span>

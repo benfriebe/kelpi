@@ -42,12 +42,13 @@ afterEach(() => {
 });
 
 describe('the pill (device round 1)', () => {
-    it('shows the group dimmed before the workspace, both truncating, the group first', () => {
+    it('shows the group dimmed before the workspace, the group giving way first', () => {
         setup();
         expect(screen.getByTestId('phone-switcher-pill-group').textContent).toBe('paddock ›');
         expect(screen.getByTestId('phone-switcher-pill-title').textContent).toBe('web: map page');
-        // The group gives way a thousand times faster than the name.
-        expect(screen.getByTestId('phone-switcher-pill-group').style.flex).toBe('0 1000 auto');
+        // Only the group shrinks; the name keeps its width until it alone is wider than the pill.
+        expect(screen.getByTestId('phone-switcher-pill-group').style.flex).toBe('0 1 auto');
+        expect(screen.getByTestId('phone-switcher-pill-title').style.flex).toBe('0 0 auto');
     });
 
     it('slides with the finger, flips on release, ticks once, and hides the overlay a second later', () => {

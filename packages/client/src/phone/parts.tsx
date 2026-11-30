@@ -10,7 +10,6 @@ import { tokens } from '../chrome/tokens';
 import type { ConnectionStatus } from '../connection';
 import { homeAbbreviated, paneDisplayTitle, type PaneModel } from '../grid';
 import { PhoneGlyph, type PhoneGlyphName } from './glyphs';
-import { Avatar } from './kit/Avatar';
 import type { PhoneHostKind } from './model';
 import { phoneStyle } from './style';
 
@@ -108,12 +107,6 @@ export function HostDot(props: { readonly status: ConnectionStatus; readonly siz
         />
     );
 }
-
-/**
- * A workspace's avatar: the kit's `Avatar` (`kit/Avatar.tsx`), under the name the older sheets
- * (Jump to…, New workspace) still import it by.
- */
-export const WorkspaceAvatar = Avatar;
 
 /** "2 waiting", in the waiting colour. */
 export function WaitingBadge(props: { readonly children: ReactNode; readonly testID?: string }): ReactElement {

@@ -846,6 +846,12 @@ export interface KeyBarProps {
 
 /** The parts of `window.history` (and the window's `popstate`) the Ctrl panel uses. */
 export interface KeyPanelHistoryLike {
+    /**
+     * The entry the panel opens over. Its state is carried into the panel's own entry, so a shell
+     * that keeps its own marks in history state (the phone's navigation depth, `phone/nav-history.ts`)
+     * reads the panel's entry as the screen it is on, never as the page's first entry.
+     */
+    readonly state?: unknown;
     pushState(data: unknown, unused: string): void;
     back(): void;
     addEventListener(type: 'popstate', listener: () => void): void;
@@ -859,6 +865,9 @@ function defaultPanelHistory(): KeyPanelHistoryLike | null {
     const win = (globalThis as { window?: Window }).window;
     if (win === undefined || typeof win.history?.pushState !== 'function') return null;
     return {
+        get state() {
+            return win.history.state;
+        },
         pushState: (data, unused) => win.history.pushState(data, unused),
         back: () => win.history.back(),
         addEventListener: (type, listener) => win.addEventListener(type, listener),
@@ -1693,7 +1702,12 @@ export function KeyBar({
         const target = historyRef.current;
         if (target === null || panelPushedRef.current) return;
         try {
-            target.pushState({ [KEY_PANEL_HISTORY_STATE]: true }, '');
+            // The entry under it keeps its marks (see `KeyPanelHistoryLike.state`): Back from the
+            // panel lands on the very screen the panel was opened over, and the phone's stack reads
+            // the panel's own entry at that screen's depth.
+            const under = target.state;
+            const marks = typeof under === 'object' && under !== null ? (under as Record<string, unknown>) : {};
+            target.pushState({ ...marks, [KEY_PANEL_HISTORY_STATE]: true }, '');
             panelPushedRef.current = true;
         } catch {
             panelPushedRef.current = false;

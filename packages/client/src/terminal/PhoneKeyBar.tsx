@@ -95,6 +95,23 @@
  * row the bar takes goes back to the terminal. The row's room goes with it, exactly as it does for
  * a web pane, and comes back when a software keyboard does.
  *
+ * ## When the bar is drawn at all (the integration's `show`)
+ *
+ * The shell says when the bar is wanted ({@link PhoneKeyBarProps.show}), from the person's Auto,
+ * Always or Never (`phone-key-bar-mode.ts`) and whether its composer is on screen:
+ *
+ *   - `always` (the default, and every caller before the integration): the rules above;
+ *   - `caret`: only while the caret is in the terminal, which is raw typing (the engine's textarea
+ *     holds it), or on the bar itself (Android may move focus to a key it was told not to take;
+ *     the keystroke lands anyway, and the bar must not vanish under the thumb that typed it). A
+ *     tap on the terminal or the composer's Keys key puts the caret there; the keyboard's own
+ *     dismissal, the bar's Hide, or a tap on the composer takes it away;
+ *   - `never`: no bar.
+ *
+ * A bar that is not wanted is exactly a bar a hardware keyboard put away: no element, and no room
+ * in the row, while the software keyboard's inset is still applied, because that is a fact about
+ * the window rather than about the bar.
+ *
  * ## And nothing at all on a desktop
  *
  * Off the phone form factor this component renders NOTHING - no element, no listener, no
@@ -150,6 +167,9 @@ export const PHONE_KEY_BAR_SLOT_ATTR = 'data-phone-key-bar-slot';
  * terminal is focused".
  */
 export const PHONE_HARDWARE_KEYBOARD_ATTR = 'data-phone-hardware-keyboard';
+
+/** When the window's bar is drawn (see the header): the shell decides, from the person's setting. */
+export type PhoneKeyBarShow = 'always' | 'caret' | 'never';
 
 export interface PhoneKeyBarProps {
     /**
@@ -222,6 +242,11 @@ export interface PhoneKeyBarProps {
      */
     readonly isPhysicalKey?: ((event: KeyboardEvent) => boolean) | undefined;
     readonly isSoftKey?: ((event: KeyboardEvent) => boolean) | undefined;
+    /**
+     * When the bar is drawn: `always` (the default), `caret` (only while the terminal or the bar
+     * holds the caret) or `never`. See the header.
+     */
+    readonly show?: PhoneKeyBarShow | undefined;
 }
 
 export function PhoneKeyBar({
@@ -234,11 +259,13 @@ export function PhoneKeyBar({
     belowPx,
     agentKind,
     isPhysicalKey,
-    isSoftKey
+    isSoftKey,
+    show
 }: PhoneKeyBarProps): ReactElement | null {
     const win = formFactorWindow ?? defaultFormFactorWindow();
     const phone = useFormFactor(win) === 'phone';
     const settleMs = keyboardSettleMs ?? PHONE_KEYBOARD_SETTLE_MS;
+    const showMode: PhoneKeyBarShow = show ?? 'always';
 
     /*
      * B3: a hardware keyboard in use puts the bar away (see the header). Watched only on a phone,
@@ -291,6 +318,45 @@ export function PhoneKeyBar({
         return handle !== null && handle.focusedOnScreen() ? handle : null;
     }, [phone, paneID, version]);
 
+    /*
+     * The integration's `caret` rule: is the caret in the terminal, or on the bar itself? Read from
+     * the document on every focus move, and once whenever the target or the rule changes. A focus
+     * that LEAVES is read a task later, so the focus that follows it (the bar's key on Android, the
+     * engine's own backup focus) decides, and the bar does not blink in between.
+     */
+    const slotRef = useRef<HTMLDivElement | null>(null);
+    const [caretHeld, setCaretHeld] = useState(false);
+    useEffect(() => {
+        if (!phone || showMode !== 'caret' || typeof document === 'undefined') {
+            setCaretHeld(false);
+            return;
+        }
+        const read = (): void => {
+            const active = document.activeElement;
+            const root = target?.root() ?? null;
+            const inside = active instanceof Node && ((root?.contains(active) ?? false) || (slotRef.current?.contains(active) ?? false));
+            setCaretHeld(inside);
+        };
+        read();
+        let later: ReturnType<typeof setTimeout> | null = null;
+        const onFocusOut = (): void => {
+            if (later !== null) clearTimeout(later);
+            later = setTimeout(() => {
+                later = null;
+                read();
+            }, 0);
+        };
+        document.addEventListener('focusin', read, true);
+        document.addEventListener('focusout', onFocusOut, true);
+        return () => {
+            if (later !== null) clearTimeout(later);
+            document.removeEventListener('focusin', read, true);
+            document.removeEventListener('focusout', onFocusOut, true);
+        };
+    }, [phone, showMode, target]);
+    /** The shell wants a bar now: always, never, or while the caret is the terminal's. */
+    const wanted = showMode === 'always' || (showMode === 'caret' && caretHeld);
+
     /** What the row's KEYBOARD inset currently is, so a frame that changes nothing writes nothing. */
     const insetRef = useRef(0);
     /** …and the same number in state, because the bar's own `bottom` rides it. */
@@ -299,8 +365,9 @@ export function PhoneKeyBar({
     // The room is held for a reserved pane before its handle lands; see `reserve`.
     const reserved = reserve === true && paneID !== null;
     const barShownRef = useRef(false);
-    // B3: and never while a hardware keyboard has put the bar away.
-    barShownRef.current = !hardwareKeyboard && (target !== null || reserved);
+    // B3: and never while a hardware keyboard has put the bar away; the integration: nor while the
+    // shell does not want one (`show`).
+    barShownRef.current = wanted && !hardwareKeyboard && (target !== null || reserved);
     /**
      * The pane every callback below acts on, read at CALL time.
      *
@@ -374,7 +441,7 @@ export function PhoneKeyBar({
     useEffect(() => {
         if (!phone) return;
         writeRowBox();
-    }, [phone, target, reserved, hardwareKeyboard, writeRowBox]);
+    }, [phone, target, reserved, hardwareKeyboard, wanted, writeRowBox]);
 
     useEffect(() => {
         const row = contentRow.current;
@@ -436,10 +503,11 @@ export function PhoneKeyBar({
 
     // AND NOT ON DESKTOP: no element, no attributes, no bar. The content row is exactly the row
     // the app rendered before this component existed.
-    if (!phone || paneID === null || hardwareKeyboard || (target === null && !reserved)) return null;
+    if (!phone || paneID === null || !wanted || hardwareKeyboard || (target === null && !reserved)) return null;
 
     return (
         <div
+            ref={slotRef}
             {...{ [PHONE_KEY_BAR_SLOT_ATTR]: '' }}
             /*
              * Out of flow at the bottom of the content row, spanning it edge to edge, with the row

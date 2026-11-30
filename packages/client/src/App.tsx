@@ -1085,7 +1085,8 @@ function Shell(props: AppProps): ReactElement {
                  * about it, because a declined claim is now armed rather than lost (issue #35).
                  */
                 revealHandoff.current?.();
-                revealHandoff.current = handCaretToPaneWhenReady(target.paneID);
+                // The window the form factor is read from, as everywhere else in App: a phone takes no handoff.
+                revealHandoff.current = handCaretToPaneWhenReady(target.paneID, props.formFactorWindow);
             }, 0);
             timers.add(timer);
         });
@@ -1096,7 +1097,7 @@ function Shell(props: AppProps): ReactElement {
             revealHandoff.current?.();
             revealHandoff.current = null;
         };
-    }, [activateWorkspaceAndReveal, runtime, shellWindowID]);
+    }, [activateWorkspaceAndReveal, runtime, shellWindowID, props.formFactorWindow]);
 
     // ── derived reads ───────────────────────────────────────────────────────────────
 
@@ -3020,8 +3021,8 @@ function Shell(props: AppProps): ReactElement {
         // and a late one can never pull another client back to a tab it has left (§12.6).
         runtime.reportObservedFocus(current.id, current.focusedPaneID);
         if (current.focusedPaneID === null) return;
-        return handCaretToPaneWhenReady(current.focusedPaneID);
-    }, [focusKey, runtime, store]);
+        return handCaretToPaneWhenReady(current.focusedPaneID, props.formFactorWindow);
+    }, [focusKey, runtime, store, props.formFactorWindow]);
 
     /**
      * The engines want concrete colors, so the palette is read off the DOM — but the answer is

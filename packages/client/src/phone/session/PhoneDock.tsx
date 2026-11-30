@@ -77,6 +77,8 @@ export interface PhoneDockProps {
     readonly onAutoFocusComposerDone?: (() => void) | undefined;
     /** Told when the composer gains or loses focus: the shell steps the toolbar and key bar aside. */
     readonly onComposerFocusChange?: ((focused: boolean) => void) | undefined;
+    /** The composer's Keys key: the shell puts the caret on the pane's terminal (raw typing). */
+    readonly onKeys?: (() => void) | undefined;
 }
 
 export function PhoneDock(props: PhoneDockProps): ReactElement | null {
@@ -196,6 +198,7 @@ export function PhoneDock(props: PhoneDockProps): ReactElement | null {
                     autoFocus={autoFocus}
                     holdSend={hold}
                     onFocusChange={setComposerFocus}
+                    onKeys={props.onKeys}
                 />
             </div>
             {showTray && target !== null && entry !== undefined ? (

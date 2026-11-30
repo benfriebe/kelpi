@@ -76,11 +76,15 @@ import { pushDevice as defaultPushDevice, readPushOpenHash, readPushOpenMessage,
 import type { SettingsTabID } from '../settings';
 import { selectGroupForWorkspace, type KelpiRuntime, type KelpiState } from '../state';
 import {
+    DEFAULT_FONT_SIZE,
     PhoneKeyBar,
     mirrorClipPhrase,
     mirroredPaneClip,
+    paneHandle,
     subscribeTerminalPanes,
     terminalPanesVersion,
+    usePhoneKeyBarMode,
+    type PhoneKeyBarShow,
     type TerminalRendererFactory
 } from '../terminal';
 import { noteWaiting, usePhoneAttention, waitingSince, type PhoneAttentionItem } from './attention';
@@ -1115,6 +1119,31 @@ export function PhoneShell(props: PhoneShellProps): ReactElement {
     const mirror = usePaneMirror(onScreenHost?.runtime ?? props.runtime, shownPane?.id ?? null, terminalView);
 
     /*
+     * The integration - when the key bar is drawn (Settings ▸ Terminal on this phone, stored on the
+     * phone). Auto keeps the bar for raw typing only while a composer is on screen: the bar shows
+     * while the terminal holds the caret (a tap on it, or the composer's Keys key), so an agent's
+     * session is the composer and the toolbar rather than four rows. With no composer (the layout
+     * grid, a content pane hosting `$EDITOR`) Auto is today's rule. Always is today's rule
+     * everywhere; Never draws no bar.
+     */
+    const keyBarMode = usePhoneKeyBarMode();
+    const composerOnScreen = inSession && view.mode === 'pane' && shownPane !== null && shownPane.type === 'shell' && onScreenHost !== null;
+    const keyBarShow: PhoneKeyBarShow = keyBarMode === 'never' ? 'never' : keyBarMode === 'always' || !composerOnScreen ? 'always' : 'caret';
+    /*
+     * The composer's Keys key: raw typing, from the field. The caret goes to the shown pane's engine
+     * inside the tap, so iOS keeps the keyboard up, and the Terminal view comes back first when the
+     * Text view is on (a hidden terminal cannot take the caret).
+     */
+    const keysPaneID = shownPane?.id ?? null;
+    const setSessionViewMode = sessionView.setMode;
+    const sessionViewMode = sessionView.mode;
+    const typeIntoTerminal = useCallback((): void => {
+        if (keysPaneID === null) return;
+        if (sessionViewMode !== 'terminal') flushSync(() => setSessionViewMode('terminal'));
+        paneHandle(keysPaneID)?.showKeyboard();
+    }, [keysPaneID, sessionViewMode, setSessionViewMode]);
+
+    /*
      * Next: straight to the next waiting pane, oldest wait first, from wherever this one sits in
      * that order (so a run of Nexts walks the whole list rather than bouncing between the two
      * oldest). Its count is everything else that waits.
@@ -1292,7 +1321,16 @@ export function PhoneShell(props: PhoneShellProps): ReactElement {
                     the caret's claim: the shown pane, or the focused one in the grid, on whichever
                     host is on screen. Not while a field in the chrome has the keyboard (B2). */}
                 {chromeInputFocused ? null : (
-                    <PhoneKeyBar paneID={keyBarPaneID} contentRow={contentRef} reserve={keyBarReserve} formFactorWindow={props.formFactorWindow} belowPx={belowPx} />
+                    <PhoneKeyBar
+                        paneID={keyBarPaneID}
+                        contentRow={contentRef}
+                        reserve={keyBarReserve}
+                        formFactorWindow={props.formFactorWindow}
+                        belowPx={belowPx}
+                        // B3's middle by the pane's kind: Claude's, Codex's or the shell's keys.
+                        agentKind={keyBarPane?.agentKind ?? null}
+                        show={keyBarShow}
+                    />
                 )}
             </div>
             {view.mode === 'pane' ? (
@@ -1310,6 +1348,7 @@ export function PhoneShell(props: PhoneShellProps): ReactElement {
                     autoFocusComposer={composerFocusFor !== null && composerFocusFor === shownPaneKey}
                     onAutoFocusComposerDone={composerAutoFocusDone}
                     onComposerFocusChange={setComposerFocused}
+                    onKeys={typeIntoTerminal}
                 />
             ) : null}
             {/* Under a keyboard that shrinks the window, or while a field in the chrome has the
@@ -1420,6 +1459,7 @@ export function PhoneShell(props: PhoneShellProps): ReactElement {
                         onCloseSheet={closeSheet}
                         onAllSettings={() => actions.openSettings()}
                         onAppearance={() => actions.openSettings('appearance')}
+                        macFontSize={props.state.settings.value.appearance.fontSize ?? DEFAULT_FONT_SIZE}
                         storage={props.hostStorage}
                     />
                 </div>

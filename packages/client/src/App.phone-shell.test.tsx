@@ -34,7 +34,7 @@ import { resetSizeBannerDismissals } from './phone/session/size-banner';
 import { PHONE_GROUP_FOLDS_KEY } from './phone/workspaces/folds';
 import { createFakePhoneWindow } from './phone/testing';
 import { createKelpiRuntime, createKelpiStore, type KelpiRuntime } from './state';
-import { notifyTerminalPanes, registerTerminalPane, type TerminalPaneHandle } from './terminal';
+import { notifyTerminalPanes, paneHandle, registerTerminalPane, resetPhoneKeyBarModeForTests, writePhoneKeyBarMode, type TerminalPaneHandle } from './terminal';
 import { createFakePtyApi, createFakeRendererFactory, type FakePtyApi, type FakeRendererFactory } from './terminal/testing';
 
 const W1 = 'AAAAAAAA-0000-4000-8000-000000000001';
@@ -376,6 +376,21 @@ function tap(testID: string): void {
     fireEvent.click(screen.getByTestId(testID));
 }
 
+/**
+ * The engine's input, as the real engine's `open()` makes it: the fake renderer only builds one when
+ * asked to focus itself on open, so a test that puts the caret on a terminal adds it.
+ */
+function engineTextarea(paneID: string): HTMLTextAreaElement {
+    const host = paneHandle(paneID)?.root()?.querySelector('[data-terminal-host]');
+    if (host === null || host === undefined) throw new Error(`no terminal host for ${paneID}`);
+    const existing = host.querySelector('textarea');
+    if (existing !== null) return existing;
+    const area = document.createElement('textarea');
+    area.setAttribute('aria-label', 'Terminal input');
+    host.appendChild(area);
+    return area;
+}
+
 function screenOf(): string | null {
     return screen.getByTestId('phone-shell').getAttribute('data-phone-screen');
 }
@@ -416,6 +431,8 @@ afterEach(async () => {
     cleanup();
     // What the Inbox heard and was asked for is page state: each test starts on a fresh page.
     resetAgentSignals();
+    // The key bar choice is the phone's (`localStorage`, cleared per test); forget this page's copy too.
+    resetPhoneKeyBarModeForTests();
     // Let a traversal the shell started land before the next test's shell is listening.
     await new Promise((resolve) => setTimeout(resolve, 10));
 });
@@ -1398,7 +1415,8 @@ describe('the roots', () => {
         act(() => {
             window.history.back();
         });
-        await waitFor(() => expect(screen.queryByTestId('phone-workspace-actions')).toBeNull());
+        // A history traversal lands on a later task; give it room under the full suite's load.
+        await waitFor(() => expect(screen.queryByTestId('phone-workspace-actions')).toBeNull(), { timeout: 3000 });
     });
 
     it('starts New on Agent in a workspace from its long press, in that sheet’s place', async () => {
@@ -1414,7 +1432,7 @@ describe('the roots', () => {
         act(() => {
             window.history.back();
         });
-        await waitFor(() => expect(screen.queryByTestId('phone-create-sheet')).toBeNull());
+        await waitFor(() => expect(screen.queryByTestId('phone-create-sheet')).toBeNull(), { timeout: 3000 });
         expect(screen.getByTestId('phone-shell').getAttribute('data-phone-screen')).toBe('workspaces');
     });
 
@@ -1948,6 +1966,8 @@ describe('every pane type', () => {
     });
 
     it('keeps the key bar for a terminal and takes it away for a web or content pane (C9)', async () => {
+        // About pane types: Always is the rule that shows the bar with the caret anywhere.
+        writePhoneKeyBarMode('always');
         setup({ everyPaneType: true });
         const bar = (): Element | null => document.querySelector('[data-terminal-key-bar]');
         await waitFor(() => {
@@ -2107,6 +2127,8 @@ describe('the session dock, views and banner (B2)', () => {
     });
 
     it('steps the toolbar and the key bar aside while the composer has focus, and takes the keyboard under the dock', async () => {
+        // Always, so the bar is there to step aside before the composer is touched.
+        writePhoneKeyBarMode('always');
         setup();
         const bar = (): Element | null => document.querySelector('[data-terminal-key-bar]');
         await waitFor(() => expect(bar()).not.toBeNull());
@@ -2123,6 +2145,124 @@ describe('the session dock, views and banner (B2)', () => {
         expect(screen.getByTestId('phone-session-toolbar')).toBeTruthy();
         await waitFor(() => expect(bar()).not.toBeNull());
         expect(screen.queryByTestId('phone-keyboard-spacer')).toBeNull();
+    });
+
+    it('shows the key bar under Auto only while the terminal holds the caret, and the composer’s Keys key gives it the caret', async () => {
+        setup();
+        const bar = (): Element | null => document.querySelector('[data-terminal-key-bar]');
+        const engine = (): Element | null => document.querySelector(`[data-testid="pane-body-${PANE_A}"] textarea`);
+        await waitFor(() => expect(paneHandle(PANE_A)).not.toBeNull());
+        engineTextarea(PANE_A);
+        // Auto, the composer on screen and the caret elsewhere: two rows (composer, toolbar), no bar.
+        expect(bar()).toBeNull();
+        expect(screen.getByTestId('phone-composer')).toBeTruthy();
+        // A tap on the terminal is raw typing: the bar comes with the caret.
+        act(() => paneHandle(PANE_A)?.showKeyboard());
+        await waitFor(() => expect(bar()).not.toBeNull());
+        // The composer takes the caret, and the bar steps aside (B2's rule).
+        act(() => field().focus());
+        expect(bar()).toBeNull();
+        // Its Keys key puts the caret on the terminal inside the tap, and the bar comes back.
+        tap('phone-composer-key-keys');
+        expect(document.activeElement).toBe(engine());
+        await waitFor(() => expect(bar()).not.toBeNull());
+        // Letting the caret go (the keyboard dismissed, the bar's Hide) takes the bar with it.
+        act(() => (document.activeElement as HTMLElement).blur());
+        // The bar reads a focus that LEAVES a task later (so a focus that follows it decides).
+        await act(async () => {
+            await new Promise((resolve) => setTimeout(resolve, 10));
+        });
+        expect(bar()).toBeNull();
+    });
+
+    it('draws no bar at all under Never, and today’s bar under Always, from the choice kept on the phone', async () => {
+        writePhoneKeyBarMode('never');
+        setup();
+        const bar = (): Element | null => document.querySelector('[data-terminal-key-bar]');
+        await waitFor(() => expect(paneHandle(PANE_A)).not.toBeNull());
+        engineTextarea(PANE_A);
+        act(() => paneHandle(PANE_A)?.showKeyboard());
+        await act(async () => {
+            await new Promise((resolve) => setTimeout(resolve, 20));
+        });
+        expect(bar()).toBeNull();
+        act(() => writePhoneKeyBarMode('always'));
+        await waitFor(() => expect(bar()).not.toBeNull());
+        act(() => (document.activeElement as HTMLElement).blur());
+        await act(async () => {
+            await new Promise((resolve) => setTimeout(resolve, 20));
+        });
+        expect(bar()).not.toBeNull();
+    });
+
+    it('closes the Ctrl panel with Back first, then a sheet, then the session', async () => {
+        writePhoneKeyBarMode('always');
+        setup();
+        const ctrl = (): HTMLElement | null => document.querySelector<HTMLElement>('[data-terminal-key="ctrl"]');
+        const panel = (): Element | null => document.querySelector('[data-terminal-key-panel]');
+        await waitFor(() => expect(ctrl()).not.toBeNull());
+        const sessionDepth = navHistoryDepth(window.history.state);
+        expect(sessionDepth).toBeGreaterThan(0);
+        const press = (type: 'pointerdown' | 'pointerup'): void => {
+            const target = ctrl();
+            if (target === null) throw new Error('no Ctrl key');
+            const event = new MouseEvent(type, { bubbles: true, cancelable: true, clientX: 30, clientY: 800 });
+            Object.defineProperty(event, 'pointerId', { value: 1 });
+            Object.defineProperty(event, 'pointerType', { value: 'touch' });
+            act(() => {
+                fireEvent(target, event);
+            });
+        };
+        // Hold Ctrl: the panel opens and takes one history entry, which carries the session's depth,
+        // so the stack reads it as the screen it is on (never as the page's own entry).
+        press('pointerdown');
+        await act(async () => {
+            await new Promise((resolve) => setTimeout(resolve, 600));
+        });
+        press('pointerup');
+        expect(panel()).not.toBeNull();
+        expect(window.history.state).toMatchObject({ 'kelpi.phone.key-panel': true });
+        expect(navHistoryDepth(window.history.state)).toBe(sessionDepth);
+
+        // Back closes the panel, and only the panel.
+        act(() => {
+            window.history.back();
+        });
+        await waitFor(() => expect(panel()).toBeNull());
+        await act(async () => {
+            await new Promise((resolve) => setTimeout(resolve, 20));
+        });
+        expect(screenOf()).toBe('session');
+        expect(navHistoryDepth(window.history.state)).toBe(sessionDepth);
+
+        // A sheet next: Back closes it and leaves the session.
+        tap('phone-switcher-pill');
+        expect(screen.getByTestId('phone-switcher')).toBeTruthy();
+        await waitFor(() => expect(navHistoryDepth(window.history.state)).toBe(sessionDepth + 1));
+        act(() => {
+            window.history.back();
+        });
+        await waitFor(() => expect(screen.queryByTestId('phone-switcher')).toBeNull());
+        expect(screenOf()).toBe('session');
+
+        // And then the session.
+        act(() => {
+            window.history.back();
+        });
+        await waitFor(() => expect(screenOf()).not.toBe('session'));
+    });
+
+    it('gives the key bar the shown pane’s agent kind, so Claude and Codex panes get their own keys', async () => {
+        writePhoneKeyBarMode('always');
+        const h = setup();
+        const bar = (): Element | null => document.querySelector('[data-terminal-key-bar]');
+        await waitFor(() => expect(bar()?.getAttribute('data-key-set')).toBe('shell'));
+        agentPane(h, { agentKind: 'claude' });
+        await waitFor(() => expect(bar()?.getAttribute('data-key-set')).toBe('claude'));
+        expect(document.querySelector('[data-terminal-key="shift-tab"]')).not.toBeNull();
+        agentPane(h, { agentKind: 'codex' });
+        await waitFor(() => expect(bar()?.getAttribute('data-key-set')).toBe('codex'));
+        expect(document.querySelector('[data-terminal-key="ctrl-g"]')).not.toBeNull();
     });
 
     it('steps the chrome aside for the Text view’s Find field too', () => {

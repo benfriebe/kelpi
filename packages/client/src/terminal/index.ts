@@ -42,8 +42,21 @@ export {
     PHONE_HARDWARE_KEYBOARD_ATTR,
     PHONE_KEYBOARD_INSET_ATTR,
     PhoneKeyBar,
-    type PhoneKeyBarProps
+    type PhoneKeyBarProps,
+    type PhoneKeyBarShow
 } from './PhoneKeyBar';
+
+// The integration: when this phone shows the key bar (Settings ▸ Terminal on this phone).
+export {
+    DEFAULT_PHONE_KEY_BAR_MODE,
+    PHONE_KEY_BAR_MODES,
+    PHONE_KEY_BAR_MODE_KEY,
+    currentPhoneKeyBarMode,
+    resetPhoneKeyBarModeForTests,
+    usePhoneKeyBarMode,
+    writePhoneKeyBarMode,
+    type PhoneKeyBarMode
+} from './phone-key-bar-mode';
 
 // B3: this phone's own terminal text size (the pinch), for the phone's Settings to show and reset.
 export {

@@ -15,7 +15,7 @@ UI rebuild's `DESIGN.md` (kelpi-docs, `mobile-ui-rebuild/`); this page says what
 | Bottom bar | On the roots only: Inbox (badged with its Needs you count, in the needs-you amber) and Workspaces as one capsule, then Search, then New (the accent, trailing) | `PhoneBottomBar.tsx` |
 | Session (pushed) | One pane: the 48 pt header (the pane's glyph and name in words, its status in words and colour, the Terminal and Text toggle, ⋯), the content (the live terminal, with the wide-pane banner when it is sized for another window, or the Text view), the dock (the composer, and the prompt tray over it while a prompt waits), and the 52 pt toolbar (Back, the switcher pill, Next) | `PhoneShell.tsx`, `session/` |
 | Layout grid | The session's workspace as its `PaneGrid`, from the switcher's Show layout, with Done to go back to one pane (DESIGN.md D2) | `PhoneShell.tsx`, `session/PhoneSessionHeader.tsx` |
-| Settings (pushed) | Hosts (a dot and a status line per host, Retry where it applies, a tap for the host's sheet; Scan a Mac's code, Paste a link), Notifications (push on or off, "When an agent finishes", each host's registration, Send a test), a place kept for "Terminal on this phone" (B3), More (All settings, Appearance, About). See [Settings](#settings) | `settings/` |
+| Settings (pushed) | Hosts (a dot and a status line per host, Retry where it applies, a tap for the host's sheet; Scan a Mac's code, Paste a link), Notifications (push on or off, "When an agent finishes", each host's registration, Send a test), Terminal on this phone (the phone's text size, the key bar's Auto, Always or Never), More (All settings, Appearance, About). See [Settings](#settings) | `settings/` |
 | A host (sheet) | From a host's row in Settings: its status, address (Copy, without the token), kind, push state and Kelpi version; Remove (a second tap) for a host this phone added | `settings/PhoneHostDetailSheet.tsx` |
 | About (sheet) | Kelpi on this phone (the origin's version) and each host's | `settings/PhoneAboutSheet.tsx` |
 | Switcher (sheet) | From the session's pill. The path (host › group › workspace, branch); + Agent, + Terminal, + Tab, Services (with its count, on the origin), Show layout; this tab's panes; the other tabs with their panes; the other workspaces on this host; the other hosts; a field that opens Search. A tab heading's long press or ⋯ opens the tab's actions | `switcher/PhoneSwitcherSheet.tsx` |
@@ -384,8 +384,14 @@ notifications instead. Everything is feature-checked: without the API nothing ru
   Mac sheet straight onto the camera), Paste a link, and the tailnet line.
 - **Notifications.** See [Notifications](#notifications). On an iPhone in Safari, or on a page
   that is not secure, the section says what to do instead of offering a switch.
-- **Terminal on this phone.** Reserved for task B3 (`settings/PhoneTerminalSection.tsx`, which
-  draws nothing yet): the phone's own text size and the key bar's Auto, Always or Never.
+- **Terminal on this phone** (`settings/PhoneTerminalSection.tsx`), both kept on the phone:
+  - **Text size**: B3's phone-local size (`terminal/phone-font-size.ts`, which a pinch also
+    writes), with − and + inside 9 to 20, starting from the Mac's size (its ghostty `font-size`)
+    when the phone has none of its own. "Use Studio's size" drops the phone's size, so the panes
+    follow the daemon again.
+  - **Key bar**: Auto (the default), Always or Never (`terminal/phone-key-bar-mode.ts`,
+    `kelpi.phone.key-bar`), with a line under it saying what the choice does. See
+    [The key bar](#the-key-bar) for what the shell does with it.
 - **More.** All settings is the desktop Settings as the phone sheet; Appearance is the same
   sheet opened at its Appearance tab (`PhoneShellActions.openSettings('appearance')`), since
   the phone follows the Mac's theme; About lists this app's version (the origin's: the app is
@@ -730,7 +736,10 @@ dock for every terminal pane; the phone lab also shows it (below).
   accessory row, or the ↑ key on the first line of an empty field, recalls them newest first, and
   ↓ walks back to an empty field. ↑ never replaces text the person typed: it only acts on an empty
   field or on an entry it recalled that has not been edited.
-- **The accessory row** shows while the field has focus: Esc, ⌃C, ⇧⇥, `/`, `@`, ↑. Esc and ⌃C go to
+- **The accessory row** shows while the field has focus: Esc, ⌃C, ⇧⇥, `/`, `@`, ↑, and at its
+  trailing end **Keys** (`onKeys`, when the shell offers it): raw typing, which puts the caret on
+  the pane's terminal inside the tap (the Terminal view comes back first if the Text view was on),
+  so the keyboard stays up and the key bar comes with it. Esc and ⌃C go to
   the pane with `pane-send-key`. `/` and `@` go into the draft at the caret. Every key keeps the
   field focused, so a tap does not drop the keyboard. ⇧⇥ is the daemon's `shift-tab` named key
   (`ESC [ Z`, wire-protocol.md §5.6), so it works with the Text view on and no terminal attached. A
@@ -875,8 +884,27 @@ running, open:
 
 ### The key bar
 
-One bar per window (`terminal/PhoneKeyBar.tsx` mounts `terminal/KeyBar.tsx`), 50 px tall, shown
-for a live terminal pane with the keyboard up or down. It has three zones:
+One bar per window (`terminal/PhoneKeyBar.tsx` mounts `terminal/KeyBar.tsx`), 50 px tall, for a
+live terminal pane. When it is drawn is the person's choice (Settings, Terminal on this phone),
+which the shell turns into `PhoneKeyBar`'s `show`:
+
+- **Auto** (the default): with the session's composer on screen, the bar shows only while the
+  terminal holds the caret, which is raw typing (the engine's textarea has it, or a key of the bar
+  itself, since Android may move focus to a key it was asked not to take). A tap on the terminal
+  puts the caret there, and so does **Keys**, the last key of the composer's accessory row; the
+  keyboard's own dismissal, the bar's Hide or a tap on the composer takes it away (a focus that
+  leaves is read a task later, so one that comes straight back does not blink the bar). So an
+  agent's session is the composer and the toolbar, not key bar, composer, Steer and Queue, and
+  toolbar. With no composer on screen (the layout grid, a content pane hosting `$EDITOR`) Auto
+  keeps the Always rule.
+- **Always**: the bar shows for a live terminal pane with the keyboard up or down, the rule before
+  Auto.
+- **Never**: no bar. The terminal still takes the keyboard's inset.
+
+A bar that is not wanted takes no room in the content row, exactly like one a hardware keyboard put
+away. While the composer or Find has the keyboard the bar is unmounted altogether (B2's rule, under
+[The keyboard](#the-keyboard)). The bar's middle follows the shown pane's agent kind, which the
+shell passes (`agentKind`). It has three zones:
 
     [Esc][Ctrl] | middle: scrolls, chosen by the pane's kind | [←][↓][↑][→][⏎]
 
@@ -897,7 +925,9 @@ for a live terminal pane with the keyboard up or down. It has three zones:
   - hold Enter for ⌃J, a newline that does not submit (the key shows ⌃J while held);
   - hold Ctrl for the Ctrl panel: ⌃C ⌃D ⌃Z ⌃L ⌃R ⌃A ⌃E ⌃K ⌃U ⌃W, Alt, Paste, F1 to F12, and for an
     agent pane its slash commands (typed, never submitted). It closes on a choice, a tap outside
-    it and the back gesture (it owns one history entry while open).
+    it and the back gesture: it owns one history entry while open, and that entry carries the
+    state of the one under it, so the shell's stack (`nav-history.ts`) reads it at the session's
+    depth. Back therefore closes the panel first, then a sheet, then the session.
 - **Modifiers are one-shot.** A double tap within 400 ms locks one: a locked modifier is filled and
   underlined and applies to every key, the soft keyboard's included, until it is tapped off.
 - **Feedback.** Every key draws a pressed state; on Android a key also ticks `navigator.vibrate(8)`
@@ -948,7 +978,7 @@ touch `PhoneShell.tsx`:
 | The views | `session/session-view.ts`, `session/PhoneSessionAltView.tsx` | `sessionViewModes(pane)` decides what the header's toggle offers (Terminal and Text for a terminal pane; Chat joins when the transcript verb exists); `usePhoneSessionView` holds the choice per pane kind on the phone; the alt view is drawn OVER the content box with the terminal kept mounted and attached under it (`visibility: hidden`), and gets `mode`, `pane`, `runtime`, `hostKey`, `workspaceID`, `onInputFocusChange` |
 | Search and New | `openSearch`, `openNew` and `openCreate(intent)` in `PhoneShell.tsx` | One callback each, used by the bottom bar, the switcher's field and anything else that offers them; both open inside the tap (`flushSync`). `openCreate` takes a `PhoneCreateIntent` (`create/create-model.ts`): the kind, the workspace an agent starts in, the host a workspace is made on. Search's rows come back through `onPlace`, `onHost` and `onAction` (the shell runs the phone's verbs) |
 | Settings | `settings/PhoneSettings.tsx` | `fleet`, `attention`, `backLabel`, `onBack`, the host verbs (`onRetryHost`, `onRemoveHost`, `onScanHost`, `onPasteHost`), `hostURLs`, `push` (the device state, each host's registration, `onEnable`, `onDisable`, `onTest`), `sheet` with `onOpenSheet` and `onCloseSheet` for its own two sheets, `onAllSettings`, `onAppearance` |
-| B3, the terminal's settings | `settings/PhoneTerminalSection.tsx` | Mounted between Notifications and More, drawing nothing until B3 fills it |
+| The terminal's settings | `settings/PhoneTerminalSection.tsx` | `macFontSize`, `originName`; reads and writes `terminal/phone-font-size.ts` and `terminal/phone-key-bar-mode.ts` |
 | Everyone | `kit/`, `nav.ts`, `view.ts` | The kit above; the stack's moves (`navWithSheet`, `navWithSession`, …) and `PhoneView`'s verbs (`openSheet`, `closeSheet`, `openSession`, `openSettings`, `showLayout`, `back`, `selectRoot`) |
 
 ## Testing

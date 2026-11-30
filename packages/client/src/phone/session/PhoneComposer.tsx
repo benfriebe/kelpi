@@ -108,6 +108,12 @@ export interface PhoneComposerProps {
      * a permission menu answers it.
      */
     readonly holdSend?: string | null | undefined;
+    /**
+     * The accessory row's last key, Keys: raw typing in the terminal. The shell puts the caret on
+     * the pane's engine inside the tap (so the keyboard stays up) and the key bar comes with it.
+     * Left out, the row has no Keys key.
+     */
+    readonly onKeys?: (() => void) | undefined;
     /** Seam: the memory (defaults to the page's one, over `localStorage`). */
     readonly memory?: ComposerMemory | undefined;
     /** Seam: how the send waits (the Enter gap and Steer's timeout). */
@@ -540,6 +546,7 @@ function ComposerBody(props: PhoneComposerProps): ReactElement {
                         recall('older');
                         field.current?.focus();
                     }}
+                    onKeys={props.onKeys}
                 />
             ) : null}
             {notice !== null || busy !== null || held ? (
@@ -681,8 +688,9 @@ function AccessoryRow(props: {
     readonly onShiftTab: () => void;
     readonly onInsert: (text: string) => void;
     readonly onRecall: () => void;
+    readonly onKeys?: (() => void) | undefined;
 }): ReactElement {
-    const keys: { id: string; label: string; aria: string; onPress: () => void; disabled?: boolean }[] = [
+    const keys: { id: string; label: string; aria: string; onPress: () => void; disabled?: boolean; trailing?: boolean }[] = [
         { id: 'esc', label: 'Esc', aria: 'Esc', onPress: props.onEsc, disabled: props.held },
         { id: 'ctrl-c', label: '⌃C', aria: 'Control C', onPress: props.onCtrlC, disabled: props.held },
         { id: 'shift-tab', label: '⇧⇥', aria: 'Shift Tab', onPress: props.onShiftTab, disabled: props.held },
@@ -690,6 +698,8 @@ function AccessoryRow(props: {
         { id: 'at', label: '@', aria: 'Type an at sign', onPress: () => props.onInsert('@') },
         { id: 'recall', label: '↑', aria: 'Edit the last message', onPress: props.onRecall, disabled: !props.recallable }
     ];
+    // Raw typing: the caret goes to the terminal, and its key bar with it (the integration, DESIGN.md 3.4).
+    if (props.onKeys !== undefined) keys.push({ id: 'keys', label: 'Keys', aria: 'Type straight into the terminal', onPress: props.onKeys, trailing: true });
     return (
         <div
             role="toolbar"
@@ -706,7 +716,7 @@ function AccessoryRow(props: {
                     data-testid={`phone-composer-key-${key.id}`}
                     aria-label={key.aria}
                     disabled={key.disabled === true}
-                    className="flex h-[48px] shrink-0 items-center"
+                    className={`flex h-[48px] shrink-0 items-center ${key.trailing === true ? 'ml-auto' : ''}`}
                     onPointerDown={(event) => event.preventDefault()}
                     onMouseDown={(event) => event.preventDefault()}
                     onClick={key.onPress}

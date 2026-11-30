@@ -10,7 +10,7 @@
  *                           the line about the tailnet
  *   Notifications           `PhoneNotificationsSection.tsx`: push on or off, "When an agent
  *                           finishes", each host's registration, Send a test
- *   Terminal on this phone  `PhoneTerminalSection.tsx`, reserved for task B3
+ *   Terminal on this phone  `PhoneTerminalSection.tsx`: the phone's text size and the key bar
  *   More                    All settings (the desktop Settings as the phone sheet), Appearance
  *                           (that sheet, opened at its Appearance tab: the phone follows the Mac's
  *                           theme), About (this app's and each host's Kelpi version)
@@ -32,6 +32,7 @@ import type { PushStateStore } from '../../pwa/push-state';
 import { useWaitClock, type PhoneAttention } from '../attention';
 import type { PhoneHostReading } from '../fleet';
 import { PhoneGlyph, type PhoneGlyphName } from '../glyphs';
+import { DEFAULT_FONT_SIZE } from '../../terminal';
 import { Card, Row, RowDivider, SectionLabel } from '../kit';
 import { ORIGIN_HOST_KEY } from '../model';
 import type { PushHostStatus, PushTestOutcome } from '../push-hosts';
@@ -80,6 +81,8 @@ export interface PhoneSettingsProps {
     readonly onAllSettings: () => void;
     /** The same, opened at its Appearance tab. */
     readonly onAppearance: () => void;
+    /** The size the phone's terminals draw at when it has none of its own: the Mac's. */
+    readonly macFontSize?: number | undefined;
     /** Test seams: where the phone remembers its choices, the worker's record, the clipboard. */
     readonly storage?: StorageLike | null | undefined;
     readonly pushStateStore?: PushStateStore | null | undefined;
@@ -237,8 +240,8 @@ export function PhoneSettings(props: PhoneSettingsProps): ReactElement {
                     onFinished={setFinished}
                 />
 
-                {/* Reserved for task B3: the phone's terminal text size and key bar. */}
-                <PhoneTerminalSection />
+                {/* The phone's terminal text size and key bar (B3's stores, filled at integration). */}
+                <PhoneTerminalSection macFontSize={props.macFontSize ?? DEFAULT_FONT_SIZE} originName={originName} />
 
                 <SectionLabel as="h2">More</SectionLabel>
                 <div className="mx-3">

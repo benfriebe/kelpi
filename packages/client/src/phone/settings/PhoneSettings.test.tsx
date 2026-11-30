@@ -10,8 +10,11 @@ import { fakeHost } from '../testing-hosts';
 import { HOST_SEEN_KEY, resetHostsSeen } from './host-status';
 import { PUSH_FINISHED_KEY } from './notify-prefs';
 import { PhoneSettings, type PhoneSettingsProps } from './PhoneSettings';
+import { PHONE_KEY_BAR_MODE_KEY, currentPhoneKeyBarMode, currentPhoneTerminalFontSize, resetPhoneKeyBarModeForTests, writePhoneTerminalFontSize } from '../../terminal';
 
 afterEach(() => {
+    resetPhoneKeyBarModeForTests();
+    writePhoneTerminalFontSize(null);
     cleanup();
     resetHostsSeen();
     vi.useRealTimers();
@@ -308,8 +311,43 @@ describe('more', () => {
         expect(rows[2]?.textContent).toContain('Not reached yet');
     });
 
-    it('keeps a place for the terminal’s settings, empty until B3 fills it', () => {
+    it('steps this phone’s terminal text size within 9 to 20, from the Mac’s size, and resets it', () => {
+        setup({ macFontSize: 13 });
+        const row = (): HTMLElement => screen.getByTestId('phone-terminal-text-size');
+        expect(screen.getByText('Terminal on this phone')).toBeTruthy();
+        expect(row().getAttribute('data-own')).toBe('false');
+        expect(screen.getByTestId('phone-terminal-text-size-value').textContent).toBe('13 pt');
+        expect(row().textContent).toContain('Same as studio');
+        fireEvent.click(screen.getByTestId('phone-terminal-text-larger'));
+        expect(currentPhoneTerminalFontSize()).toBe(14);
+        expect(screen.getByTestId('phone-terminal-text-size-value').textContent).toBe('14 pt');
+        expect(row().getAttribute('data-own')).toBe('true');
+        // The bounds are B3's, and the buttons stop at them.
+        act(() => writePhoneTerminalFontSize(20));
+        expect((screen.getByTestId('phone-terminal-text-larger') as HTMLButtonElement).disabled).toBe(true);
+        act(() => writePhoneTerminalFontSize(9));
+        expect((screen.getByTestId('phone-terminal-text-smaller') as HTMLButtonElement).disabled).toBe(true);
+        // Reset drops the phone's own size, so the panes follow the Mac again.
+        fireEvent.click(screen.getByTestId('phone-terminal-text-size-reset'));
+        expect(currentPhoneTerminalFontSize()).toBeNull();
+        expect(screen.queryByTestId('phone-terminal-text-size-reset')).toBeNull();
+    });
+
+    it('keeps the key bar choice on the phone: Auto by default, then Always or Never', () => {
         setup();
-        expect(screen.queryByText('Terminal on this phone')).toBeNull();
+        const checked = (): string[] =>
+            ['auto', 'always', 'never'].filter((mode) => screen.getByTestId(`phone-terminal-key-bar-${mode}`).getAttribute('aria-checked') === 'true');
+        expect(checked()).toEqual(['auto']);
+        expect(screen.getByTestId('phone-terminal-key-bar-note').textContent).toContain('type straight into a terminal');
+        fireEvent.click(screen.getByTestId('phone-terminal-key-bar-never'));
+        expect(currentPhoneKeyBarMode()).toBe('never');
+        expect(localStorage.getItem(PHONE_KEY_BAR_MODE_KEY)).toBe('never');
+        expect(checked()).toEqual(['never']);
+        fireEvent.click(screen.getByTestId('phone-terminal-key-bar-always'));
+        expect(checked()).toEqual(['always']);
+        // Auto is the default, so choosing it again leaves nothing stored.
+        fireEvent.click(screen.getByTestId('phone-terminal-key-bar-auto'));
+        expect(localStorage.getItem(PHONE_KEY_BAR_MODE_KEY)).toBeNull();
+        expect(checked()).toEqual(['auto']);
     });
 });

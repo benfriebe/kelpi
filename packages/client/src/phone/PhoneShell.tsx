@@ -56,7 +56,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, use
 import { createPortal, flushSync } from 'react-dom';
 import { useStore } from 'zustand';
 
-import { layoutPaneOrder, sidebarWorkspaceOrder, type WorkspaceState } from '@kelpi/daemon/store';
+import { groupIDForWorkspace, layoutPaneOrder, sidebarWorkspaceOrder, type WorkspaceState } from '@kelpi/daemon/store';
 import type { RunningServiceEntry, RunningStopResult } from '@kelpi/protocol';
 
 import type { DaemonTarget, StorageLike } from '../app/config';
@@ -116,7 +116,7 @@ import { PhoneKeyboardSpacer } from './session/PhoneKeyboardSpacer';
 import { PHONE_TYPING_ATTR, usePhoneTypingMode } from './session/typing-mode';
 import { PhoneSessionAltView } from './session/PhoneSessionAltView';
 import { PhoneLayoutHeader, PhoneSessionHeader } from './session/PhoneSessionHeader';
-import { PhoneSessionToolbar, type PhoneToolbarDot } from './session/PhoneSessionToolbar';
+import { PhoneSessionToolbar, type PhoneFlipTarget, type PhoneWorkspaceFlip } from './session/PhoneSessionToolbar';
 import { PhoneMirrorScroll, PhoneSizeBanner, usePaneMirror } from './session/PhoneSizeBanner';
 import { usePhoneSessionView } from './session/session-view';
 import { useNoteHostsSeen } from './settings/host-status';
@@ -125,6 +125,8 @@ import { phoneStyle, phoneThemeVars } from './style';
 import { PhoneSwitcherSheet } from './switcher/PhoneSwitcherSheet';
 import { PHONE_BOTTOM_GUTTER, PHONE_SAFE_AREA, PhoneButton } from './ui';
 import type { PhoneView } from './view';
+import { kindWord, sinceWords, workspaceLastActive } from './workspaces/describe';
+import { groupColor, workspaceRowKind } from './workspaces/PhoneWorkspaceList';
 import { PhoneWorkspaces } from './workspaces/PhoneWorkspaces';
 
 /** The origin's verbs the shell needs, bound by assembly to its `act`. */
@@ -979,17 +981,8 @@ export function PhoneShell(props: PhoneShellProps): ReactElement {
         [hosts]
     );
 
-    /** The panes of the tab on screen, in layout order: the pill's dots and its swipe. */
+    /** The panes of the tab on screen, in layout order (the layout header's count). */
     const paneOrder = useMemo(() => (workspace === null ? [] : layoutPaneOrder(workspace)), [workspace]);
-    const paneIndex = shownPaneID === null ? -1 : paneOrder.indexOf(shownPaneID);
-    const stepPane = useCallback(
-        (delta: 1 | -1): void => {
-            if (paneOrder.length < 2) return;
-            const next = paneOrder[(Math.max(paneIndex, 0) + delta + paneOrder.length) % paneOrder.length];
-            if (next !== undefined) verbs.focusPane(next);
-        },
-        [paneOrder, paneIndex, verbs]
-    );
 
     /*
      * Search and New: ONE callback each, from the bottom bar, the switcher's field and anywhere
@@ -1236,14 +1229,49 @@ export function PhoneShell(props: PhoneShellProps): ReactElement {
         openPane(next.hostKey, next.workspaceID, next.paneID);
     }, [ordered, shownKey, view, openPane]);
 
-    const dots = useMemo<readonly PhoneToolbarDot[]>(
-        () =>
-            paneOrder
-                .map((id) => panes.find((pane) => pane.id === id))
-                .filter((pane): pane is NonNullable<typeof pane> => pane !== undefined)
-                .map((pane) => ({ paneID: pane.id, current: pane.id === shownPaneID, kind: paneStatusKind(pane, undefined, workspace?.muted ?? false) })),
-        [paneOrder, panes, shownPaneID, workspace?.muted]
+    /*
+     * Device round 1: the pill's swipe flips between this host's workspaces in sidebar order
+     * (`sidebarWorkspaceOrder`: groups and nested children flattened as the desktop sidebar shows
+     * them), and opens the one it reaches exactly as its row in the list would. The toolbar shows
+     * where it lands ("paddock › web: map page", "3 of 7", what it is doing) as the finger moves.
+     */
+    const flip = useMemo<PhoneWorkspaceFlip | null>(() => {
+        if (workspace === null || onScreenHost === null) return null;
+        const order = sidebarWorkspaceOrder(hostState);
+        const at = order.indexOf(workspace.id);
+        if (at < 0) return null;
+        const reachable = fleet.find((entry) => entry.host.key === onScreenHost.key)?.connection === 'connected';
+        const target = (index: number): PhoneFlipTarget | null => {
+            const id = order[index];
+            const candidate = id === undefined ? undefined : hostState.workspaces.find((entry) => entry.id === id);
+            if (candidate === undefined) return null;
+            const groupID = groupIDForWorkspace(hostState, candidate.id);
+            const kind = workspaceRowKind(attention, onScreenHost.key, candidate, reachable);
+            const lastActive = kind === 'idle' ? workspaceLastActive(candidate) : null;
+            return {
+                workspaceID: candidate.id,
+                name: candidate.name,
+                group: groupID === null ? null : (hostState.groups.find((group) => group.id === groupID)?.name ?? null),
+                position: index + 1,
+                kind,
+                word: kind === 'idle' ? (lastActive === null ? 'idle' : sinceWords(lastActive, Date.now())) : kindWord(kind)
+            };
+        };
+        return { position: at + 1, count: order.length, previous: target(at - 1), next: target(at + 1) };
+    }, [workspace, onScreenHost, hostState, fleet, attention]);
+    const flipTo = useCallback(
+        (workspaceID: string): void => {
+            if (onScreenHost !== null) onSelectWorkspace({ host: onScreenHost.key, workspaceID });
+        },
+        [onScreenHost, onSelectWorkspace]
     );
+    /** The pill's group: its name and colour, or none for a workspace in no group. */
+    const pillGroup = useMemo(() => {
+        if (workspace === null) return null;
+        const groupID = groupIDForWorkspace(hostState, workspace.id);
+        const group = groupID === null ? undefined : hostState.groups.find((entry) => entry.id === groupID);
+        return group === undefined ? null : { name: group.name, color: groupColor(group, props.bucket) };
+    }, [workspace, hostState, props.bucket]);
 
     // ── render ──────────────────────────────────────────────────────────────────────
 
@@ -1432,16 +1460,16 @@ export function PhoneShell(props: PhoneShellProps): ReactElement {
                 <PhoneSessionToolbar
                     backTo={backTo}
                     onBack={view.back}
-                    workspace={workspace}
                     workspaceLabel={workspaceLabel}
-                    bucket={props.bucket}
-                    dots={dots}
+                    group={pillGroup}
+                    paneID={shownPaneID}
                     switcherOpen={sheet === 'switcher'}
                     // With no workspace there is nothing to switch between, so no sheet to open.
                     onSwitcher={() => {
                         if (workspace !== null) openSheet('switcher');
                     }}
-                    onStep={stepPane}
+                    flip={flip}
+                    onFlip={flipTo}
                     nextCount={nextCount}
                     onNext={goNext}
                 />
@@ -1556,6 +1584,7 @@ export function PhoneShell(props: PhoneShellProps): ReactElement {
                     shownPaneID={shownPaneID}
                     homeDirectory={screenHome}
                     services={servicesHere ? (workspaceServices?.length ?? 0) : null}
+                    storage={props.hostStorage}
                     onPane={(paneID, tabID) => {
                         closeSheet();
                         if (tabID !== null) tabActions.selectTab(tabID);
@@ -1566,11 +1595,12 @@ export function PhoneShell(props: PhoneShellProps): ReactElement {
                         tabActions.selectTab(tabID);
                     }}
                     onTabMenu={onTabMenu}
-                    onWorkspace={(workspaceID) => {
+                    onWorkspace={(hostKey, workspaceID) => {
                         closeSheet();
-                        onSelectWorkspace({ host: onScreenHost.key, workspaceID });
+                        onSelectWorkspace({ host: hostKey, workspaceID });
                     }}
-                    onHost={() => view.selectRoot('workspaces')}
+                    onRecent={(place) => openSearchPlace({ kind: 'place', hostKey: place.host, workspaceID: place.workspaceID, paneID: place.paneID, tabID: null })}
+                    onRetryHost={retryHost}
                     onNewAgent={() => openCreate({ kind: 'agent', workspace: { hostKey: onScreenHost.key, workspaceID: workspace.id } })}
                     onNewTerminal={() => newPane('terminal')}
                     onNewTab={() => {

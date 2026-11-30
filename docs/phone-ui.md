@@ -13,12 +13,12 @@ UI rebuild's `DESIGN.md` (kelpi-docs, `mobile-ui-rebuild/`); this page says what
 | Inbox (root) | The first screen ([below](#the-inbox)). Host chips when there is more than one host. Needs you: a card per permission, question or error on every host, longest wait first, answered on the card where it can be. Finished: an agent's last message and "Reply to Claude"; swipe left marks it seen, with Undo. Working: a row per running agent or command, with its task and how long. "All clear" (and, with nothing going on, the recently active workspaces) when nothing needs the person; "Can't reach …" with Retry all when no host in view answers | `inbox/` |
 | Workspaces (root) | Every host stacked ([below](#workspaces)): its dot and workspace count, or "offline since 14:02" with Retry and its rows dimmed as they were. Its sidebar entries in the daemon's order: groups as blocks that fold on the phone, with what their workspaces are doing summed; a row per workspace (avatar, name, branch · size · agent, a status word or, idle, how long ago). A long press opens its actions. Its header button opens Settings | `workspaces/` |
 | Bottom bar | On the roots only: Inbox (badged with its Needs you count, in the needs-you amber) and Workspaces as one capsule, then Search, then New (the accent, trailing) | `PhoneBottomBar.tsx` |
-| Session (pushed) | One pane: the 48 pt header (the pane's glyph and name in words, its status in words and colour, the Terminal and Text toggle, ⋯), the content (the live terminal, with the wide-pane banner when it is sized for another window, or the Text view), the dock (the composer, and the prompt tray over it while a prompt waits), and the 52 pt toolbar (Back, the switcher pill, Next) | `PhoneShell.tsx`, `session/` |
+| Session (pushed) | One pane: the 48 pt header (the pane's glyph and name in words, its status in words and colour, the Terminal and Text toggle, ⋯), the content (the live terminal, with the wide-pane banner when it is sized for another window, or the Text view), the dock (the composer, and the prompt tray over it while a prompt waits; in raw mode the key bar with Done instead, [below](#one-way-to-type)), and the 52 pt toolbar (Back, the switcher pill showing "group › workspace", which a sideways swipe flips to the previous or next workspace, Next) | `PhoneShell.tsx`, `session/` |
 | Layout grid | The session's workspace as its `PaneGrid`, from the switcher's Show layout, with Done to go back to one pane (DESIGN.md D2) | `PhoneShell.tsx`, `session/PhoneSessionHeader.tsx` |
 | Settings (pushed) | Hosts (a dot and a status line per host, Retry where it applies, a tap for the host's sheet; Scan a Mac's code, Paste a link), Notifications (push on or off, "When an agent finishes", each host's registration, Send a test), Terminal on this phone (the phone's text size, the key bar's Auto, Always or Never), More (All settings, Appearance, About). See [Settings](#settings) | `settings/` |
 | A host (sheet) | From a host's row in Settings: its status, address (Copy, without the token), kind, push state and Kelpi version; Remove (a second tap) for a host this phone added | `settings/PhoneHostDetailSheet.tsx` |
 | About (sheet) | Kelpi on this phone (the origin's version) and each host's | `settings/PhoneAboutSheet.tsx` |
-| Switcher (sheet) | From the session's pill. The path (host › group › workspace, branch); + Agent, + Terminal, + Tab, Services (with its count, on the origin), Show layout; this tab's panes; the other tabs with their panes; the other workspaces on this host; the other hosts; a field that opens Search. A tab heading's long press or ⋯ opens the tab's actions | `switcher/PhoneSwitcherSheet.tsx` |
+| Switcher (sheet) | From the session's pill ([below](#the-switcher)). The path (host › group › workspace, branch); Recent (the last five workspaces this phone opened, across hosts); This workspace (a chip per pane, this tab's first, then each other tab behind a chip naming it, and + for + Agent, + Terminal, + Tab, Services, Show layout); All workspaces, grouped exactly as the Workspaces root groups them (one shared component); a field that opens Search. A tab chip's long press (or any of its panes') opens the tab's actions | `switcher/PhoneSwitcherSheet.tsx`, `workspaces/PhoneWorkspaceList.tsx` |
 | Pane actions (sheet) | ⋯ in the header: Rename, New terminal, New tab, Services (origin), Take size control (when another client owns the size), Settings, Close pane | `PhoneShell.tsx`, `PhoneMenuSheet.tsx` |
 | Tab actions (sheet) | Rename tab, Duplicate tab, Move to workspace, Close tab (asks first when the tab holds agents, the desktop's close-tab gate). Every tab verb goes over the connection of the host on screen | `PhoneShell.tsx`, `PhoneMenuSheet.tsx`, `PhonePromptSheet.tsx` |
 | Search (full screen) | The field at the bottom, above the keyboard, the results stacked above it. Empty: Waiting, Recent, Hosts. A query: workspaces, panes, tabs and the phone's actions on every host that answers, the top result with a Go chip (below, Search) | `search/` |
@@ -94,7 +94,8 @@ gesture, and a gesture that races the OS for it loses.
 ### The shown pane, and nothing streaming on a root
 
 A session shows the daemon's focused pane (`view.ts` says why: one rule, one owner), so the
-switcher's pane rows, the pill's swipe and Next all move focus. The visible-pane report
+switcher's pane chips and Next move focus. The pill's swipe moves between WORKSPACES, not panes
+(device round 1). The visible-pane report
 (`phoneVisiblePaneIDs`) names that one pane, the grid's set in the layout, and nothing at all on a
 root, so a person reading the Inbox streams nothing from anybody.
 
@@ -231,10 +232,14 @@ what was already waiting when the Inbox opened is not news.
 - **Hosts** stacked, each with its dot and workspace count. A host that dropped says "offline since
   14:02" with Retry (`fleet.ts` notes the moment, `offlineSince`), and its rows stay, dimmed, as its
   last mirror had them: a wait there is "waiting", not a kind the phone could read.
-- **Groups** are blocks that fold, with what their workspaces are doing summed in the header (needs
-  you, finished, working). The fold is remembered on the phone (`workspaces/folds.ts`,
-  `kelpi.phone.group-folds`): a group the phone never touched starts as the daemon has it, and
-  folding it here never folds the desktop's sidebar.
+- **Groups** are blocks that fold, with the group's colour, its name and what its workspaces are
+  doing summed in the header (needs you, finished, working). The fold is remembered on the phone
+  (`workspaces/folds.ts`, `kelpi.phone.group-folds`): a group the phone never touched starts as the
+  daemon has it, and folding it here never folds the desktop's sidebar. One store, so a fold made in
+  the switcher is the root's at once.
+- **One list for both.** The hosts, groups and rows are `workspaces/PhoneWorkspaceList.tsx`, which
+  the switcher sheet draws too (with host sections only when there is more than one host, and the
+  current workspace marked), so the two can never disagree about what is where.
 - **A row** is the avatar, the name, then "branch · 3 tabs · Claude" (`workspaces/describe.ts`), and
   on the right a dot and a word ("needs you", "your turn", "working", "error"), or, idle, how long
   ago anything in it moved ("1h", "yesterday"). A muted workspace wears a bell-off mark.
@@ -764,10 +769,10 @@ dock for every terminal pane; the phone lab also shows it (below).
   accessory row, or the ↑ key on the first line of an empty field, recalls them newest first, and
   ↓ walks back to an empty field. ↑ never replaces text the person typed: it only acts on an empty
   field or on an entry it recalled that has not been edited.
-- **The accessory row** shows while the field has focus: Esc, ⌃C, ⇧⇥, `/`, `@`, ↑, and at its
-  trailing end **Keys** (`onKeys`, when the shell offers it): raw typing, which puts the caret on
-  the pane's terminal inside the tap (the Terminal view comes back first if the Text view was on),
-  so the keyboard stays up and the key bar comes with it. Esc and ⌃C go to
+- **⌨** leads the field's row ("Type into the terminal", `onKeys`, when the shell offers it): raw
+  mode ([One way to type](#one-way-to-type)). It replaced the accessory row's Keys key.
+- **The accessory row** shows while the field has focus AND a software keyboard is up (device round
+  1: a field Android's back left focused shows none): Esc, ⌃C, ⇧⇥, `/`, `@`, ↑. Esc and ⌃C go to
   the pane with `pane-send-key`. `/` and `@` go into the draft at the caret. Every key keeps the
   field focused, so a tap does not drop the keyboard. ⇧⇥ is the daemon's `shift-tab` named key
   (`ESC [ Z`, wire-protocol.md §5.6), so it works with the Text view on and no terminal attached. A
@@ -785,6 +790,69 @@ dock for every terminal pane; the phone lab also shows it (below).
 - **Code**: the rules are plain modules with their own tests: `composer-send.ts` (layout, stop
   key, the send sequence including Steer), `composer-memory.ts` (drafts, in-flight sends, history
   storage), `composer-history.ts` (the ↑ walk).
+
+## One way to type
+
+Device round 1, the owner's "Composer only, Keys toggle": the composer is the one place you type,
+for agents and shells; the terminal takes keys only when you ask (`session/typing-mode.ts`,
+`terminal/phone-typing.ts`).
+
+- **Compose mode**, every terminal pane's default. The shell marks the session's content box
+  `data-phone-typing="compose"`, and `TerminalPane` on a phone reads it where the engine took the
+  caret on its own: a plain tap's `touchend` is consumed (so the engine's canvas listener never
+  focuses its textarea), the engine's grab as it opens is undone (`phoneGrabTookChrome`), and C9's
+  hand-over between panes does not fire. Scrolling, long press and double tap, the Copy pill, the
+  pinch, a tapped link and a tap reported as a click to a mouse-reporting TUI (C10) are answered
+  before any of that and are unchanged.
+- **Raw mode**, from the composer's ⌨ (or the tray's Keys). In one tap the Terminal view comes back
+  if Text was on, the mode is committed, and the caret goes to the engine, so iOS raises the
+  keyboard. The dock (composer and tray) steps aside, the key bar shows with **Done** after Enter,
+  and Android's shorter window takes the toolbar away while the keyboard is up (iOS's keyboard
+  covers it, and the bar rides the keyboard). Done blurs the engine, the keyboard goes down and the
+  composer is back. With the keyboard put away (Android's back) the pane stays raw, so a menu can
+  still be answered with arrows and Enter; a tap on the terminal raises the keyboard again (a
+  textarea that kept the caret is let go and taken again inside the tap, as the bar's Show does).
+  The keyboard toggle stays at the end of the middle: Hide puts the keyboard away and stays raw,
+  Done leaves raw mode.
+- **Remembered per pane** on the phone (`kelpi.phone.typing-mode`, a list of `host/pane` keys, at
+  most 100), so a pane left in vim reopens raw. The Text view is always compose; the layout grid has
+  no composer and no mode, and a tap there raises the keyboard as before.
+- **The tray.** While a prompt's tray covers the composer, its foot offers **Keys**, which enters raw
+  mode. The tray stays until the prompt is answered: raw mode hides it with the dock, and Done brings
+  it back while the prompt still waits.
+
+## The switcher
+
+Device round 1, the owner's "Swipe pill + grouped list": quickly switching between workspaces, and
+understanding their groups, is what the pill and its sheet are for.
+
+- **The pill** (`session/PhoneSessionToolbar.tsx`): a mark in the group's colour, "group ›" dimmed,
+  then the workspace's name in bold; a workspace in no group shows its name alone. The group gives
+  way first when the name is long. At least 44 pt tall, inside the toolbar's 12 px sides, above
+  `PHONE_BOTTOM_GUTTER`. The pane dots are gone: panes are the sheet's chip row.
+- **A sideways swipe on the pill** (at least 40 px, mostly horizontal, decided on release so a tap
+  stays a tap) flips to the next (left) or previous (right) workspace on the same host in sidebar
+  order (`sidebarWorkspaceOrder`: groups and nested children flattened as the desktop shows them),
+  opening its focused pane exactly as its row would. While the finger moves and for a second after,
+  an overlay over the toolbar says where: "paddock › web: map page", "3 of 7" and what it is doing,
+  and a polite live region reads it once the finger lifts. At either end nothing wraps: the pill
+  bumps and says First or Last. Android ticks `navigator.vibrate(8)` (feature-checked; iOS has
+  none). Under reduced motion the pill does not slide or bump; the overlay still shows.
+- **The sheet** (`switcher/PhoneSwitcherSheet.tsx`), from a tap on the pill:
+  - **Recent**: the last five workspaces this phone opened, across hosts, newest first, the one on
+    screen left out. It is Search's own record (`search/recents.ts`, `kelpi.phone.recent`), not a
+    second one. Each chip has the avatar, the name and a status dot, and one tap goes back (to the
+    pane it was left on), so two workspaces are one tap apart;
+  - **This workspace**: a chip per pane (its type's glyph, its name from `naming.ts`, a status dot),
+    this tab's first, then each other tab behind a chip naming it; the pane on screen selected. A
+    pane in another tab selects that tab first. A tab chip's long press, or any of its panes', opens
+    the tab's actions. **+** shows + Agent, + Terminal, + Tab, Services and Show layout;
+  - **All workspaces**: `workspaces/PhoneWorkspaceList.tsx`, the Workspaces root's own list, with a
+    section per host only when there is more than one, group headers with colour, name and counts,
+    folds shared with the root, rows with avatar, name, branch and a status word or how long ago,
+    the current workspace marked (and its folded group too) and scrolled into view as the sheet
+    opens;
+  - the field at the foot opens Search, as before.
 
 ## The view toggle
 
@@ -916,24 +984,17 @@ One bar per window (`terminal/PhoneKeyBar.tsx` mounts `terminal/KeyBar.tsx`), 50
 live terminal pane. When it is drawn is the person's choice (Settings, Terminal on this phone),
 which the shell turns into `PhoneKeyBar`'s `show`:
 
-- **Auto** (the default): with the session's composer on screen, the bar shows only for raw
-  typing: the terminal holding the caret (the engine's textarea, a renderer's frame, or a key of
-  the bar itself, since Android may move focus to a key it was asked not to take) WITH a software
-  keyboard up (C7's published `data-keyboard-viewport`). The keyboard is part of the rule because
-  the engine takes the caret on its own as it opens, and a phone keeps that grab for the shown
-  pane (`TerminalPane`, §N35) with no keyboard: on the caret alone the bar would come with every
-  session. A tap on the terminal raises the keyboard with the caret, and so does **Keys**, the last
-  key of the composer's accessory row; the keyboard's dismissal (Android's back included, which
-  leaves the caret where it was), the bar's Hide or a tap on the composer takes the bar away. A
-  focus that leaves is read a task later, so one that comes straight back does not blink the bar,
-  and a renderer in a frame (a plugin's terminal) takes the caret inside its own document, which
-  raises no focus event here, so the window's blur and focus and a 500 ms clock read it too. So an
-  agent's session is the composer and the toolbar, not key bar, composer, Steer and Queue, and
-  toolbar. With no composer on screen (the layout grid, a content pane hosting `$EDITOR`) Auto
-  keeps the Always rule.
-- **Always**: the bar shows for a live terminal pane with the keyboard up or down, the rule before
-  Auto.
-- **Never**: no bar. The terminal still takes the keyboard's inset.
+- **Auto** (the default): with the session's composer on screen, the bar shows in RAW mode only
+  ([One way to type](#one-way-to-type)), keyboard up or down, so an agent's session is the composer
+  and the toolbar, not key bar, composer, Steer and Queue, and toolbar. With no composer on screen
+  (the layout grid, a content pane hosting `$EDITOR`) Auto keeps the Always rule.
+- **Always**: raw mode too, and in compose mode the bar shows above the composer with the keyboard
+  down (a composer that has the keyboard unmounts it, as below). Elsewhere a live terminal pane,
+  keyboard up or down, the rule before Auto.
+- **Never**: no bar, even in raw mode. The terminal still takes the keyboard's inset.
+
+`PhoneKeyBar` still has its `caret` rule (the caret on the terminal with a keyboard up); the phone
+shell no longer asks for it.
 
 A bar that is not wanted takes no room in the content row, exactly like one a hardware keyboard put
 away. While the composer or Find has the keyboard the bar is unmounted altogether (B2's rule, under
@@ -951,7 +1012,9 @@ shell passes (`agentKind`). It has three zones:
   `PhoneKeyBar` as `agentKind` (omitted is the shell set). Claude Code: ⇧Tab ⌃C / @ ⌃J ⌃O ⌃R !
   PgUp PgDn. Codex: ⌃C / @ ⌃J ⌃G ⌃O ⌃R. Shell: Tab Alt | / - ~ ` ⌃R ⌃D ⌃Z ⌃L Home End PgUp PgDn.
   Every set ends with Paste and then the keyboard toggle (Show or Hide, by what the viewport
-  measures). A fade on the middle's edge says there is more to scroll to.
+  measures), except in the session's compose mode, where ⌨ is the way into raw typing and the bar
+  has no toggle. In raw mode a **Done** key follows Enter at the trailing end. A fade on the
+  middle's edge says there is more to scroll to.
 - **Gestures, decided when the finger lifts**, so a tap stays a tap (under 16 px of travel):
   - hold an arrow to repeat it: after 400 ms, then every 80 ms, then faster;
   - swipe up (16 px, mostly vertical) for the alternate: PgUp, PgDn, Home and End off the arrows,
@@ -975,7 +1038,9 @@ shell passes (`agentKind`). It has three zones:
 ### Gestures on the terminal
 
 - One finger drags the scrollback (or sends wheel reports to an application that asked for the
-  mouse); a tap raises the keyboard; a long press selects the word under it and offers a Copy pill.
+  mouse); a long press selects the word under it and offers a Copy pill. A tap raises the keyboard
+  only in raw mode and in the layout grid: in the session's compose mode it never takes the caret
+  (a click to a TUI that asked for the mouse, and a tapped link, still go).
 - **A double tap** selects the word under it and offers it the same way. It never pastes: the
   second tap is consumed (`terminal/touch-scroll.ts`).
 - **Two fingers** pan a grid sized by another client, or **pinch** to change this phone's text
@@ -1008,11 +1073,13 @@ touch `PhoneShell.tsx`:
 | B1, the roots | `inbox/`, `workspaces/` | `fleet` (every host read as one value), `attention` (`usePhoneAttention`: the kinds, Needs you, Finished, pending), `bucket`, `storage` (the shell's host storage seam), and callbacks: `onOpenItem(item, options?)` (`options.autoFocusComposer: true` opens the session with its composer focused, for the Finished card's "Reply to Claude" and a permission card's "No, tell Claude…"; `PhoneOpenPaneOptions`), `onOpenWorkspace(hostKey, workspaceID)`, `onRetryHost(hostKey)`; `onSettings()`, `onNewWorkspace(hostKey)`, and the stack's `sheet`, `onOpenSheet`, `onCloseSheet`, so a root's own sheets (`workspace-actions`, `workspace-rename`) are history entries too. Both draw inside `PhoneRootScreen` (the title, the safe area, the bar's clearance) |
 | Anyone naming a pane | `naming.ts` | `phonePaneName(pane, home)` (`{ name, task }`), `phonePaneLine` ("Claude · Fix the flaky tests"), `phonePaneContext({ workspaceName, branch, hostName, hostCount })`, `agentTaskTitle` |
 | Anyone reading an agent's words | `agent-signals.ts` | `signalFor(key, agentStartedAt)`: the agent's last hook event in the pane's current turn (a Stop's `lastAssistantMessage`, a notification's type, title and body, an error's message) |
-| The dock | `session/PhoneDock.tsx` | `pane`, `hostKey`, `runtime` (the pane's host), `status` (its kit kind), `waitingKey`, `prompt` (read once per wait by the shell and shared with the header), `keyboardUp`, `viewMode`, `workspaceName`, `home`, `autoFocusComposer` with `onAutoFocusComposerDone`, `onComposerFocusChange` |
+| The dock | `session/PhoneDock.tsx` | `pane`, `hostKey`, `runtime` (the pane's host), `status` (its kit kind), `waitingKey`, `prompt` (read once per wait by the shell and shared with the header), `keyboardUp`, `softKeyboard` (any software keyboard up: the accessory row rides it), `viewMode`, `workspaceName`, `home`, `autoFocusComposer` with `onAutoFocusComposerDone`, `onComposerFocusChange`, `onKeys` (⌨ and the tray's Keys: raw mode), `raw` (the dock steps aside) |
 | The views | `session/session-view.ts`, `session/PhoneSessionAltView.tsx` | `sessionViewModes(pane)` decides what the header's toggle offers (Terminal and Text for a terminal pane; Chat joins when the transcript verb exists); `usePhoneSessionView` holds the choice per pane kind on the phone; the alt view is drawn OVER the content box with the terminal kept mounted and attached under it (`visibility: hidden`), and gets `mode`, `pane`, `runtime`, `hostKey`, `workspaceID`, `onInputFocusChange` |
 | Search and New | `openSearch`, `openNew` and `openCreate(intent)` in `PhoneShell.tsx` | One callback each, used by the bottom bar, the switcher's field and anything else that offers them; both open inside the tap (`flushSync`). `openCreate` takes a `PhoneCreateIntent` (`create/create-model.ts`): the kind, the workspace an agent starts in, the host a workspace is made on. Search's rows come back through `onPlace`, `onHost` and `onAction` (the shell runs the phone's verbs) |
 | Settings | `settings/PhoneSettings.tsx` | `fleet`, `attention`, `backLabel`, `onBack`, the host verbs (`onRetryHost`, `onRemoveHost`, `onScanHost`, `onPasteHost`), `hostURLs`, `push` (the device state, each host's registration, `onEnable`, `onDisable`, `onTest`), `sheet` with `onOpenSheet` and `onCloseSheet` for its own two sheets, `onAllSettings`, `onAppearance` |
 | The terminal's settings | `settings/PhoneTerminalSection.tsx` | `macFontSize`, `originName`; reads and writes `terminal/phone-font-size.ts` and `terminal/phone-key-bar-mode.ts` |
+| The grouped list | `workspaces/PhoneWorkspaceList.tsx` | `fleet`, `attention`, `bucket`, `now`, `folds` (`useGroupFolds`), `onOpenWorkspace`, optional `onRetryHost`, `onNewWorkspace`, `onActions`, `hostHeaders` (`always` or `several`), `current`, `surface` (the test-id prefix). The Workspaces root and the switcher both draw it |
+| How a pane is typed into | `session/typing-mode.ts`, `terminal/phone-typing.ts` | `usePhoneTypingMode(key)` (`compose` or `raw`, per host and pane), `PHONE_TYPING_ATTR` on the content box, `phoneComposeOnly(element)` and `phoneRawTyping(element)` for the terminal |
 | Everyone | `kit/`, `nav.ts`, `view.ts` | The kit above; the stack's moves (`navWithSheet`, `navWithSession`, …) and `PhoneView`'s verbs (`openSheet`, `closeSheet`, `openSession`, `openSettings`, `showLayout`, `back`, `selectRoot`) |
 
 ## Testing

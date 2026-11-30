@@ -6,9 +6,12 @@
  * choice made about a 390 pt screen. So the phone keeps its own: a group the phone has never
  * folded or opened starts as the daemon has it (the person's existing choice), and from the first
  * tap on its header the phone's choice wins, here only.
+ *
+ * Device round 1: the switcher sheet draws the same grouped list (`PhoneWorkspaceList.tsx`), and a
+ * fold made in either is the other's at once: every reader follows one store.
  */
 
-import { useCallback, useState } from 'react';
+import { useCallback, useSyncExternalStore } from 'react';
 
 import { defaultStorage, type StorageLike } from '../../app/config';
 
@@ -46,18 +49,48 @@ export interface GroupFolds {
     readonly toggle: (hostKey: string, groupID: string, daemonCollapsed: boolean) => void;
 }
 
+const listeners = new Set<() => void>();
+/** This page's folds, used where the store cannot be read or written (a private window). */
+let memory: Folds | null = null;
+
+function subscribe(listener: () => void): () => void {
+    listeners.add(listener);
+    return () => {
+        listeners.delete(listener);
+    };
+}
+
+/** The folds as a stable value per change, so `useSyncExternalStore` re-renders only on a change. */
+let snapshot: { readonly raw: string | null; readonly folds: Folds } = { raw: null, folds: {} };
+function currentFolds(store: StorageLike | null): Folds {
+    let raw: string | null = null;
+    try {
+        raw = store?.getItem(PHONE_GROUP_FOLDS_KEY) ?? null;
+    } catch {
+        return memory ?? {};
+    }
+    if (raw === null && memory !== null && store === null) return memory;
+    if (raw !== snapshot.raw) snapshot = { raw, folds: readFolds(store) };
+    return snapshot.folds;
+}
+
 export function useGroupFolds(storage: StorageLike | null | undefined): GroupFolds {
     const store = storage === undefined ? defaultStorage() : storage;
-    const [folds, setFolds] = useState<Folds>(() => readFolds(store));
+    const folds = useSyncExternalStore(
+        subscribe,
+        () => currentFolds(store),
+        () => currentFolds(store)
+    );
     const isCollapsed = useCallback((hostKey: string, groupID: string, daemonCollapsed: boolean): boolean => folds[foldKey(hostKey, groupID)] ?? daemonCollapsed, [folds]);
     const toggle = useCallback(
         (hostKey: string, groupID: string, daemonCollapsed: boolean): void => {
-            setFolds((current) => {
-                const key = foldKey(hostKey, groupID);
-                const next = { ...current, [key]: !(current[key] ?? daemonCollapsed) };
-                writeFolds(store, next);
-                return next;
-            });
+            const current = currentFolds(store);
+            const key = foldKey(hostKey, groupID);
+            const next = { ...current, [key]: !(current[key] ?? daemonCollapsed) };
+            memory = next;
+            writeFolds(store, next);
+            if (store === null) snapshot = { raw: null, folds: next };
+            for (const listener of [...listeners]) listener();
         },
         [store]
     );

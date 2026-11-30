@@ -105,6 +105,7 @@ export { ORIGIN_HOST_KEY, type PhoneHostKind, type PhoneHostModel, type PhoneWor
 export {
     PhoneShell,
     type PhoneGridProps,
+    type PhoneOpenPaneOptions,
     type PhoneShellActions,
     type PhoneShellProps
 } from './PhoneShell';
@@ -133,7 +134,7 @@ export { PhoneWorkspaces, type PhoneWorkspacesProps } from './workspaces/PhoneWo
 export { PhoneSettings, type PhoneSettingsProps } from './settings/PhoneSettings';
 export { PhoneDock, type PhoneDockProps } from './session/PhoneDock';
 export { PhoneSessionAltView, type PhoneSessionAltViewProps } from './session/PhoneSessionAltView';
-export { sessionViewModes, usePhoneSessionView, type PhoneSessionView, type PhoneSessionViewMode } from './session/session-view';
+export { SESSION_VIEW_KEY, sessionViewModes, usePhoneSessionView, type PhoneSessionView, type PhoneSessionViewMode } from './session/session-view';
 export { PhoneSwitcherSheet, type PhoneSwitcherSheetProps } from './switcher/PhoneSwitcherSheet';
 export { PhoneBottomBar, type PhoneBottomBarProps } from './PhoneBottomBar';
 

@@ -616,10 +616,10 @@ touches) a pane. `normalizedKey = key.toLowerCase()`; the allowlist (order matte
 error string):
 
 ```
-enter, return, tab, escape, esc, space, backspace, up, down, left, right, ctrl-c
+enter, return, tab, escape, esc, space, backspace, up, down, left, right, ctrl-c, shift-tab, pageup, pagedown
 ```
 
-Unknown → `{ok:false,error:"unknown key '<key>' (valid: enter, return, tab, escape, esc, space, backspace, up, down, left, right, ctrl-c)"}`.
+Unknown → `{ok:false,error:"unknown key '<key>' (valid: enter, return, tab, escape, esc, space, backspace, up, down, left, right, ctrl-c, shift-tab, pageup, pagedown)"}`.
 
 Then resolve via `resolvePaneTarget`, then the same revision guard as §4.5 (after key
 validation and resolution, before the ack and the key; `input.ts:72-76`: a stale `ifRevision`

@@ -13,7 +13,7 @@ UI rebuild's `DESIGN.md` (kelpi-docs, `mobile-ui-rebuild/`); this page says what
 | Inbox (root) | The first screen. Needs you: a card per waiting pane on every host, with the question its screen asks and, when `prompts.ts` can read it, its answers. Working: a row per running agent or command, with how long. "All clear" when nothing waits, "Can't reach …" with Retry all when no host answers | `inbox/PhoneInbox.tsx` |
 | Workspaces (root) | Every host stacked: its reachability and workspace count, then its sidebar entries in the daemon's order, groups as cards that fold (the daemon's own fold), a row per workspace (avatar, name, branch, what it is doing). Its header button opens Settings | `workspaces/PhoneWorkspaces.tsx` |
 | Bottom bar | On the roots only: Inbox (badged with everything waiting, in the needs-you amber) and Workspaces as one capsule, then Search, then New (the accent, trailing) | `PhoneBottomBar.tsx` |
-| Session (pushed) | One pane: the 48 pt header (the pane's glyph and name in words, its status in words and colour, the view toggle, ⋯), the content, the dock, and the 52 pt toolbar (Back, the switcher pill, Next) | `PhoneShell.tsx`, `session/` |
+| Session (pushed) | One pane: the 48 pt header (the pane's glyph and name in words, its status in words and colour, the Terminal and Text toggle, ⋯), the content (the live terminal, with the wide-pane banner when it is sized for another window, or the Text view), the dock (the composer, and the prompt tray over it while a prompt waits), and the 52 pt toolbar (Back, the switcher pill, Next) | `PhoneShell.tsx`, `session/` |
 | Layout grid | The session's workspace as its `PaneGrid`, from the switcher's Show layout, with Done to go back to one pane (DESIGN.md D2) | `PhoneShell.tsx`, `session/PhoneSessionHeader.tsx` |
 | Settings (pushed) | Hosts (reachability, Retry, Remove with a second tap, Scan a Mac's code, Paste a link), Notifications, All settings (the desktop Settings as the phone sheet) | `settings/PhoneSettings.tsx` |
 | Switcher (sheet) | From the session's pill. The path (host › group › workspace, branch); + Agent, + Terminal, + Tab, Services (with its count, on the origin), Show layout; this tab's panes; the other tabs with their panes; the other workspaces on this host; the other hosts; a field that opens Search. A tab heading's long press or ⋯ opens the tab's actions | `switcher/PhoneSwitcherSheet.tsx` |
@@ -217,18 +217,309 @@ software keyboard reaches the page in one of two ways:
   nothing steps aside mid-animation;
 - **as a shorter window** (`interactive-widget=resizes-content`, Chrome on Android): the browser is
   resizing the layout anyway, so the shell takes the toolbar away for as long as the window is
-  short (`keyboard.ts`), unless a sheet is open. The dock is told (`keyboardUp`) and today steps
-  aside too; B2's composer is what will want to stay.
+  short (`keyboard.ts`), unless a sheet is open. The dock is told (`keyboardUp`): it steps aside
+  while the keyboard is the terminal's, and stays while it is the composer's.
+
+That is the TERMINAL's keyboard. A field in the session's chrome (the composer, or the Text view's
+Find) is the other case, and the shell answers it differently (`PhoneShell.tsx`,
+`session/PhoneKeyboardSpacer.tsx`):
+
+- the toolbar steps aside;
+- the terminal's key bar is unmounted, so its keys never type into a pane the person is not typing
+  into, and its keyboard padding never fights the field's;
+- `PhoneKeyboardSpacer` takes the place of the home indicator's inset under the dock, as tall as
+  the keyboard's inset (`useSoftKeyboardInset`, the visual viewport, read on every frame), so the
+  field rides the keyboard's top edge. Under `resizes-content` the inset reads zero and the window
+  already ends at the keyboard. `visualViewport` is the rule everywhere because iOS ignores
+  `interactive-widget` (DESIGN.md 3.4). Not yet checked on an iPhone: iOS may also scroll the visual
+  viewport to reveal a focused field, which the inset accounts for but which moves the header.
 
 ## The dock
 
-The row between the content and the toolbar that changes with state (`session/PhoneDock.tsx`).
-Today it carries the waiting pane's answers (the reply chips), each a keypress guarded by the
-screen revision its prompt was read at. For an agent pane it is HELD even with nothing to answer:
-answers appearing in a row that was not there would shrink the terminal under the prompt, and a
-phone that owns the pane's size would resize its PTY, the agent would redraw, and the first tap on
-an answer would be refused as `SCREEN_CHANGED`. A shell rarely waits, so it gets the row only when
-it has something to answer.
+The row between the content and the toolbar that changes with state (`session/PhoneDock.tsx`,
+prototype Approve.dc.html and Running.dc.html). It is the same in the Terminal and Text views.
+
+- **For every terminal pane, agent or shell, it is the composer** (below). Other panes (a markdown
+  preview, a web card, a plugin view) have no dock.
+- **When the pane waits on a prompt `prompts.ts` can answer, the tray rises over it**
+  (`session/PhoneTray.tsx`, the rules in `session/prompt-tray.ts`):
+  - a title from the prompt: "Run this command?" for Claude Code's `Bash command` box, Claude
+    Code's older `Bash(…)` header or Codex's `$ command` line; otherwise the screen's own question
+    ("Do you want to make this edit to grazing.js?"), or, when that is only "Do you want to
+    proceed?", the box's header said as a question ("Edit this file?"). Beside it, how long it has
+    waited ("waiting 4m", the shared wait clock);
+  - the command in mono when the prompt has one: the lines between Claude Code's header and its
+    question, less the last (the command's one-line description);
+  - every answer, the screen's own words in its order and with its number, each at least 48 pt
+    tall, the first filled. A `[y/N]` question is offered as No, then Yes: `prompts.ts` keeps no
+    default, and No is the answer that changes nothing;
+  - a **persistent grant** ("don't ask again", "allow all … during this session", "always") is
+    outlined dashed and says what it allows, from its own words and the place: "Allows every
+    node --test command in paddock-api." The place is the directory Claude Code names in the
+    answer when it names one, else the last folder of the pane's working directory, else (at the
+    home folder) the workspace's name. It takes two taps: the first turns it amber, "Tap again to
+    allow always", which goes back after 4 s; another answer, a new reading of the prompt, or
+    another pane's wait (the tray is keyed by it) disarms it;
+  - after a tap the chosen answer is marked, the rest dim, and the tray says "Sending…", then
+    "Sent". It goes when the screen moves on: the pane stops waiting (its prompt entry is dropped),
+    or the prompt read again 1.5 s later is another one;
+  - a refusal because the screen moved says "The prompt changed. Check it again." and reads it
+    again, buttons down meanwhile (`prompt-capture.ts`);
+  - 0.9 s and 2.7 s after the tray appears it reads the prompt again, quietly (`refreshPrompt`): a reading
+    taken before the phone attached the pane (the Inbox's, or one taken as the session opened)
+    predates the resize the attach makes, which moves the screen's revision, and without this the
+    first tap after opening a waiting pane was refused as `SCREEN_CHANGED` (seen on the sandbox).
+    It takes the new reading only if the revision moved, and only over the very entry it set out
+    to refresh, so it never overrides an answer in flight, a re-read, or a failed answer. Two
+    timed looks are a guess at when the attach's resize has landed; a resize later than that
+    still costs one "The prompt changed";
+  - `prompts.ts` keeps up to 16 question lines (it kept 8), so a multi-line command keeps its
+    `Bash command` header. The command's last line is dropped as its description only when it
+    reads as prose (a capital, then lower case, a space, no shell operators), and Claude Code's
+    "Permission rule … requires confirmation" note is not part of the command;
+  - an answer that got no reply at all (a timeout, a dropped link) is never offered again for this
+    wait: the tray says "No answer from the host. Check the terminal before answering again." with
+    no buttons, and the composer stays hidden too, because the menu may still be up.
+- **Typing into a permission menu is never offered.** While the tray is up the composer under it is
+  hidden and `inert`, so nothing can be typed or sent into the menu (a menu acts on keys: a `y`
+  typed there answers it, and the Enter after a pasted message confirms the highlighted answer).
+  While the pane waits and its screen has not been read as something other than a menu (before
+  the first reading lands, while it is read again, or after a reading failed), the composer stays
+  usable but holds Send and every key that goes to the pane ("Reading the screen before anything
+  is sent…"). The prompt is read for the shown pane even in a muted workspace, which attention
+  leaves out: muting quiets the Inbox, Next and the badge, and a muted agent's menu is still a
+  menu. One gap stays: a host from before #390 reports no revision, `prompt-capture.ts` offers
+  its menus no buttons, and the dock cannot tell such a menu from a finished turn.
+- **The tray moves nothing.** It is drawn OVER the content box, rising from the dock's bottom edge,
+  and the composer under it keeps the height it had (`visibility: hidden`, its last height held).
+  Answers appearing in a row that was not there would shrink the terminal under the prompt; a phone
+  that owns the pane's size would resize its PTY, the agent would redraw, and the first tap would
+  be refused as `SCREEN_CHANGED`. The composer therefore stays mounted under the tray rather than
+  coming and going, and the row's height never depends on whether something is asked.
+- **"No, and tell Claude what to do"** sends its key and, in the same tap, gives the composer the
+  focus (iOS raises the keyboard only inside a tap). The composer holds its Send ("Waiting for
+  Claude to leave the prompt…") until that answer's prompt entry stops sending: the pane stops
+  waiting, or the prompt read again is not a menu. The hand-off holds through that re-read (which
+  shows the old prompt while it reads), so the field keeps its focus; a re-read that carries "The
+  prompt changed" means the key was refused, and the tray comes straight back.
+- **`autoFocusComposer`**: the shell's `openItem(item, { autoFocusComposer: true })` (and
+  `openPane`'s same option) opens the session with the composer focused, for an Inbox card's
+  "Reply to Claude" (task B1). The shell keeps the request for that host and pane until the dock
+  has offered the focus, then forgets it, and forgets it on any other open and on the way back to a
+  root. A tray up over a prompt keeps the field hidden, and the request is spent without focusing.
+  On iOS the keyboard rises only if the focus lands inside the card's tap, so a session whose pane
+  arrives later than the tap gets the focus without the keyboard.
+
+## The composer
+
+`phone/session/PhoneComposer.tsx`: the session dock's text field (DESIGN.md 3.4), mounted by the
+dock for every terminal pane; the phone lab also shows it (below).
+
+- **The field** is a real textarea, 16 px so iOS does not zoom, growing from one line to six and
+  then scrolling. Return is a newline (`enterkeyhint="enter"`) and Send sends; ⌘↩ or ⌃↩ sends from
+  a hardware keyboard. For an agent it is a prose field (`autocapitalize="sentences"`, autocorrect
+  and spellcheck on, so dictation works); for a shell it is a command field with all three off.
+  The placeholder says who it talks to: "Reply to Claude", "Message Codex", "Run a command".
+- **Sending** pastes the text with `pane-send` and `bare`, then presses Enter 30 ms later with
+  `pane-send-key enter`. It does not use one `pane-send` that pastes and presses Enter in the same
+  daemon turn. The bundled `kelpi-agentic` skill warns that with a bracketed-paste TUI the Enter
+  from one `pane send` is "intermittently captured inside the paste envelope", so the message lands
+  without being submitted. Claude Code does the same split itself: when it types a reply into
+  another Claude Code's PTY it writes `ESC[200~text ESC[201~` and then `\r` 10 ms later in a
+  separate write (read from the installed 2.1.332 binary). Trailing blank lines and spaces are
+  dropped before sending.
+- **While the agent works** (the pane is `running`) the trailing button is **Stop**: Esc for Claude
+  and Codex, ⌃C for a shell. Once the field has text, **Steer now** and **Queue** appear under it
+  (prototype Running.dc.html), with what Queue means under its button: "Claude reads it at its
+  next step" ("Codex …" for Codex, "The running command gets it" for a shell).
+  - Queue sends at once, exactly like Send. Claude Code accepts typed input while it works: Enter
+    puts the message in its command queue and shows it under the input ("Press up to edit queued
+    messages"). It does not always wait for the end of the turn: the binary consumes queued prompts
+    with the reason `absorbed_mid_turn` and attaches them as `queued_command`, so Claude can read a
+    queued message at its next tool round. That is why the button is "Queue" and not the
+    prototype's "Queue for next turn". A queued message that is absorbed and then interrupted
+    shortly after is put back in the queue (`requeueIfInterruptedWithinMs`). Codex gets the same
+    sentence; how Codex takes a message typed mid-turn was not checked against a running Codex.
+    Nothing here was tried against a running agent.
+  - Steer sends the stop key, waits until the pane leaves `running` or 1.5 s pass, then sends.
+    Claude Code runs no hook when it is interrupted (its Stop hook skips user interrupts, and
+    agent-lifecycle.md §5.1 already treats a missed `stop` as an interrupted agent), so a Claude
+    pane stays `running` and the wait is the full 1.5 s. Esc takes effect at once, so the
+    message arrives at Claude's "what should Claude do instead" prompt. If messages were queued,
+    Claude Code moves them back into its input when it is interrupted (`input_queue_pop_to_edit`),
+    and the steer text joins them there.
+- **Never lose text.**
+  - The draft is written to `localStorage` on every change (`kelpi.phone.composer`, keyed by host
+    key and pane id), because iOS kills a backgrounded Home Screen app without a `pagehide`. The
+    store keeps at most 100 panes, dropping the least recently used.
+  - A send writes the text down as `sending` before the field empties. A page that dies mid-send
+    comes back with the text in the field and "Kelpi closed while this was sending. Check the pane
+    before sending it again." A composer mounted again for the same pane while this page still
+    has the send in flight (the shell swapped views) waits on that send instead, and then shows
+    what it came to, so the text is never offered twice. A second tap on Send before the first
+    has settled does nothing.
+  - If the host refuses the paste, nothing was typed: the text goes back in the field, ahead of
+    anything typed since, with the reason under it.
+  - If the paste gets no answer (a timeout or a dropped link), the text goes back too, with "It may
+    have reached the pane, so check before sending again".
+  - If the paste went in but its Enter failed, the text is in the pane's input, unsent. It does not
+    go back in the field, because sending it again would type it twice. The dock says so and offers
+    **Press Enter**.
+  - The reason a send failed is kept with the pane's record until it is shown, so a person who
+    moved to another pane mid-send sees it on coming back, instead of text that silently
+    reappeared.
+  - Nothing is sent, and no key is pressed, while the host's link is down: the composer says "Not
+    connected to the host. Nothing was sent." and keeps the text. The connection queues a command
+    sent while it reconnects and flushes it when the link returns, even after the command has
+    timed out, so a paste sent then could arrive after its text was handed back, and a second
+    Send would type it twice. (The connection layer could drop a queued command when it times
+    out; that is outside this change.)
+- **History.** The last 20 messages sent to each pane (consecutive repeats kept once). ↑ in the
+  accessory row, or the ↑ key on the first line of an empty field, recalls them newest first, and
+  ↓ walks back to an empty field. ↑ never replaces text the person typed: it only acts on an empty
+  field or on an entry it recalled that has not been edited.
+- **The accessory row** shows while the field has focus: Esc, ⌃C, ⇧⇥, `/`, `@`, ↑. Esc and ⌃C go to
+  the pane with `pane-send-key`. `/` and `@` go into the draft at the caret. Every key keeps the
+  field focused, so a tap does not drop the keyboard. ⇧⇥ is the daemon's `shift-tab` named key
+  (`ESC [ Z`, wire-protocol.md §5.6), so it works with the Text view on and no terminal attached. A
+  daemon from before that key answers "unknown key", and only then does ⇧⇥ write `ESC [ Z` to the
+  pane's PTY stream, which works only while this page has the pane attached (the Terminal view);
+  otherwise the composer says "Open the Terminal view to send ⇧⇥". (A `pane-send` of `ESC [ Z`
+  would lose its ESC to the paste filter.)
+- **Holding the send** (`holdSend`): the field stays usable but Send, Queue, Steer, ⌘↩ and every
+  key that goes to the pane (Esc, ⌃C, ⇧⇥, Press Enter) do nothing, and the reason shows where a
+  notice would; `/`, `@` and ↑ still edit the draft. The dock holds it after "No, and tell Claude
+  what to do" until the agent has left its menu, and while a waiting pane's screen is unread.
+- **Props**: `runtime` (the host's), `hostKey`, `paneID`; optional `agentKind` and `status`
+  (read from the runtime's store when left out), `autoFocus`, `onSent`, `onFocusChange`,
+  `holdSend`, `writeRaw` (⇧⇥'s fallback), and test seams `memory` and `sleep`.
+- **Code**: the rules are plain modules with their own tests: `composer-send.ts` (layout, stop
+  key, the send sequence including Steer), `composer-memory.ts` (drafts, in-flight sends, history
+  storage), `composer-history.ts` (the ↑ walk).
+
+## The view toggle
+
+The session header's segmented control (`session/session-view.ts`, `PhoneSessionHeader.tsx`; the
+prototype's `>_` and `Aa`) offers a terminal pane, agent or shell, as **Terminal** and **Text**.
+Other panes have one view and no control. Chat (the agent's transcript, DESIGN.md D3) needs a
+daemon verb that reads it, so no pane offers it yet, rather than a Chat segment that would show
+the Text view under another name.
+
+- The choice is remembered per pane KIND (every agent alike, every shell alike) on this phone, in
+  `localStorage` (`kelpi.phone.session-view`, `{"agent":"text","shell":"terminal"}`), never in
+  daemon state.
+- The Text view is drawn in the alt-view slot (`PhoneSessionAltView.tsx`) OVER the content box. The
+  terminal stays mounted and attached under it, hidden. The slot covers the key bar's strip too
+  rather than unmounting the bar, so the terminal's box never changes on a toggle, and a PTY the
+  phone sizes is never resized (its agent never redrawn) by a look at the text.
+- The dock (the composer, the tray) is the same in both views.
+
+## The Text view
+
+`phone/session/PhoneTextView.tsx`: the pane's screen and scrollback as selectable, wrapping text
+(DESIGN.md 3.4 "Text" and 4.3, prototype Reader.dc.html), the session's Text view.
+
+- **Reading.** `pane-capture` with `scrollback`. The daemon already joins soft-wrapped rows
+  (`term/service.ts` `readRegion` appends every `isWrapped` row to the one before it), so the text
+  arrives as the lines the program printed, and the view reflows them with `pre-wrap`. The join
+  keeps a space that fell on the wrap: xterm trims only cells nothing was written to. Measured on a
+  sandbox daemon: 79 `a`s, a space and `bbbb` at 80 columns capture as one 84-character line. ANSI
+  sequences are stripped if any arrive (today's capture has none), and nothing is coloured.
+  Ligatures are off, so `<=` reads as two characters.
+- **What it cannot reflow.** A TUI that lays out its own text has no soft wraps to join. Claude
+  Code draws with Ink and Codex with ratatui: each wraps a paragraph itself and starts every row
+  with a cursor move. Their paragraphs therefore come back as rows of the width the pane had when
+  they were drawn, and on a phone those rows wrap again, raggedly. A full-screen program (the
+  alternate screen) has no scrollback, and the view says so. Reflowing agent output properly needs
+  the daemon to keep the text the program meant: either the transcript (the planned Chat view, D3)
+  or a capture mode that reports each row's hard and soft line ends together with the width it
+  was drawn at.
+- **Box-drawn frames stay whole.** Claude Code's permission box, a table, a rule: each is drawn as
+  wide as the pane, so under `pre-wrap` every border folds onto lines of its own and the frame
+  comes apart into a ladder of dashes. So a run of consecutive FRAME LINES holding at least one
+  EDGE is drawn as a block that does not wrap and scrolls sideways on its own (`text-view.ts`
+  `textBlocks`); everything around it still reflows. An edge is a line whose non-space characters
+  are at least half box drawing (U+2500 to U+257F), three or more of them; a framed line starts and
+  ends with a vertical bar. A run with no edge is left to wrap. The block is an inline-block inside
+  the same text, so the newlines either side stay in the text, a copied selection across it is
+  exactly what was captured, and Find marks (and scrolls to) matches inside it. Reading inside a
+  frame wider than the phone needs a sideways pan, which principle 7 would rather avoid; the
+  alternative, a frame torn into dashes, reads worse, and the transcript view (D3) is the real
+  answer for agents.
+- **Staying current.** The client has no cheap per-pane output signal. The only one is the pane's
+  PTY stream, and attaching it replays the screen and claims a size, which is a renderer's job.
+  So while the view and the page are both visible it asks once a second, cheaply: a one-line
+  viewport capture whose only use is the screen `revision`, the daemon's per-pane counter that
+  moves with every byte of output. Only when the revision moves does it read the whole buffer
+  again, together with the viewport. While hidden, or while `visible` is false, it asks nothing and
+  keeps what it read. When the host stops answering, or the link is down (when it asks nothing,
+  so no stale asks pile up for the reconnect), it keeps the text and says "Showing what was read
+  at 14:02".
+- **Selecting.** A new reading replaces the text, which would collapse a selection, and a working
+  agent changes its screen every second. So while a selection is open inside the view, new
+  readings are held ("New output is held while you select", shown below the text so nothing above
+  the selection moves) and the newest is shown when the selection closes.
+- **Scrolling** follows new output while the reader is within a line of the bottom. Otherwise the
+  reading position stays where it is.
+- **Copy last output** copies the text after the last shell prompt line. A prompt line has a prompt
+  glyph (`$ % # ❯ ➜ λ »`) followed by a space or the end of the line, within its first 80
+  characters. Before the glyph there is either nothing at all, so the glyph starts the line (and
+  is not `#`, which on its own is a comment or a heading; an indented glyph is usage text such as
+  `  $ npm install`, curl's `  % Total` header or a menu's `❯ 1. Yes`), or at most four words
+  including a `user@host`, a `host:folder` (macOS
+  bash's default) or a trailing path, or a shell's version tag, or a virtualenv's `(name)`. When
+  the last line is a prompt (the shell is waiting), the output is the lines between the last two
+  prompts. Otherwise (a command still running) it is everything after the last prompt. With no
+  prompt, or nothing between the two, it copies the last screenful, minus the idle prompt at its
+  foot. A `clear` before the command lands there, because the clear took the command's own prompt
+  line with it. The copy happens inside the tap, which Safari requires.
+- **Find** marks every case-insensitive match (at most 2000), starts at the newest, and steps with
+  ↑ and ↓, wrapping at both ends. Enter in the field steps to the previous (older) match.
+- **A− and A+** set the text size from 10 to 24 px (default 14). The size is kept on this phone
+  (`kelpi.phone.text-view.size`), never in daemon state.
+- **Props**: `runtime`, `paneID`, `visible`; optional `onInputFocusChange` (Find's field took or
+  left the keyboard, so the shell steps its chrome aside); test seams `pollMs`, `storage`,
+  `copyText`.
+
+## Wide panes
+
+PTY geometry follows one client at a time (terminal-surface.md §5.1). When another client owns it
+and the pane on screen is wider or taller than the phone can show, the phone MIRRORS that client's
+grid, clipped at its edge (#166, #178). The session says so rather than clipping silently
+(DESIGN.md 4.3 and principle 7, prototype Mirror.dc.html; `session/PhoneSizeBanner.tsx`, rules in
+`session/size-banner.ts`):
+
+- **The banner**, in flow at the top of the Terminal view: "Sized for another window. 112 of 160
+  columns are off to the right." (or "6 of 50 rows are off the bottom", or both). The hidden count
+  is the pane's own `mirrorClip()` (its registry handle) and the total is its root's
+  `data-terminal-mirror`, the grid it mirrors. The owner is named only as "another window": the
+  daemon's `size-control` broadcast carries a client id, no name.
+- **Fit to phone** sends `take-size-control` on the pane's own host (a paired host's pane claims on
+  that host): the daemon applies this phone's measured grid to every pane it has attached, the
+  mirror ends, and the banner goes with it. The pane's actions keep their "Take size control" row.
+- **×** dismisses it for the page's life, per pane, until the clip GROWS on either axis (a wider
+  owner window, a narrower phone): then it is news again.
+- **The scroll indicator** under the canvas shows the mirror's sideways pan (the engine host's
+  scroll, which a two-finger drag moves), with "Two fingers to pan" for its first 4 s on a pane.
+- Shown only in the Terminal view: the Text view always reflows, so reading never needs Fit. The
+  registry is subscribed to only while another client owns the host's size, the only state a
+  mirror can exist in.
+
+## The phone lab
+
+`phone/session/lab/` renders the composer and the Text view at phone size against a real daemon,
+outside the shell. It is a second HTML page rather than a flag inside the app:
+nothing in `App.tsx` or `main.tsx` changes, so it cannot affect a shipped build. Vite's dev server
+serves any HTML file under the client's root. The production build lists its entries by name (the
+app, the overlay and the service worker), and the lab is not one of them, so it never ships. It
+also refuses to render on a desktop window. With `node scripts/dev-hmr.mjs --state /tmp/<dir>`
+running, open:
+
+- `/src/phone/session/lab/index.html?token=<token>&form=phone&phone-lab=composer` to pick a
+  terminal pane, then the Text view with the composer under it (`&pane=<id>` goes straight there);
+- `&phone-lab=text` for the Text view alone;
+- `&focus=1` to focus the composer, so its accessory row shows;
+- `&fault=refuse` or `&fault=timeout` to make the lab's `pane-send` fail, to see the failure states.
 
 ## Theming
 
@@ -250,9 +541,9 @@ touch `PhoneShell.tsx`:
 
 | For | Where | What it gets |
 | --- | --- | --- |
-| B1, the roots | `inbox/PhoneInbox.tsx`, `workspaces/PhoneWorkspaces.tsx` | `fleet` (every host read as one value), `attention`, `bucket`, and callbacks: `onOpenItem(item)`, `onRetryHost(hostKey)`; `onOpenWorkspace(hostKey, workspaceID)`, `onSettings()`, `onNewWorkspace(hostKey)`. Both draw inside `PhoneRootScreen` (the title, the safe area, the bar's clearance) |
-| B2, the dock | `session/PhoneDock.tsx` | `pane`, `hostKey`, `runtime` (the pane's host), `status` (its kit kind), `waitingKey`, `prompt` (read once per wait by the shell and shared with the header), `keyboardUp`, `viewMode` |
-| B2, the views | `session/session-view.ts`, `session/PhoneSessionAltView.tsx` | `sessionViewModes(pane)` decides what the header's toggle offers (Terminal only today); `usePhoneSessionView` holds the choice per pane kind; the alt view is drawn OVER the content box with the terminal kept mounted and attached under it (`visibility: hidden`), and gets `mode`, `pane`, `runtime`, `hostKey`, `workspaceID` |
+| B1, the roots | `inbox/PhoneInbox.tsx`, `workspaces/PhoneWorkspaces.tsx` | `fleet` (every host read as one value), `attention`, `bucket`, and callbacks: `onOpenItem(item, options?)` (`options.autoFocusComposer: true` opens the session with its composer focused, for a card's "Reply to Claude"; `PhoneOpenPaneOptions`), `onRetryHost(hostKey)`; `onOpenWorkspace(hostKey, workspaceID)`, `onSettings()`, `onNewWorkspace(hostKey)`. Both draw inside `PhoneRootScreen` (the title, the safe area, the bar's clearance) |
+| The dock | `session/PhoneDock.tsx` | `pane`, `hostKey`, `runtime` (the pane's host), `status` (its kit kind), `waitingKey`, `prompt` (read once per wait by the shell and shared with the header), `keyboardUp`, `viewMode`, `workspaceName`, `home`, `autoFocusComposer` with `onAutoFocusComposerDone`, `onComposerFocusChange` |
+| The views | `session/session-view.ts`, `session/PhoneSessionAltView.tsx` | `sessionViewModes(pane)` decides what the header's toggle offers (Terminal and Text for a terminal pane; Chat joins when the transcript verb exists); `usePhoneSessionView` holds the choice per pane kind on the phone; the alt view is drawn OVER the content box with the terminal kept mounted and attached under it (`visibility: hidden`), and gets `mode`, `pane`, `runtime`, `hostKey`, `workspaceID`, `onInputFocusChange` |
 | B4, Search and New | `openSearch` and `openNew` in `PhoneShell.tsx` | One callback each, used by the bottom bar, the switcher's field and anything else that offers them. Today they open `PhoneJumpSheet` and `PhoneNewSheet` |
 | B5, Settings | `settings/PhoneSettings.tsx` | `fleet`, `attention`, `backLabel`, `onBack`, the host verbs (`onRetryHost`, `onRemoveHost`, `onScanHost`, `onPasteHost`), `onNotifications`, `notificationsOn`, `onAllSettings` |
 | Everyone | `kit/`, `nav.ts`, `view.ts` | The kit above; the stack's moves (`navWithSheet`, `navWithSession`, …) and `PhoneView`'s verbs (`openSheet`, `closeSheet`, `openSession`, `openSettings`, `showLayout`, `back`, `selectRoot`) |
@@ -261,7 +552,12 @@ touch `PhoneShell.tsx`:
 
 - jsdom: `App.phone-shell.test.tsx` drives the shell through `phone/testing.ts`'s fake phone window
   and the window's real (jsdom) history; the units (`nav.test.ts`, `nav-history.test.ts`,
-  `view.test.ts`, `place.test.ts` and the rest) are beside their files.
+  `view.test.ts`, `place.test.ts` and the rest) are beside their files. The session's parts
+  (`session/`) test against a real runtime over a fake socket (`session/testing.ts`): the dock, the
+  tray, the composer, the Text view, the view memory and the banner's rules each have their own
+  file, and the shell file drives them together (the tray's grant confirm, Sent and "The prompt
+  changed", the composer stepping the toolbar and key bar aside, the toggle and its memory, the
+  banner with Fit).
 - Real browser: the UI audit's phone lane (`phone-shell`, `phone-view-toggle`, `phone-landing`,
   `phone-keyboard-inset`, `phone-key-bar*`) and the phone halves of the plugin scenarios.
   `phoneShowLayout` (in `audit.mjs`) reaches the grid the way a person does, and `phoneToRoot` and

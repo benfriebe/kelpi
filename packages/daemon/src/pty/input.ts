@@ -47,7 +47,10 @@ export function isUnknownNamedKeyError(error: unknown): error is UnknownNamedKey
     return error instanceof UnknownNamedKeyError;
 }
 
-/** Byte-mapped keys (§9.2): the raw byte goes to the PTY so the line discipline sees it. */
+/**
+ * Byte-mapped keys (§9.2): the raw byte goes to the PTY so the line discipline sees it. The three
+ * sequence keys at the end are mode-independent too, so they are written the same way.
+ */
 const BYTE_KEYS: Partial<Record<NamedKey, string>> = {
     enter: '\r',
     return: '\r',
@@ -57,7 +60,14 @@ const BYTE_KEYS: Partial<Record<NamedKey, string>> = {
     space: ' ',
     backspace: '\x7f',
     // mods=NONE + raw ETX, never mods=CTRL: a CSI-u encoding would never raise SIGINT.
-    'ctrl-c': '\x03'
+    'ctrl-c': '\x03',
+    // Fixed sequences rather than bytes, but mode-independent like the bytes, so they live here.
+    // Back tab (CSI Z): Claude Code's mode cycle, a form's previous field. The paste path cannot
+    // carry it, because the paste filter drops its ESC.
+    'shift-tab': '\x1b[Z',
+    // xterm's PageUp and PageDown (CSI 5 ~, CSI 6 ~); DECCKM does not change them.
+    pageup: '\x1b[5~',
+    pagedown: '\x1b[6~'
 };
 
 /** Final byte of the arrow sequence, shared by both cursor-key modes. */

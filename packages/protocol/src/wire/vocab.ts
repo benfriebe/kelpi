@@ -88,7 +88,12 @@ export const NAMED_KEYS = [
     'down',
     'left',
     'right',
-    'ctrl-c'
+    'ctrl-c',
+    // Appended rather than sorted in, so every name above keeps its place in the error text a
+    // client may already match on. Fixed sequences, the same in every cursor-key mode.
+    'shift-tab',
+    'pageup',
+    'pagedown'
 ] as const;
 export type NamedKey = (typeof NAMED_KEYS)[number];
 

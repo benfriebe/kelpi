@@ -891,7 +891,7 @@ function Shell(props: AppProps): ReactElement {
 
     // Browsers only grant notification permission from a user gesture, so the first click in
     // the window is the prompt (agent-lifecycle.md §7 client half). Not on a phone: there the
-    // prompt comes from the Notifications sheet's own button, which says what it is for
+    // prompt comes from the switch in Settings' Notifications section, which says what it is for
     // (§7.8, `pwa/push.ts`); an unexplained prompt on the first tap is how push gets refused.
     useEffect(() => {
         const ask = (): void => {
@@ -5467,7 +5467,7 @@ function Shell(props: AppProps): ReactElement {
                         closePane: act.closePane,
                         renamePane: act.renamePane,
                         createPane: act.createPane,
-                        openSettings: () => openSettings(),
+                        openSettings: (tab) => openSettings(tab),
                         runTabCommand: run,
                         confirmTabClose
                     }}

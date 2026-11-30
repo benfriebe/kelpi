@@ -55,7 +55,7 @@ function pageVisible(doc: DocumentLike | null): boolean {
     return doc === null || doc.visibilityState !== 'hidden';
 }
 
-/** A host's refusal, in words for the Notifications sheet. */
+/** A host's refusal, in words for Settings' Notifications section. */
 export function pushRefusal(reply: CommandReply): string {
     const error = typeof reply['error'] === 'string' ? reply['error'] : 'the host refused';
     // A daemon from before phone push decodes the verb as an unknown wire command.

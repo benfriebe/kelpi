@@ -15,13 +15,16 @@ UI rebuild's `DESIGN.md` (kelpi-docs, `mobile-ui-rebuild/`); this page says what
 | Bottom bar | On the roots only: Inbox (badged with everything waiting, in the needs-you amber) and Workspaces as one capsule, then Search, then New (the accent, trailing) | `PhoneBottomBar.tsx` |
 | Session (pushed) | One pane: the 48 pt header (the pane's glyph and name in words, its status in words and colour, the Terminal and Text toggle, ⋯), the content (the live terminal, with the wide-pane banner when it is sized for another window, or the Text view), the dock (the composer, and the prompt tray over it while a prompt waits), and the 52 pt toolbar (Back, the switcher pill, Next) | `PhoneShell.tsx`, `session/` |
 | Layout grid | The session's workspace as its `PaneGrid`, from the switcher's Show layout, with Done to go back to one pane (DESIGN.md D2) | `PhoneShell.tsx`, `session/PhoneSessionHeader.tsx` |
-| Settings (pushed) | Hosts (reachability, Retry, Remove with a second tap, Scan a Mac's code, Paste a link), Notifications, All settings (the desktop Settings as the phone sheet) | `settings/PhoneSettings.tsx` |
+| Settings (pushed) | Hosts (a dot and a status line per host, Retry where it applies, a tap for the host's sheet; Scan a Mac's code, Paste a link), Notifications (push on or off, "When an agent finishes", each host's registration, Send a test), a place kept for "Terminal on this phone" (B3), More (All settings, Appearance, About). See [Settings](#settings) | `settings/` |
+| A host (sheet) | From a host's row in Settings: its status, address (Copy, without the token), kind, push state and Kelpi version; Remove (a second tap) for a host this phone added | `settings/PhoneHostDetailSheet.tsx` |
+| About (sheet) | Kelpi on this phone (the origin's version) and each host's | `settings/PhoneAboutSheet.tsx` |
 | Switcher (sheet) | From the session's pill. The path (host › group › workspace, branch); + Agent, + Terminal, + Tab, Services (with its count, on the origin), Show layout; this tab's panes; the other tabs with their panes; the other workspaces on this host; the other hosts; a field that opens Search. A tab heading's long press or ⋯ opens the tab's actions | `switcher/PhoneSwitcherSheet.tsx` |
 | Pane actions (sheet) | ⋯ in the header: Rename, New terminal, New tab, Services (origin), Take size control (when another client owns the size), Settings, Close pane | `PhoneShell.tsx`, `PhoneMenuSheet.tsx` |
 | Tab actions (sheet) | Rename tab, Duplicate tab, Move to workspace, Close tab (asks first when the tab holds agents, the desktop's close-tab gate). Every tab verb goes over the connection of the host on screen | `PhoneShell.tsx`, `PhoneMenuSheet.tsx`, `PhonePromptSheet.tsx` |
 | Search (sheet) | Find a workspace or pane on any host by name. Today's Jump to…, until B4's Search replaces it | `PhoneJumpSheet.tsx` |
 | New (sheet) | New workspace, or a pane of any kind (Terminal, Claude Code, Codex, Web, Scratch, Diff, a plugin's view) in the workspace the phone was last in. A stopgap until B4's New sheet | `PhoneNewSheet.tsx` |
-| Add host, Notifications, New workspace, Services, Rename | Today's sheets, unchanged, opened from Settings, New, the switcher and the pane's actions | `PhoneHostSheet.tsx`, `PhoneQrScanSheet.tsx`, `PhoneNotificationsSheet.tsx`, `PhoneNewWorkspaceSheet.tsx`, `PhoneServicesSheet.tsx`, `PhonePromptSheet.tsx` |
+| Add a Mac, Scan a Mac's code | The pairing flows, drawn with the kit: a pasted or scanned pairing link and an optional name; the camera over it | `PhoneHostSheet.tsx`, `PhoneQrScanSheet.tsx` |
+| New workspace, Services, Rename | Today's sheets, unchanged, opened from New, the switcher and the pane's actions | `PhoneNewWorkspaceSheet.tsx`, `PhoneServicesSheet.tsx`, `PhonePromptSheet.tsx` |
 
 A pane is named in words, never by a path (`naming.ts`, over `parts.tsx` `phonePaneTitle`):
 
@@ -50,7 +53,9 @@ one sheet, always on top.
   than stacking a second one, and Next moves the session to another pane in place.
 - **Layout grid.** An entry of its own right above the session, so Back leaves the grid for one
   pane, not the session.
-- **Settings.** Pushed over a root or over the session; the session stays mounted under it.
+- **Settings.** Pushed over a root or over the session; the session stays mounted under it. Its
+  two sheets (a host, About) are entries in the same stack (`settings-host`, `settings-about`), so
+  Back closes them; Settings draws them itself and the shell only names the one open.
 - **Sheets.** One at a time. A sheet opened from a sheet takes its place (the pane's actions to
   Rename, the switcher to a tab's actions), and a sheet that opens a screen gives its place to
   that screen.
@@ -262,19 +267,19 @@ answer is on its way and while the prompt is being read again.
 ## Notifications
 
 A phone gets the daemon's notifications by Web Push, so they arrive with Kelpi closed, in the
-background or with the phone locked (agent-lifecycle.md §7.8 has the daemon half). Settings has a
-Notifications row; its sheet turns push on, lists each host with its state, and sends a test from
-each.
+background or with the phone locked (agent-lifecycle.md §7.8 has the daemon half). Settings'
+Notifications section (`settings/PhoneNotificationsSection.tsx`) turns push on and off, holds the
+"When an agent finishes" choice, lists each host with its state, and sends a test from each.
 
 - **Where it works.** Any browser with a service worker and `PushManager` on a secure origin
   (`https://`, which `kelpid url --tailnet` gives, or loopback). On an iPhone or iPad only from
   the Home Screen app (iOS 16.4+): Safari in a tab has no push, so the sheet says to add Kelpi to
   the Home Screen first rather than offering a button. Never in the Electron shell
   (`pwa/push.ts` `pushAvailability`).
-- **Permission is asked from the sheet's button and nowhere else.** The desktop client asks on
+- **Permission is asked from Settings' switch and nowhere else.** The desktop client asks on
   the first tap in the window; a phone does not, because an unexplained prompt is how push gets
-  refused. Safari only shows the prompt inside the tap, so `enable` asks before it awaits
-  anything.
+  refused. Safari only shows the prompt inside the tap, so the switch calls `enable` straight
+  from its click, and `enable` asks before it awaits anything.
 - **One subscription for every host.** A push subscription is bound to one VAPID key, so the
   phone mints the key pair itself (WebCrypto, kept in `localStorage` as `kelpi.push.vapid`),
   subscribes once, and hands the subscription and the pair to every host with `push-subscribe`
@@ -294,9 +299,28 @@ each.
   is opened. The shell waits for that host to be dialled and its workspace to arrive, then lands
   on that pane's session with the Inbox beneath it (`nav.ts` `navFromPush`), so Back goes to
   whatever else waits rather than to wherever the phone was put down.
-- **Every push alerts.** A newer notification for a pane replaces the one in the tray
-  (`renotify`), and still buzzes: the second stop of an agent the person answered at the desk
-  is news.
+- **Every push alerts, except a finished turn by default.** A newer notification for a pane
+  replaces the one in the tray (`renotify`), and still buzzes: the second stop of an agent the
+  person answered at the desk is news. A finished turn (the push's `kind` is `agent-waiting`, an
+  agent's Stop) alerts only when "When an agent finishes" is on (DESIGN.md D5, off by default);
+  otherwise the worker shows it quietly, `silent` and without `renotify` (`pwa/sw-state.ts`).
+- **Quietly, not never.** The worker cannot drop a push: Safari takes the subscription away
+  from a web app after about three pushes that show nothing (WebKit's silent-push quota), and
+  Chrome shows its own "updated in the background" notice instead. So a finished turn still
+  lands in the notification list. Whether an iPhone honours `silent` is not verified on a
+  device (WebKit bug 254562 asks for it to be passed through); Chrome on Android does. Taking
+  finished turns out of the tray entirely needs the host to skip them: `push-subscribe`
+  carrying the phone's choice (say `finished: false`, re-sent on every connect as registration
+  already is), stored on the `PushRegistration`, and `PushService.deliver` skipping
+  `agent-waiting` for a registration that said no. A delay ("after 3 minutes unread", the
+  prototype's words) is the host's too: a worker cannot schedule anything. Neither is built;
+  the daemon is unchanged.
+- **One finished-turn push still alerts:** Claude's idle reminder (`idle_prompt`, about a turn
+  the Stop already ended) arrives as `agent-notification`, the kind a permission prompt has. The
+  payload would need the hook's notification type to tell them apart.
+- **The choice lives on the phone** (`kelpi.push.finished` in `localStorage`), mirrored into
+  cache storage (`kelpi-push-state`, `/__kelpi/push-prefs`) for the worker, which has no
+  `localStorage`: on every change, and whenever Settings opens.
 - **Seen is cleared.** The pane on screen closes its notifications in the tray, as visiting a pane
   clears an in-page one (§7.5).
 - **Turning off** is off here at once (a phone put away while the hosts answer stays off), then
@@ -311,6 +335,55 @@ each.
 - **Known gap.** A browser that rotates the subscription on its own (`pushsubscriptionchange`)
   gets nothing until Kelpi is next opened, which registers the new one: the worker has no
   credentials to tell the hosts itself.
+
+## The app badge
+
+The number on Kelpi's Home Screen icon is the Inbox's count (`badge.ts` `badgeItems`, the very
+list the bottom bar's Inbox badge counts), set with `navigator.setAppBadge` and cleared at zero.
+The Badging API exists in an installed web app on iOS and iPadOS 16.4+ (it shows once
+notifications are allowed); Android has none, its launcher dots the icon for unread
+notifications instead. Everything is feature-checked: without the API nothing runs at all.
+
+- **While Kelpi is on screen** the page sets it on every change of the attention model
+  (`usePhoneAppBadge`, mounted once by the shell).
+- **While it is not**, the service worker counts: a push of a kind that leaves a pane waiting
+  (`agent-waiting`, `agent-notification`, `agent-error`), for a pane not counted yet, adds one
+  (`pwa/sw-state.ts` `badgeAfterPush`). The payload carries no count, so the worker can only
+  count up: a pane answered at the Mac meanwhile stays counted until Kelpi is next on screen.
+  An exact badge would need each push to carry its host's waiting panes.
+- **They agree through one record** in cache storage (`kelpi-push-state`, `/__kelpi/badge`): the
+  panes counted, as `host/paneID`. The page writes what it set the badge from; the worker adds
+  to it; the page, back on screen, reads it again and replaces each live host's part with what
+  that host says now. A host still dialling or asleep keeps its part, because a host that is
+  not connected says nothing about what waits there, and that is not "nothing waits"
+  (`mergeBadgeKeys`).
+
+## Settings
+
+`settings/PhoneSettings.tsx`, pushed from the Workspaces header and from a pane's ⋯ (DESIGN.md
+§3.8, prototype `Settings.dc.html`).
+
+- **Hosts.** A row per host: a green dot when it answers, a hollow ring when it does not, and
+  a status line (`settings/host-status.ts`): "6 workspaces · 3 waiting", "reconnecting…" for a
+  drop under a minute old, "offline since 14:02", "never connected", "refused this phone: pair
+  it again", "different Kelpi version: update both". The daemon keeps no last-seen time, so the
+  phone keeps its own (`kelpi.phone.host-seen`): the shell notes every connected host on each
+  change of the fleet, a host at the moment it drops, and the connected ones as the page goes
+  out of sight. Every note is read, changed and written back, so a reload or a second tab adds
+  to the record rather than writing an older copy over it. Retry shows for a host that is
+  neither connected nor being dialled this moment. A tap opens the host's sheet; Remove lives
+  there, for a host this phone added, behind a second tap. Then Scan a Mac's code (the Add a
+  Mac sheet straight onto the camera), Paste a link, and the tailnet line.
+- **Notifications.** See [Notifications](#notifications). On an iPhone in Safari, or on a page
+  that is not secure, the section says what to do instead of offering a switch.
+- **Terminal on this phone.** Reserved for task B3 (`settings/PhoneTerminalSection.tsx`, which
+  draws nothing yet): the phone's own text size and the key bar's Auto, Always or Never.
+- **More.** All settings is the desktop Settings as the phone sheet; Appearance is the same
+  sheet opened at its Appearance tab (`PhoneShellActions.openSettings('appearance')`), since
+  the phone follows the Mac's theme; About lists this app's version (the origin's: the app is
+  the bundle the origin serves) and each host's.
+- **Not here:** keep a host awake while an agent waits (the prototype's switch). The daemon
+  holds no power assertion to keep.
 
 ## New agent panes
 
@@ -663,7 +736,8 @@ touch `PhoneShell.tsx`:
 | The dock | `session/PhoneDock.tsx` | `pane`, `hostKey`, `runtime` (the pane's host), `status` (its kit kind), `waitingKey`, `prompt` (read once per wait by the shell and shared with the header), `keyboardUp`, `viewMode`, `workspaceName`, `home`, `autoFocusComposer` with `onAutoFocusComposerDone`, `onComposerFocusChange` |
 | The views | `session/session-view.ts`, `session/PhoneSessionAltView.tsx` | `sessionViewModes(pane)` decides what the header's toggle offers (Terminal and Text for a terminal pane; Chat joins when the transcript verb exists); `usePhoneSessionView` holds the choice per pane kind on the phone; the alt view is drawn OVER the content box with the terminal kept mounted and attached under it (`visibility: hidden`), and gets `mode`, `pane`, `runtime`, `hostKey`, `workspaceID`, `onInputFocusChange` |
 | B4, Search and New | `openSearch` and `openNew` in `PhoneShell.tsx` | One callback each, used by the bottom bar, the switcher's field and anything else that offers them. Today they open `PhoneJumpSheet` and `PhoneNewSheet` |
-| B5, Settings | `settings/PhoneSettings.tsx` | `fleet`, `attention`, `backLabel`, `onBack`, the host verbs (`onRetryHost`, `onRemoveHost`, `onScanHost`, `onPasteHost`), `onNotifications`, `notificationsOn`, `onAllSettings` |
+| Settings | `settings/PhoneSettings.tsx` | `fleet`, `attention`, `backLabel`, `onBack`, the host verbs (`onRetryHost`, `onRemoveHost`, `onScanHost`, `onPasteHost`), `hostURLs`, `push` (the device state, each host's registration, `onEnable`, `onDisable`, `onTest`), `sheet` with `onOpenSheet` and `onCloseSheet` for its own two sheets, `onAllSettings`, `onAppearance` |
+| B3, the terminal's settings | `settings/PhoneTerminalSection.tsx` | Mounted between Notifications and More, drawing nothing until B3 fills it |
 | Everyone | `kit/`, `nav.ts`, `view.ts` | The kit above; the stack's moves (`navWithSheet`, `navWithSession`, …) and `PhoneView`'s verbs (`openSheet`, `closeSheet`, `openSession`, `openSettings`, `showLayout`, `back`, `selectRoot`) |
 
 ## Testing
@@ -678,7 +752,12 @@ touch `PhoneShell.tsx`:
   runtime over a fake socket (`session/testing.ts`): the dock, the tray, the composer, the Text
   view, the view memory and the banner's rules each have their own file, and the shell file drives
   them together (the tray's grant confirm, Sent and "The prompt changed", the composer stepping the
-  toolbar and key bar aside, the toggle and its memory, the banner with Fit).
+  toolbar and key bar aside, the toggle and its memory, the banner with Fit). Settings' are in
+  `settings/` (the screen with fake hosts and a fake push device, the host states, the
+  finished-turn choice); the badge's in `badge.test.ts` (a fake navigator, document and record);
+  the worker's decisions in `pwa/sw-state.test.ts`, with `pwa/push-state.test.ts` holding the
+  page's and the worker's spellings together and `pwa/sw.test.ts` pinning the push handler's
+  order (shown first, counted after).
 - Real browser: the UI audit's phone lane (`phone-shell`, `phone-view-toggle`, `phone-landing`,
   `phone-keyboard-inset`, `phone-key-bar*`) and the phone halves of the plugin scenarios.
   `phoneShowLayout` (in `audit.mjs`) reaches the grid the way a person does, and `phoneToRoot` and

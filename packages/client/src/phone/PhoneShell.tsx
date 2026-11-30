@@ -19,7 +19,8 @@
  *               grid in its place until Done
  *   Settings    pushed from Workspaces or a pane's ⋯ (`settings/PhoneSettings.tsx`)
  *   sheets      the switcher (`switcher/PhoneSwitcherSheet.tsx`), the pane's actions, Jump to…,
- *               New, Add host, Notifications, New workspace, a tab's actions, Services, Rename
+ *               New, Add host, New workspace, a tab's actions, Services, Rename, and Settings'
+ *               own two (a host, About), which Settings draws
  *
  * The roots carry the bottom bar (`PhoneBottomBar.tsx`). Every pushed screen and every sheet is
  * one browser history entry (`nav-history.ts`), so Android's back and the iOS edge swipe go back
@@ -71,6 +72,7 @@ import { isOkReply, replyError, type CommandReply } from '../connection/commands
 import { createWorkspaceTabActions, tabCloseOwner, type TabCloseOwner } from '../features/workspace-tabs-actions';
 import { PaneGrid, type PaneGridProps, type RenderPane } from '../grid';
 import { pushDevice as defaultPushDevice, readPushOpenHash, readPushOpenMessage, takePushOpenRecord, type PushDevice, type PushOpenTarget } from '../pwa/push';
+import type { SettingsTabID } from '../settings';
 import { selectGroupForWorkspace, type KelpiRuntime, type KelpiState } from '../state';
 import {
     PhoneKeyBar,
@@ -81,6 +83,7 @@ import {
     type TerminalRendererFactory
 } from '../terminal';
 import { noteWaiting, usePhoneAttention, waitingSince, type PhoneAttentionItem } from './attention';
+import { usePhoneAppBadge } from './badge';
 import { usePhoneFleet } from './fleet';
 import { originHostName, usePhoneHosts } from './hosts';
 import { PhoneInbox } from './inbox/PhoneInbox';
@@ -96,7 +99,6 @@ import { PhoneJumpSheet } from './PhoneJumpSheet';
 import { PhoneMenuSheet, type PhoneMenuItem } from './PhoneMenuSheet';
 import { PhoneNewSheet } from './PhoneNewSheet';
 import { PhoneNewWorkspaceSheet } from './PhoneNewWorkspaceSheet';
-import { PhoneNotificationsSheet } from './PhoneNotificationsSheet';
 import { PhonePromptSheet } from './PhonePromptSheet';
 import { useWaitingPrompt } from './PhoneReplies';
 import { PhoneRemoteWorkspace, remoteShownPane } from './PhoneRemoteWorkspace';
@@ -112,7 +114,8 @@ import { PhoneLayoutHeader, PhoneSessionHeader } from './session/PhoneSessionHea
 import { PhoneSessionToolbar, type PhoneToolbarDot } from './session/PhoneSessionToolbar';
 import { PhoneMirrorScroll, PhoneSizeBanner, usePaneMirror } from './session/PhoneSizeBanner';
 import { usePhoneSessionView } from './session/session-view';
-import { PhoneSettings } from './settings/PhoneSettings';
+import { useNoteHostsSeen } from './settings/host-status';
+import { PHONE_SETTINGS_SHEETS, PhoneSettings } from './settings/PhoneSettings';
 import { phoneStyle, phoneThemeVars } from './style';
 import { PhoneSwitcherSheet } from './switcher/PhoneSwitcherSheet';
 import { PHONE_SAFE_AREA, PhoneButton } from './ui';
@@ -126,7 +129,8 @@ export interface PhoneShellActions {
     closePane(paneID: string): void;
     renamePane(paneID: string, name: string): void;
     createPane(): void;
-    openSettings(): void;
+    /** The desktop Settings, as the phone sheet; at a tab when one is named (Appearance). */
+    openSettings(tab?: SettingsTabID): void;
     /**
      * workspace-feature.md §12: the tab verbs go out over the connection of whichever host is on
      * screen (`createWorkspaceTabActions`); assembly supplies only what is the window's own: how a
@@ -203,11 +207,11 @@ type Sheet =
     | 'host-scan'
     | 'rename'
     | 'new-workspace'
-    | 'notifications'
     | 'tab'
     | 'rename-tab'
     | 'move-tab'
-    | 'services';
+    | 'services'
+    | (typeof PHONE_SETTINGS_SHEETS)[number];
 
 const SHEETS: ReadonlySet<string> = new Set<Sheet>([
     'switcher',
@@ -219,11 +223,11 @@ const SHEETS: ReadonlySet<string> = new Set<Sheet>([
     'host-scan',
     'rename',
     'new-workspace',
-    'notifications',
     'tab',
     'rename-tab',
     'move-tab',
-    'services'
+    'services',
+    ...PHONE_SETTINGS_SHEETS
 ]);
 
 const ZERO_RECT = { x: 0, y: 0, width: 0, height: 0 } as const;
@@ -298,6 +302,15 @@ export function PhoneShell(props: PhoneShellProps): ReactElement {
         });
     if (!sameHosts) lastHosts.current = builtHosts;
     const hosts = lastHosts.current;
+    /** Each host's URL, for Settings' host sheet (which shows and copies it without the token). */
+    const hostURLs = useMemo(() => {
+        const urls = new Map<string, string>();
+        const origin = (globalThis as { location?: { origin?: string } }).location?.origin;
+        if (origin !== undefined && origin !== 'null') urls.set(ORIGIN_HOST_KEY, origin);
+        for (const held of props.configuredDaemons) urls.set(`configured:${held.name}`, held.url);
+        for (const entry of phoneHosts.hosts) urls.set(`phone:${entry.id}`, entry.url);
+        return urls;
+    }, [props.configuredDaemons, phoneHosts.hosts]);
 
     /** This phone's push (`pwa/push.ts`, §7.8 below); a desktop never mounts any of it. */
     const push = props.pushDevice ?? defaultPushDevice();
@@ -338,6 +351,10 @@ export function PhoneShell(props: PhoneShellProps): ReactElement {
         if (dockPromptKey.current !== null) live.add(dockPromptKey.current);
         forgetPrompts(live);
     }, [attention]);
+    // B5: the Home Screen badge follows the same count, and Settings' "offline since" needs each
+    // host's last connected moment noted from the start (`badge.ts`, `settings/host-status.ts`).
+    usePhoneAppBadge(fleet, attention);
+    useNoteHostsSeen(fleet, props.hostStorage);
 
     /*
      * The host keys this phone KNOWS about, read straight from the lists rather than from the
@@ -1316,9 +1333,20 @@ export function PhoneShell(props: PhoneShellProps): ReactElement {
                         onRemoveHost={removeHost}
                         onScanHost={() => openSheet('host-scan')}
                         onPasteHost={() => openSheet('host')}
-                        onNotifications={() => openSheet('notifications')}
-                        notificationsOn={pushState.wanted && pushState.registration !== null}
-                        onAllSettings={actions.openSettings}
+                        hostURLs={hostURLs}
+                        push={{
+                            state: pushState,
+                            statuses: pushStatuses,
+                            onEnable: () => void push.enable(),
+                            onDisable: () => void turnPushOff(hosts, push),
+                            onTest: () => sendPushTests(hosts, pushStatuses)
+                        }}
+                        sheet={sheet}
+                        onOpenSheet={openSheet}
+                        onCloseSheet={closeSheet}
+                        onAllSettings={() => actions.openSettings()}
+                        onAppearance={() => actions.openSettings('appearance')}
+                        storage={props.hostStorage}
                     />
                 </div>
             ) : null}
@@ -1418,16 +1446,6 @@ export function PhoneShell(props: PhoneShellProps): ReactElement {
                 onAdd={(name, url) => {
                     phoneHosts.add(name, url);
                 }}
-                onClose={closeSheet}
-            />
-            <PhoneNotificationsSheet
-                open={sheet === 'notifications'}
-                state={pushState}
-                hosts={hosts}
-                statuses={pushStatuses}
-                onEnable={() => void push.enable()}
-                onDisable={() => void turnPushOff(hosts, push)}
-                onTest={() => sendPushTests(hosts, pushStatuses)}
                 onClose={closeSheet}
             />
             {sheet === 'new-workspace' ? (

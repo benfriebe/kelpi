@@ -1,0 +1,315 @@
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+import type { PushDeviceState } from '../../pwa/push';
+import type { PushStateStore } from '../../pwa/push-state';
+import { phoneAttention } from '../attention';
+import { readHost, type PhoneHostReading } from '../fleet';
+import type { PushHostStatus } from '../push-hosts';
+import { fakeHost } from '../testing-hosts';
+import { HOST_SEEN_KEY, resetHostsSeen } from './host-status';
+import { PUSH_FINISHED_KEY } from './notify-prefs';
+import { PhoneSettings, type PhoneSettingsProps } from './PhoneSettings';
+
+afterEach(() => {
+    cleanup();
+    resetHostsSeen();
+    vi.useRealTimers();
+});
+
+const OFF: PushDeviceState = { availability: 'available', permission: 'default', wanted: false, registration: null, busy: false, error: null };
+const ON: PushDeviceState = {
+    ...OFF,
+    permission: 'granted',
+    wanted: true,
+    registration: { endpoint: 'https://push.example/1', p256dh: 'k', auth: 'a', vapidPublicKey: 'v', vapidPrivateKey: 'd' }
+};
+
+function memoryStorage(initial: Record<string, string> = {}): { map: Map<string, string>; getItem(key: string): string | null; setItem(key: string, value: string): void; removeItem(key: string): void } {
+    const map = new Map(Object.entries(initial));
+    return {
+        map,
+        getItem: (key) => map.get(key) ?? null,
+        setItem: (key, value) => {
+            map.set(key, value);
+        },
+        removeItem: (key) => {
+            map.delete(key);
+        }
+    };
+}
+
+function memoryStore(): PushStateStore & { readonly map: Map<string, string> } {
+    const map = new Map<string, string>();
+    return {
+        map,
+        read: (path) => Promise.resolve(map.get(path) ?? null),
+        write: (path, body) => {
+            map.set(path, body);
+            return Promise.resolve();
+        }
+    };
+}
+
+const waiting = (id: string) => ({ id, status: 'waitingForInput' as const, agentKind: 'claude' as const });
+
+/**
+ * Three hosts: `studio` (the origin, two workspaces, one waiting), `air` (added on this phone,
+ * asleep since a time this phone remembers) and `mini` (added, never reached).
+ */
+function hosts() {
+    const studio = { ...fakeHost('origin', [{ id: 'w1', name: 'api', panes: [waiting('p1')] }, { id: 'w2', name: 'web', panes: [{ id: 'p2' }] }]), name: 'studio' };
+    studio.runtime.store.getState().setDaemonIdentity('c1', { version: '0.3.0-dev', build: '1', pid: 1 }, null);
+    const air = { ...fakeHost('phone:air', [{ id: 'w9', name: 'notes', panes: [] }], false), name: 'air' };
+    air.runtime.store.getState().setConnectionStatus('closed');
+    const mini = { ...fakeHost('phone:mini', [], false), name: 'mini' };
+    // Never reached: no snapshot, still dialling.
+    mini.runtime.store.getState().setConnectionStatus('reconnecting');
+    return { studio, air, mini };
+}
+
+type Setup = PhoneSettingsProps & { readonly storage: ReturnType<typeof memoryStorage>; readonly pushStateStore: ReturnType<typeof memoryStore>; rerender(next?: Partial<PhoneSettingsProps>): void };
+
+function setup(overrides: Partial<PhoneSettingsProps> = {}, storage = memoryStorage()): Setup {
+    const { studio, air, mini } = hosts();
+    const fleet: readonly PhoneHostReading[] = [readHost(studio), { ...readHost(air), known: true }, { ...readHost(mini), known: false }];
+    const store = memoryStore();
+    const props: PhoneSettingsProps = {
+        fleet,
+        attention: phoneAttention(fleet),
+        backLabel: 'Workspaces',
+        onBack: vi.fn(),
+        onRetryHost: vi.fn(),
+        onRemoveHost: vi.fn(),
+        onScanHost: vi.fn(),
+        onPasteHost: vi.fn(),
+        hostURLs: new Map([
+            ['origin', 'https://studio.tail1234.ts.net'],
+            ['phone:air', 'https://air.tail1234.ts.net/?token=kd_secret']
+        ]),
+        push: {
+            state: OFF,
+            statuses: new Map(fleet.map((reading) => [reading.host.key, { state: 'off' } as PushHostStatus] as const)),
+            onEnable: vi.fn(),
+            onDisable: vi.fn(),
+            onTest: vi.fn(() => Promise.resolve([]))
+        },
+        sheet: null,
+        onOpenSheet: vi.fn(),
+        onCloseSheet: vi.fn(),
+        onAllSettings: vi.fn(),
+        onAppearance: vi.fn(),
+        storage,
+        pushStateStore: store,
+        writeClipboard: vi.fn(() => Promise.resolve()),
+        ...overrides
+    };
+    const view = render(<PhoneSettings {...props} />);
+    let current = props;
+    return {
+        ...props,
+        storage,
+        pushStateStore: store,
+        rerender(next = {}) {
+            current = { ...current, ...next };
+            view.rerender(<PhoneSettings {...current} />);
+        }
+    };
+}
+
+describe('hosts', () => {
+    it('lists every host with its state in words', () => {
+        const at = new Date(2026, 10, 30, 14, 2).getTime();
+        vi.useFakeTimers({ toFake: ['Date'], now: at + 2 * 3_600_000 });
+        setup({}, memoryStorage({ [HOST_SEEN_KEY]: JSON.stringify({ 'phone:air': at }) }));
+        const rows = within(screen.getByTestId('phone-settings-hosts')).getAllByTestId(/^phone-host-(origin|phone:\w+)$/);
+        expect(rows.map((row) => row.getAttribute('data-host-state'))).toEqual(['connected', 'offline', 'never-connected']);
+        expect(screen.getByTestId('phone-host-summary-origin').textContent).toBe('2 workspaces · 1 waiting');
+        expect(screen.getByTestId('phone-host-summary-phone:air').textContent).toBe('offline since 14:02');
+        expect(screen.getByTestId('phone-host-summary-phone:mini').textContent).toBe('never connected');
+        expect(screen.getByTestId('phone-settings-tailnet').textContent).toMatch(/directly over your tailnet/);
+    });
+
+    it('offers Retry only where it applies, and retries that host', () => {
+        const props = setup();
+        expect(screen.queryByTestId('phone-host-retry-origin')).toBeNull();
+        fireEvent.click(screen.getByTestId('phone-host-retry-phone:air'));
+        expect(props.onRetryHost).toHaveBeenCalledWith('phone:air');
+        expect(screen.getByTestId('phone-host-retry-phone:mini')).toBeTruthy();
+    });
+
+    it('opens a host’s sheet from its row, as an entry in the stack', () => {
+        const props = setup();
+        fireEvent.click(screen.getByTestId('phone-host-open-phone:air'));
+        expect(props.onOpenSheet).toHaveBeenCalledWith('settings-host');
+        // The shell answers by naming the sheet open.
+        props.rerender({ sheet: 'settings-host' });
+        expect(screen.getByTestId('phone-host-detail-name').textContent).toBe('air');
+        expect(screen.getByTestId('phone-host-detail-kind').textContent).toContain('Added on this phone');
+        expect(screen.getByTestId('phone-host-detail-push').textContent).toContain('Off on this phone');
+        expect(screen.getByTestId('phone-host-detail-version').textContent).toContain('Known once it connects');
+        // Back (the shell's) closes it.
+        fireEvent.click(screen.getByTestId('phone-host-detail-close'));
+        expect(props.onCloseSheet).toHaveBeenCalledTimes(1);
+    });
+
+    it('shows and copies the host’s address without its pairing token', async () => {
+        const props = setup();
+        fireEvent.click(screen.getByTestId('phone-host-open-phone:air'));
+        props.rerender({ sheet: 'settings-host' });
+        expect(screen.getByTestId('phone-host-detail-address').textContent).toContain('https://air.tail1234.ts.net');
+        expect(screen.getByTestId('phone-host-detail').textContent).not.toContain('kd_secret');
+        await act(async () => {
+            fireEvent.click(screen.getByTestId('phone-host-copy'));
+        });
+        expect(props.writeClipboard).toHaveBeenCalledWith('https://air.tail1234.ts.net');
+        expect(screen.getByTestId('phone-host-copy').textContent).toBe('Copied');
+    });
+
+    it('removes a host this phone added only on a second tap, closing its sheet first', () => {
+        const props = setup();
+        fireEvent.click(screen.getByTestId('phone-host-open-phone:air'));
+        props.rerender({ sheet: 'settings-host' });
+        fireEvent.click(screen.getByTestId('phone-host-remove-phone:air'));
+        expect(props.onRemoveHost).not.toHaveBeenCalled();
+        // Cancel takes the question back.
+        fireEvent.click(screen.getByTestId('phone-host-remove-cancel'));
+        expect(screen.queryByTestId('phone-host-remove-confirm-phone:air')).toBeNull();
+        fireEvent.click(screen.getByTestId('phone-host-remove-phone:air'));
+        fireEvent.click(screen.getByTestId('phone-host-remove-confirm-phone:air'));
+        expect(props.onCloseSheet).toHaveBeenCalledTimes(1);
+        expect(props.onRemoveHost).toHaveBeenCalledWith('phone:air');
+    });
+
+    it('never offers Remove for the Mac the app came from, and says why', () => {
+        const props = setup();
+        fireEvent.click(screen.getByTestId('phone-host-open-origin'));
+        props.rerender({ sheet: 'settings-host' });
+        expect(screen.queryByTestId('phone-host-remove-origin')).toBeNull();
+        expect(screen.getByTestId('phone-host-detail-fixed').textContent).toMatch(/opened from/);
+        expect(screen.getByTestId('phone-host-detail-version').textContent).toContain('0.3.0-dev');
+        expect(screen.getByTestId('phone-host-detail-address').textContent).toContain('https://studio.tail1234.ts.net');
+    });
+
+    it('scans and pastes through the shell’s Add a Mac sheet', () => {
+        const props = setup();
+        fireEvent.click(screen.getByTestId('phone-settings-scan'));
+        fireEvent.click(screen.getByTestId('phone-settings-paste'));
+        expect(props.onScanHost).toHaveBeenCalledTimes(1);
+        expect(props.onPasteHost).toHaveBeenCalledTimes(1);
+    });
+});
+
+describe('notifications', () => {
+    it('turns push on from the tap itself, and off again', () => {
+        const props = setup();
+        const toggle = screen.getByTestId('phone-notifications-switch');
+        expect(toggle.getAttribute('role')).toBe('switch');
+        expect(toggle.getAttribute('aria-checked')).toBe('false');
+        fireEvent.click(toggle);
+        expect(props.push.onEnable).toHaveBeenCalledTimes(1);
+        props.rerender({ push: { ...props.push, state: ON } });
+        expect(screen.getByTestId('phone-notifications-switch').getAttribute('aria-checked')).toBe('true');
+        fireEvent.click(screen.getByTestId('phone-notifications-switch'));
+        expect(props.push.onDisable).toHaveBeenCalledTimes(1);
+    });
+
+    it('holds the switch while a change is on its way', () => {
+        setup({ push: { state: { ...OFF, busy: true }, statuses: new Map(), onEnable: vi.fn(), onDisable: vi.fn(), onTest: vi.fn(() => Promise.resolve([])) } });
+        const toggle = screen.getByTestId('phone-notifications-switch') as HTMLButtonElement;
+        expect(toggle.disabled).toBe(true);
+        expect(toggle.getAttribute('aria-busy')).toBe('true');
+    });
+
+    it('tells an iPhone in Safari to add Kelpi to the Home Screen, with no switch to press', () => {
+        setup({ push: { state: { ...OFF, availability: 'install-first' }, statuses: new Map(), onEnable: vi.fn(), onDisable: vi.fn(), onTest: vi.fn(() => Promise.resolve([])) } });
+        expect(screen.getByTestId('phone-notifications-unavailable').textContent).toMatch(/Add to Home Screen/);
+        expect(screen.queryByTestId('phone-notifications-switch')).toBeNull();
+        expect(screen.queryByTestId('phone-notifications-finished')).toBeNull();
+    });
+
+    it('says when this browser cannot, or the address is not secure', () => {
+        setup({ push: { state: { ...OFF, availability: 'insecure' }, statuses: new Map(), onEnable: vi.fn(), onDisable: vi.fn(), onTest: vi.fn(() => Promise.resolve([])) } });
+        expect(screen.getByTestId('phone-notifications-unavailable').textContent).toMatch(/https:\/\//);
+    });
+
+    it('shows the error it was given', () => {
+        setup({ push: { state: { ...OFF, permission: 'denied', error: 'Notifications are blocked for Kelpi.' }, statuses: new Map(), onEnable: vi.fn(), onDisable: vi.fn(), onTest: vi.fn(() => Promise.resolve([])) } });
+        expect(screen.getByTestId('phone-notifications-error').textContent).toBe('Notifications are blocked for Kelpi.');
+    });
+
+    it('keeps finished turns off by default, remembers the choice on this phone and tells the worker', async () => {
+        const t = setup({ push: { state: ON, statuses: new Map(), onEnable: vi.fn(), onDisable: vi.fn(), onTest: vi.fn(() => Promise.resolve([])) } });
+        const finished = screen.getByTestId('phone-notifications-finished');
+        expect(finished.getAttribute('aria-checked')).toBe('false');
+        await waitFor(() => expect(t.pushStateStore.map.get('/__kelpi/push-prefs')).toBe(JSON.stringify({ finished: false })));
+        fireEvent.click(finished);
+        expect(screen.getByTestId('phone-notifications-finished').getAttribute('aria-checked')).toBe('true');
+        expect(t.storage.map.get(PUSH_FINISHED_KEY)).toBe('1');
+        await waitFor(() => expect(t.pushStateStore.map.get('/__kelpi/push-prefs')).toBe(JSON.stringify({ finished: true })));
+        fireEvent.click(screen.getByTestId('phone-notifications-finished'));
+        expect(t.storage.map.has(PUSH_FINISHED_KEY)).toBe(false);
+    });
+
+    it('reads a remembered choice back, and holds it still while push is off', () => {
+        setup({}, memoryStorage({ [PUSH_FINISHED_KEY]: '1' }));
+        const finished = screen.getByTestId('phone-notifications-finished') as HTMLButtonElement;
+        expect(finished.getAttribute('aria-checked')).toBe('true');
+        expect(finished.disabled).toBe(true);
+    });
+
+    it('lists each host’s registration, and sends a test from the ones that are on', async () => {
+        const onTest = vi.fn(() => Promise.resolve([{ hostKey: 'origin', ok: true, message: 'Sent' }]));
+        const statuses = new Map<string, PushHostStatus>([
+            ['origin', { state: 'on' }],
+            ['phone:air', { state: 'waiting' }],
+            ['phone:mini', { state: 'error', message: "This host's Kelpi is too old for phone notifications." }]
+        ]);
+        setup({ push: { state: ON, statuses, onEnable: vi.fn(), onDisable: vi.fn(), onTest } });
+        const rows = screen.getAllByTestId('phone-notifications-host');
+        expect(rows.map((row) => row.getAttribute('data-push-state'))).toEqual(['on', 'waiting', 'error']);
+        expect(rows[2]?.textContent).toContain('too old');
+        await act(async () => {
+            fireEvent.click(screen.getByTestId('phone-notifications-test'));
+        });
+        expect(onTest).toHaveBeenCalledTimes(1);
+        expect(screen.getAllByTestId('phone-notifications-host')[0]?.textContent).toContain('Test sent');
+    });
+
+    it('cannot test before any host is on, and lists no hosts while push is off', () => {
+        const t = setup({ push: { state: ON, statuses: new Map([['origin', { state: 'registering' }]]), onEnable: vi.fn(), onDisable: vi.fn(), onTest: vi.fn(() => Promise.resolve([])) } });
+        expect((screen.getByTestId('phone-notifications-test') as HTMLButtonElement).disabled).toBe(true);
+        t.rerender({ push: { ...t.push, state: OFF } });
+        expect(screen.queryByTestId('phone-notifications-host')).toBeNull();
+        expect(screen.queryByTestId('phone-notifications-test')).toBeNull();
+    });
+});
+
+describe('more', () => {
+    it('opens all settings, and the same at Appearance', () => {
+        const props = setup();
+        fireEvent.click(screen.getByTestId('phone-settings-all'));
+        fireEvent.click(screen.getByTestId('phone-settings-appearance'));
+        expect(props.onAllSettings).toHaveBeenCalledTimes(1);
+        expect(props.onAppearance).toHaveBeenCalledTimes(1);
+        expect(screen.getByTestId('phone-settings-appearance').textContent).toContain("Follows studio's theme");
+    });
+
+    it('says which Kelpi this phone runs, and each host’s', () => {
+        const props = setup();
+        expect(screen.getByTestId('phone-settings-about').textContent).toContain('Kelpi 0.3.0-dev');
+        fireEvent.click(screen.getByTestId('phone-settings-about'));
+        expect(props.onOpenSheet).toHaveBeenCalledWith('settings-about');
+        props.rerender({ sheet: 'settings-about' });
+        expect(screen.getByTestId('phone-about-app').textContent).toContain('0.3.0-dev');
+        expect(screen.getByTestId('phone-about-app').textContent).toContain('Served by studio');
+        const rows = screen.getAllByTestId('phone-about-host');
+        expect(rows.map((row) => row.getAttribute('data-host-key'))).toEqual(['origin', 'phone:air', 'phone:mini']);
+        expect(rows[2]?.textContent).toContain('Not reached yet');
+    });
+
+    it('keeps a place for the terminal’s settings, empty until B3 fills it', () => {
+        setup();
+        expect(screen.queryByText('Terminal on this phone')).toBeNull();
+    });
+});

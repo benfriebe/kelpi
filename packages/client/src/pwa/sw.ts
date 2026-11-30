@@ -51,6 +51,16 @@ import {
     type PushDisplay
 } from './push-payload';
 import { SHELL_PATH, networkAnswer, rootPrecachePaths, routeRequest } from './sw-routing';
+import {
+    PUSH_BADGE_PATH,
+    PUSH_PREFS_PATH,
+    PUSH_STATE_CACHE,
+    badgeAfterPush,
+    badgeRecordBody,
+    displayUnderPrefs,
+    parseBadgeRecord,
+    parsePushPrefs
+} from './sw-state';
 
 // ── the worker global, declared narrowly ────────────────────────────────────────────
 
@@ -89,6 +99,11 @@ interface WindowClientLike {
 
 interface ServiceWorkerGlobalScopeLike {
     readonly location: { readonly origin: string };
+    /** The Badging API, where there is one (iOS 16.4+ Home Screen apps; not Android). */
+    readonly navigator?: {
+        setAppBadge?(count?: number): Promise<void>;
+        clearAppBadge?(): Promise<void>;
+    };
     readonly clients: {
         claim(): Promise<void>;
         matchAll(options: { type: 'window'; includeUncontrolled: boolean }): Promise<readonly WindowClientLike[]>;
@@ -202,6 +217,10 @@ worker.addEventListener('activate', (event) => {
  * at Kelpi, and the host pushed the notification here (`daemon/src/push/service.ts`). Every push
  * is shown, whatever it says: iOS withdraws the subscription of a web app that takes pushes
  * without showing them, and a push only ever comes from a host this phone registered with.
+ *
+ * Shown under the person's choices (`sw-state.ts`): a finished turn they did not ask to be alerted
+ * for is shown quietly, never dropped. Then the Home Screen badge counts the pane, if it is new.
+ * Neither record is allowed to stop the notification: an unreadable one is the defaults.
  */
 worker.addEventListener('push', (event) => {
     let text: string | null = null;
@@ -211,8 +230,35 @@ worker.addEventListener('push', (event) => {
         // An undecodable body is shown as the generic notification.
     }
     const display = parsePushPayload(text);
-    event.waitUntil(worker.registration.showNotification(display.title, display.options));
+    event.waitUntil(
+        (async () => {
+            const state = await caches.open(PUSH_STATE_CACHE).catch(() => null);
+            const prefs = parsePushPrefs(await readText(state, PUSH_PREFS_PATH));
+            const shown = displayUnderPrefs(display, prefs);
+            await worker.registration.showNotification(shown.title, shown.options);
+            await countOnBadge(state, shown.options.data).catch(() => undefined);
+        })()
+    );
 });
+
+async function readText(cache: Cache | null, path: string): Promise<string | null> {
+    try {
+        const hit = await cache?.match(path);
+        return hit === undefined ? null : await hit.text();
+    } catch {
+        return null;
+    }
+}
+
+/** A pane the badge does not count yet, now waiting: one more on the Home Screen icon. */
+async function countOnBadge(cache: Cache | null, data: PushDisplay['options']['data']): Promise<void> {
+    const setAppBadge = worker.navigator?.setAppBadge;
+    if (cache === null || setAppBadge === undefined) return;
+    const next = badgeAfterPush(parseBadgeRecord(await readText(cache, PUSH_BADGE_PATH)), data);
+    if (next === null) return;
+    await cache.put(PUSH_BADGE_PATH, new Response(badgeRecordBody(next), { headers: { 'content-type': 'application/json' } }));
+    await setAppBadge.call(worker.navigator, next.keys.length);
+}
 
 /*
  * A tap opens Kelpi on the pane. It is written down first (`PUSH_OPEN_CACHE`, which the page takes

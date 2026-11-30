@@ -119,8 +119,10 @@ store as one value):
 ### The kind of a wait
 
 The daemon says only `waitingForInput`, so the phone tells the kinds apart (`classifyWait`) from two
-readings: the agent's last hook event and the pane's screen. The screen is what is true now, so a
-live prompt on it decides; the event decides when the screen has nothing to say:
+readings: the agent's last hook event and the pane's screen. An error or a Stop in this turn
+decides outright: a Stop ends the turn, so a menu read earlier in the same wait (answered at the
+desk) is over, and that reading is read again. Otherwise the screen is what is true now, so a live
+prompt on it decides, and the event decides when the screen has nothing to say:
 
 | Kind | When |
 | --- | --- |
@@ -140,8 +142,10 @@ reader draws has changed (`attentionDigest`), and asks for the screen of every w
 `agent.event` on the plugin event bus (#387), and that rides the `plugin-event` frame every window
 session already receives, so the phone listens to its own connection and keeps the newest event per
 pane: the Stop's `lastAssistantMessage`, a notification's type, title and body, an error's message,
-the tool a permission is for. No daemon or protocol change. Kept out: Claude's `idle_prompt`
-reminder (it must not replace the Stop's reply) and the notification types that change no status.
+the tool a permission is for. No daemon or protocol change. Claude's `idle_prompt` reminder never
+replaces the Stop it reminds about (that Stop carries the reply), and where no Stop was heard in
+the turn (it was lost, and the daemon took the reminder as the turn's end) it is kept as one. The
+notification types that change no status are kept out.
 An event is trusted only in the turn it was heard in (it carries the pane's `agentStartedAt`) and
 while its host's link stays up: a host that says hello again starts afresh.
 
@@ -161,8 +165,9 @@ nothing else waiting it says Inbox and goes there. The session header takes its 
 model, so it never disagrees with the card.
 
 How long something has waited is measured by the phone (the daemon keeps no "waiting since"), from
-the moment this page first saw it. Needs you and Finished are ordered by it, oldest first, so a new
-arrival joins the foot of its section and nothing above it moves when output arrives. One shared
+the moment this page first saw it. Needs you and Finished keep the order their cards joined them in,
+then the longest wait, so a new arrival (or a wait whose kind took a moment to read) joins the foot
+of its section and nothing above it moves when output arrives. One shared
 ticker (`useWaitClock`) moves those labels every 30 s while any is on screen and the page is
 visible.
 

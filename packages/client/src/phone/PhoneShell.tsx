@@ -1363,6 +1363,7 @@ export function PhoneShell(props: PhoneShellProps): ReactElement {
                     onSettings={view.openSettings}
                     onRetryHost={retryHost}
                     onNewWorkspace={(hostKey) => openNewWorkspace(hostKey)}
+                    onNewAgent={(hostKey, workspaceID) => openCreate({ kind: 'agent', workspace: { hostKey, workspaceID } })}
                     sheet={view.sheet}
                     onOpenSheet={view.openSheet}
                     onCloseSheet={closeSheet}

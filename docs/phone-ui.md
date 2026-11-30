@@ -232,9 +232,11 @@ what was already waiting when the Inbox opened is not news.
 - **A row** is the avatar, the name, then "branch · 3 tabs · Claude" (`workspaces/describe.ts`), and
   on the right a dot and a word ("needs you", "your turn", "working", "error"), or, idle, how long
   ago anything in it moved ("1h", "yesterday"). A muted workspace wears a bell-off mark.
-- **A long press** (or a right-click) opens the workspace's actions: Open, Rename, and Mute or
-  Unmute, each over that workspace's own host, and each only when the host's runtime has the verb.
-  "New agent here" is not offered: the shell's `openNew` takes no workspace yet (B4).
+- **A long press** (or a right-click) opens the workspace's actions: Open, New agent here, Rename,
+  and Mute or Unmute, each over that workspace's own host, and each only when the host's runtime
+  has the verb. New agent here (offered while the host answers) opens New on Agent set to start in
+  that workspace (`openCreate`, as the switcher's + Agent does), in the actions sheet's place, so
+  Back from New goes to the list.
 
 ## Quick replies
 

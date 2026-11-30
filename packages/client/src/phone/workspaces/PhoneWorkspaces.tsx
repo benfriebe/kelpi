@@ -14,7 +14,7 @@
  * A workspace is one row: its avatar, its name, then "branch · 3 tabs · Claude", and on the right
  * what it is doing as a dot and a word ("needs you", "your turn", "working"), or, idle, how long
  * ago anything in it moved. Tapping a row opens the session on the workspace's focused pane. A long
- * press (or a right-click) opens the workspace's actions: Open, Rename, and Mute or Unmute when the
+ * press (or a right-click) opens the workspace's actions: Open, New agent here, Rename, and Mute or Unmute when the
  * host's runtime has those verbs. The header's button opens Settings.
  */
 
@@ -54,6 +54,11 @@ export interface PhoneWorkspacesProps {
     readonly onRetryHost: (hostKey: string) => void;
     /** A host with no workspaces offers to make one there. */
     readonly onNewWorkspace: (hostKey: string) => void;
+    /**
+     * The long press's "New agent here": New on Agent, set to start in this workspace (the shell's
+     * `openCreate`, as the switcher's + Agent does). Offered for a host the phone can reach.
+     */
+    readonly onNewAgent?: ((hostKey: string, workspaceID: string) => void) | undefined;
     /**
      * The sheet on top of the shell's stack, and the verbs that open and close one, so this root's
      * sheets are history entries like every other (Back closes them). Without them (a test rendering
@@ -291,6 +296,11 @@ export function PhoneWorkspaces(props: PhoneWorkspacesProps): ReactElement {
     const items = useMemo<readonly PhoneMenuItem[]>(() => {
         if (target === null || workspace === undefined) return [];
         const list: PhoneMenuItem[] = [{ id: 'open', label: 'Open', glyph: 'chevron-right', onSelect: () => props.onOpenWorkspace(target.hostKey, target.workspaceID) }];
+        const newAgent = props.onNewAgent;
+        if (newAgent !== undefined && reading?.connection === 'connected') {
+            // New takes this sheet's place, so Back from it goes to the list, not to these actions.
+            list.push({ id: 'new-agent', label: 'New agent here', glyph: 'agent', opensSheet: true, onSelect: () => newAgent(target.hostKey, target.workspaceID) });
+        }
         if (typeof commands?.renameWorkspace === 'function') {
             list.push({ id: 'rename', label: 'Rename', glyph: 'pencil', opensSheet: true, onSelect: () => openSheet(WORKSPACE_RENAME_SHEET) });
         }
@@ -309,7 +319,7 @@ export function PhoneWorkspaces(props: PhoneWorkspacesProps): ReactElement {
         return list;
         // `openSheet` and the open callback are the shell's stable verbs.
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [target, workspace, commands]);
+    }, [target, workspace, commands, reading?.connection]);
 
     return (
         <PhoneRootScreen

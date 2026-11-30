@@ -35,6 +35,7 @@ function Harness(props: {
     readonly storage: StorageLike;
     readonly onOpenWorkspace: (hostKey: string, workspaceID: string) => void;
     readonly onRetryHost: (hostKey: string) => void;
+    readonly onNewAgent?: (hostKey: string, workspaceID: string) => void;
 }): ReactElement {
     const fleet = usePhoneFleet(props.hosts);
     return (
@@ -47,6 +48,7 @@ function Harness(props: {
             onSettings={() => undefined}
             onRetryHost={props.onRetryHost}
             onNewWorkspace={() => undefined}
+            onNewAgent={props.onNewAgent}
         />
     );
 }
@@ -54,8 +56,9 @@ function Harness(props: {
 function setup(hosts: readonly PhoneHostModel[], storage = memoryStorage()) {
     const onOpenWorkspace = vi.fn();
     const onRetryHost = vi.fn();
-    render(<Harness hosts={hosts} storage={storage} onOpenWorkspace={onOpenWorkspace} onRetryHost={onRetryHost} />);
-    return { storage, onOpenWorkspace, onRetryHost };
+    const onNewAgent = vi.fn();
+    render(<Harness hosts={hosts} storage={storage} onOpenWorkspace={onOpenWorkspace} onRetryHost={onRetryHost} onNewAgent={onNewAgent} />);
+    return { storage, onOpenWorkspace, onRetryHost, onNewAgent };
 }
 
 afterEach(() => {
@@ -154,6 +157,21 @@ describe('the Workspaces root', () => {
         fireEvent.change(screen.getByTestId('phone-prompt-field'), { target: { value: 'field notes' } });
         fireEvent.click(screen.getByTestId('phone-prompt-submit'));
         expect(renameWorkspace).toHaveBeenCalledWith({ workspaceID: 'w-notes', name: 'field notes' });
+    });
+
+    it('offers New agent here, which starts New on Agent in that workspace on that host', () => {
+        const origin = fakeHost('origin', PADDOCK, true, GROUPS);
+        const { onNewAgent } = setup([origin]);
+        fireEvent.contextMenu(screen.getByTestId('phone-workspace-row-w-notes'));
+        const sheet = screen.getByTestId('phone-workspace-actions');
+        const labels = within(sheet)
+            .getAllByRole('button')
+            .map((button) => button.getAttribute('data-testid'))
+            .filter((id) => id !== null && id.startsWith('phone-workspace-actions-') && !id.endsWith('-close'));
+        expect(labels.slice(0, 2)).toEqual(['phone-workspace-actions-open', 'phone-workspace-actions-new-agent']);
+        expect(within(sheet).getByTestId('phone-workspace-actions-new-agent').textContent).toContain('New agent here');
+        fireEvent.click(within(sheet).getByTestId('phone-workspace-actions-new-agent'));
+        expect(onNewAgent).toHaveBeenCalledWith('origin', 'w-notes');
     });
 
     it('leaves out the verbs a host’s runtime does not have', () => {

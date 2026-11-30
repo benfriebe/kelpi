@@ -1401,6 +1401,23 @@ describe('the roots', () => {
         await waitFor(() => expect(screen.queryByTestId('phone-workspace-actions')).toBeNull());
     });
 
+    it('starts New on Agent in a workspace from its long press, in that sheet’s place', async () => {
+        setup({ landing: true, state: groupedState() });
+        tap('phone-root-workspaces');
+        fireEvent.contextMenu(screen.getByTestId(`phone-workspace-row-${W2}`));
+        tap('phone-workspace-actions-new-agent');
+        expect(screen.queryByTestId('phone-workspace-actions')).toBeNull();
+        expect(screen.getByTestId('phone-create-sheet')).toBeTruthy();
+        expect(screen.getByTestId('phone-create-where-chip').textContent).toContain('docs');
+        // New took the actions' history entry, so Back goes to the list.
+        expect(navHistoryDepth(window.history.state)).toBe(1);
+        act(() => {
+            window.history.back();
+        });
+        await waitFor(() => expect(screen.queryByTestId('phone-create-sheet')).toBeNull());
+        expect(screen.getByTestId('phone-shell').getAttribute('data-phone-screen')).toBe('workspaces');
+    });
+
     it('says a host is still connecting instead of showing a zero before the snapshot lands', () => {
         setup({ landing: true, snapshot: false });
         tap('phone-root-workspaces');

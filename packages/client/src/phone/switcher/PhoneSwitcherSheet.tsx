@@ -153,7 +153,7 @@ function PressChip(props: {
             aria-current={props.selected ? 'true' : undefined}
             aria-label={props.ariaLabel}
             {...props.dataAttributes}
-            className={`flex h-[40px] max-w-[200px] shrink-0 items-center gap-[7px] rounded-full border px-[13px] whitespace-nowrap ${tab ? 'text-[12px] font-bold tracking-[0.05em] uppercase' : 'text-[13.5px] font-semibold'}`}
+            className={`flex h-[44px] max-w-[200px] shrink-0 items-center gap-[7px] rounded-full border px-[13px] whitespace-nowrap ${tab ? 'text-[12px] font-bold tracking-[0.05em] uppercase' : 'text-[13.5px] font-semibold'}`}
             style={
                 {
                     background: props.selected ? tokens.textPrimary : tab ? 'transparent' : phoneStyle.raised,
@@ -307,16 +307,22 @@ export function PhoneSwitcherSheet(props: PhoneSwitcherSheetProps): ReactElement
         }
     }
     chips.push(
-        <Chip
+        <button
             key="more"
-            testID="phone-switcher-more"
-            ariaLabel={actionsOpen ? 'Hide the actions' : 'New agent, terminal or tab, services and the layout'}
-            selected={actionsOpen}
+            type="button"
+            data-testid="phone-switcher-more"
+            aria-label={actionsOpen ? 'Hide the actions' : 'New agent, terminal or tab, services and the layout'}
+            aria-expanded={actionsOpen}
+            className="flex h-[44px] w-[44px] shrink-0 items-center justify-center rounded-full border"
+            style={{
+                background: actionsOpen ? tokens.textPrimary : phoneStyle.raised,
+                borderColor: actionsOpen ? tokens.textPrimary : phoneStyle.raisedBorder,
+                color: actionsOpen ? tokens.windowBackground : tokens.textPrimary
+            }}
             onClick={() => setActionsOpen((open) => !open)}
-            leading={<PhoneGlyph name="plus" size={15} weight={2.4} />}
         >
-            {''}
-        </Chip>
+            <PhoneGlyph name="plus" size={16} weight={2.4} />
+        </button>
     );
 
     return (

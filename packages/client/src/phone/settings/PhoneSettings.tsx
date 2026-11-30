@@ -33,10 +33,11 @@ import { useWaitClock, type PhoneAttention } from '../attention';
 import type { PhoneHostReading } from '../fleet';
 import { PhoneGlyph, type PhoneGlyphName } from '../glyphs';
 import { Card, Row, RowDivider, SectionLabel } from '../kit';
+import { ORIGIN_HOST_KEY } from '../model';
 import type { PushHostStatus, PushTestOutcome } from '../push-hosts';
 import { phoneStyle } from '../style';
 import { PHONE_SAFE_AREA } from '../ui';
-import { hostAddress, hostCanRetry, hostState, hostStatusLine, useHostVersions, useHostsSeen, type PhoneHostState } from './host-status';
+import { hostAddress, hostCanRetry, hostFailedThisPage, hostState, hostStatusLine, useHostVersions, useHostsSeen, type PhoneHostState } from './host-status';
 import { useFinishedAlerts } from './notify-prefs';
 import { PhoneAboutSheet } from './PhoneAboutSheet';
 import { PhoneHostDetailSheet } from './PhoneHostDetailSheet';
@@ -171,7 +172,7 @@ export function PhoneSettings(props: PhoneSettingsProps): ReactElement {
     const hosts: readonly HostLine[] = props.fleet.map((reading) => {
         const seenAt = seen.get(reading.host.key);
         const waiting = props.attention.waitingByHost.get(reading.host.key) ?? 0;
-        const state = hostState(reading, seenAt, now);
+        const state = hostState(reading, seenAt, now, hostFailedThisPage(reading.host.key));
         return { reading, state, waiting, line: hostStatusLine(state, { workspaces: reading.workspaces.length, waiting, seenAt, now }) };
     });
     const originName = props.fleet.find((reading) => reading.host.kind === 'origin')?.host.name ?? 'the Mac';
@@ -265,7 +266,7 @@ export function PhoneSettings(props: PhoneSettingsProps): ReactElement {
                             onClick={() => props.onOpenSheet('settings-about')}
                             leading={<Leading name="server" />}
                             title="About"
-                            subtitle={versions.has('origin') ? `Kelpi ${versions.get('origin') ?? ''}` : 'Kelpi on this phone and each host'}
+                            subtitle={versions.has(ORIGIN_HOST_KEY) ? `Kelpi ${versions.get(ORIGIN_HOST_KEY) ?? ''}` : 'Kelpi on this phone and each host'}
                             trailing={<Chevron />}
                         />
                     </Card>

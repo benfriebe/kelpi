@@ -7,6 +7,10 @@
  * connected, by host key, in `localStorage` (`kelpi.phone.host-seen`). The shell notes it on every
  * change of the fleet, at the moment a host drops, and as the page goes out of sight, so a phone
  * reopened tomorrow still says when it last reached the Mac. A host it has never reached says so.
+ *
+ * It also notes which hosts have FAILED in this page's life (dropped, or a dial that did not
+ * answer), so the first dial after the app opens says "connecting…" rather than "offline since
+ * yesterday" for the second it takes.
  */
 
 import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from 'react';
@@ -26,6 +30,15 @@ export const RECONNECTING_GRACE_MS = 60_000;
 let seen: Map<string, number> | null = null;
 let seenVersion = 0;
 const seenListeners = new Set<() => void>();
+/** Hosts that have dropped or failed a dial in this page's life, and not answered since. */
+const failed = new Set<string>();
+
+const FAILING: ReadonlySet<ConnectionStatus> = new Set<ConnectionStatus>(['reconnecting', 'closed', 'rejected']);
+
+/** This page has seen the host fail since it last answered. */
+export function hostFailedThisPage(hostKey: string): boolean {
+    return failed.has(hostKey);
+}
 
 function readStored(storage: StorageLike | null): Map<string, number> {
     const stored = new Map<string, number>();
@@ -85,12 +98,21 @@ export function useNoteHostsSeen(fleet: readonly PhoneHostReading[], storage?: S
 
     useEffect(() => {
         const keys: string[] = [];
+        let failures = false;
         for (const reading of fleet) {
             const key = reading.host.key;
             if (reading.connection === 'connected' || before.current.get(key) === 'connected') keys.push(key);
             before.current.set(key, reading.connection);
+            const failing = FAILING.has(reading.connection);
+            if (failing !== failed.has(key)) {
+                if (failing) failed.add(key);
+                else if (reading.connection === 'connected') failed.delete(key);
+                else continue;
+                failures = true;
+            }
         }
         noteSeen(held, keys, Date.now());
+        if (failures && keys.length === 0) changed();
     }, [fleet, held]);
 
     useEffect(() => {
@@ -122,6 +144,7 @@ export function useHostsSeen(storage?: StorageLike | null): ReadonlyMap<string, 
 /** Test seam: forget every host. */
 export function resetHostsSeen(): void {
     seen = null;
+    failed.clear();
     changed();
 }
 
@@ -131,10 +154,15 @@ export type PhoneHostState = 'connected' | 'loading' | 'connecting' | 'reconnect
 
 export type HostReadingFacts = Pick<PhoneHostReading, 'connection' | 'known' | 'otherVersion'>;
 
-export function hostState(reading: HostReadingFacts, seenAt: number | undefined, now: number): PhoneHostState {
+/**
+ * `failedThisPage`: this page has seen the host drop or fail a dial since it last answered. A
+ * first dial that has not failed yet is "connecting…", whatever was remembered.
+ */
+export function hostState(reading: HostReadingFacts, seenAt: number | undefined, now: number, failedThisPage = true): PhoneHostState {
     if (reading.connection === 'connected') return reading.known ? 'connected' : 'loading';
     if (reading.otherVersion) return 'other-version';
     if (reading.connection === 'rejected') return 'refused';
+    if (reading.connection === 'connecting' && !failedThisPage) return 'connecting';
     if (seenAt === undefined) return reading.connection === 'connecting' ? 'connecting' : 'never-connected';
     const dialling = reading.connection === 'connecting' || reading.connection === 'reconnecting';
     return dialling && now - seenAt < RECONNECTING_GRACE_MS ? 'reconnecting' : 'offline';

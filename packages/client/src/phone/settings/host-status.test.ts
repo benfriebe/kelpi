@@ -8,6 +8,7 @@ import {
     RECONNECTING_GRACE_MS,
     hostAddress,
     hostCanRetry,
+    hostFailedThisPage,
     hostKindWords,
     hostState,
     hostStatusLine,
@@ -57,6 +58,14 @@ describe('hostState', () => {
         expect(hostState(facts('reconnecting'), AT, AT + RECONNECTING_GRACE_MS)).toBe('offline');
         // A link given up on is offline at once.
         expect(hostState(facts('closed'), AT, AT + 5_000)).toBe('offline');
+    });
+
+    it('says connecting for the first dial after the app opens, whatever was remembered', () => {
+        // Seen yesterday, dialling for the first time in this page's life: not "offline since".
+        expect(hostState(facts('connecting'), AT - 86_400_000, AT, false)).toBe('connecting');
+        // Once that dial has failed, the remembered time speaks.
+        expect(hostState(facts('connecting'), AT - 86_400_000, AT, true)).toBe('offline');
+        expect(hostState(facts('reconnecting'), AT - 86_400_000, AT, false)).toBe('offline');
     });
 
     it('says why a refusing host refuses: another version, or the pairing', () => {
@@ -124,6 +133,24 @@ describe('when each host was last seen', () => {
         resetHostsSeen();
         const again = renderHook(() => useHostsSeen(storage));
         expect(again.result.current.get('origin')).toBe(stored['origin']);
+    });
+
+    it('notes a host that fails in this page’s life until it answers again', () => {
+        const storage = memoryStorage();
+        const air = fakeHost('phone:air', [], false);
+        air.runtime.store.getState().setConnectionStatus('connecting');
+        const { rerender } = renderHook(({ fleet }) => useNoteHostsSeen(fleet, storage, null), { initialProps: { fleet: [readHost(air)] } });
+        expect(hostFailedThisPage('phone:air')).toBe(false);
+        act(() => air.runtime.store.getState().setConnectionStatus('reconnecting'));
+        rerender({ fleet: [readHost(air)] });
+        expect(hostFailedThisPage('phone:air')).toBe(true);
+        // Dialling again does not forget the failure; answering does.
+        act(() => air.runtime.store.getState().setConnectionStatus('connecting'));
+        rerender({ fleet: [readHost(air)] });
+        expect(hostFailedThisPage('phone:air')).toBe(true);
+        act(() => air.runtime.store.getState().setConnectionStatus('connected'));
+        rerender({ fleet: [readHost(air)] });
+        expect(hostFailedThisPage('phone:air')).toBe(false);
     });
 
     it('adds to what is stored, never writing an older copy over it (a second tab, a reload)', () => {

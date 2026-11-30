@@ -42,7 +42,7 @@ export interface PhoneInboxProps {
     readonly bucket: ChromeBucket;
     /**
      * Open an item's pane: the shell pushes its session. `autoFocusComposer` asks the session to
-     * come up with its composer focused (`composer-focus.ts`).
+     * come up with its composer focused (the shell's `openItem`, through `openPane` to `PhoneDock`).
      */
     readonly onOpenItem: (item: PhoneAttentionItem, options?: PhoneOpenOptions) => void;
     /** Open a workspace's session (the empty state's recently active list). */

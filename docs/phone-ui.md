@@ -21,10 +21,10 @@ UI rebuild's `DESIGN.md` (kelpi-docs, `mobile-ui-rebuild/`); this page says what
 | Switcher (sheet) | From the session's pill. The path (host › group › workspace, branch); + Agent, + Terminal, + Tab, Services (with its count, on the origin), Show layout; this tab's panes; the other tabs with their panes; the other workspaces on this host; the other hosts; a field that opens Search. A tab heading's long press or ⋯ opens the tab's actions | `switcher/PhoneSwitcherSheet.tsx` |
 | Pane actions (sheet) | ⋯ in the header: Rename, New terminal, New tab, Services (origin), Take size control (when another client owns the size), Settings, Close pane | `PhoneShell.tsx`, `PhoneMenuSheet.tsx` |
 | Tab actions (sheet) | Rename tab, Duplicate tab, Move to workspace, Close tab (asks first when the tab holds agents, the desktop's close-tab gate). Every tab verb goes over the connection of the host on screen | `PhoneShell.tsx`, `PhoneMenuSheet.tsx`, `PhonePromptSheet.tsx` |
-| Search (sheet) | Find a workspace or pane on any host by name. Today's Jump to…, until B4's Search replaces it | `PhoneJumpSheet.tsx` |
-| New (sheet) | New workspace, or a pane of any kind (Terminal, Claude Code, Codex, Web, Scratch, Diff, a plugin's view) in the workspace the phone was last in. A stopgap until B4's New sheet | `PhoneNewSheet.tsx` |
+| Search (full screen) | The field at the bottom, above the keyboard, the results stacked above it. Empty: Waiting, Recent, Hosts. A query: workspaces, panes, tabs and the phone's actions on every host that answers, the top result with a Go chip (below, Search) | `search/` |
+| New (sheet) | "What do you want to do?": Agent (a prompt, then where and with what; #454), Terminal, Workspace (below, New) | `create/` |
 | Add a Mac, Scan a Mac's code | The pairing flows, drawn with the kit: a pasted or scanned pairing link and an optional name; the camera over it | `PhoneHostSheet.tsx`, `PhoneQrScanSheet.tsx` |
-| New workspace, Services, Rename | Today's sheets, unchanged, opened from New, the switcher and the pane's actions | `PhoneNewWorkspaceSheet.tsx`, `PhoneServicesSheet.tsx`, `PhonePromptSheet.tsx` |
+| Services, Rename | Today's sheets, unchanged, opened from the switcher and the pane's actions | `PhoneServicesSheet.tsx`, `PhonePromptSheet.tsx` |
 
 A pane is named in words, never by a path (`naming.ts`, over `parts.tsx` `phonePaneTitle`):
 
@@ -385,15 +385,169 @@ notifications instead. Everything is feature-checked: without the API nothing ru
 - **Not here:** keep a host awake while an agent waits (the prototype's switch). The daemon
   holds no power assertion to keep.
 
+## Search
+
+`search/PhoneSearchSheet.tsx` (DESIGN.md §3.6, prototype Search.dc.html), opened by `openSearch`:
+the bottom bar's Search, the switcher's field.
+
+- **The field is at the bottom**, on the keyboard: the screen pads its bottom by the part of the
+  window the keyboard covers (`search/keyboard-room.ts`, the visual viewport; iOS ignores
+  `interactive-widget`). The results stack above it, the best nearest the thumb: the scroller is
+  column-reverse, so the first section and its first row sit right above the field, and the list
+  reads upward. It is a full-screen modal rather than a detented sheet: the field is what is being
+  used and the results take whatever height the keyboard leaves.
+- **The keyboard comes up with it.** `openSearch` opens the screen inside the tap (`flushSync`)
+  and the field is focused in a layout effect of that commit, so the focus happens before the
+  tap's click has finished; iOS raises the keyboard only for a focus inside the user's gesture.
+- **Empty query** (`search/search-model.ts`): **Waiting** (every needs-you item from
+  `attention.ts`, with how long it has waited), **Recent** (the last places this phone opened, at
+  most 8, `kelpi.phone.recent`, `search/recents.ts`: one per workspace with the pane last shown,
+  newest first, the place on screen left out, a workspace gone from a host that answers left out,
+  an offline host's places dimmed and named as they were last seen), **Hosts** (each host with its
+  workspace count or its reachability; a tap goes to Workspaces and redials one that is down).
+- **A query** is matched word by word (`search/fuzzy.ts`: exact, prefix, word start, substring,
+  then letters in order, case ignored, camelCase and punctuation splitting words) against, on
+  every host that answers:
+  - **workspaces**: name, branch (its first repository's, else its panes'), group, and the host's
+    name when there are several hosts;
+  - **panes**: their name in words (`phonePaneTitle`), a terminal's title, the agent ("Claude",
+    "Claude Code", "Codex"), and the workspace's name. A pane found only by its workspace's name is
+    listed when it is an agent or waits (the workspace's own row covers the rest);
+  - **tabs**: a named tab of a workspace with more than one, by its name;
+  - **actions** (`search/actions.ts`), by title and a few other words each.
+  Every word has to match; a row's score is the mean of its words' best, a field weighted by how
+  much it names the row, and a waiting row gets a little more. Rows rank by score in their
+  section and sections by their best row, so the section holding the top result is nearest the
+  field. Each section shows at most a handful of rows (`SECTION_LIMITS`).
+- **The top result** wears a **Go** chip and is what Return opens. On a hardware keyboard ↑ moves
+  the highlight to the next result (up the list, the way it reads) and ↓ back. The field is a
+  `combobox` driving a `listbox` (`aria-activedescendant`), so a screen reader hears the
+  highlighted row with the caret still in the field. A row's press never takes focus from the
+  field, so the keyboard stays up.
+- **What a row opens:** a workspace its session; a pane its session on that pane, after asking its
+  host to show the pane's tab when it is not the one on screen there (`workspace-tab-select`); a
+  tab the same; a host the Workspaces root.
+- **The actions** replace the desktop's command palette on the phone with a curated list:
+  New agent here (in a session) or New agent (from a root), "New agent in …" for the best two
+  workspaces a query found, New terminal (in the session's workspace, else New on Terminal), New
+  workspace, Show layout, Rename pane, Close pane, Settings, Add a host, Notifications (Settings,
+  where the Notifications section lives). The
+  session's own are listed only in a session. **Close pane asks first**: the first choice turns its
+  row into "Close …?", the second closes; a new query or a move of the highlight forgets it. The
+  row names its pane (the pane is in its id), so when focus moves to another pane while it asks,
+  it asks again about that one, and it never closes a pane it did not name.
+
+## New
+
+`create/PhoneCreateSheet.tsx` (DESIGN.md §3.7, prototype Create.dc.html): "What do you want to
+do?", then **Agent** (the default), **Terminal** or **Workspace**. The bottom bar's New opens it on
+Agent; the switcher's + Agent opens it on Agent in this workspace; Search's actions and a host's own
+New workspace button open it on their kind (`openCreate(intent)`). It is a large sheet whose chips
+and Start sit on the keyboard (its footer is as tall as the part of the keyboard over the panel),
+and its kind's field (the prompt, the workspace's name) takes the caret inside the opening tap, as
+Search's does; changing kind does the same inside that tap.
+
+### Agent (#454)
+
+A large prompt field, then chips: **on** (host), **repo**, **in** (where) and **agent**, the
+switch "Send the prompt now" (on by default), and Start. The pickers are native `<select>`s laid
+over the chips, so a tap opens the system's own picker. Their defaults (`create/create-model.ts`):
+
+- **Host:** the workspace the sheet was opened for, else the session's, else the host the last
+  start went to, else the workspace the phone was last in, else the origin.
+- **Repo:** the host's registered repositories, most recently used first; the current
+  workspace's repository, else the last one used on that host, else the first. "No repository"
+  is a choice.
+- **Where:** a **new worktree from main** (with no repository: a new workspace), **this
+  workspace** (offered in a session), or **an existing workspace** of that host. Tapping the chip
+  opens its editor: the place, and for a new one its name, its branch and "Start from the latest
+  main", with the folder git will make.
+- **Agent:** Claude Code or Codex, opening on `new-workspace-agent`, the default the desktop's
+  sheet uses ("None" reads as Claude Code: this kind always starts one).
+
+**Start, new worktree.** One `workspace-create` (`new-workspace.ts`) with the desktop sheet's
+fields: `repo`, `worktree`, `branch`, `update_main`, `group_defaults: false`, and the agent fields
+built by the desktop's own `agentCreateFields` (`start_agent`, `agent_prompt` only when the prompt
+is not blank, `send_prompt` only when the switch is on; wire-protocol.md §6.3, #452). The
+workspace and its branch are named after the prompt (`create/create-name.ts`): a slug of its first
+four meaningful words, at most 32 characters, filler words left out, camelCase split, a fixed
+point of the daemon's git-name sanitizer, and `-2`, `-3` when the name is taken on the host. It
+goes in the group whose default repository it is (the current workspace's group first). The origin
+switches to it (`focus`); another host's own window is left alone. The daemon starts the agent and
+delivers the prompt (`agent-lifecycle.md` §6.5); the session is pushed as soon as the reply names
+the workspace.
+
+**Start, this workspace or an existing one.** A new terminal tab there (`workspace-tab-new`,
+focused), its session pushed at once so the phone attaches the pane and its shell spawns at the
+phone's size, then, once the shell has drawn something, the agent's command typed into it, as
+`new-pane.ts` does for a new pane (`openPhoneAgentTab`). The command is the host's own
+(`agent-claude-command`, `agent-codex-command`, read from its settings). The prompt is normalized
+first with the daemon's rule (`normalizeAgentPrompt`), so a NUL or an oversized prompt is refused
+before anything opens.
+
+The command is typed alone, never with the prompt, so no shell ever reads the prompt (nothing to
+quote for tcsh or nushell, no line-length limit, no tab completion). The prompt goes to the agent
+once its input is there:
+
+- **Send on:** pasted (`pane-send` bare), then Enter in a write of its own 30 ms later, the
+  composer's sequence, so the Enter is never caught inside the paste. A paste that went in and an
+  Enter that did not is a prefill, not a loss.
+- **Send off (prefill):** pasted, unsubmitted.
+- **When the input is there.** The phone cannot see the terminal's modes or its foreground process
+  as the daemon's launcher does, so it waits for the strongest sign it can see and delivers
+  nothing on less: for Claude Code, its SessionStart hook binding a session to the new pane (only
+  once Claude is the program in the pane, after any trust dialog; as in core's rule, the trust
+  dialog's words are read only before the binding, since they can linger after it); for Codex,
+  its composer line drawn, no trust dialog up and no "command not found" from the shell; either
+  way the screen the same on two looks 300 ms apart. It gives up after 30 s, or 3 minutes while a
+  trust dialog is on screen. Claude Code without Kelpi's hooks installed never binds, so its
+  prompt is offered back rather than pasted (the desktop's prefill has the same need).
+- **Known limit:** the phone has no "typed since the launch" check; text the person types into
+  the agent while the phone waits is joined by the paste.
+
+**When it does not work.** Everything before anything exists (a refused create, a tab the host
+would not open, a prompt the daemon would refuse) shows inline, and the sheet keeps everything
+typed. The prompt being written is kept on the phone as a draft (`kelpi.phone.new`,
+`create/create-memory.ts`) and forgotten only once it has been delivered (or handed to the daemon
+that delivers it), so a page that dies mid-delivery loses nothing. One start runs at a time
+(`create/in-flight.ts`): a sheet opened again while one is under way, its prompt still the draft,
+says so and holds Start until it ends, so the same prompt is never started twice. A start whose
+sheet was closed (Cancel during a worktree's fetch) and that then fails offers its prompt back on a
+toast, since nobody saw the inline error. A prompt that could not be
+delivered afterwards follows the composer's rule: it comes back as the draft, and as the sticky
+toast whose tap copies it (`state/agent-launch.ts`; the tap is the gesture a phone's browser wants
+before a page may write the clipboard):
+
+- a new worktree on the origin: the origin's own bridge raises the toast from the `agent-launch`
+  frame; the phone puts the draft back;
+- a new worktree on another host: that host's frame would land in that host's store, which the
+  phone does not draw, so the phone watches its connection for the workspace's one frame and
+  raises the same toast on the origin's (`create/undelivered.ts`);
+- a host too old to start agents (no `start_agent` echo): #452's "This daemon is too old" toast;
+- an existing workspace: the phone raises the toast itself, in `agentLaunchProblem`'s words.
+
+### Terminal
+
+A new terminal in the workspace on screen (the shell's own + Terminal) or in a workspace picked on
+any host (`pane-create`, then its session). In the session's workspace the other kinds the old New
+sheet offered stay as chips: Web, Scratch, Diff and the host's plugin pane views.
+
+### Workspace
+
+Today's New workspace flow (a name, a group or a parent, a repository, a git worktree on its own
+branch, `new-workspace.ts`), re-skinned with the kit and unchanged in its rules: the §SET-011
+group of the workspace the phone was last in, the group's repository and worktree switch as the
+prefill, the worktree and branch following the name. It starts no agent and does not apply
+`new-workspace-agent`.
+
 ## New agent panes
 
-There is no daemon verb that starts an agent, so a new Claude or Codex pane is a terminal with the
-agent's command typed into it. It waits first: a new pane's PTY is spawned only when a client
-attaches at its real size (`pty/spawn-gate.ts`), and both `pane-send` and `pane-capture` force that
-spawn. The phone
-gives itself time to attach the pane (it is the focused pane, so it is the one on screen), then
-waits for the shell's first output, then types (`new-pane.ts`). The switcher's + Agent and the New
-sheet both go this way.
+There is no daemon verb that starts an agent in a pane, so a new Claude or Codex pane is a terminal
+with the agent's command typed into it. It waits first: a new pane's PTY is spawned only when a
+client attaches at its real size (`pty/spawn-gate.ts`), and both `pane-send` and `pane-capture`
+force that spawn. The phone gives itself time to attach the pane (it is the focused pane, so it is
+the one on screen), then waits for the shell's first output, then types (`new-pane.ts`). New's
+Agent in an existing workspace goes this way, in a new tab (above).
 
 ## The keyboard
 
@@ -781,7 +935,7 @@ touch `PhoneShell.tsx`:
 | Anyone reading an agent's words | `agent-signals.ts` | `signalFor(key, agentStartedAt)`: the agent's last hook event in the pane's current turn (a Stop's `lastAssistantMessage`, a notification's type, title and body, an error's message) |
 | The dock | `session/PhoneDock.tsx` | `pane`, `hostKey`, `runtime` (the pane's host), `status` (its kit kind), `waitingKey`, `prompt` (read once per wait by the shell and shared with the header), `keyboardUp`, `viewMode`, `workspaceName`, `home`, `autoFocusComposer` with `onAutoFocusComposerDone`, `onComposerFocusChange` |
 | The views | `session/session-view.ts`, `session/PhoneSessionAltView.tsx` | `sessionViewModes(pane)` decides what the header's toggle offers (Terminal and Text for a terminal pane; Chat joins when the transcript verb exists); `usePhoneSessionView` holds the choice per pane kind on the phone; the alt view is drawn OVER the content box with the terminal kept mounted and attached under it (`visibility: hidden`), and gets `mode`, `pane`, `runtime`, `hostKey`, `workspaceID`, `onInputFocusChange` |
-| B4, Search and New | `openSearch` and `openNew` in `PhoneShell.tsx` | One callback each, used by the bottom bar, the switcher's field and anything else that offers them. Today they open `PhoneJumpSheet` and `PhoneNewSheet` |
+| Search and New | `openSearch`, `openNew` and `openCreate(intent)` in `PhoneShell.tsx` | One callback each, used by the bottom bar, the switcher's field and anything else that offers them; both open inside the tap (`flushSync`). `openCreate` takes a `PhoneCreateIntent` (`create/create-model.ts`): the kind, the workspace an agent starts in, the host a workspace is made on. Search's rows come back through `onPlace`, `onHost` and `onAction` (the shell runs the phone's verbs) |
 | Settings | `settings/PhoneSettings.tsx` | `fleet`, `attention`, `backLabel`, `onBack`, the host verbs (`onRetryHost`, `onRemoveHost`, `onScanHost`, `onPasteHost`), `hostURLs`, `push` (the device state, each host's registration, `onEnable`, `onDisable`, `onTest`), `sheet` with `onOpenSheet` and `onCloseSheet` for its own two sheets, `onAllSettings`, `onAppearance` |
 | B3, the terminal's settings | `settings/PhoneTerminalSection.tsx` | Mounted between Notifications and More, drawing nothing until B3 fills it |
 | Everyone | `kit/`, `nav.ts`, `view.ts` | The kit above; the stack's moves (`navWithSheet`, `navWithSession`, …) and `PhoneView`'s verbs (`openSheet`, `closeSheet`, `openSession`, `openSettings`, `showLayout`, `back`, `selectRoot`) |
@@ -790,7 +944,12 @@ touch `PhoneShell.tsx`:
 
 - jsdom: `App.phone-shell.test.tsx` drives the shell through `phone/testing.ts`'s fake phone window
   and the window's real (jsdom) history; the units (`nav.test.ts`, `nav-history.test.ts`,
-  `view.test.ts`, `place.test.ts` and the rest) are beside their files. The roots have their own:
+  `view.test.ts`, `place.test.ts` and the rest) are beside their files. Search and New have their
+  own: `search/*.test.ts(x)` (matching, ranking and grouping, the empty query, recent places, every
+  action, the keyboard) and `create/*.test.ts(x)` with `new-pane.test.ts` and
+  `new-workspace.test.ts` (the agent's create input against the desktop's builder, the worktree's
+  name, both delivery paths, the error paths); their hosts are `create/testing.ts`'s, a client
+  store holding a state built by the daemon's own reducer. The roots have their own:
   `inbox/PhoneInbox.test.tsx` runs the real attention pipeline over `testing-hosts.ts` hosts with a
   fake connection (the agents' events) and fake `pane-capture` and `pane-send-key` (each card kind,
   the answer path, swipe and Undo), and `workspaces/PhoneWorkspaces.test.tsx` covers hosts, an
@@ -810,7 +969,9 @@ touch `PhoneShell.tsx`:
   `phone-keyboard-inset`, `phone-key-bar*`) and the phone halves of the plugin scenarios.
   `phoneShowLayout` (in `audit.mjs`) reaches the grid the way a person does, and `phoneToRoot` and
   `phoneRevealWorkspace` in `scripts/ui-audit/lib/workbench.mjs` take a scenario back to a root and
-  bring a workspace's row on screen.
+  bring a workspace's row on screen. The `phone-new-workspace` scenario drives New's Workspace and
+  Agent kinds against real git (a worktree off a freshly fetched main, an agent started in it with
+  its prompt, a fake agent standing in for a real one) and Search's field.
 - By hand: `node scripts/dev-hmr.mjs --state /tmp/kelpi-hmr` and open the printed URL with
   `&form=phone`. Use a short state path: the daemon's Unix socket lives under it, and macOS caps
   socket paths at 104 bytes.

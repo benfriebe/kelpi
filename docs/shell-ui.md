@@ -1601,8 +1601,10 @@ Fields, top to bottom:
    the daemon's settings snapshot lacks `newWorkspaceAgent` (a daemon that predates agent starts
    would drop `start_agent` and make a plain workspace); and should a create that asked for an
    agent come back without the `start_agent` echo anyway, a toast says "This daemon is too old to
-   start agents" and offers the prompt to copy. Not on the New Group sheet (§10.4), and the phone
-   shell's New workspace sheet has no such row and does not apply the default.
+   start agents" and offers the prompt to copy. Not on the New Group sheet (§10.4). The phone
+   shell's New sheet has an Agent kind of its own that sends the same three fields, built by the
+   same `agentCreateFields`, and opens on the same default (docs/phone-ui.md, New); its Workspace
+   kind has no agent row and does not apply the default.
    **Prompt not delivered** (the `agent-launch` frame, `packages/client/src/state/agent-launch.ts`):
    a launch that worked (`launched`, `sent`, `prefilled`) shows nothing. A `fallback` (the agent
    started, the prompt was not pasted) or a `failed` (no agent started) raises a sticky toast,

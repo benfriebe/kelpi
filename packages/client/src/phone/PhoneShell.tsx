@@ -18,9 +18,9 @@
  *               a header, a dock and a toolbar (`session/`); "Show layout" draws the workspace's
  *               grid in its place until Done
  *   Settings    pushed from Workspaces or a pane's ⋯ (`settings/PhoneSettings.tsx`)
- *   sheets      the switcher (`switcher/PhoneSwitcherSheet.tsx`), the pane's actions, Jump to…,
- *               New, Add host, New workspace, a tab's actions, Services, Rename, and Settings'
- *               own two (a host, About), which Settings draws
+ *   sheets      the switcher (`switcher/PhoneSwitcherSheet.tsx`), the pane's actions, Search
+ *               (`search/`), New (`create/`), Add host, a tab's actions, Services, Rename, and
+ *               Settings' own two (a host, About), which Settings draws
  *
  * The roots carry the bottom bar (`PhoneBottomBar.tsx`). Every pushed screen and every sheet is
  * one browser history entry (`nav-history.ts`), so Android's back and the iOS edge swipe go back
@@ -53,7 +53,7 @@
  */
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactElement, type ReactNode } from 'react';
-import { createPortal } from 'react-dom';
+import { createPortal, flushSync } from 'react-dom';
 import { useStore } from 'zustand';
 
 import { layoutPaneOrder, sidebarWorkspaceOrder, type WorkspaceState } from '@kelpi/daemon/store';
@@ -67,6 +67,7 @@ import { ChromeIcon } from '../chrome/icons';
 import { idleDays, liveNumbers, runningByWorkspace, runningFor, scanClock } from '../chrome/running';
 import type { ChromeBucket } from '../chrome/theme';
 import { tokens } from '../chrome/tokens';
+import { AGENT_DISPLAY_NAMES } from '../chrome/types';
 import { onScreenPanes, workspaceTabViews, type WorkspaceTabView } from '../chrome/workspace-tabs';
 import { isOkReply, replyError, type CommandReply } from '../connection/commands';
 import { createWorkspaceTabActions, tabCloseOwner, type TabCloseOwner } from '../features/workspace-tabs-actions';
@@ -84,27 +85,25 @@ import {
 } from '../terminal';
 import { noteWaiting, usePhoneAttention, waitingSince, type PhoneAttentionItem } from './attention';
 import { usePhoneAppBadge } from './badge';
+import { PhoneCreateSheet, defaultAgentKind, type PhoneCreateIntent } from './create';
 import { usePhoneFleet } from './fleet';
 import { originHostName, usePhoneHosts } from './hosts';
 import { PhoneInbox } from './inbox/PhoneInbox';
 import { useWindowKeyboard } from './keyboard';
 import { paneStatusKind } from './kit';
 import { ORIGIN_HOST_KEY, type PhoneHostModel, type PhoneWorkspaceSelection } from './model';
-import { TOP_PLACEMENT, type PhonePlacement } from './new-workspace';
 import { openPhonePane, openPhonePluginView, type PhoneNewPaneKind } from './new-pane';
 import { paneTypeGlyph, phonePaneTitle } from './parts';
 import { PhoneBottomBar } from './PhoneBottomBar';
 import { PhoneHostSheet } from './PhoneHostSheet';
-import { PhoneJumpSheet } from './PhoneJumpSheet';
 import { PhoneMenuSheet, type PhoneMenuItem } from './PhoneMenuSheet';
-import { PhoneNewSheet } from './PhoneNewSheet';
-import { PhoneNewWorkspaceSheet } from './PhoneNewWorkspaceSheet';
 import { PhonePromptSheet } from './PhonePromptSheet';
 import { useWaitingPrompt } from './PhoneReplies';
 import { PhoneRemoteWorkspace, remoteShownPane } from './PhoneRemoteWorkspace';
 import { PhoneServicesSheet } from './PhoneServicesSheet';
 import { PhoneWebCard, phoneWebCardTab } from './PhoneWebCard';
 import { forgetPrompts } from './prompt-capture';
+import { PhoneSearchSheet, useRememberRecentPlace, type PhoneSearchAction, type PhoneSearchPlace } from './search';
 import { sendPushTests, turnPushOff, unregisterPushHost, useHostsDocumentVisibility, usePushDeviceState, usePushHosts } from './push-hosts';
 import type { QrCamera } from './qr-camera';
 import { PhoneDock } from './session/PhoneDock';
@@ -200,13 +199,11 @@ export interface PhoneShellProps {
 type Sheet =
     | 'switcher'
     | 'menu'
-    | 'jump'
+    | 'search'
     | 'new'
-    | 'new-agent'
     | 'host'
     | 'host-scan'
     | 'rename'
-    | 'new-workspace'
     | 'tab'
     | 'rename-tab'
     | 'move-tab'
@@ -216,13 +213,11 @@ type Sheet =
 const SHEETS: ReadonlySet<string> = new Set<Sheet>([
     'switcher',
     'menu',
-    'jump',
+    'search',
     'new',
-    'new-agent',
     'host',
     'host-scan',
     'rename',
-    'new-workspace',
     'tab',
     'rename-tab',
     'move-tab',
@@ -505,28 +500,23 @@ export function PhoneShell(props: PhoneShellProps): ReactElement {
     );
 
     /*
-     * New workspace is made on the host it was asked for (an empty host's own button), else on the
-     * host of the workspace the phone was last in, beside that workspace, with that host's groups,
-     * workspaces and repositories to choose from (`new-workspace.ts`). The picker opens on that
-     * workspace's group under §SET-011, as the desktop's sheet does.
+     * New (`create/`): one sheet for an agent, a terminal and a workspace, opened with an intent
+     * that says which kind and, for an agent, which workspace (the switcher's + Agent, Search's
+     * "New agent in …") or, for a workspace, which host (an empty host's own button). It is
+     * opened inside the tap (`flushSync`), so its field can take the caret and iOS raises the
+     * keyboard.
      */
-    const [createHostKey, setCreateHostKey] = useState<string | null>(null);
-    const originHost: PhoneHostModel = hosts[0] ?? { key: ORIGIN_HOST_KEY, name: '', kind: 'origin', runtime: props.runtime, removable: false };
-    const createHost = (createHostKey === null ? null : hosts.find((host) => host.key === createHostKey)) ?? onScreenHost ?? originHost;
-    let newWorkspacePlacement: PhonePlacement = TOP_PLACEMENT;
-    // The workspace the phone was last in names the group, from a root too: the New sheet says
-    // which workspace it is about, so the new one lands beside it.
-    if (sheet === 'new-workspace' && props.state.settings.value.general.inheritGroupOnNewWorkspace && selection?.host === createHost.key) {
-        const group = selectGroupForWorkspace(createHost.runtime.store.getState(), selection.workspaceID);
-        if (group !== null) newWorkspacePlacement = { kind: 'group', groupID: group.id };
-    }
-    const openNewWorkspace = useCallback(
-        (hostKey: string | null): void => {
-            setCreateHostKey(hostKey);
-            openSheet('new-workspace');
+    const [createIntent, setCreateIntent] = useState<PhoneCreateIntent>({ kind: 'agent' });
+    const openCreate = useCallback(
+        (intent: PhoneCreateIntent): void => {
+            flushSync(() => {
+                setCreateIntent(intent);
+                openSheet('new');
+            });
         },
         [openSheet]
     );
+    const openNewWorkspace = useCallback((hostKey: string | null): void => openCreate({ kind: 'workspace', hostKey }), [openCreate]);
 
     // ── size control, services, the pane's actions ──────────────────────────────────
 
@@ -987,11 +977,94 @@ export function PhoneShell(props: PhoneShellProps): ReactElement {
 
     /*
      * Search and New: ONE callback each, from the bottom bar, the switcher's field and anywhere
-     * else that offers them, so the task that rebuilds the two flows (B4) changes what these open
-     * and nothing that opens them. Today they open Jump to… and the New stopgap.
+     * else that offers them. Both open inside the tap (`flushSync`): the sheet's field is focused
+     * in that commit, and iOS raises the keyboard only for a focus inside the user's gesture.
      */
-    const openSearch = useCallback((): void => openSheet('jump'), [openSheet]);
-    const openNew = useCallback((): void => openSheet('new'), [openSheet]);
+    const openSearch = useCallback((): void => flushSync(() => openSheet('search')), [openSheet]);
+    const openNew = useCallback((): void => openCreate({ kind: 'agent' }), [openCreate]);
+
+    /*
+     * What Search's rows do (`search/`). A place on another tab of its workspace asks its host to
+     * show that tab first; an action is one of the phone's own verbs. The session on screen is
+     * remembered as a recent place as it is shown (`search/recents.ts`).
+     */
+    const searchSession = useMemo(
+        () =>
+            !inSession || workspace === null || onScreenHost === null
+                ? null
+                : { hostKey: onScreenHost.key, workspaceID: workspace.id, workspaceName: workspace.name, paneID: shownPane?.id ?? null, paneTitle },
+        [inSession, workspace, onScreenHost, shownPane?.id, paneTitle]
+    );
+    useRememberRecentPlace(
+        searchSession === null
+            ? null
+            : { host: searchSession.hostKey, workspaceID: searchSession.workspaceID, paneID: searchSession.paneID, workspaceName: searchSession.workspaceName, paneTitle: searchSession.paneTitle },
+        props.hostStorage
+    );
+    const searchAgentName = AGENT_DISPLAY_NAMES[defaultAgentKind(props.state.settings.value.general.newWorkspaceAgent)];
+    const openSearchPlace = useCallback(
+        (target: PhoneSearchPlace): void => {
+            const host = hosts.find((entry) => entry.key === target.hostKey);
+            if (host === undefined) return;
+            closeSheet();
+            if (target.tabID !== null) {
+                void host.runtime.commands.raw({ command: 'workspace-tab-select', workspace_id: target.workspaceID, tab_id: target.tabID }).catch(() => undefined);
+            }
+            if (target.paneID === null) onSelectWorkspace({ host: target.hostKey, workspaceID: target.workspaceID });
+            else openPane(target.hostKey, target.workspaceID, target.paneID);
+        },
+        [hosts, closeSheet, onSelectWorkspace, openPane]
+    );
+    const openSearchHost = useCallback(
+        (hostKey: string): void => {
+            const reading = fleet.find((entry) => entry.host.key === hostKey);
+            if (reading !== undefined && reading.connection !== 'connected') retryHost(hostKey);
+            view.selectRoot('workspaces');
+        },
+        [fleet, retryHost, view]
+    );
+    const runSearchAction = useCallback(
+        (action: PhoneSearchAction): void => {
+            switch (action.action) {
+                case 'new-agent-here':
+                case 'new-agent-in':
+                    openCreate({ kind: 'agent', workspace: action.workspace === undefined ? null : { hostKey: action.workspace.hostKey, workspaceID: action.workspace.workspaceID } });
+                    return;
+                case 'new-agent':
+                    openCreate({ kind: 'agent' });
+                    return;
+                case 'new-terminal':
+                    if (inSession && workspace !== null) newPane('terminal');
+                    else openCreate({ kind: 'terminal' });
+                    return;
+                case 'new-workspace':
+                    openNewWorkspace(null);
+                    return;
+                case 'show-layout':
+                    view.showLayout();
+                    return;
+                case 'rename-pane':
+                    openSheet('rename');
+                    return;
+                case 'close-pane':
+                    // The pane the row named, which may no longer be the one on screen.
+                    closeSheet();
+                    if (action.paneID !== undefined) verbs.closePane(action.paneID);
+                    return;
+                case 'settings':
+                    view.openSettings();
+                    return;
+                case 'add-host':
+                    openSheet('host');
+                    return;
+                case 'notifications':
+                    // B5 folded the Notifications sheet into Settings.
+                    view.openSettings();
+                    return;
+            }
+        },
+        [openCreate, inSession, workspace, newPane, openNewWorkspace, view, openSheet, closeSheet, shownPane, verbs]
+    );
 
     // ── the session's pane: its status, its prompt, what Next goes to ───────────────
 
@@ -1382,7 +1455,7 @@ export function PhoneShell(props: PhoneShellProps): ReactElement {
                         onSelectWorkspace({ host: onScreenHost.key, workspaceID });
                     }}
                     onHost={() => view.selectRoot('workspaces')}
-                    onNewAgent={() => openSheet('new-agent')}
+                    onNewAgent={() => openCreate({ kind: 'agent', workspace: { hostKey: onScreenHost.key, workspaceID: workspace.id } })}
                     onNewTerminal={() => newPane('terminal')}
                     onNewTab={() => {
                         closeSheet();
@@ -1405,30 +1478,39 @@ export function PhoneShell(props: PhoneShellProps): ReactElement {
                     onClose={closeSheet}
                 />
             )}
-            <PhoneJumpSheet
-                open={sheet === 'jump'}
-                fleet={fleet}
-                bucket={props.bucket}
-                onWorkspace={(hostKey, workspaceID) => {
-                    closeSheet();
-                    onSelectWorkspace({ host: hostKey, workspaceID });
-                }}
-                onPane={(hostKey, workspaceID, paneID) => {
-                    closeSheet();
-                    openPane(hostKey, workspaceID, paneID);
-                }}
-                onClose={closeSheet}
-            />
-            <PhoneNewSheet
-                open={sheet === 'new' || sheet === 'new-agent'}
-                agentsOnly={sheet === 'new-agent'}
-                onClose={closeSheet}
-                workspaceName={workspace?.name ?? null}
-                runtime={onScreenHost?.runtime ?? null}
-                onNewWorkspace={() => openNewWorkspace(null)}
-                onNewPane={newPane}
-                onPluginView={newPluginPane}
-            />
+            {sheet === 'search' ? (
+                <PhoneSearchSheet
+                    fleet={fleet}
+                    attention={attention}
+                    bucket={props.bucket}
+                    session={searchSession}
+                    agentName={searchAgentName}
+                    storage={props.hostStorage}
+                    formFactorWindow={props.formFactorWindow}
+                    onPlace={openSearchPlace}
+                    onHost={openSearchHost}
+                    onAction={runSearchAction}
+                    onClose={closeSheet}
+                />
+            ) : null}
+            {sheet === 'new' ? (
+                <PhoneCreateSheet
+                    intent={createIntent}
+                    hosts={hosts}
+                    selection={selection}
+                    inSession={inSession}
+                    inheritGroup={props.state.settings.value.general.inheritGroupOnNewWorkspace}
+                    originStore={props.runtime.store}
+                    storage={props.hostStorage}
+                    formFactorWindow={props.formFactorWindow}
+                    onOpenWorkspace={(hostKey, workspaceID) => onSelectWorkspace({ host: hostKey, workspaceID })}
+                    onOpenPane={openPane}
+                    onNewPane={newPane}
+                    onPluginView={newPluginPane}
+                    onProblem={reportProblem}
+                    onClose={closeSheet}
+                />
+            ) : null}
             <PhoneMenuSheet
                 open={sheet === 'menu'}
                 title={paneTitle ?? workspaceLabel}
@@ -1448,15 +1530,6 @@ export function PhoneShell(props: PhoneShellProps): ReactElement {
                 }}
                 onClose={closeSheet}
             />
-            {sheet === 'new-workspace' ? (
-                <PhoneNewWorkspaceSheet
-                    host={createHost}
-                    showHostName={hosts.length > 1}
-                    defaultPlacement={newWorkspacePlacement}
-                    onCreated={(workspaceID) => onSelectWorkspace({ host: createHost.key, workspaceID })}
-                    onClose={closeSheet}
-                />
-            ) : null}
             {/*
               * workspace-feature.md §12: a tab heading's long press (or its ⋯) in the switcher. The
               * rows are the desktop tab menu's, minus the ones that arrange panes (a phone shows one

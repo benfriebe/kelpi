@@ -18,8 +18,8 @@
  *   `settings/PhoneSettings.tsx`      the Settings screen
  *   `session/`                 the session's header, dock, toolbar and its view slot
  *   `switcher/PhoneSwitcherSheet.tsx` panes, tabs, workspaces and hosts, from the session's pill
- *   `PhoneJumpSheet.tsx`       find a workspace or pane on any host by name (Search, for now)
- *   `PhoneNewSheet.tsx`        New, for now: a workspace, or a pane of any kind
+ *   `search/`                  Search: the field at the bottom, recent places, the phone's actions
+ *   `create/`                  New: an agent with a prompt (#454), a terminal, a workspace
  *   `new-pane.ts`              the kinds of pane a phone can open, and how
  *   `keyboard.ts`              whether the software keyboard is up, for the toolbar to step aside
  *   `PhoneRemoteWorkspace.tsx` a remote host's workspace, one pane or the grid

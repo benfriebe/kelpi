@@ -1,0 +1,459 @@
+/**
+ * The New sheet's Agent (DESIGN.md §3.7, prototype Create.dc.html, issue #454): a large prompt
+ * field, then chips for the host, the repository, where the agent starts and which agent, a "Send
+ * the prompt now" switch, and Start.
+ *
+ *   - **A new worktree** (the default) is one `workspace-create` with the desktop sheet's agent
+ *     fields (#452: `start_agent`, `agent_prompt`, `send_prompt`), named after the prompt
+ *     (`create-name.ts`), off the latest main, in the repository's group. The daemon starts the
+ *     agent and delivers the prompt; what became of it arrives on `agent-launch`
+ *     (`undelivered.ts`).
+ *   - **This workspace / an existing one** opens a new tab there and starts the agent in it from
+ *     the phone (`openPhoneAgentTab`, the way `new-pane.ts` starts one in a new pane), then hands
+ *     the prompt to the agent once its input is there: pasted and sent, or pasted unsent.
+ *
+ * The session it lands in is pushed as soon as there is one. Errors before anything exists show
+ * here, and the sheet keeps everything typed; a prompt that could not be delivered afterwards
+ * comes back as the draft and as a toast whose tap copies it. The Where chip opens the place's
+ * own editor: the workspace's name and branch (the slug, until typed over) and "from the latest
+ * main".
+ */
+
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactElement, type RefObject } from 'react';
+import { flushSync } from 'react-dom';
+import { useStore } from 'zustand';
+
+import { sidebarWorkspaceOrder } from '@kelpi/daemon/store';
+
+import type { StorageLike } from '../../app/config';
+import { parseRepos } from '../../app/inspector';
+import { tokens } from '../../chrome/tokens';
+import { AGENT_DISPLAY_NAMES, type ChromeRepo, type WorkspaceAgentRequest, type WorktreeCreateProgress } from '../../chrome/types';
+import { WORKTREE_STEP_LABELS, worktreePreview } from '../../chrome/worktree';
+import { noteAgentCreateSent, reportAgentStartUnsupported, selectGroupForWorkspace, selectSidebarEntries, type KelpiStoreApi } from '../../state';
+import type { PhoneHostModel, PhoneWorkspaceSelection } from '../model';
+import { openPhoneAgentTab } from '../new-pane';
+import { createPhoneWorkspace, placementOptions } from '../new-workspace';
+import { phoneStyle } from '../style';
+import { readNewMemory, rememberStart, restoreNewDraft, writeNewDraft } from './create-memory';
+import {
+    agentWorkspaceDraft,
+    defaultAgentKind,
+    defaultAgentWhere,
+    defaultCreateHost,
+    defaultRepoID,
+    repoGroupID,
+    sortedRepos,
+    type PhoneAgentKind,
+    type PhoneAgentWhere,
+    type PhoneCreateIntent
+} from './create-model';
+import { promptSlug, uniqueName } from './create-name';
+import { ButtonChip, Field, InlineError, SelectChip, StartButton, Switch, type PickerGroup, type PickerOption } from './parts';
+import { beginStart, useStartInFlight } from './in-flight';
+import { offerPhonePrompt, offerPromptOfFailedStart, watchAgentLaunch } from './undelivered';
+
+export interface AgentPanelProps {
+    readonly intent: PhoneCreateIntent;
+    readonly hosts: readonly PhoneHostModel[];
+    readonly selection: PhoneWorkspaceSelection | null;
+    readonly inSession: boolean;
+    readonly originStore: KelpiStoreApi;
+    readonly storage: StorageLike | null | undefined;
+    /** The prompt field, which the sheet focuses inside the tap that opened it. */
+    readonly promptRef: RefObject<HTMLTextAreaElement | null>;
+    readonly onOpenWorkspace: (hostKey: string, workspaceID: string) => void;
+    readonly onOpenPane: (hostKey: string, workspaceID: string, paneID: string) => void;
+    readonly onClose: () => void;
+}
+
+const NEW_VALUE = 'new';
+const EXISTING_PREFIX = 'workspace:';
+const EMPTY_REGISTRY: readonly ChromeRepo[] = [];
+
+function whereValue(where: PhoneAgentWhere): string {
+    return where.kind === 'new' ? NEW_VALUE : `${EXISTING_PREFIX}${where.workspaceID}`;
+}
+
+/** A textarea as tall as its text: the field grows with the prompt, and the panel scrolls past it. */
+function useAutoHeight(ref: RefObject<HTMLTextAreaElement | null>, value: string): void {
+    useLayoutEffect(() => {
+        const field = ref.current;
+        if (field === null) return;
+        field.style.height = 'auto';
+        if (field.scrollHeight > 0) field.style.height = `${String(field.scrollHeight)}px`;
+    }, [ref, value]);
+}
+
+export function AgentPanel(props: AgentPanelProps): ReactElement {
+    const { hosts, selection, storage } = props;
+    const storageArg = storage === undefined ? undefined : storage;
+    // Read once per opening: a draft typed in another tab must not jump into this field mid-word.
+    const [memory] = useState(() => readNewMemory(storageArg));
+    const mounted = useRef(true);
+    useEffect(() => {
+        mounted.current = true;
+        return () => {
+            mounted.current = false;
+        };
+    }, []);
+
+    // ── host ──
+    const hostKeys = useMemo(() => hosts.map((host) => host.key), [hosts]);
+    const [hostKey, setHostKey] = useState(() => defaultCreateHost({ intent: props.intent, hostKeys, selection, inSession: props.inSession, memory }));
+    const host = hosts.find((candidate) => candidate.key === hostKey) ?? hosts[0];
+    if (host === undefined) throw new Error('the New sheet needs a host');
+    const store = host.runtime.store;
+    const daemonState = useStore(store, (state) => state.daemon.state);
+    const entries = useStore(store, selectSidebarEntries);
+    const agentSetting = useStore(store, (state) => state.settings.value.general.newWorkspaceAgent);
+    const options = useMemo(() => placementOptions(entries), [entries]);
+    const workspaces = useMemo(() => {
+        const byID = new Map(daemonState.workspaces.map((workspace) => [workspace.id, workspace]));
+        return sidebarWorkspaceOrder(daemonState)
+            .map((id) => byID.get(id))
+            .filter((workspace): workspace is NonNullable<typeof workspace> => workspace !== undefined);
+    }, [daemonState]);
+    const sessionHere = props.inSession && selection !== null && selection.host === host.key ? selection.workspaceID : null;
+    const lastHere = selection !== null && selection.host === host.key ? (workspaces.find((workspace) => workspace.id === selection.workspaceID) ?? null) : null;
+
+    // ── repositories: the mirror's registry at once, the host's `repo-registry` for worktree bases ──
+    const [registry, setRegistry] = useState<{ readonly host: string; readonly repos: readonly ChromeRepo[] } | null>(null);
+    useEffect(() => {
+        let cancelled = false;
+        host.runtime.commands.listRepos().then(
+            (reply) => {
+                if (!cancelled && reply['ok'] === true) setRegistry({ host: host.key, repos: parseRepos(reply) });
+            },
+            () => undefined
+        );
+        return () => {
+            cancelled = true;
+        };
+    }, [host]);
+    const repos = useMemo(() => {
+        const mirror = sortedRepos(daemonState.repos.map((repo) => ({ id: repo.id, name: repo.name, path: repo.path, worktreeBase: '', lastAccessedAt: repo.lastAccessedAt })));
+        const listed = registry?.host === host.key ? registry.repos : EMPTY_REGISTRY;
+        if (listed.length === 0) return mirror;
+        // The mirror's order (most recently used first), with the registry's worktree bases.
+        const bases = new Map(listed.map((repo) => [repo.id, repo]));
+        const merged = mirror.map((repo) => ({ ...repo, worktreeBase: bases.get(repo.id)?.worktreeBase ?? '' }));
+        for (const repo of listed) if (!merged.some((entry) => entry.id === repo.id)) merged.push({ ...repo, lastAccessedAt: 0 });
+        return merged;
+    }, [daemonState.repos, registry, host.key]);
+    /** undefined follows the default; null is "no repository". */
+    const [repoChoice, setRepoChoice] = useState<string | null | undefined>(undefined);
+    const repoID = repoChoice !== undefined ? repoChoice : defaultRepoID({ repos, workspace: lastHere, remembered: memory.repos[host.key] ?? null });
+    const repo = repos.find((candidate) => candidate.id === repoID) ?? null;
+
+    // ── where ──
+    const [whereChoice, setWhereChoice] = useState<PhoneAgentWhere | null>(null);
+    const where: PhoneAgentWhere = (() => {
+        const chosen = whereChoice ?? defaultAgentWhere(props.intent, host.key, workspaces.map((workspace) => workspace.id));
+        // A workspace that went away while the sheet was open falls back to a new one.
+        return chosen.kind === 'existing' && !workspaces.some((workspace) => workspace.id === chosen.workspaceID) ? { kind: 'new' } : chosen;
+    })();
+    const [editingWhere, setEditingWhere] = useState(false);
+
+    // ── agent, prompt, send ──
+    const [agentChoice, setAgentChoice] = useState<PhoneAgentKind | null>(null);
+    const agent = agentChoice ?? defaultAgentKind(agentSetting);
+    const agentName = AGENT_DISPLAY_NAMES[agent];
+    const [prompt, setPrompt] = useState(memory.draft);
+    const [send, setSend] = useState(true);
+
+    // ── names: the prompt's slug until typed over; the branch follows the name ──
+    const [nameTyped, setNameTyped] = useState<string | null>(null);
+    const [branchTyped, setBranchTyped] = useState<string | null>(null);
+    const [updateMain, setUpdateMain] = useState(true);
+    const takenNames = useMemo(() => daemonState.workspaces.map((workspace) => workspace.name), [daemonState.workspaces]);
+    const name = nameTyped ?? uniqueName(promptSlug(prompt), takenNames);
+    const branch = branchTyped ?? name;
+    const preview = repo === null ? null : worktreePreview({ name, branch, base: repo.worktreeBase });
+    const preferredGroup = lastHere === null ? null : (selectGroupForWorkspace(store.getState(), lastHere.id)?.id ?? null);
+    const groupID = repoGroupID(repo?.id ?? null, options.groups, preferredGroup);
+    const groupName = groupID === null ? null : (options.groups.find((group) => group.id === groupID)?.name ?? null);
+
+    const [busy, setBusy] = useState(false);
+    const [error, setError] = useState<string | null>(null);
+    const [progress, setProgress] = useState<WorktreeCreateProgress | null>(null);
+    const submitting = useRef(false);
+    const nameRef = useRef<HTMLInputElement | null>(null);
+
+    // A refusal answers the start that was asked for: any change to it makes the words stale.
+    useEffect(() => {
+        setError(null);
+    }, [hostKey, repoID, where.kind, where.kind === 'existing' ? where.workspaceID : '', agent, prompt, send, nameTyped, branchTyped, updateMain]);
+
+    // #294: a worktree off the latest main starts fetching while the prompt is still being written.
+    const prefetched = useRef(new Set<string>());
+    useEffect(() => {
+        if (where.kind !== 'new' || repo === null || !updateMain || prefetched.current.has(`${host.key}/${repo.id}`)) return;
+        prefetched.current.add(`${host.key}/${repo.id}`);
+        void host.runtime.commands.prefetchRepo(repo.id).catch(() => undefined);
+    }, [where.kind, repo, updateMain, host]);
+
+    const promptBlank = prompt.trim().length === 0;
+    const nameUsable = where.kind !== 'new' || repo === null ? name.trim().length > 0 : preview?.valid === true;
+    // A new workspace is named after its prompt, so it needs one (or a typed name); a new tab does not.
+    // A start this page has under way (this sheet's, or one a closed sheet left running): Start waits for it.
+    const inFlight = useStartInFlight();
+    const canStart = !busy && inFlight === null && nameUsable && (where.kind === 'existing' || !promptBlank || nameTyped !== null);
+
+    useAutoHeight(props.promptRef, prompt);
+
+    const onPrompt = (value: string): void => {
+        setPrompt(value);
+        writeNewDraft(value, storageArg);
+    };
+
+    /**
+     * Start. The prompt stays the draft until it has been delivered (or handed to the daemon that
+     * delivers it), so a page that dies meanwhile loses nothing; `beginStart` keeps a sheet opened
+     * again in that time from starting the same prompt twice.
+     */
+    const start = (): void => {
+        if (!canStart || submitting.current) return;
+        submitting.current = true;
+        setBusy(true);
+        setError(null);
+        setProgress(null);
+        const request: WorkspaceAgentRequest = { kind: agent, prompt, send };
+        const startedOn = host;
+        const remembered = { host: startedOn.key, repoID: repo?.id ?? null };
+
+        if (where.kind === 'existing') {
+            const workspaceID = where.workspaceID;
+            const end = beginStart({ label: `Starting ${agentName} in ${existingName === '' ? 'a new tab' : existingName}` });
+            void openPhoneAgentTab(
+                { runtime: startedOn.runtime, workspaceID },
+                request,
+                {
+                    onTab: (paneID) => {
+                        props.onOpenPane(startedOn.key, workspaceID, paneID);
+                        if (mounted.current) props.onClose();
+                    }
+                }
+            ).then((result) => {
+                submitting.current = false;
+                end();
+                if (result.ok) {
+                    rememberStart(remembered, storageArg);
+                    return;
+                }
+                if (!result.opened) {
+                    if (mounted.current) {
+                        setBusy(false);
+                        setError(result.error);
+                    } else {
+                        offerPromptOfFailedStart(props.originStore, { kind: agent, prompt, error: result.error, newWorkspace: false }, { storage: storageArg });
+                    }
+                    return;
+                }
+                offerPhonePrompt(props.originStore, { kind: agent, prompt, paneID: result.paneID, workspaceID, outcome: result.outcome, reason: result.reason }, { storage: storageArg });
+            });
+            return;
+        }
+
+        const sentAt = Date.now();
+        const end = beginStart({ label: `Starting ${agentName} in a new ${repo === null ? 'workspace' : 'worktree'}` });
+        void createPhoneWorkspace(startedOn.runtime.commands, agentWorkspaceDraft({ name, branch, repo, updateMain, groupID, agent: request }), {
+            focus: startedOn.kind === 'origin',
+            onProgress: (next) => {
+                if (mounted.current) setProgress(next);
+            }
+        }).then((result) => {
+            submitting.current = false;
+            end();
+            if (!result.ok) {
+                if (mounted.current) {
+                    setBusy(false);
+                    setError(result.error);
+                } else {
+                    // Cancelled while it ran, and then refused: nobody saw the error, so say it.
+                    offerPromptOfFailedStart(props.originStore, { kind: agent, prompt, error: result.error, newWorkspace: true }, { storage: storageArg });
+                }
+                return;
+            }
+            rememberStart(remembered, storageArg);
+            if (result.agentEcho === false) {
+                // #452's R8: a daemon that predates agent starts made a plain workspace.
+                restoreNewDraft(prompt, storageArg);
+                reportAgentStartUnsupported(props.originStore, request, result.workspaceID);
+            } else if (result.agentEcho === true) {
+                noteAgentCreateSent(startedOn.runtime.store, result.workspaceID, sentAt);
+                if (request.prompt.trim().length > 0) watchAgentLaunch({ runtime: startedOn.runtime, isOrigin: startedOn.kind === 'origin' }, props.originStore, result.workspaceID, { storage: storageArg });
+            }
+            // Closed while it ran: the create finished anyway, and the person asked for it.
+            props.onOpenWorkspace(startedOn.key, result.workspaceID);
+            if (mounted.current) props.onClose();
+        });
+    };
+
+    // ── the chips' words ──
+    const otherWorkspaces = workspaces.filter((workspace) => workspace.id !== sessionHere);
+    const existingName = where.kind === 'existing' ? (workspaces.find((workspace) => workspace.id === where.workspaceID)?.name ?? '') : '';
+    const newLabel = repo === null ? 'a new workspace' : updateMain ? 'new worktree from main' : 'new worktree from its checkout';
+    const whereDisplay = where.kind === 'new' ? newLabel : where.workspaceID === sessionHere ? 'this workspace' : existingName;
+    const whereOptions: (PickerOption | PickerGroup)[] = [{ value: NEW_VALUE, label: repo === null ? 'A new workspace' : 'A new worktree from main' }];
+    if (sessionHere !== null) {
+        whereOptions.push({ value: `${EXISTING_PREFIX}${sessionHere}`, label: `This workspace (${workspaces.find((workspace) => workspace.id === sessionHere)?.name ?? ''})` });
+    }
+    if (otherWorkspaces.length > 0) {
+        whereOptions.push({ label: 'An existing workspace', options: otherWorkspaces.map((workspace) => ({ value: `${EXISTING_PREFIX}${workspace.id}`, label: workspace.name })) });
+    }
+    const running = progress?.steps.find((step) => step.status === 'running');
+    const startLabel = busy ? (running === undefined ? 'Starting…' : `${WORKTREE_STEP_LABELS[running.id]}…`) : 'Start';
+    const hint =
+        where.kind === 'new'
+            ? repo === null
+                ? 'Names the new workspace. Edit it with the chips below.'
+                : 'Becomes the branch name and the workspace name. Edit either with the chips below.'
+            : `${agentName} starts in a new tab of ${whereDisplay === 'this workspace' ? 'this workspace' : existingName}.`;
+
+    return (
+        <div data-testid="phone-create-agent" className="flex min-h-0 flex-1 flex-col">
+            <div
+                className="flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain px-4"
+                // The empty room under the prompt is the prompt's too: a tap there puts the caret in it.
+                onClick={(event) => {
+                    if (event.target === event.currentTarget) props.promptRef.current?.focus();
+                }}
+            >
+                <textarea
+                    ref={props.promptRef}
+                    data-testid="phone-create-prompt"
+                    aria-label="Prompt"
+                    placeholder={`What should ${agentName} do?`}
+                    rows={3}
+                    // As tall as its text (`useAutoHeight`), so the hint sits right under it.
+                    className="min-h-[96px] w-full shrink-0 resize-none overflow-hidden bg-transparent text-[18px] leading-[1.45] outline-none"
+                    style={{ color: tokens.textPrimary }}
+                    value={prompt}
+                    autoCapitalize="sentences"
+                    autoCorrect="on"
+                    spellCheck
+                    enterKeyHint="enter"
+                    onChange={(event) => onPrompt(event.target.value)}
+                />
+                <p data-testid="phone-create-hint" className="m-0 mt-[10px] mb-3 shrink-0 text-[13px] leading-snug" style={{ color: tokens.textTertiary }}>
+                    {hint}
+                </p>
+                {editingWhere ? (
+                    <div data-testid="phone-create-where-editor" className="mb-3 flex shrink-0 flex-col gap-3 rounded-[18px] border p-[14px]" style={{ background: phoneStyle.card, borderColor: phoneStyle.cardBorder }}>
+                        <div className="flex">
+                            <SelectChip
+                                testID="phone-create-where-place"
+                                label="in"
+                                display={whereDisplay}
+                                ariaLabel="Where the agent starts"
+                                value={whereValue(where)}
+                                options={whereOptions}
+                                onChange={(value) => setWhereChoice(value === NEW_VALUE ? { kind: 'new' } : { kind: 'existing', workspaceID: value.slice(EXISTING_PREFIX.length) })}
+                            />
+                        </div>
+                        {where.kind === 'new' ? (
+                            <>
+                                <Field
+                                    testID="phone-create-name"
+                                    label={repo === null ? 'Workspace' : 'Workspace and worktree'}
+                                    value={name}
+                                    inputRef={nameRef}
+                                    // Cleared, it follows the prompt again.
+                                    onChange={(value) => setNameTyped(value === '' ? null : value)}
+                                />
+                                {repo === null ? null : (
+                                    <>
+                                        <Field testID="phone-create-branch" label="Branch" value={branch} onChange={(value) => setBranchTyped(value === '' ? null : value)} />
+                                        <Switch testID="phone-create-update-main" checked={updateMain} onChange={setUpdateMain}>
+                                            Start from the latest main
+                                        </Switch>
+                                        {preview === null || repo.worktreeBase === '' ? null : (
+                                            <span data-testid="phone-create-preview" className="text-[12px] break-all" style={{ color: tokens.textTertiary }}>
+                                                {preview.path}
+                                                <br />
+                                                {preview.branchLine}
+                                                {groupName === null ? null : (
+                                                    <>
+                                                        <br />
+                                                        {`in ${groupName}`}
+                                                    </>
+                                                )}
+                                            </span>
+                                        )}
+                                    </>
+                                )}
+                            </>
+                        ) : null}
+                    </div>
+                ) : null}
+            </div>
+            <div className="flex shrink-0 flex-col gap-[10px] border-t px-4 pt-[10px] pb-[10px]" style={{ borderColor: phoneStyle.cardBorder }}>
+                {error === null ? null : <InlineError testID="phone-create-error">{error}</InlineError>}
+                {inFlight === null || busy ? null : (
+                    <span data-testid="phone-create-in-flight" className="text-[13px] leading-snug" style={{ color: tokens.textSecondary }}>
+                        {`${inFlight.label}… Start waits for it.`}
+                    </span>
+                )}
+                <div className="flex flex-wrap gap-2">
+                    <SelectChip
+                        testID="phone-create-host"
+                        label="on"
+                        display={host.name}
+                        ariaLabel="Host"
+                        value={host.key}
+                        options={hosts.map((candidate) => ({ value: candidate.key, label: candidate.name }))}
+                        onChange={(value) => {
+                            setHostKey(value);
+                            setRepoChoice(undefined);
+                            setWhereChoice(null);
+                        }}
+                    />
+                    <SelectChip
+                        testID="phone-create-repo"
+                        label="repo"
+                        display={repo?.name ?? 'none'}
+                        ariaLabel="Repository"
+                        value={repo?.id ?? ''}
+                        disabled={where.kind === 'existing'}
+                        options={[{ value: '', label: 'No repository' }, ...repos.map((candidate) => ({ value: candidate.id, label: candidate.name }))]}
+                        onChange={(value) => setRepoChoice(value === '' ? null : value)}
+                    />
+                    <ButtonChip
+                        testID="phone-create-where-chip"
+                        label="in"
+                        display={whereDisplay}
+                        expanded={editingWhere}
+                        onClick={() => {
+                            const opening = !editingWhere;
+                            // The name is what the chip is tapped to change: its field takes the caret
+                            // inside the tap, so the keyboard comes up for it.
+                            flushSync(() => setEditingWhere(opening));
+                            if (opening && where.kind === 'new') nameRef.current?.focus();
+                        }}
+                    />
+                    <SelectChip
+                        testID="phone-create-agent-kind"
+                        label="agent"
+                        display={agentName}
+                        ariaLabel="Agent"
+                        value={agent}
+                        options={[
+                            { value: 'claude', label: AGENT_DISPLAY_NAMES.claude },
+                            { value: 'codex', label: AGENT_DISPLAY_NAMES.codex }
+                        ]}
+                        onChange={(value) => setAgentChoice(value === 'codex' ? 'codex' : 'claude')}
+                    />
+                </div>
+                <div className="flex items-center gap-[10px]">
+                    <div className="min-w-0 flex-1">
+                        <Switch testID="phone-create-send" checked={send} onChange={setSend}>
+                            Send the prompt now
+                        </Switch>
+                    </div>
+                    <StartButton testID="phone-create-start" label={startLabel} disabled={!canStart} busy={busy} onClick={start} />
+                </div>
+            </div>
+        </div>
+    );
+}

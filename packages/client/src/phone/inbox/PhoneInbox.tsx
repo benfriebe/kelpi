@@ -85,20 +85,26 @@ export function PhoneInbox(props: PhoneInboxProps): ReactElement {
     /*
      * The live region: each NEW Needs you item, once. What was already waiting when the Inbox
      * opened (its kind perhaps still being read) is on screen to be read, not news, so it is the
-     * baseline; a pane leaves the baseline when it stops waiting, and its next wait is news.
+     * baseline, and so is everything that arrives while the hosts are still sending their first
+     * snapshots (on a cold open the Inbox mounts before any host has said what waits). A pane
+     * leaves the baseline when it stops waiting, and its next wait is news.
      */
-    const baseline = useRef<Set<string> | null>(null);
+    const baseline = useRef<Set<string>>(new Set());
+    const opening = useRef(true);
     const announced = useRef<ReadonlySet<string>>(new Set());
     const [said, setSaid] = useState('');
     useEffect(() => {
         const waitingKeys = new Set(attention.waiting.map((item) => item.key));
-        if (baseline.current === null) baseline.current = waitingKeys;
-        else for (const key of [...baseline.current]) if (!waitingKeys.has(key)) baseline.current.delete(key);
+        if (opening.current) {
+            for (const key of waitingKeys) baseline.current.add(key);
+            opening.current = fleet.some((reading) => !reading.known && (reading.connection === 'connecting' || reading.connection === 'connected' || reading.connection === 'idle'));
+        }
+        for (const key of [...baseline.current]) if (!waitingKeys.has(key)) baseline.current.delete(key);
         const quietKeys = baseline.current;
         const fresh = attention.needsYou.filter((item) => !announced.current.has(item.key) && !quietKeys.has(item.key));
         announced.current = new Set(attention.needsYou.map((item) => item.key));
         if (fresh.length > 0) setSaid(fresh.map(announcement).join('. '));
-    }, [attention]);
+    }, [attention, fleet]);
 
     const runtimeOf = (item: PhoneAttentionItem): PhoneHostReading['host']['runtime'] | null => fleet.find((reading) => reading.host.key === item.hostKey)?.host.runtime ?? null;
     const clearUndo = useCallback(() => setUndo(null), []);

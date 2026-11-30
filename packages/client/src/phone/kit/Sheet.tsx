@@ -30,11 +30,20 @@ import { IconButton } from './parts';
  */
 export type PhoneSheetDetent = 'fit' | 'medium' | 'large';
 
-/** The panel's height at each detent: below the safe area at its tallest. */
+/**
+ * The panel's height at each detent: below the safe area at its tallest.
+ *
+ * In `dvh`, never `vh`. On a real Android phone `vh` is the LARGE viewport: Chrome's own bars
+ * hidden, and in a browser tab that is taller than what is on screen, so a `100vh` panel ran its
+ * bottom (New's Create, a list's last rows) off the screen. The owner hit exactly that on the first
+ * device round, 2026-12-01; headless emulation has no browser bars, which is why no screenshot
+ * showed it. `dvh` is the viewport as it is right now, which is also the one that shrinks under
+ * `interactive-widget=resizes-content` (index.html) when the keyboard comes up.
+ */
 const DETENT_HEIGHT: Readonly<Record<PhoneSheetDetent, string | undefined>> = {
     fit: undefined,
-    medium: 'min(72vh, 640px)',
-    large: `calc(100vh - max(${PHONE_SAFE_AREA.top}, 12px) - 10px)`
+    medium: 'min(72dvh, 640px)',
+    large: `calc(100dvh - max(${PHONE_SAFE_AREA.top}, 12px) - 10px)`
 };
 
 /** A drag down further than this share of the panel closes it; less springs back. */

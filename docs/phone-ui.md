@@ -12,7 +12,7 @@ UI rebuild's `DESIGN.md` (kelpi-docs, `mobile-ui-rebuild/`); this page says what
 | --- | --- | --- |
 | Inbox (root) | The first screen ([below](#the-inbox)). Host chips when there is more than one host. Needs you: a card per permission, question or error on every host, longest wait first, answered on the card where it can be. Finished: an agent's last message and "Reply to Claude"; swipe left marks it seen, with Undo. Working: a row per running agent or command, with its task and how long. "All clear" (and, with nothing going on, the recently active workspaces) when nothing needs the person; "Can't reach …" with Retry all when no host in view answers | `inbox/` |
 | Workspaces (root) | Every host stacked ([below](#workspaces)): its dot and workspace count, or "offline since 14:02" with Retry and its rows dimmed as they were. Its sidebar entries in the daemon's order: groups as blocks that fold on the phone, with what their workspaces are doing summed; a row per workspace (avatar, name, branch · size · agent, a status word or, idle, how long ago). A long press opens its actions. Its header button opens Settings | `workspaces/` |
-| Bottom bar | On the roots only: Inbox (badged with everything waiting, in the needs-you amber) and Workspaces as one capsule, then Search, then New (the accent, trailing) | `PhoneBottomBar.tsx` |
+| Bottom bar | On the roots only: Inbox (badged with its Needs you count, in the needs-you amber) and Workspaces as one capsule, then Search, then New (the accent, trailing) | `PhoneBottomBar.tsx` |
 | Session (pushed) | One pane: the 48 pt header (the pane's glyph and name in words, its status in words and colour, the Terminal and Text toggle, ⋯), the content (the live terminal, with the wide-pane banner when it is sized for another window, or the Text view), the dock (the composer, and the prompt tray over it while a prompt waits), and the 52 pt toolbar (Back, the switcher pill, Next) | `PhoneShell.tsx`, `session/` |
 | Layout grid | The session's workspace as its `PaneGrid`, from the switcher's Show layout, with Done to go back to one pane (DESIGN.md D2) | `PhoneShell.tsx`, `session/PhoneSessionHeader.tsx` |
 | Settings (pushed) | Hosts (a dot and a status line per host, Retry where it applies, a tap for the host's sheet; Scan a Mac's code, Paste a link), Notifications (push on or off, "When an agent finishes", each host's registration, Send a test), a place kept for "Terminal on this phone" (B3), More (All settings, Appearance, About). See [Settings](#settings) | `settings/` |
@@ -338,19 +338,22 @@ Notifications section (`settings/PhoneNotificationsSection.tsx`) turns push on a
 
 ## The app badge
 
-The number on Kelpi's Home Screen icon is the Inbox's count (`badge.ts` `badgeItems`, the very
-list the bottom bar's Inbox badge counts), set with `navigator.setAppBadge` and cleared at zero.
+The number on Kelpi's Home Screen icon is the Inbox's Needs you count (`badge.ts` `badgeItems`,
+the very list the bottom bar's Inbox badge counts: permissions, questions and errors, never a
+finished turn), set with `navigator.setAppBadge` and cleared at zero.
 The Badging API exists in an installed web app on iOS and iPadOS 16.4+ (it shows once
 notifications are allowed); Android has none, its launcher dots the icon for unread
 notifications instead. Everything is feature-checked: without the API nothing runs at all.
 
 - **While Kelpi is on screen** the page sets it on every change of the attention model
   (`usePhoneAppBadge`, mounted once by the shell).
-- **While it is not**, the service worker counts: a push of a kind that leaves a pane waiting
-  (`agent-waiting`, `agent-notification`, `agent-error`), for a pane not counted yet, adds one
-  (`pwa/sw-state.ts` `badgeAfterPush`). The payload carries no count, so the worker can only
-  count up: a pane answered at the Mac meanwhile stays counted until Kelpi is next on screen.
-  An exact badge would need each push to carry its host's waiting panes.
+- **While it is not**, the service worker counts: a push of a kind that leaves a pane needing the
+  person (`agent-notification`, `agent-error`; not `agent-waiting`, the Stop), for a pane not
+  counted yet, adds one (`pwa/sw-state.ts` `badgeAfterPush`). The payload carries no count, so
+  the worker can only count up: a pane answered at the Mac meanwhile stays counted until Kelpi is
+  next on screen. An exact badge would need each push to carry its host's waiting panes. Claude's
+  idle reminder also arrives as `agent-notification` and is counted while Kelpi is closed, though
+  the Inbox files it under Finished; the payload does not carry the hook's notification type.
 - **They agree through one record** in cache storage (`kelpi-push-state`, `/__kelpi/badge`): the
   panes counted, as `host/paneID`. The page writes what it set the badge from; the worker adds
   to it; the page, back on screen, reads it again and replaces each live host's part with what

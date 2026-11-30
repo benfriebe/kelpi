@@ -10,7 +10,7 @@
  * Two writers, one number:
  *
  *   - **the page**, while it is on screen: the badge follows the attention model on every change
- *     (`badgeItems`, the same list the bottom bar's Inbox badge counts), cleared at zero;
+ *     (`badgeItems`: Needs you, the same list the bottom bar's Inbox badge counts), cleared at zero;
  *   - **the service worker**, while Kelpi is closed: a push for a pane not counted yet adds one
  *     (`pwa/sw-state.ts` says why it can only count up).
  *
@@ -51,12 +51,13 @@ export async function applyAppBadge(nav: AppBadgeNavigator | null | undefined, c
 }
 
 /**
- * What the badge counts: the Inbox's waiting items, the very list the bottom bar's Inbox badge
- * counts. One place, so the icon and the app cannot disagree; the worker's `BADGE_PUSH_KINDS` is
- * its other half.
+ * What the badge counts: the Inbox's Needs you (permissions, questions and errors), the very list
+ * the bottom bar's Inbox badge counts. A finished turn is not a summons, so it is not counted, and
+ * a wait whose kind is still being read joins the count once it is known. One place, so the icon
+ * and the app cannot disagree; the worker's `BADGE_PUSH_KINDS` is its other half.
  */
 export function badgeItems(attention: PhoneAttention): readonly PhoneAttentionItem[] {
-    return attention.waiting;
+    return attention.needsYou;
 }
 
 /** The host part of an item key (`host/paneID`; a pane id has no `/`). */

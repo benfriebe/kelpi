@@ -2,7 +2,8 @@ import { act, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type { PushStateStore } from '../pwa/push-state';
-import { phoneAttention } from './attention';
+import type { PhoneAgentSignal } from './agent-signals';
+import { phoneAttention, type PhoneAttentionSources } from './attention';
 import { appBadgeSupported, applyAppBadge, mergeBadgeKeys, usePhoneAppBadge, type AppBadgeNavigator } from './badge';
 import { readHost, type PhoneHostReading } from './fleet';
 import { fakeHost } from './testing-hosts';
@@ -59,6 +60,23 @@ function storedKeys(store: { readonly map: Map<string, string> }): readonly stri
 }
 
 const waiting = (id: string) => ({ id, status: 'waitingForInput' as const, agentKind: 'claude' as const });
+
+/** Every wait here is Claude asking for a permission: Needs you, which is what the badge counts. */
+const PERMISSION: PhoneAgentSignal = {
+    type: 'permission-request',
+    at: 0,
+    turn: null,
+    notificationType: null,
+    title: null,
+    body: null,
+    message: null,
+    lastAssistantMessage: null,
+    truncated: false,
+    toolName: 'Bash'
+};
+const asking: PhoneAttentionSources = { signal: () => PERMISSION, prompt: () => undefined };
+/** …and a finished turn, which it does not. */
+const STOP: PhoneAgentSignal = { ...PERMISSION, type: 'stop', toolName: null, lastAssistantMessage: 'Done.' };
 
 afterEach(() => {
     vi.restoreAllMocks();
@@ -121,7 +139,7 @@ describe('usePhoneAppBadge', () => {
         const store = memoryStore(options.record ?? null);
         const read = (): readonly PhoneHostReading[] => [readHost(origin), readHost(other)];
         const hook = renderHook(
-            ({ fleet }: { fleet: readonly PhoneHostReading[] }) => usePhoneAppBadge(fleet, phoneAttention(fleet), { nav, doc, store }),
+            ({ fleet }: { fleet: readonly PhoneHostReading[] }) => usePhoneAppBadge(fleet, phoneAttention(fleet, asking), { nav, doc, store }),
             { initialProps: { fleet: read() } }
         );
         const refresh = (): void => hook.rerender({ fleet: read() });
@@ -176,12 +194,25 @@ describe('usePhoneAppBadge', () => {
         await waitFor(() => expect(storedKeys(t.store)).toEqual(['origin/p1', 'phone:2/p9']));
     });
 
+    it('counts Needs you only: a finished turn is not a summons', async () => {
+        const nav = fakeNavigator();
+        const store = memoryStore();
+        const host = fakeHost('origin', [{ id: 'w1', name: 'api', panes: [waiting('p1'), waiting('p2')] }]);
+        const fleet = [readHost(host)];
+        const sources: PhoneAttentionSources = { signal: (key) => (key === 'origin/p2' ? STOP : PERMISSION), prompt: () => undefined };
+        const attention = phoneAttention(fleet, sources);
+        const doc = fakeDocument();
+        renderHook(() => usePhoneAppBadge(fleet, attention, { nav, doc, store }));
+        await waitFor(() => expect(nav.calls).toEqual(['set:1']));
+        expect(storedKeys(store)).toEqual(['origin/p1']);
+    });
+
     it('does nothing at all without the Badging API', async () => {
         const store = memoryStore();
         const host = fakeHost('origin', [{ id: 'w1', name: 'api', panes: [waiting('p1')] }]);
         const fleet = [readHost(host)];
         const read = vi.spyOn(store, 'read');
-        renderHook(() => usePhoneAppBadge(fleet, phoneAttention(fleet), { nav: {}, doc: fakeDocument(), store }));
+        renderHook(() => usePhoneAppBadge(fleet, phoneAttention(fleet, asking), { nav: {}, doc: fakeDocument(), store }));
         await Promise.resolve();
         expect(read).not.toHaveBeenCalled();
         expect(store.map.size).toBe(0);

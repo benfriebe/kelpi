@@ -57,12 +57,18 @@ export const PUSH_BADGE_PATH = '/__kelpi/badge';
 export const FINISHED_PUSH_KIND = 'agent-waiting';
 
 /**
- * The kinds that leave a pane in `waitingForInput`, which is what the Inbox (and so the badge)
- * counts: a finished turn, a prompt or question, an error. Not `osc` (a program's own notification
- * changes no status) and not `test`. In step with `phone/badge.ts` `badgeItems`: if the Inbox ever
- * stops counting finished turns, `agent-waiting` leaves this set too.
+ * The kinds that leave a pane needing the person, which is what the Inbox's badge (and so the
+ * icon's) counts: a prompt or question (`agent-notification`) and an error (`agent-error`). In step
+ * with `phone/badge.ts` `badgeItems`, which counts the Inbox's Needs you: a finished turn
+ * (`agent-waiting`, the Stop) is not a summons, so it is not counted here either. Not `osc` (a
+ * program's own notification changes no status) and not `test`.
+ *
+ * One known overcount: Claude's idle reminder (`idle_prompt`) arrives as `agent-notification`
+ * too, and the Inbox reads it as a finished turn. The payload does not carry the hook's
+ * notification type, so the worker cannot tell them apart; the page corrects the count on its
+ * next visit.
  */
-export const BADGE_PUSH_KINDS: ReadonlySet<string> = new Set(['agent-waiting', 'agent-notification', 'agent-error']);
+export const BADGE_PUSH_KINDS: ReadonlySet<string> = new Set(['agent-notification', 'agent-error']);
 
 export interface PushPrefs {
     /** Alert for a finished turn too. Off unless the person turned it on (DESIGN.md D5). */

@@ -59,8 +59,8 @@ describe('the badge, in the worker', () => {
         expect(parseBadgeRecord(badgeRecordBody(record))).toEqual(record);
     });
 
-    it('counts a pane once, by host and pane, for every kind that leaves a pane waiting', () => {
-        expect([...BADGE_PUSH_KINDS].sort()).toEqual(['agent-error', 'agent-notification', 'agent-waiting']);
+    it('counts a pane once, by host and pane, for every kind that leaves a pane needing the person', () => {
+        expect([...BADGE_PUSH_KINDS].sort()).toEqual(['agent-error', 'agent-notification']);
         const first = badgeAfterPush({ keys: [] }, push('agent-notification', 'p1').options.data);
         expect(first).toEqual({ keys: ['origin/p1'] });
         // The same pane again (its Stop after its prompt): already counted.
@@ -69,8 +69,10 @@ describe('the badge, in the worker', () => {
         expect(badgeAfterPush(first ?? { keys: [] }, push('agent-error', 'p1', 'phone:2').options.data)).toEqual({ keys: ['origin/p1', 'phone:2/p1'] });
     });
 
-    it('counts nothing for a program’s own notification, a test, or a push that names no pane', () => {
+    it('counts nothing for a finished turn, a program’s own notification, a test, or a push that names no pane', () => {
         expect(badgeAfterPush({ keys: [] }, push('osc').options.data)).toBeNull();
+        // A finished turn is not a summons: the Inbox's badge counts Needs you only.
+        expect(badgeAfterPush({ keys: [] }, push('agent-waiting', 'p1').options.data)).toBeNull();
         expect(badgeAfterPush({ keys: [] }, push('test', null).options.data)).toBeNull();
         expect(badgeAfterPush({ keys: [] }, push('agent-notification', null).options.data)).toBeNull();
         expect(badgeAfterPush({ keys: [] }, parsePushPayload(null).options.data)).toBeNull();

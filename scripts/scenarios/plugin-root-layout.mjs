@@ -42,7 +42,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { connect, listTargets } from '../ui-audit/lib/cdp.mjs';
 import { PROTOCOL_VERSION, makeCli, makeSandbox, startDaemon, waitForHealthz } from '../ui-audit/lib/stack.mjs';
-import { daemonIDFromSandbox, openPlacementSettings, phoneToLanding, restoreBundledSlots } from '../ui-audit/lib/workbench.mjs';
+import { daemonIDFromSandbox, openPlacementSettings, phoneToRoot, restoreBundledSlots } from '../ui-audit/lib/workbench.mjs';
 
 /*
  * `examples/plugins/layout-lab/` is the example; `plugins/` holds the arrangement model, its store,
@@ -343,7 +343,7 @@ export default async function ({ page, cli, sandbox, harness, shell, rec, d }) {
         await page.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
         await page.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 });
         const phone = await d.settleDom(page, `document.querySelector('[data-testid="phone-shell"]') && !document.querySelector('[data-testid="restore-strip"]')`, { ceilingMs: 10_000 });
-        if (!await phoneToLanding(page, d, { note: rec.note })) rec.note('the phone shell did not return to its landing page');
+        if (!await phoneToRoot(page, d, { note: rec.note })) rec.note('the phone shell did not return to a root');
         await page.send('Emulation.clearDeviceMetricsOverride');
         await page.send('Emulation.setTouchEmulationEnabled', { enabled: false });
         rec.check('the phone never draws the strip, and the desktop comes back still in Zen Mode', phone && await settleLayout(zenState, 'back from the phone', 10_000));

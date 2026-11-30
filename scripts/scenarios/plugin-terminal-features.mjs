@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { buildTerminalLab } from '../build-terminal-lab.mjs';
 import { makeSandbox, startDaemon, waitForHealthz, makeCli, PROTOCOL_VERSION, WS_PROTOCOL_VERSION } from '../ui-audit/lib/stack.mjs';
-import { daemonIDFromSandbox, phoneRevealWorkspace, phoneToLanding, restoreBundledSlots } from '../ui-audit/lib/workbench.mjs';
+import { daemonIDFromSandbox, phoneRevealWorkspace, phoneToRoot, restoreBundledSlots } from '../ui-audit/lib/workbench.mjs';
 
 export const covers = ['examples/plugins/terminal-lab/', 'packages/plugin-sdk/', 'packages/client/src/features/',
     'packages/client/src/plugins/', 'packages/client/src/connection/pty.ts', 'packages/client/src/terminal/',
@@ -471,13 +471,17 @@ export default async function ({ page, cli, sandbox, rec, d, harness, sleep }) {
         if (!await d.settleDom(page, `document.documentElement.dataset.formFactor === 'phone'`))
             throw new Error('the window never resolved to the phone form factor');
         const phoneRow = `[data-testid="phone-shell"] [data-workspace-id="${remote.workspaceID}"]`;
-        // Home shows one host's workspaces: page it to the host that holds this one.
+        // The Workspaces root lists every host's workspaces: bring this one's row on screen.
         await phoneRevealWorkspace(page, d, remote.workspaceID);
-        const viewToggle = '[data-testid="phone-view-toggle"]';
+        const pill = '[data-testid="phone-switcher-pill"]';
+        const showLayout = '[data-testid="phone-switcher-show-layout"]';
+        const layoutDone = '[data-testid="phone-layout-done"]';
         await tapPhone(phoneRow, 'the remote workspace row');
         rec.check('phone remote workspace mounts the same replacement contract', await ready(remote.paneID) && alive(remote));
-        await tapPhone(viewToggle, 'its view toggle'); if (!await ready(remote.paneID)) throw new Error('Phone layout renderer did not attach');
-        await tapPhone(viewToggle, 'its view toggle');
+        await tapPhone(pill, 'its switcher pill');
+        await d.settleDom(page, `document.querySelector(${JSON.stringify(showLayout)})`);
+        await tapPhone(showLayout, 'the switcher’s Show layout'); if (!await ready(remote.paneID)) throw new Error('Phone layout renderer did not attach');
+        await tapPhone(layoutDone, 'the layout’s Done');
         rec.check('phone remote pane/layout toggles preserve the process and screen', await ready(remote.paneID) && alive(remote) && await sameScreen(remote, 'HIDDEN-QUERY-COMPLETE'));
         const key = `[data-testid="terminal-key-left-${remote.paneID}"]`;
         await phoneAlive('the phone key bar');
@@ -512,9 +516,9 @@ export default async function ({ page, cli, sandbox, rec, d, harness, sleep }) {
             const shot = await page.send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: false, fromSurface: true });
             fs.writeFileSync(file, Buffer.from(shot.data, 'base64')); return file;
         } }, 'terminal-lab-phone');
-        // Back to the landing page BEFORE the window widens again, while the shell is still
+        // Back to a root BEFORE the window widens again, while the shell is still
         // mounted: it is the one tap that forgets where this scenario took the phone (#205).
-        if (!await phoneToLanding(page, d, { note: rec.note })) rec.note('the phone shell did not return to its landing page; the next phone scenario may open where this one left it');
+        if (!await phoneToRoot(page, d, { note: rec.note })) rec.note('the phone shell did not return to a root; the next phone scenario may open where this one left it');
         await page.send('Emulation.clearDeviceMetricsOverride'); await page.send('Emulation.setTouchEmulationEnabled', { enabled: false });
         await page.send('Page.navigate', { url: `${remoteSandbox.base}/?token=${token}` });
         await choose(remote.paneID); rec.check('direct browser attachment preserves the remote process', await ready(remote.paneID) && alive(remote) && await sameScreen(remote, 'HIDDEN-QUERY-COMPLETE'));
@@ -541,7 +545,7 @@ export default async function ({ page, cli, sandbox, rec, d, harness, sleep }) {
         // First, while the shell is still mounted and the host it is on is still configured: the
         // config restore below takes that host out of the navigation and the widening after it
         // unmounts the shell, and neither can be undone from here (#205, `lib/workbench.mjs`).
-        await safely('the phone returns to its landing page', async () => { if (!await phoneToLanding(page, d, { note: message => rec.note(`cleanup: ${message}`) })) rec.note('cleanup: the phone shell never reached its landing page'); });
+        await safely('the phone returns to a root', async () => { if (!await phoneToRoot(page, d, { note: message => rec.note(`cleanup: ${message}`) })) rec.note('cleanup: the phone shell never reached a root'); });
         fs.writeFileSync(sandbox.configPath, originalConfig);
         await harness.clipboardWrite(originalClipboard).catch(() => {});
         await page.send('Emulation.clearDeviceMetricsOverride').catch(() => {});

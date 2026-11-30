@@ -2,15 +2,15 @@
  * Every host the phone can show, read as ONE value: each host's connection, whether its snapshot
  * has landed, and its workspaces.
  *
- * Home, the location bar's picker and the Needs-you surface all answer questions ACROSS hosts
+ * The Inbox, the Workspaces root, the switcher and Next all answer questions ACROSS hosts
  * ("what is waiting anywhere", "how many workspaces on each"), and each host is its own zustand
  * mirror. Subscribing per host inside each component would mean a component per host just to call
  * `useStore`, so this hook subscribes to all of them at once and hands back one array.
  *
  * That array changes identity only when something the phone DRAWS from it changes, and that is
  * the point of the {@link fleetDigest}: a host's store moves on every delta, and an agent that
- * animates its terminal title sends one a second, but a title is not on Home, in the pill or in
- * the picker's host rows. Rebuilding the shell (and with it the pane on screen) for every frame of
+ * animates its terminal title sends one a second, but a title is not on the Inbox, on Next or in
+ * the switcher's host rows. Rebuilding the shell (and with it the pane on screen) for every frame of
  * some other host's spinner would cost more than the whole feature, so a reading keeps its old
  * workspaces until the digest says a workspace, a pane, a status, a name or a mute has changed.
  *

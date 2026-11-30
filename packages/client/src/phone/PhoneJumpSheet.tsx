@@ -1,8 +1,8 @@
 /**
  * Jump to…: one field that finds a workspace or a pane on ANY host by name.
  *
- * The picker walks the tree one level at a time from where the person is; this is the other way
- * in, for when they know what they want and not where it lives. Matches are by name, a workspace's
+ * The switcher walks the place the person is in; this is the other way in, for when they know
+ * what they want and not where it lives. Matches are by name, a workspace's
  * or a pane's display title, case-insensitive, the matched part in bold. Picking a workspace opens
  * it; picking a pane opens its workspace and focuses it, on whichever host it is on.
  */

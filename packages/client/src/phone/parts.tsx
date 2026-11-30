@@ -1,23 +1,20 @@
 /**
- * The small pieces Home, the location bar, the picker and the Needs-you sheet share: a workspace's
- * avatar, a host's reachability dot, the waiting badge, the attention pill, and the glyph a pane
- * type wears. One place, so the four surfaces cannot drift into four looks for the same fact.
+ * The small pieces the phone's screens and sheets share: a host's reachability dot, the waiting
+ * badge, what a pane is called and the glyph its type wears. One place, so the surfaces cannot
+ * drift into different looks for the same fact. The rebuild's own parts are the kit (`kit/`).
  */
 
 import type { ReactElement, ReactNode } from 'react';
 
-import type { WorkspaceState } from '@kelpi/daemon/store';
-
-import { avatarLetter, iconGlyph } from '../chrome/icons';
-import { workspaceColorHex, type ChromeBucket } from '../chrome/theme';
 import { tokens } from '../chrome/tokens';
 import type { ConnectionStatus } from '../connection';
-import { paneDisplayTitle, type PaneModel } from '../grid';
+import { homeAbbreviated, paneDisplayTitle, type PaneModel } from '../grid';
 import { PhoneGlyph, type PhoneGlyphName } from './glyphs';
+import { Avatar } from './kit/Avatar';
 import type { PhoneHostKind } from './model';
-import { phoneStyle, textOn } from './style';
+import { phoneStyle } from './style';
 
-/** The glyph a pane wears in the picker, a workspace tile and the Needs-you cards. */
+/** The glyph a pane wears in the switcher, the session's header and its actions sheet. */
 export function paneTypeGlyph(pane: Pick<PaneModel, 'type' | 'agentKind'>): PhoneGlyphName {
     if (pane.agentKind !== null) return 'agent';
     switch (pane.type) {
@@ -41,13 +38,36 @@ export function paneTypeGlyph(pane: Pick<PaneModel, 'type' | 'agentKind'>): Phon
 }
 
 /**
- * What the phone calls a pane: the name a person gave it, else the agent running in it ("claude"),
- * else the desktop's own title (the terminal's title, then its directory). An agent's pane is
- * named by the agent because that is what a person is looking for in a list of six.
+ * What the phone calls a pane, in words and never as a path (DESIGN.md §2.4, "Words, not paths"):
+ *
+ *   1. the name a person gave it;
+ *   2. the agent running in it ("Claude", "Codex"), because that is what a person is looking for
+ *      in a list of six;
+ *   3. for a file pane, the file's name; for a web pane, the page's title;
+ *   4. for a terminal, its title (the command a shell puts there while it runs one), unless that
+ *      title is only where it is: a path, or `user@host:path`, which is what most shells put there
+ *      at a prompt. Then it is simply "Terminal".
  */
 export function phonePaneTitle(pane: PaneModel, homeDirectory: string): string {
     if (pane.label !== null && pane.label.length > 0) return pane.label;
-    return pane.agentKind ?? paneDisplayTitle(pane, homeDirectory);
+    if (pane.agentKind !== null) return agentName(pane.agentKind);
+    if (pane.type === 'web') return pane.title !== null && pane.title.trim().length > 0 ? pane.title.trim() : 'Web page';
+    if (pane.type !== 'shell') return paneDisplayTitle(pane, homeDirectory);
+    const title = pane.title?.trim() ?? '';
+    return title.length === 0 || titleIsAPlace(title, pane.workingDirectory, homeDirectory) ? 'Terminal' : title;
+}
+
+/** "claude" is "Claude", "codex" is "Codex": an agent's name, as its makers write it. */
+export function agentName(kind: string): string {
+    return kind.length === 0 ? 'Agent' : kind.charAt(0).toUpperCase() + kind.slice(1);
+}
+
+/** A title that only says where the shell is: a path, `~`, `host:path`, or the directory itself. */
+function titleIsAPlace(title: string, workingDirectory: string, homeDirectory: string): boolean {
+    if (title.startsWith('/') || title.startsWith('~')) return true;
+    if (/^[^\s]*:\s*[~/]/.test(title)) return true;
+    if (workingDirectory.length > 0 && (title === workingDirectory || title === homeAbbreviated(workingDirectory, homeDirectory))) return true;
+    return false;
 }
 
 /** The dot beside a host's name: green when reachable, amber while dialling, grey otherwise. */
@@ -89,44 +109,11 @@ export function HostDot(props: { readonly status: ConnectionStatus; readonly siz
     );
 }
 
-/** A workspace's avatar: its colour as the fill, its icon or first letter on it. */
-export function WorkspaceAvatar(props: {
-    readonly workspace: Pick<WorkspaceState, 'name' | 'color' | 'icon'>;
-    readonly bucket: ChromeBucket;
-    readonly size?: number;
-}): ReactElement {
-    const size = props.size ?? 28;
-    const glyph = iconGlyph(props.workspace.icon);
-    const fill = workspaceColorHex(props.workspace.color, props.bucket);
-    return (
-        <span
-            aria-hidden
-            className="flex shrink-0 items-center justify-center font-bold"
-            style={{
-                width: size,
-                height: size,
-                borderRadius: Math.round(size * 0.28),
-                background: fill,
-                // The letter reads on its own swatch: dark on yellow or white, white on blue.
-                color: textOn(fill),
-                fontSize: Math.round(size * 0.46)
-            }}
-        >
-            {glyph ?? avatarLetter(props.workspace.name)}
-        </span>
-    );
-}
-
-/** The small square a breadcrumb or a tab puts before a workspace's name. */
-export function WorkspaceSwatch(props: { readonly color: WorkspaceState['color']; readonly bucket: ChromeBucket }): ReactElement {
-    return (
-        <span
-            aria-hidden
-            className="h-[8px] w-[8px] shrink-0 rounded-[2px]"
-            style={{ background: workspaceColorHex(props.color, props.bucket) }}
-        />
-    );
-}
+/**
+ * A workspace's avatar: the kit's `Avatar` (`kit/Avatar.tsx`), under the name the older sheets
+ * (Jump to…, New workspace) still import it by.
+ */
+export const WorkspaceAvatar = Avatar;
 
 /** "2 waiting", in the waiting colour. */
 export function WaitingBadge(props: { readonly children: ReactNode; readonly testID?: string }): ReactElement {
@@ -138,50 +125,6 @@ export function WaitingBadge(props: { readonly children: ReactNode; readonly tes
         >
             {props.children}
         </span>
-    );
-}
-
-/** The waiting dot with its halo, the mark Home's heading and the pill lead with. */
-export function WaitingDot(props: { readonly size?: number }): ReactElement {
-    const size = props.size ?? 8;
-    return (
-        <span
-            aria-hidden
-            className="shrink-0 rounded-full"
-            style={{ width: size, height: size, background: tokens.statusWaiting, boxShadow: `0 0 0 3px ${phoneStyle.waitingHalo}` }}
-        />
-    );
-}
-
-/**
- * "3 need you · 2 hosts": the count of waiting agents everywhere, which opens the Needs-you sheet.
- * Nothing at all when nothing waits, so a calm phone has nothing in the corner.
- */
-export function AttentionPill(props: { readonly waiting: number; readonly hosts: number; readonly onOpen: () => void }): ReactElement | null {
-    if (props.waiting === 0) return null;
-    return (
-        <button
-            type="button"
-            data-testid="phone-attention-pill"
-            data-waiting={props.waiting}
-            aria-haspopup="dialog"
-            aria-label={`${String(props.waiting)} need you${props.hosts > 1 ? ` on ${String(props.hosts)} hosts` : ''}. Open Needs you`}
-            className="flex h-[44px] shrink-0 items-center"
-            onClick={props.onOpen}
-        >
-            <span
-                className="flex h-[36px] items-center gap-2 rounded-full border pr-[14px] pl-3 text-[14px] font-semibold"
-                style={{ background: phoneStyle.waitingCard, borderColor: phoneStyle.waitingBorder, color: tokens.textPrimary, boxShadow: phoneStyle.shadow }}
-            >
-            <WaitingDot />
-            {`${String(props.waiting)} need you`}
-            {props.hosts > 1 ? (
-                <span className="font-normal" style={{ color: phoneStyle.waitingText }}>
-                    {`· ${String(props.hosts)} hosts`}
-                </span>
-            ) : null}
-            </span>
-        </button>
     );
 }
 

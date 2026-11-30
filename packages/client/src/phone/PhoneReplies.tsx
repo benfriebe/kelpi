@@ -1,7 +1,7 @@
 /**
  * Quick replies: a waiting agent's question and its answers, wherever the phone shows a wait.
  *
- * One component per job, shared by Home's cards, the Needs-you sheet and the strip under a waiting
+ * One component per job, shared by the Inbox's cards and the session's dock under a waiting
  * pane, so a prompt reads and answers the same way in all three. The prompt itself comes from
  * `prompt-capture.ts`, which reads it once per wait and sends an answer only to the screen it read.
  */
@@ -180,7 +180,7 @@ function Notice(props: { readonly text: string }): ReactElement {
     );
 }
 
-/** The chips under a waiting pane: its answers, in the strip, without leaving the pane. */
+/** The chips under a waiting pane: its answers, in the session's dock, without leaving the pane. */
 export function ReplyChips(props: { readonly target: PhoneReplyTarget; readonly entry: PhonePromptEntry | undefined }): ReactElement | null {
     const choices = props.entry?.prompt?.choices ?? [];
     if (choices.length === 0) return null;

@@ -210,10 +210,10 @@ const PAGE_STATE = `(() => {
     }
     const phoneShell = document.querySelector('[data-testid="phone-shell"]');
     return JSON.stringify({
-        // phone/place.ts: a remembered {host, workspaceID} means the next phone window opens
-        // THERE instead of on the landing page every phone scenario starts from.
+        // phone/place.ts: a remembered {host, workspaceID} means the next phone window opens on
+        // that session instead of on the root every phone scenario starts from.
         phonePlace: localStorage.getItem('kelpi.phone.last-place'),
-        phoneLanding: phoneShell === null ? null : document.querySelector('[data-testid="phone-landing"]') !== null,
+        phoneLanding: phoneShell === null ? null : document.querySelector('[data-testid="phone-root"]') !== null,
         workbench,
         arrangement,
         settingsOpen: document.querySelector('[data-testid="settings-close"]') !== null,
@@ -270,7 +270,7 @@ function leaksAgainst(now, start) {
     if (now.cliError !== undefined) found.push(`the sandbox could not be read after this scenario: ${String(now.cliError)}`);
     if (now.page !== null && start.page !== null) {
         if (now.page.phonePlace !== null && now.page.phoneLanding !== true) {
-            found.push(`the phone's remembered place is still set (${String(now.page.phonePlace)}); the next phone scenario opens there instead of on the landing page`);
+            found.push(`the phone's remembered place is still set (${String(now.page.phonePlace)}); the next phone scenario opens there instead of on a root`);
         }
         for (const [id, view] of Object.entries(now.page.workbench)) {
             if (start.page.workbench[id] === view) continue;

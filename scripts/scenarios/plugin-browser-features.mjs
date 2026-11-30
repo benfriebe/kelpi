@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { connect, listTargets } from '../ui-audit/lib/cdp.mjs';
 import { PROTOCOL_VERSION } from '../ui-audit/lib/stack.mjs';
 import { startBrowserFixture } from '../fixtures/plugin-browser.mjs';
-import { daemonIDFromSandbox, phoneRevealWorkspace, phoneToLanding, restoreBundledSlots } from '../ui-audit/lib/workbench.mjs';
+import { daemonIDFromSandbox, phoneRevealWorkspace, phoneToRoot, restoreBundledSlots } from '../ui-audit/lib/workbench.mjs';
 
 export const covers = ['examples/plugins/browser-lab/', 'packages/plugin-sdk/', 'packages/client/src/features/',
     'packages/client/src/plugins/', 'packages/client/src/webpane/', 'packages/client/src/App.tsx',
@@ -336,15 +336,15 @@ export default async function ({ page, cli, sandbox, rec, d, harness, shell, sle
         await page.send('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:true});
         await page.send('Emulation.setTouchEmulationEnabled',{enabled:true,maxTouchPoints:5});
         const phoneRow = `[data-testid="phone-shell"] [data-workspace-id="${remotePane.workspaceID}"]`;
-        // Home shows one host's workspaces: page it to the host that holds this one.
+        // The Workspaces root lists every host's workspaces: bring this one's row on screen.
         await phoneRevealWorkspace(page, d, remotePane.workspaceID);
         if (await d.settleDom(page,`document.querySelector(${JSON.stringify(phoneRow)})`)) await page.click(phoneRow);
         rec.check('phone Browser Lab controls remain available with an explicit native-display limit', await ready(remotePane.paneID) && await check(remotePane.paneID,'!browserLab.presentation.available') && await sameState(remoteNative,remoteBeforePhone));
         rec.check('phone browser controls fit the viewport and do not mount a terminal key bar', await check(remotePane.paneID,'document.documentElement.scrollWidth <= document.documentElement.clientWidth') && !await page.eval(`!!document.querySelector('[data-testid="terminal-key-ctrl-${remotePane.paneID}"]')`));
         await rec.shot({screenshot:async file => { const shot = await page.send('Page.captureScreenshot',{format:'png',captureBeyondViewport:false,fromSurface:true}); fs.writeFileSync(file,Buffer.from(shot.data,'base64')); return file; }},'browser-lab-phone');
-        // Back to the landing page BEFORE the window widens again, while the shell is still
+        // Back to a root BEFORE the window widens again, while the shell is still
         // mounted: it is the one tap that forgets where this scenario took the phone.
-        if (!await phoneToLanding(page, d, { note: rec.note })) rec.note('the phone shell did not return to its landing page; the next phone scenario may open where this one left it');
+        if (!await phoneToRoot(page, d, { note: rec.note })) rec.note('the phone shell did not return to a root; the next phone scenario may open where this one left it');
         await page.send('Emulation.clearDeviceMetricsOverride'); await page.send('Emulation.setTouchEmulationEnabled',{enabled:false});
         await page.send('Page.navigate',{url:`${remote.sandbox.base}/?token=${token}`});
         await choose(remotePane.paneID);
@@ -372,7 +372,7 @@ export default async function ({ page, cli, sandbox, rec, d, harness, shell, sle
         // First, while the shell is still mounted and the host it is on is still configured: the
         // config restore below takes that host out of the navigation and the widening after it
         // unmounts the shell, and neither can be undone from here (#205, `lib/workbench.mjs`).
-        await safely('the phone returns to its landing page', async () => { if (!await phoneToLanding(page, d, { note: message => rec.note(`cleanup: ${message}`) })) rec.note('cleanup: the phone shell never reached its landing page'); });
+        await safely('the phone returns to a root', async () => { if (!await phoneToRoot(page, d, { note: message => rec.note(`cleanup: ${message}`) })) rec.note('cleanup: the phone shell never reached a root'); });
         fs.writeFileSync(sandbox.configPath,config);
         await page.send('Emulation.clearDeviceMetricsOverride').catch(() => {}); await page.send('Emulation.setTouchEmulationEnabled',{enabled:false}).catch(() => {});
         await safely('the window returns to the shell this runner launched', async () => {

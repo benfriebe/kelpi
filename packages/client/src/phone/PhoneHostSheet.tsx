@@ -21,7 +21,7 @@ export interface PhoneHostSheetProps {
     readonly onClose: () => void;
     /** Injected for tests; the app reads `navigator.clipboard`. */
     readonly readClipboard?: (() => Promise<string>) | undefined;
-    /** Open straight onto the camera (the landing page's Scan button), not the URL field. */
+    /** Open straight onto the camera (Settings' Scan a Mac's code), not the URL field. */
     readonly scanOnOpen?: boolean | undefined;
     /** Injected for tests; the app uses the device camera. */
     readonly camera?: QrCamera | undefined;

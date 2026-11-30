@@ -152,37 +152,39 @@ export async function restoreBundledSlots(page, d, slots, { daemonID = null, att
 }
 
 /**
- * Put the phone shell back on its landing page (Home), while it is still mounted.
+ * Put the phone shell back on a ROOT (Inbox or Workspaces), while it is still mounted.
  *
- * `phone/place.ts` remembers `{host, workspaceID}` in `localStorage` for whatever workspace the
- * phone last had on screen, and a remembered place means the NEXT phone window opens THERE instead
- * of on the host picker every phone scenario starts from — frequently on a remote host the scenario
- * that left it has since shut down. Going back to the landing page is what clears it
- * (`phone/view.ts`), so this is the product's own undo rather than a poke at storage. A no-op on a
- * desktop window and on the landing page, where the button is deliberately not drawn.
+ * `phone/place.ts` remembers `{host, workspaceID}` in `localStorage` while a session is open, and a
+ * remembered place means the NEXT phone window opens on that session instead of on the root every
+ * phone scenario starts from, frequently on a remote host the scenario that left it has since
+ * shut down. Going back to a root is what clears it (`phone/view.ts`), so this is the product's
+ * own undo rather than a poke at storage. A no-op on a desktop window and on a root, where the
+ * session's Back is not drawn.
  *
  * Call it BEFORE the device metrics are cleared: once the window is wide again the phone shell is
  * unmounted, nothing is listening, and the remembered place stays where it was.
  *
  * ## Why it taps more than once
  *
- * The button is at the top-left corner of the header, and a phone sheet is a `fixed inset-0`
- * overlay whose scrim covers exactly that corner (`phone/ui.tsx`: the scrim is what "tap outside"
- * hits). So a scenario that reaches this with a sheet still on screen spends its first tap closing
- * that sheet and none on the button, silently: the tap is consumed by a real control, the shell
+ * Back is one step back (`phone/nav.ts`): from the layout grid it goes to one pane, and from
+ * Settings over a session it goes to the session, so those need a second tap. And the button is in
+ * the toolbar's corner, where a sheet's `fixed inset-0` scrim lies over it (`phone/kit/Sheet.tsx`:
+ * the scrim is what "tap outside" hits), so a scenario that reaches this with a sheet still on
+ * screen spends its first tap closing that sheet: the tap is consumed by a real control, the shell
  * stays where it was, and the only symptom is the note the caller writes and a phone place the
  * next scenario opens on (#205).
  *
- * Measured rather than supposed. In a `plugin-document-features plugin-remote` chain on
- * 2026-09-18, one run in four read `document.elementFromPoint` at the button's own centre as
+ * Measured rather than supposed (on the shell before the rebuild, whose Home button sat under a
+ * sheet's scrim the same way). In a `plugin-document-features plugin-remote` chain on 2026-09-18,
+ * one run in four read `document.elementFromPoint` at the button's own centre as
  * `phone-pane-sheet-scrim` with `phone-pane-sheet` still in the DOM; after the tap the sheet was
  * gone, the button was the hit-test target again, and the shell was still on the pane screen with
  * the place still set. The same scenario alone passed six runs out of six, which is what made this
  * look like a flake for as long as it did.
  *
  * A person whose tap dismissed a sheet taps again, so this does too: up to three rounds of "wait
- * for the button, tap it, wait for the landing page", each round re-checking the two states that
- * mean the work is already done. The cost is paid only by a round that fails, and the alternative
+ * for the button, tap it, wait for a root", each round re-checking the two states that mean the
+ * work is already done. The cost is paid only by a round that fails, and the alternative
  * (waiting for the button to be the hit-test target before tapping at all) would deadlock against
  * exactly the case this exists for, since nothing else in the cleanup path closes that sheet.
  *
@@ -198,37 +200,37 @@ export async function restoreBundledSlots(page, d, slots, { daemonID = null, att
  * inside that round's ceiling, and counting those would report a phone that was merely slow as a
  * phone whose taps were being swallowed: two different faults, one of which is not a fault. The
  * count is therefore incremented at the `page.click` and nowhere else, and the sentence names the
- * cause this guard exists for (a sheet's scrim over the header's Home button) as the known one rather than
- * asserting it was observed, since from here a swallowed tap and a tap that reached a button which
- * did nothing look identical.
+ * causes this guard exists for (a sheet's scrim over Back, or a level above the session) as the
+ * known ones rather than asserting either was observed, since from here a swallowed tap and a tap
+ * that went back one level look identical.
  *
  * ## Bounded, because this runs in a cleanup
  *
- * Rounds get shorter ({@link LANDING_ROUND_MS}) and the whole call is capped at
- * {@link LANDING_BUDGET_MS}. Three full-length rounds would have been 30 s of settle in a block
+ * Rounds get shorter ({@link ROOT_ROUND_MS}) and the whole call is capped at
+ * {@link ROOT_BUDGET_MS}. Three full-length rounds would have been 30 s of settle in a block
  * that still has a config to restore, a window to navigate and a daemon to stop after it: the
  * first round can afford to wait for a phone that is still painting, and a button that is not
  * there by then is not going to be there in another five seconds either.
  */
-const LANDING_ROUND_MS = [5_000, 2_000, 2_000];
-const LANDING_BUDGET_MS = 12_000;
+const ROOT_ROUND_MS = [5_000, 2_000, 2_000];
+const ROOT_BUDGET_MS = 12_000;
 
-export async function phoneToLanding(page, d, { note = null } = {}) {
-    const deadline = Date.now() + LANDING_BUDGET_MS;
+export async function phoneToRoot(page, d, { note = null } = {}) {
+    const deadline = Date.now() + ROOT_BUDGET_MS;
     const left = (ceilingMs) => Math.min(ceilingMs, deadline - Date.now());
     let taps = 0;
-    for (let round = 0; round < LANDING_ROUND_MS.length; round += 1) {
+    for (let round = 0; round < ROOT_ROUND_MS.length; round += 1) {
         if (!await page.eval(`!!document.querySelector('[data-testid="phone-shell"]')`)) return true;
-        if (await page.eval(`!!document.querySelector('[data-testid="phone-landing"]')`)) return true;
-        const ceilingMs = left(LANDING_ROUND_MS[round]);
+        if (await page.eval(`!!document.querySelector('[data-testid="phone-root"]')`)) return true;
+        const ceilingMs = left(ROOT_ROUND_MS[round]);
         if (ceilingMs <= 0) break;
-        if (!await d.settleDom(page, `document.querySelector('[data-testid="phone-open-landing"]')`, { ceilingMs })) continue;
-        await page.click('[data-testid="phone-open-landing"]');
+        if (!await d.settleDom(page, `document.querySelector('[data-testid="phone-back"]')`, { ceilingMs })) continue;
+        await page.click('[data-testid="phone-back"]');
         taps += 1;
-        const landingMs = left(LANDING_ROUND_MS[round]);
-        if (landingMs > 0 && await d.settleDom(page, `document.querySelector('[data-testid="phone-landing"]')`, { ceilingMs: landingMs })) {
+        const rootMs = left(ROOT_ROUND_MS[round]);
+        if (rootMs > 0 && await d.settleDom(page, `document.querySelector('[data-testid="phone-root"]')`, { ceilingMs: rootMs })) {
             if (taps > 1) {
-                note?.(`the phone took ${String(taps)} taps to reach its landing page; the earlier ones reached the Home button and did nothing, which is what a sheet's scrim over it looks like from here`);
+                note?.(`the phone took ${String(taps)} taps to reach a root; the earlier ones closed a sheet or went back one level, which is what a sheet's scrim over Back, or the layout grid, looks like from here`);
             }
             return true;
         }
@@ -237,34 +239,25 @@ export async function phoneToLanding(page, d, { note = null } = {}) {
 }
 
 /**
- * Put a workspace's tile on the phone's Home, wherever it lives, and say whether it is there.
+ * Put a workspace's row on screen, wherever it lives, and say whether it is there.
  *
- * Home draws the workspaces of ONE host - the one its pager is on, which the phone remembers - so a
- * scenario that wants `[data-testid="phone-shell"] [data-workspace-id="…"]` on screen has to move
- * the pager to the host that holds it first. This walks the host cards in order until the tile
- * appears. The card's own click is dispatched in the page rather than as a touch, because a card
- * off the side of the pager has no on-screen centre to touch.
+ * The Workspaces root lists every host's workspaces at once, so all this has to do is get to that
+ * root (Back from a session the phone reopened on, then the bottom bar) and scroll the row under
+ * the thumb. The row carries `data-workspace-id`, which is what a scenario's
+ * `[data-testid="phone-shell"] [data-workspace-id="…"]` taps. A row inside a group the daemon has
+ * folded is not drawn; the fold is daemon state the desktop's sidebar shares, so this leaves it.
  */
 export async function phoneRevealWorkspace(page, d, workspaceID, { ceilingMs = 8_000 } = {}) {
-    const tile = `[data-testid="phone-shell"] [data-testid^="phone-home-workspace-"][data-workspace-id="${workspaceID}"]`;
-    const has = `document.querySelector(${JSON.stringify(tile)}) !== null`;
-    // Under the thumb once found: Home's grid can run past the fold, where a touch goes nowhere.
-    const found = async () => {
-        await page.eval(`document.querySelector(${JSON.stringify(tile)})?.scrollIntoView({ block: 'center' })`);
-        return true;
-    };
-    // A phone that reopened inside a workspace is one tap from Home (a no-op when it is there).
-    if (!await d.settleDom(page, `document.querySelector('[data-testid="phone-landing-hosts"]') !== null`, { ceilingMs: 2_000 })) {
-        await phoneToLanding(page, d);
+    const row = `[data-testid="phone-shell"] [data-testid^="phone-workspace-row-"][data-workspace-id="${workspaceID}"]`;
+    const has = `document.querySelector(${JSON.stringify(row)}) !== null`;
+    // A phone that reopened inside a session is one tap from its root (a no-op when it is there).
+    if (!await d.settleDom(page, `document.querySelector('[data-testid="phone-root"]') !== null`, { ceilingMs: 2_000 })) {
+        await phoneToRoot(page, d);
     }
-    if (!await d.settleDom(page, `document.querySelector('[data-testid="phone-landing-hosts"]') !== null`, { ceilingMs })) return false;
-    if (await d.settleDom(page, has, { ceilingMs: 1_500 })) return found();
-    const cards = JSON.parse(String(await page.eval(
-        `JSON.stringify(Array.from(document.querySelectorAll('[data-host-card]')).map((el) => el.getAttribute('data-host-card')))`
-    )));
-    for (const key of cards) {
-        await page.eval(`document.querySelector('[data-host-card=' + ${JSON.stringify(JSON.stringify(key))} + ']')?.click()`);
-        if (await d.settleDom(page, has, { ceilingMs: 3_000 })) return found();
-    }
-    return false;
+    if (!await d.settleDom(page, `document.querySelector('[data-testid="phone-root-workspaces"]') !== null`, { ceilingMs })) return false;
+    await page.eval(`document.querySelector('[data-testid="phone-root-workspaces"]')?.click()`);
+    if (!await d.settleDom(page, has, { ceilingMs })) return false;
+    // Under the thumb: the root runs past the fold, where a touch goes nowhere.
+    await page.eval(`document.querySelector(${JSON.stringify(row)})?.scrollIntoView({ block: 'center' })`);
+    return true;
 }

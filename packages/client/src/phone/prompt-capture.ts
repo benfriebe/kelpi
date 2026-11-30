@@ -1,7 +1,7 @@
 /**
  * The waiting panes' prompts, read once each and shared by every surface that shows them.
  *
- * Home's cards, the Needs-you sheet and the reply chips under a waiting pane all show the same
+ * The Inbox's cards and the session's dock under a waiting pane all show the same
  * prompt for the same pane, so the capture is held here, keyed like the attention item
  * (`host/pane`), and read ONCE per wait: when a pane starts waiting somebody asks for it, and the
  * entry is dropped when the pane stops (`forgetPrompts`, driven by the shell's attention model).

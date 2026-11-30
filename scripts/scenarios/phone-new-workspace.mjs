@@ -1,7 +1,7 @@
 /**
- * New workspace on a phone: the drawer's New workspace opens a sheet that puts the workspace in a
- * group or nests it under another, starts it in a repository and makes it a git worktree on its own
- * branch (`packages/client/src/phone/new-workspace.ts`).
+ * New workspace on a phone: the bottom bar's New, then New workspace, opens a sheet that puts the
+ * workspace in a group or nests it under another, starts it in a repository and makes it a git
+ * worktree on its own branch (`packages/client/src/phone/new-workspace.ts`).
  *
  * Everything here is real: a bare `origin` and a clone of it under the sandbox root, a group whose
  * default repository is that clone with its worktree switch on, the phone form factor from CDP
@@ -9,7 +9,7 @@
  * disk. A commit lands on origin AFTER the clone, so a worktree whose HEAD is that commit proves
  * the create fetched first.
  *
- *   1. the sheet opens in the on-screen workspace's group, prefilled with its repository and a
+ *   1. the sheet opens in the last workspace's group, prefilled with its repository and a
  *      worktree off latest main, and the worktree and branch names follow the typed name
  *   2. Create makes the worktree workspace in the group and the phone shows it
  *   3. the same name again is refused inline, and the sheet stays open
@@ -24,7 +24,8 @@ export const covers = [
     'packages/client/src/phone/PhoneNewWorkspaceSheet.tsx',
     'packages/client/src/phone/new-workspace.ts',
     'packages/client/src/phone/PhoneShell.tsx',
-    'packages/client/src/phone/PhonePicker.tsx',
+    'packages/client/src/phone/PhoneNewSheet.tsx',
+    'packages/client/src/phone/PhoneBottomBar.tsx',
     'packages/daemon/src/handlers/app/workspaces.ts'
 ];
 
@@ -114,10 +115,13 @@ export default async function ({ page, cli, sandbox, rec, d, sleep }) {
                 })()`)
             )
         );
+    /** From the session the phone is in: Back to its root, then the bottom bar's New, then New workspace. */
     const openSheet = async () => {
-        await page.tap(sel('phone-bar-workspace'));
-        await d.settleDom(page, `document.querySelector('${sel('phone-new-workspace')}') !== null`, { ceilingMs: 5_000 });
-        await page.tap(sel('phone-new-workspace'));
+        if (await page.eval(`document.querySelector('${sel('phone-back')}') !== null`)) await page.tap(sel('phone-back'));
+        await d.settleDom(page, `document.querySelector('${sel('phone-new')}') !== null`, { ceilingMs: 5_000 });
+        await page.tap(sel('phone-new'));
+        await d.settleDom(page, `document.querySelector('${sel('phone-new-sheet-workspace')}') !== null`, { ceilingMs: 5_000 });
+        await page.tap(sel('phone-new-sheet-workspace'));
         return d.settleDom(page, `document.querySelector('${sel('phone-new-workspace-sheet')}') !== null`, { ceilingMs: 5_000 });
     };
     /** A native `<select>` opens a system picker CDP cannot drive, so its choice is set the way React reads one. */
@@ -141,11 +145,11 @@ export default async function ({ page, cli, sandbox, rec, d, sleep }) {
         await page.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 });
         rec.check(
             'the window is a phone, on dev',
-            await d.settleDom(page, `document.documentElement.dataset.formFactor === 'phone' && document.querySelector('${sel('phone-title-workspace')}')?.textContent === 'dev'`, { ceilingMs: 10_000 })
+            await d.settleDom(page, `document.documentElement.dataset.formFactor === 'phone' && document.querySelector('${sel('phone-switcher-pill-title')}')?.textContent === 'dev'`, { ceilingMs: 10_000 })
         );
 
         // ── 1 · the sheet, prefilled from the group ──────────────────────────────────────────
-        rec.check('New workspace at the drawer’s foot opens the sheet', await openSheet());
+        rec.check('New, then New workspace, opens the sheet', await openSheet());
         const prefilled = await d.settle(async () => (await sheet()).worktree === true, { ceilingMs: 5_000, intervalMs: 150 });
         const first = await sheet();
         rec.check(
@@ -194,7 +198,7 @@ export default async function ({ page, cli, sandbox, rec, d, sleep }) {
         }
         rec.check(
             'the phone shows the new workspace',
-            await d.settleDom(page, `document.querySelector('${sel('phone-title-workspace')}')?.textContent === 'Fix Login'`, { ceilingMs: 10_000 })
+            await d.settleDom(page, `document.querySelector('${sel('phone-switcher-pill-title')}')?.textContent === 'Fix Login'`, { ceilingMs: 10_000 })
         );
         await sleep(300);
         await rec.shot(page, 'phone-new-workspace-created');
@@ -233,10 +237,9 @@ export default async function ({ page, cli, sandbox, rec, d, sleep }) {
             child && (childRow?.parent_id ?? '').toUpperCase() === String(docs.workspace_id).toUpperCase() && (childRow?.group_name ?? null) === null && (childRow?.repos?.length ?? 0) === 0,
             JSON.stringify(childRow)
         );
-        await page.tap(sel('phone-bar-workspace'));
+        await page.tap(sel('phone-root-workspaces'));
         await sleep(400);
-        await rec.shot(page, 'phone-drawer-after');
-        await page.key('Escape');
+        await rec.shot(page, 'phone-workspaces-after');
     } finally {
         await page.send('Emulation.setTouchEmulationEnabled', { enabled: false, maxTouchPoints: 1 });
         await page.send('Emulation.clearDeviceMetricsOverride');

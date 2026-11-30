@@ -14,8 +14,8 @@ describe('phoneAttention', () => {
         const studio = fakeHost('phone:h1', [{ id: 'w2', name: 'site', panes: [{ id: 'p3', status: 'waitingForInput', agentKind: 'codex' }] }]);
         const attention = phoneAttention([readHost(origin), readHost(studio)]);
         expect(attention.waiting.map((item) => [item.key, item.paneTitle, item.workspaceName])).toEqual([
-            ['origin/p1', 'claude', 'kelpi'],
-            ['phone:h1/p3', 'codex', 'site']
+            ['origin/p1', 'Claude', 'kelpi'],
+            ['phone:h1/p3', 'Codex', 'site']
         ]);
         expect(attention.running.map((item) => item.key)).toEqual(['origin/p2']);
         expect(attention.waitingByHost.get('origin')).toBe(1);

@@ -1,42 +1,40 @@
 /**
- * The phone shell (docs/MOBILE-PLAN.md lane B, plus the owner's multi-host and layout-toggle
- * requests of 2026-09-08). Everything here is gated on `chrome/form-factor.ts`; a desktop never
- * mounts any of it.
+ * The phone shell (docs/phone-ui.md; the rebuild's DESIGN.md). Everything here is gated on
+ * `chrome/form-factor.ts`; a desktop never mounts any of it.
  *
- *   `view.ts`                  the screen (Home / one pane / full layout) and the remote selection
+ *   `nav.ts`                   the stack: two roots, a pushed session and Settings, sheets over any
+ *   `nav-history.ts`           one browser history entry per level, so Back goes back one step
+ *   `view.ts`                  the stack, the remote selection and the shown pane, owned by assembly
  *   `place.ts`                 where the phone was when it was last put down
  *   `hosts.ts`                 the phone's own host list, remembered on the phone
  *   `model.ts`                 one shape for every host the shell can show
  *   `PhoneShell.tsx`           the assembly's phone branch
  *   `fleet.ts`                 every host's connection and workspaces, read as one value
  *   `attention.ts`             what waits for the person, across every host
- *   `PhoneHome.tsx`            Home: Needs you, the host pager, the host's workspaces
- *   `PhoneLocationBar.tsx`     the breadcrumb bar at the bottom: host › workspace › pane
- *   `PhonePicker.tsx`          the card above the bar: hosts, workspaces, panes, New pane
- *   `PhonePaneChrome.tsx`      the pane's header and the strip under it (pager, attention pill)
- *   `PhoneNeedsYouSheet.tsx`   everything waiting, grouped by host
- *   `PhoneJumpSheet.tsx`       find a workspace or pane on any host by name
- *   `new-pane.ts`              the kinds of pane the picker can open, and how
- *   `keyboard.ts`              whether the software keyboard is up, for the bar to step aside
+ *   `kit/`                     Sheet, Card, Row, SectionLabel, StatusGlyph, Avatar, Chip, IconButton
+ *   `PhoneBottomBar.tsx`       the roots' bar: Inbox | Workspaces, Search, New
+ *   `inbox/PhoneInbox.tsx`     the Inbox root
+ *   `workspaces/PhoneWorkspaces.tsx`  the Workspaces root
+ *   `settings/PhoneSettings.tsx`      the Settings screen
+ *   `session/`                 the session's header, dock, toolbar and its view slot
+ *   `switcher/PhoneSwitcherSheet.tsx` panes, tabs, workspaces and hosts, from the session's pill
+ *   `PhoneJumpSheet.tsx`       find a workspace or pane on any host by name (Search, for now)
+ *   `PhoneNewSheet.tsx`        New, for now: a workspace, or a pane of any kind
+ *   `new-pane.ts`              the kinds of pane a phone can open, and how
+ *   `keyboard.ts`              whether the software keyboard is up, for the toolbar to step aside
  *   `PhoneRemoteWorkspace.tsx` a remote host's workspace, one pane or the grid
  *   `PhoneWebCard.tsx`         a web pane on a phone (MOBILE-PLAN.md §9)
  *   `PhoneQrScanSheet.tsx`     Add host's camera, reading the pairing code the Mac draws
  *   `qr-camera.ts`             the camera and the QR reader behind it
- *   `ui.tsx`                   the sheet, the thumb button, the safe-area insets
+ *   `ui.tsx`                   the older sheet, the thumb button, the safe-area insets
  *   `testing.ts`               a fake phone window for jsdom
  */
 
 export {
-    DEFAULT_PHONE_VIEW_MODE,
-    PHONE_VIEW_MODE_KEY,
-    isPhoneViewMode,
     phoneVisiblePaneIDs,
-    readStoredViewMode,
     resolveShownPane,
     usePhoneView,
-    writeStoredViewMode,
     type PhoneRemoteSelection,
-    type PhoneScreen,
     type PhoneView,
     type PhoneViewMode,
     type PhoneVisibleInput,
@@ -44,10 +42,48 @@ export {
 } from './view';
 
 export {
+    DEFAULT_PHONE_ROOT,
+    PHONE_ROOTS,
+    isPhoneRoot,
+    navAtRoot,
+    navBack,
+    navFromPush,
+    navInLayout,
+    navInSession,
+    navScreen,
+    navSheet,
+    navTruncated,
+    navWithLayout,
+    navWithSession,
+    navWithSettings,
+    navWithSheet,
+    navWithoutLayout,
+    navWithoutSheet,
+    rootNav,
+    type PhoneNav,
+    type PhoneNavEntry,
+    type PhoneNavScreen,
+    type PhoneRoot
+} from './nav';
+
+export {
+    PHONE_NAV_HISTORY_STATE,
+    defaultPhoneHistory,
+    navHistoryDepth,
+    navHistoryState,
+    usePhoneNavHistory,
+    type PhoneHistoryLike,
+    type UsePhoneNavHistoryOptions
+} from './nav-history';
+
+export {
     PHONE_PLACE_KEY,
+    PHONE_ROOT_KEY,
     isPhonePlace,
     readStoredPlace,
+    readStoredRoot,
     writeStoredPlace,
+    writeStoredRoot,
     type PhonePlace
 } from './place';
 
@@ -73,16 +109,7 @@ export {
     type PhoneShellProps
 } from './PhoneShell';
 
-export {
-    PHONE_SHEET_HISTORY_STATE,
-    defaultSheetHistory,
-    isSheetHistoryState,
-    useSheetHistory,
-    type SheetHistory,
-    type SheetHistoryLike
-} from './sheet-history';
-
-export { noteWaiting, phoneAttention, resetWaitingClock, waitedFor, type PhoneAttention, type PhoneAttentionItem } from './attention';
+export { ageWords, noteWaiting, phoneAttention, resetWaitingClock, waitedFor, waitingSince, type PhoneAttention, type PhoneAttentionItem } from './attention';
 export { usePhoneFleet, type PhoneHostReading } from './fleet';
 export { PHONE_NEW_PANE_OPTIONS, openPhonePane, type PhoneNewPaneKind } from './new-pane';
 export { PhoneRemoteWorkspace, remoteShownPane, type PhoneRemoteWorkspaceProps } from './PhoneRemoteWorkspace';
@@ -100,5 +127,14 @@ export {
 export { PhoneMenuSheet, type PhoneMenuItem, type PhoneMenuSheetProps } from './PhoneMenuSheet';
 export { PhonePromptSheet, type PhonePromptSheetProps } from './PhonePromptSheet';
 export { PHONE_ROW_MIN_PX, PHONE_SAFE_AREA, PhoneButton, PhoneRow, PhoneSheet, PhoneSheetHeader, statusDotColor } from './ui';
+export * as PhoneKit from './kit';
+export { PhoneInbox, type PhoneInboxProps } from './inbox/PhoneInbox';
+export { PhoneWorkspaces, type PhoneWorkspacesProps } from './workspaces/PhoneWorkspaces';
+export { PhoneSettings, type PhoneSettingsProps } from './settings/PhoneSettings';
+export { PhoneDock, type PhoneDockProps } from './session/PhoneDock';
+export { PhoneSessionAltView, type PhoneSessionAltViewProps } from './session/PhoneSessionAltView';
+export { sessionViewModes, usePhoneSessionView, type PhoneSessionView, type PhoneSessionViewMode } from './session/session-view';
+export { PhoneSwitcherSheet, type PhoneSwitcherSheetProps } from './switcher/PhoneSwitcherSheet';
+export { PhoneBottomBar, type PhoneBottomBarProps } from './PhoneBottomBar';
 
 export { FAKE_PHONE_VIEWPORT, createFakePhoneWindow, type FakePhoneWindow, type FakePhoneWindowInit } from './testing';

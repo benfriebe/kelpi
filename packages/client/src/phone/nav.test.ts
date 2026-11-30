@@ -1,0 +1,147 @@
+/**
+ * The phone's stack (`nav.ts`): two roots, the session and Settings pushed over them, the layout
+ * grid right above a session, and at most one sheet, always on top. These pin the moves between
+ * them, which are the whole of "Back always goes back".
+ */
+
+import { describe, expect, it } from 'vitest';
+
+import {
+    LAYOUT_ENTRY,
+    SESSION_ENTRY,
+    SETTINGS_ENTRY,
+    isPhoneRoot,
+    navAtRoot,
+    navBack,
+    navFromPush,
+    navInLayout,
+    navInSession,
+    navScreen,
+    navSheet,
+    navTruncated,
+    navWithLayout,
+    navWithSession,
+    navWithSettings,
+    navWithSheet,
+    navWithoutLayout,
+    navWithoutSheet,
+    rootNav,
+    sheetEntry,
+    type PhoneNav
+} from './nav';
+
+const inbox = rootNav('inbox');
+const session: PhoneNav = { root: 'inbox', stack: [SESSION_ENTRY] };
+
+describe('roots', () => {
+    it('are Inbox and Workspaces, with nothing over them', () => {
+        expect(isPhoneRoot('inbox')).toBe(true);
+        expect(isPhoneRoot('workspaces')).toBe(true);
+        expect(isPhoneRoot('landing')).toBe(false);
+        expect(navScreen(inbox)).toBe('inbox');
+        expect(navInSession(inbox)).toBe(false);
+        expect(navSheet(inbox)).toBeNull();
+    });
+
+    it('switch without a push, and a switch drops whatever was over the old one', () => {
+        expect(navAtRoot(inbox, 'workspaces')).toEqual({ root: 'workspaces', stack: [] });
+        expect(navAtRoot(session, 'workspaces')).toEqual({ root: 'workspaces', stack: [] });
+        expect(navAtRoot(inbox)).toBe(inbox);
+    });
+
+    it('have nothing to go back to', () => {
+        expect(navBack(inbox)).toBe(inbox);
+    });
+});
+
+describe('the session', () => {
+    it('is pushed over the root it was opened from', () => {
+        const pushed = navWithSession(rootNav('workspaces'));
+        expect(pushed).toEqual({ root: 'workspaces', stack: [SESSION_ENTRY] });
+        expect(navScreen(pushed)).toBe('session');
+        expect(navInSession(pushed)).toBe(true);
+        expect(navBack(pushed)).toEqual(rootNav('workspaces'));
+    });
+
+    it('replaces a sheet that opened it, rather than stacking over the sheet', () => {
+        const fromSearch = navWithSession(navWithSheet(inbox, 'jump'));
+        expect(fromSearch.stack).toEqual([SESSION_ENTRY]);
+    });
+
+    it('is gone back to, not pushed again, from anything above it', () => {
+        const above: PhoneNav = { root: 'inbox', stack: [SESSION_ENTRY, LAYOUT_ENTRY, sheetEntry('jump')] };
+        expect(navWithSession(above).stack).toEqual([SESSION_ENTRY]);
+        expect(navWithSession(session)).toBe(session);
+    });
+
+    it('opens from a push notification with the Inbox beneath it, wherever the phone was', () => {
+        const pushed = navFromPush();
+        expect(pushed).toEqual({ root: 'inbox', stack: [SESSION_ENTRY] });
+        expect(navBack(pushed)).toEqual(rootNav('inbox'));
+    });
+});
+
+describe('the layout grid', () => {
+    it('sits right above the session, and Back (or Done) leaves it for one pane', () => {
+        const grid = navWithLayout(session);
+        expect(grid.stack).toEqual([SESSION_ENTRY, LAYOUT_ENTRY]);
+        expect(navInLayout(grid)).toBe(true);
+        expect(navScreen(grid)).toBe('session');
+        expect(navBack(grid)).toEqual(session);
+        expect(navWithoutLayout(grid)).toEqual(session);
+    });
+
+    it('replaces the switcher that asked for it', () => {
+        const grid = navWithLayout(navWithSheet(session, 'switcher'));
+        expect(grid.stack).toEqual([SESSION_ENTRY, LAYOUT_ENTRY]);
+    });
+
+    it('needs a session', () => {
+        expect(navWithLayout(inbox)).toBe(inbox);
+        expect(navWithoutLayout(session)).toBe(session);
+    });
+});
+
+describe('sheets', () => {
+    it('push one entry, and a second sheet takes the first one’s place', () => {
+        const one = navWithSheet(session, 'switcher');
+        expect(one.stack).toHaveLength(2);
+        expect(navSheet(one)).toBe('switcher');
+        expect(navScreen(one)).toBe('session');
+        const two = navWithSheet(one, 'tab');
+        expect(two.stack).toHaveLength(2);
+        expect(navSheet(two)).toBe('tab');
+        expect(navWithSheet(two, 'tab')).toBe(two);
+    });
+
+    it('close by popping their entry, and closing with none open changes nothing', () => {
+        expect(navWithoutSheet(navWithSheet(session, 'menu'))).toEqual(session);
+        expect(navWithoutSheet(session)).toBe(session);
+    });
+});
+
+describe('Settings', () => {
+    it('is pushed over a root or over the session, replacing the sheet that asked for it', () => {
+        expect(navWithSettings(rootNav('workspaces')).stack).toEqual([SETTINGS_ENTRY]);
+        const fromMenu = navWithSettings(navWithSheet(session, 'menu'));
+        expect(fromMenu.stack).toEqual([SESSION_ENTRY, SETTINGS_ENTRY]);
+        expect(navScreen(fromMenu)).toBe('settings');
+        // The session stays in the stack under it, mounted and streaming.
+        expect(navInSession(fromMenu)).toBe(true);
+        expect(navBack(fromMenu)).toEqual(session);
+    });
+
+    it('is not pushed twice', () => {
+        const once = navWithSettings(inbox);
+        expect(navWithSettings(navWithSheet(once, 'notifications'))).toEqual(once);
+    });
+});
+
+describe('the history’s back gesture', () => {
+    it('keeps the first levels the history landed on', () => {
+        const deep: PhoneNav = { root: 'inbox', stack: [SESSION_ENTRY, LAYOUT_ENTRY, sheetEntry('menu')] };
+        expect(navTruncated(deep, 2).stack).toEqual([SESSION_ENTRY, LAYOUT_ENTRY]);
+        expect(navTruncated(deep, 0)).toEqual(inbox);
+        expect(navTruncated(deep, 5)).toBe(deep);
+    });
+});

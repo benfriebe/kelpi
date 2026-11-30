@@ -3,7 +3,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { makeSandbox, startDaemon, waitForHealthz, makeCli, PROTOCOL_VERSION, WS_PROTOCOL_VERSION } from '../ui-audit/lib/stack.mjs';
-import { daemonIDFromSandbox, openPlacementSettings, phoneRevealWorkspace, phoneToLanding, restoreBundledSlots } from '../ui-audit/lib/workbench.mjs';
+import { daemonIDFromSandbox, openPlacementSettings, phoneRevealWorkspace, phoneToRoot, restoreBundledSlots } from '../ui-audit/lib/workbench.mjs';
 
 export const covers = ['examples/plugins/chrome-lab/', 'packages/plugin-sdk/', 'packages/client/src/features/',
     'packages/client/src/plugins/', 'packages/client/src/interaction/', 'packages/client/src/App.tsx', 'packages/client/src/chrome/', 'examples/plugins/agent-board/', 'examples/plugins/ui-lab/'];
@@ -176,16 +176,16 @@ export default async function ({ page, cli, sandbox, rec, d }) {
         await page.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
         await page.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 });
         const phoneRow = `[data-testid="phone-shell"] [data-workspace-id="${remoteWorkspace.workspace_id}"]`;
-        // Home shows one host's workspaces: page it to the host that holds this one.
+        // The Workspaces root lists every host's workspaces: bring this one's row on screen.
         await phoneRevealWorkspace(page, d, remoteWorkspace.workspace_id);
         if (!await d.settleDom(page, `document.querySelector(${JSON.stringify(phoneRow)})`)) throw new Error('Phone workspace picker did not appear');
-        await page.click(phoneRow); await page.click('[data-testid="phone-title"]');
+        await page.click(phoneRow); await page.click('[data-testid="phone-switcher-pill"]');
         await d.settleDom(page, `document.querySelector('[data-testid="phone-pane-show-${remotePane.paneID}"]')`);
         await page.click(`[data-testid="phone-pane-show-${remotePane.paneID}"]`);
         rec.check('phone panes report desktop chrome unavailable instead of exposing hidden sidebar controls', await check(remoteFrame, `kelpi.ui.getChrome().then(() => false, error => error.message.includes('unavailable'))`));
-        // Back to the landing page BEFORE the window widens again, while the shell is still
+        // Back to a root BEFORE the window widens again, while the shell is still
         // mounted: it is the one tap that forgets where this scenario took the phone.
-        if (!await phoneToLanding(page, d, { note: rec.note })) rec.note('the phone shell did not return to its landing page; the next phone scenario may open where this one left it');
+        if (!await phoneToRoot(page, d, { note: rec.note })) rec.note('the phone shell did not return to a root; the next phone scenario may open where this one left it');
         await page.send('Emulation.clearDeviceMetricsOverride');
         await page.send('Emulation.setTouchEmulationEnabled', { enabled: false });
         await page.send('Page.navigate', { url: originalURL }); await ready();
@@ -214,7 +214,7 @@ export default async function ({ page, cli, sandbox, rec, d }) {
         // First, while the shell is still mounted and the host it is on is still configured: the
         // config restore below takes that host out of the navigation and the widening after it
         // unmounts the shell, and neither can be undone from here (#205, `lib/workbench.mjs`).
-        await safely('the phone returns to its landing page', async () => { if (!await phoneToLanding(page, d, { note: message => rec.note(`cleanup: ${message}`) })) rec.note('cleanup: the phone shell never reached its landing page'); });
+        await safely('the phone returns to a root', async () => { if (!await phoneToRoot(page, d, { note: message => rec.note(`cleanup: ${message}`) })) rec.note('cleanup: the phone shell never reached a root'); });
         // The app settings this scenario wrote (`show-system-stats`) live in the config file, so
         // putting the file back is what reverts them; the daemon watches it (§1.4).
         await safely('the config file goes back', () => fs.writeFileSync(sandbox.configPath, config));

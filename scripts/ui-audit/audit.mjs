@@ -1265,35 +1265,34 @@ const PHONE_VIEWPORT = { width: 390, height: 844, deviceScaleFactor: 3 };
  * a coarse pointer, deliberately, so that a narrow desktop window stays a desktop.
  */
 /**
- * Where a phone step's shell OPENS (B7).
+ * Where a phone step's shell OPENS.
  *
- * The phone shell has three top-level states, and the first one is a LANDING page listing the
- * hosts: a phone with nothing remembered has never been anywhere, so that is where it starts
+ * The phone shell has two roots (Inbox, Workspaces) and a SESSION pushed over them: a phone with
+ * nothing remembered has never been anywhere, so it starts on its Inbox
  * (`packages/client/src/phone/place.ts`). Every phone step but `phone-landing` is about a pane, so
- * the seed here says "the person was on the origin", written BEFORE the viewport flips because the
- * shell reads it on the desktop-to-phone edge. The workspace id is read out of the sidebar's own
+ * the seed here says "the person was in a session on the origin", written BEFORE the viewport
+ * flips because the shell reads it on the desktop-to-phone edge. The workspace id is read out of the sidebar's own
  * active row; an empty one still means "the origin", and the client fills the real id in as soon
- * as it has a workspace. `phone-key-bar-split` already sets `kelpi.phone.view-mode` by hand for
- * the same class of reason; this is the one every step needs, so it lives in the shared helper.
+ * as it has a workspace. This is the one seed every step needs, so it lives in the shared helper.
  *
  * `place: null` removes the key instead, which is a phone that has never been opened.
  */
 const PHONE_PLACE_KEY = 'kelpi.phone.last-place';
 
 /**
- * The phone's OWN host list, and which host its Home is on.
+ * The phone's OWN host list, and the root it was last on.
  *
  * `kelpi.phone.hosts` is a paired device's list of daemons, each with its pairing URL; the shell
- * dials every entry. A step that wants a SECOND host in the picker seeds one here, because the lane
- * only ever has the origin - there is one daemon under an audit run - and "the host on screen, and
- * another one out of reach" cannot be measured against a list of one. `kelpi.phone.home-host` is
- * the host Home's pager was last on (`packages/client/src/phone/place.ts`).
+ * dials every entry. A step that wants a SECOND host in the switcher seeds one here, because the
+ * lane only ever has the origin - there is one daemon under an audit run - and "the host on screen,
+ * and another one out of reach" cannot be measured against a list of one. `kelpi.phone.root` is
+ * the root the bottom bar last chose (`packages/client/src/phone/place.ts`).
  *
  * Both are cleared by `clearPhoneEmulation`, with the place, so nothing a phone step seeds leaks
  * into the next step - phone or desktop.
  */
 const PHONE_HOSTS_KEY = 'kelpi.phone.hosts';
-const PHONE_HOME_HOST_KEY = 'kelpi.phone.home-host';
+const PHONE_ROOT_KEY = 'kelpi.phone.root';
 
 async function seedPhoneHosts(page, hosts) {
     await page.eval(
@@ -1301,7 +1300,7 @@ async function seedPhoneHosts(page, hosts) {
             try {
                 if (${hosts === null ? 'true' : 'false'}) {
                     localStorage.removeItem(${JSON.stringify(PHONE_HOSTS_KEY)});
-                    localStorage.removeItem(${JSON.stringify(PHONE_HOME_HOST_KEY)});
+                    localStorage.removeItem(${JSON.stringify(PHONE_ROOT_KEY)});
                     return 'cleared';
                 }
                 localStorage.setItem(${JSON.stringify(PHONE_HOSTS_KEY)}, ${JSON.stringify(JSON.stringify(hosts ?? []))});
@@ -1369,6 +1368,24 @@ async function tapPhoneTarget(page, recorder, selector, label) {
     await sleep(150);
     await page.tap(selector);
     return true;
+}
+
+/**
+ * The session's layout grid (the rebuild's DESIGN.md D2): "Show layout" in the switcher the pill
+ * opens, and Done to go back to one pane. The phone used to do both with one header toggle; the
+ * steps that drove it go through this instead, so the grid is reached the way a person reaches it.
+ */
+async function phoneShowLayout(page, show) {
+    if (!show) {
+        await page.tap('[data-testid="phone-layout-done"]');
+        return;
+    }
+    await page.tap('[data-testid="phone-switcher-pill"]');
+    await page.waitFor(`document.querySelector('[data-testid="phone-switcher-show-layout"]') !== null`, {
+        timeoutMs: 8000,
+        label: "the switcher's Show layout"
+    });
+    await page.tap('[data-testid="phone-switcher-show-layout"]');
 }
 
 async function seedPhonePlace(page, place) {
@@ -33156,12 +33173,10 @@ function buildFlows(ctx) {
 
                 /*
                  * B1: under the phone form factor the assembly renders the phone shell, whose
-                 * default is ONE pane (`phone/view.ts`). This step is about a split GRID, so it
-                 * asks for the layout mode through the shell's own remembered choice - read on
-                 * the desktop-to-phone edge - and puts the choice back in the `finally`.
+                 * session shows ONE pane (`phone/view.ts`). This step is about a split GRID, so once
+                 * the phone is up it asks for the grid the way a person does: the switcher's Show
+                 * layout. The grid is not remembered, so there is nothing to put back.
                  */
-                const viewModeBefore = String(await view.eval(`localStorage.getItem('kelpi.phone.view-mode') ?? ''`));
-                await view.eval(`localStorage.setItem('kelpi.phone.view-mode', 'layout')`);
 
                 try {
                     /*
@@ -33179,6 +33194,15 @@ function buildFlows(ctx) {
                     await runInTerminal(view, 'clear', { settleMs: 400 });
 
                     await emulatePhone(view);
+                    await view.waitFor(`document.querySelector('[data-testid="phone-switcher-pill"]') !== null`, {
+                        timeoutMs: 20_000,
+                        label: 'the phone session'
+                    });
+                    await phoneShowLayout(view, true);
+                    await view.waitFor(`document.querySelector('[data-testid="pane-grid"]') !== null`, {
+                        timeoutMs: 10_000,
+                        label: 'the layout grid'
+                    });
                     await view.waitFor(`document.querySelector('[data-terminal-key-bar]') !== null`, {
                         timeoutMs: 20_000,
                         label: 'the key bar to mount under the phone viewport'
@@ -33495,13 +33519,6 @@ function buildFlows(ctx) {
                     await fakeKeyboard(false);
                     await sleep(500);
                 } finally {
-                    // B1: the view mode is put back before anything else, so the next phone step
-                    // opens the shell in the mode this window had.
-                    await view
-                        .eval(
-                            `(() => { const v = ${JSON.stringify(viewModeBefore)}; if (v === '') localStorage.removeItem('kelpi.phone.view-mode'); else localStorage.setItem('kelpi.phone.view-mode', v); })()`
-                        )
-                        .catch(() => {});
                     /*
                      * Belt and braces, in the order that keeps the next step honest: the viewport
                      * shadow first (a window that lies about its own height poisons every later
@@ -34397,22 +34414,25 @@ function buildFlows(ctx) {
         },
 
         /*
-         * B1/B2/B3 (docs/MOBILE-PLAN.md) plus the owner's layout toggle: the phone SHELL. Under
-         * the phone form factor the assembly renders `phone/PhoneShell.tsx` instead of the
-         * desktop's title bar, sidebar, grid, inspector and footer, and this is the live proof.
+         * The phone SHELL, rebuilt (the phone UI rebuild's task A1: two roots, a pushed session,
+         * sheets over anything). Under the phone form factor the assembly renders
+         * `phone/PhoneShell.tsx` instead of the desktop's title bar, sidebar, grid, inspector and
+         * footer, and this is the live proof of the session: its header, its toolbar, the
+         * switcher sheet the toolbar's pill opens, the layout grid behind the switcher's Show
+         * layout, and the history entry every level owns.
          *
          * A phone-lane step, so it owes the lane's clause: it borrows the widest shell pane and
-         * focuses it at desktop size (the shell shows the FOCUSED pane, so the borrowed pane is
-         * the one on screen), moves focus to a sibling through the pane sheet and moves it BACK
-         * through the same sheet, so the roster, the focused pane and the active workspace read
-         * either side are byte-identical. Nothing is provisioned, no setting is written, and the
-         * view mode is toggled to the layout and back so the remembered choice is what it was.
-         * The emulation is cleared in a `finally`.
+         * focuses it at desktop size (the session shows the FOCUSED pane, so the borrowed pane is
+         * the one on screen), moves focus to a sibling through the switcher and moves it BACK
+         * through the same switcher, so the roster, the focused pane and the active workspace read
+         * either side are byte-identical. Nothing is provisioned and no setting is written; the
+         * layout grid is not remembered, so going there and back leaves nothing behind. The
+         * emulation is cleared in a `finally`.
          */
         {
             id: 'phone-shell',
             expect:
-                'Under a 390x844 phone viewport the desktop chrome (title bar, sidebar, pane grid, status footer) is gone and the phone shell is on screen: a pane header whose controls are all at least 44 px tall, a location bar at the bottom naming the active workspace and the focused pane, and exactly ONE pane body - the focused pane\'s - filling the content box. The view toggle switches to the full layout (the workspace\'s own pane grid with every pane body) and back to one pane, remembering the choice. The bar\'s host segment opens the picker at its Hosts level (never an edge swipe, which is the phone\'s own back gesture): a card above the bar listing the origin as the current host and a second, unreachable host that says how to reach it, each row at least 44 px, with Scan code and Paste URL under them. It closes on its scrim. The bar\'s pane segment opens the picker at its Panes level, listing every pane of the workspace with the shown one marked; tapping a sibling row focuses it (the sibling\'s body replaces the shown one, the bar renames) and the daemon zooms nothing. With the emulation cleared the desktop tree is back and the roster, the focused pane and the active workspace are exactly what they were.',
+                'Under a 390x844 phone viewport the desktop chrome (title bar, sidebar, pane grid, status footer) is gone and the phone session is on screen: a header naming the focused pane in words (never a path) with every control at least 44 px, a toolbar at the bottom whose pill names the active workspace and the focused pane, and exactly ONE pane body - the focused pane\'s - filling the content box. Each level is one history entry. The pill opens the switcher sheet: it takes focus, lists every pane of the workspace with the shown one marked, and lists the second, unreachable host with how to reach it, every row at least 44 px; it closes on Escape. Its Show layout draws the workspace\'s own pane grid with every pane body, and Done returns to one pane, the same one, with nothing remembered. Tapping a sibling\'s row in the switcher focuses it (the sibling\'s body replaces the shown one, the pill follows) and the daemon zooms nothing. With the emulation cleared the desktop tree is back and the roster, the focused pane and the active workspace are exactly what they were.',
             async run(recorder) {
                 // `reattach-after-relaunch` replaces the CDP session, and this step is after it.
                 const view = runtime.page ?? page;
@@ -34442,10 +34462,13 @@ function buildFlows(ctx) {
                                 `(() => {
                                     const shell = document.querySelector('[data-testid="phone-shell"]');
                                     const header = document.querySelector('[data-testid="phone-header"]');
+                                    const pill = document.querySelector('[data-testid="phone-switcher-pill"]');
+                                    const toolbar = document.querySelector('[data-testid="phone-session-toolbar"]');
                                     const bodies = Array.from(document.querySelectorAll('[data-testid^="pane-body-"]')).map((el) => el.getAttribute('data-testid').slice('pane-body-'.length));
                                     const controls = header === null ? [] : Array.from(header.querySelectorAll('button')).map((el) => ({ id: el.getAttribute('data-testid'), h: Math.round(el.getBoundingClientRect().height), w: Math.round(el.getBoundingClientRect().width) }));
                                     return JSON.stringify({
                                         shell: shell !== null,
+                                        screen: shell?.getAttribute('data-phone-screen') ?? '(none)',
                                         mode: shell?.getAttribute('data-phone-mode') ?? '(none)',
                                         host: shell?.getAttribute('data-phone-host') ?? '(none)',
                                         topBar: document.querySelector('[data-testid="top-bar"]') !== null,
@@ -34455,11 +34478,12 @@ function buildFlows(ctx) {
                                         headerHeight: header === null ? 0 : Math.round(header.getBoundingClientRect().height),
                                         controls,
                                         bodies,
-                                        title: (document.querySelector('[data-testid="phone-title-workspace"]')?.textContent ?? '').trim(),
-                                        paneTitle: (document.querySelector('[data-testid="phone-bar-pane-title"]')?.textContent ?? '').trim(),
-                                        headerPane: document.querySelector('[data-testid="phone-bar-pane-title"]')?.getAttribute('data-pane-id') ?? '',
-                                        picker: document.querySelector('[data-testid="phone-picker"]') !== null,
-                                        paneSheet: document.querySelector('[data-testid="phone-picker"]') !== null,
+                                        title: (document.querySelector('[data-testid="phone-switcher-pill-title"]')?.textContent ?? '').trim(),
+                                        paneTitle: (document.querySelector('[data-testid="phone-pane-title"]')?.textContent ?? '').trim(),
+                                        headerPane: pill?.getAttribute('data-pane-id') ?? '',
+                                        toolbar: toolbar === null ? null : { top: Math.round(toolbar.getBoundingClientRect().top), h: Math.round(toolbar.getBoundingClientRect().height) },
+                                        depth: (history.state && typeof history.state === 'object' ? history.state['kelpi.phone.nav'] : null) ?? 0,
+                                        switcher: document.querySelector('[data-testid="phone-switcher"]') !== null,
                                         contentBox: (() => { const el = document.querySelector('[data-testid="phone-content"]'); if (el === null) return null; const b = el.getBoundingClientRect(); return { x: Math.round(b.x), y: Math.round(b.y), w: Math.round(b.width), h: Math.round(b.height) }; })()
                                     });
                                 })()`
@@ -34467,31 +34491,31 @@ function buildFlows(ctx) {
                         )
                     );
 
-                // Focus at DESKTOP size: the shell shows the focused pane, so this is what puts
+                // Focus at DESKTOP size: the session shows the focused pane, so this is what puts
                 // the borrowed pane on screen once the viewport shrinks.
                 await focusPaneBody(view, paneID);
                 const rosterBefore = await readRoster();
                 recorder.note(`roster before: ${JSON.stringify(rosterBefore)}`);
                 /*
                  * The panes of the workspace ON SCREEN, which is what the phone's grid draws and
-                 * what its pane sheet lists - not the daemon's whole roster.
+                 * what its switcher lists - not the daemon's whole roster.
                  *
                  * `pane list --json` is every pane the daemon holds. In the lane, with one
                  * workspace, that is the same list; in a full run it is not. Measured 2026-09-08
                  * (`verify-latest` step 127): the workspace on screen had ONE pane and the global
-                 * list had 30-odd belonging to thirteen other workspaces, so "the workspace grid
-                 * with every pane body" compared a one-pane grid against all of them and failed on
-                 * a true statement. `--workspace` is the scope the assertion always meant; the DOM
-                 * roster is the fallback when no sidebar row is marked active, and it is the same
-                 * question asked of the client instead of the daemon.
+                 * list had 30-odd belonging to thirteen other workspaces. `--workspace` is the scope
+                 * the assertion always meant; the DOM roster is the fallback when no sidebar row is
+                 * marked active.
                  */
                 const workspacePaneRows =
                     rosterBefore.workspace.length === 0
                         ? (await cli.json(['pane', 'list', '--json'])).filter((pane) => rosterBefore.panes.includes(pane.id))
                         : await cli.json(['pane', 'list', '--workspace', rosterBefore.workspace, '--json']);
                 const workspacePanes = workspacePaneRows.map((pane) => String(pane.id));
+                /** The tab on screen: what the grid draws (the switcher lists every tab's panes). */
+                const onScreenPanes = workspacePaneRows.filter((pane) => pane.is_active_tab !== false).map((pane) => String(pane.id));
                 recorder.note(
-                    `the workspace on screen: ${rosterBefore.workspace || '(none marked active)'} with ${String(workspacePanes.length)} pane(s)`
+                    `the workspace on screen: ${rosterBefore.workspace || '(none marked active)'} with ${String(workspacePanes.length)} pane(s), ${String(onScreenPanes.length)} in the tab on screen`
                 );
                 const sibling = rosterBefore.panes.find((id) => id !== paneID && workspacePaneRows.some((pane) => pane.id === id && pane.type === 'shell'))
                     ?? rosterBefore.panes.find((id) => id !== paneID)
@@ -34500,11 +34524,10 @@ function buildFlows(ctx) {
 
                 try {
                     /*
-                     * B9 - a SECOND host, so the drawer's tree has something to keep shut. The
-                     * lane has one daemon, and "the host you are in is open, the others are shut"
-                     * cannot be measured against a list of one. Its URL is the discard port, which
-                     * refuses instantly: the section is real, shut, and honest about being out of
-                     * reach. `clearPhoneEmulation` removes it again in this step's `finally`.
+                     * A SECOND host, so the switcher's Other hosts has something to say about a
+                     * host out of reach. The lane has one daemon. Its URL is the discard port, which
+                     * refuses instantly: the row is real and honest about being out of reach.
+                     * `clearPhoneEmulation` removes it again in this step's `finally`.
                      */
                     await seedPhoneHosts(view, [{ id: 'audit-2', name: 'offsite', url: 'http://127.0.0.1:9/' }]);
                     await emulatePhone(view);
@@ -34514,10 +34537,10 @@ function buildFlows(ctx) {
                     });
                     await view.waitFor(`document.querySelector('[data-testid="pane-body-${paneID}"]') !== null`, {
                         timeoutMs: 10_000,
-                        label: 'the borrowed pane in the phone shell'
+                        label: 'the borrowed pane in the phone session'
                     });
                     const opened = await readShell();
-                    recorder.note(`the shell in pane mode: ${JSON.stringify(opened)}`);
+                    recorder.note(`the session: ${JSON.stringify(opened)}`);
                     await recorder.shot(view, 'phone-shell-pane');
 
                     recorder.check(
@@ -34526,109 +34549,73 @@ function buildFlows(ctx) {
                         `shell=${String(opened.shell)} topBar=${String(opened.topBar)} sidebar=${String(opened.sidebar)} grid=${String(opened.grid)} footer=${String(opened.footer)}`
                     );
                     recorder.check(
-                        'pane mode shows exactly one pane body, the focused pane, on the origin host',
-                        opened.mode === 'pane' && opened.host === 'origin' && opened.bodies.length === 1 && opened.bodies[0] === paneID,
-                        `mode=${String(opened.mode)} host=${String(opened.host)} bodies=${opened.bodies.join(',')}`
+                        'the session shows exactly one pane body, the focused pane, on the origin host',
+                        opened.screen === 'session' && opened.mode === 'pane' && opened.host === 'origin' && opened.bodies.length === 1 && opened.bodies[0] === paneID,
+                        `screen=${String(opened.screen)} mode=${String(opened.mode)} host=${String(opened.host)} bodies=${opened.bodies.join(',')}`
                     );
                     recorder.check(
-                        'the location bar names the active workspace and the shown pane',
-                        opened.title === rosterBefore.workspaceName || (opened.title.length > 0 && opened.headerPane === paneID),
+                        'the pill names the active workspace and the shown pane, and the header names the pane in words, never a path',
+                        opened.title.length > 0 && opened.headerPane === paneID && opened.paneTitle.length > 0 && !opened.paneTitle.startsWith('/') && !opened.paneTitle.startsWith('~'),
                         `title=${JSON.stringify(opened.title)} headerPane=${String(opened.headerPane)} paneTitle=${JSON.stringify(opened.paneTitle)}`
                     );
                     recorder.check(
                         'every header control is at least 44x44 CSS px',
-                        opened.controls.length >= 3 && opened.controls.every((control) => control.h >= 44 && control.w >= 44),
+                        opened.controls.length >= 2 && opened.controls.every((control) => control.h >= 44 && control.w >= 44),
                         opened.controls.map((control) => `${String(control.id)}:${String(control.w)}x${String(control.h)}`).join(' ')
                     );
                     recorder.check(
-                        'the content box spans the phone width below the header',
-                        opened.contentBox !== null && opened.contentBox.x === 0 && opened.contentBox.w === PHONE_VIEWPORT.width && opened.contentBox.y >= 44 && opened.contentBox.h > 300,
-                        JSON.stringify(opened.contentBox)
+                        'the content box spans the phone width between the header and the toolbar',
+                        opened.contentBox !== null &&
+                            opened.contentBox.x === 0 &&
+                            opened.contentBox.w === PHONE_VIEWPORT.width &&
+                            opened.contentBox.y >= 44 &&
+                            opened.contentBox.h > 300 &&
+                            opened.toolbar !== null &&
+                            opened.toolbar.h >= 44 &&
+                            opened.contentBox.y + opened.contentBox.h <= opened.toolbar.top,
+                        `content=${JSON.stringify(opened.contentBox)} toolbar=${JSON.stringify(opened.toolbar)}`
                     );
 
-                    // ── the layout toggle ──────────────────────────────────────────────
-                    await view.tap('[data-testid="phone-view-toggle"]');
-                    await view.waitFor(`document.querySelector('[data-testid="pane-grid"]') !== null`, {
+                    // ── the switcher, from the toolbar's pill ──────────────────────────
+                    await view.tap('[data-testid="phone-switcher-pill"]');
+                    await view.waitFor(`document.querySelector('[data-testid="phone-switcher"]') !== null`, {
                         timeoutMs: 8000,
-                        label: 'the full layout'
+                        label: 'the switcher'
                     });
-                    const layout = await readShell();
-                    recorder.note(`the shell in layout mode: ${JSON.stringify(layout)}`);
-                    await recorder.shot(view, 'phone-shell-layout');
-                    recorder.check(
-                        'the toggle shows the full layout: the workspace grid with every pane body',
-                        layout.mode === 'layout' && layout.grid === true && [...layout.bodies].sort().join(',') === [...workspacePanes].sort().join(','),
-                        `mode=${String(layout.mode)} bodies=${layout.bodies.join(',')} workspace=${workspacePanes.join(',')}`
-                    );
-                    const remembered = String(await view.eval(`localStorage.getItem('kelpi.phone.view-mode') ?? '(none)'`));
-                    recorder.check('the choice is remembered on the phone', remembered === 'layout', `stored: ${remembered}`);
-
-                    await view.tap('[data-testid="phone-view-toggle"]');
-                    await view.waitFor(`document.querySelector('[data-testid="pane-grid"]') === null`, {
-                        timeoutMs: 8000,
-                        label: 'one pane again'
-                    });
-                    const back = await readShell();
-                    recorder.check(
-                        'and back to one pane, the same one',
-                        back.mode === 'pane' && back.bodies.length === 1 && back.bodies[0] === paneID,
-                        `mode=${String(back.mode)} bodies=${back.bodies.join(',')}`
-                    );
-
-                    // ── the picker at its Hosts level, from the bar's host segment ─────
-                    await view.tap('[data-testid="phone-bar-host"]');
-                    await view.waitFor(`document.querySelector('[data-testid="phone-picker"]') !== null`, {
-                        timeoutMs: 8000,
-                        label: 'the picker'
-                    });
-                    const readPicker = async () =>
+                    const readSwitcher = async () =>
                         JSON.parse(
                             String(
                                 await view.eval(
                                     `(() => {
-                                        const panel = document.querySelector('[data-testid="phone-picker-panel"]');
-                                        const bar = document.querySelector('[data-testid="phone-location-bar"]');
+                                        const panel = document.querySelector('[data-testid="phone-switcher-panel"]');
                                         const box = panel.getBoundingClientRect();
-                                        const read = (key) => {
-                                            const el = document.querySelector('[data-testid="phone-host-' + key + '"]');
-                                            if (el === null) return null;
-                                            const row = el.querySelector('[data-testid="phone-picker-host-' + key + '"]');
-                                            return {
-                                                kind: el.getAttribute('data-host-kind'),
-                                                status: el.getAttribute('data-status') ?? '',
-                                                current: row?.getAttribute('data-current') ?? '',
-                                                text: (row?.textContent ?? '').trim(),
-                                                h: row === null ? 0 : Math.round(row.getBoundingClientRect().height)
-                                            };
-                                        };
+                                        const second = document.querySelector('[data-testid="phone-switcher-host-phone:audit-2"]');
                                         return JSON.stringify({
-                                            level: document.querySelector('[data-testid="phone-picker-tabs"]')?.getAttribute('data-level') ?? '',
-                                            panel: { x: Math.round(box.x), y: Math.round(box.y), w: Math.round(box.width), h: Math.round(box.height), bottom: Math.round(box.bottom) },
-                                            barTop: bar === null ? null : Math.round(bar.getBoundingClientRect().top),
-                                            origin: read('origin'),
-                                            second: read('phone:audit-2'),
-                                            scan: document.querySelector('[data-testid="phone-picker-scan"]') !== null,
-                                            paste: document.querySelector('[data-testid="phone-add-host"]') !== null,
+                                            detent: document.querySelector('[data-testid="phone-switcher"]')?.getAttribute('data-phone-sheet-detent') ?? '',
+                                            panel: { y: Math.round(box.y), h: Math.round(box.height), bottom: Math.round(box.bottom) },
+                                            rows: Array.from(document.querySelectorAll('[data-testid^="phone-pane-show-"]')).map((el) => ({ id: el.getAttribute('data-testid').slice('phone-pane-show-'.length), shown: el.getAttribute('data-shown'), h: Math.round(el.getBoundingClientRect().height) })),
+                                            second: second === null ? null : { text: (second.textContent ?? '').trim(), h: Math.round(second.getBoundingClientRect().height) },
+                                            depth: (history.state && typeof history.state === 'object' ? history.state['kelpi.phone.nav'] : null) ?? 0,
                                             modal: document.activeElement === panel
                                         });
                                     })()`
                                 )
                             )
                         );
-                    const picker = await readPicker();
-                    recorder.note(`the picker: ${JSON.stringify(picker)}`);
-                    await recorder.shot(view, 'phone-shell-drawer');
+                    const switcher = await readSwitcher();
+                    recorder.note(`the switcher: ${JSON.stringify(switcher)}`);
+                    await recorder.shot(view, 'phone-shell-pane-sheet');
                     recorder.check(
-                        'the picker floats above the location bar at its Hosts level, the origin marked current, with Scan code and Paste URL',
-                        picker.level === 'hosts' &&
-                            picker.barTop !== null &&
-                            picker.panel.bottom <= picker.barTop &&
-                            picker.origin !== null &&
-                            picker.origin.current === 'true' &&
-                            picker.origin.h >= 44 &&
-                            picker.scan === true &&
-                            picker.paste === true,
-                        JSON.stringify(picker)
+                        'the switcher opens at its medium detent as one more history entry, and takes focus so Escape and the keyboard are its own',
+                        switcher.detent === 'medium' && switcher.depth === opened.depth + 1 && switcher.modal === true,
+                        `detent=${String(switcher.detent)} depth ${String(opened.depth)} -> ${String(switcher.depth)} modal=${String(switcher.modal)}`
+                    );
+                    recorder.check(
+                        'the switcher lists every pane of the workspace, the shown one marked, every row at least 44 px',
+                        [...switcher.rows.map((row) => row.id)].sort().join(',') === [...workspacePanes].sort().join(',') &&
+                            switcher.rows.filter((row) => row.shown === 'true').map((row) => row.id).join(',') === paneID &&
+                            switcher.rows.every((row) => row.h >= 44),
+                        `rows=${switcher.rows.map((row) => `${row.id}:${String(row.shown)}:${String(row.h)}`).join(' ')} workspace=${workspacePanes.join(',')}`
                     );
                     /*
                      * The seeded second host refuses instantly, so it sits in `reconnecting`
@@ -34637,58 +34624,62 @@ function buildFlows(ctx) {
                      */
                     const notReachable = ['unreachable', 'connecting…', 'reconnecting…', 'refused'];
                     recorder.check(
-                        'the unreachable host is listed, not current, and says how to reach it',
-                        picker.second !== null &&
-                            picker.second.current === 'false' &&
-                            picker.second.kind === 'phone' &&
-                            notReachable.some((word) => picker.second.text.includes(word)) &&
-                            picker.second.h >= 44,
-                        JSON.stringify(picker.second)
+                        'the unreachable host is listed under Other hosts and says how to reach it',
+                        switcher.second !== null && notReachable.some((word) => switcher.second.text.includes(word)) && switcher.second.h >= 44,
+                        JSON.stringify(switcher.second)
                     );
-                    recorder.check('the picker took focus, so Escape and the keyboard are its own', picker.modal === true, `activeElement is the panel: ${String(picker.modal)}`);
-                    // Escape rather than a scrim tap: the card can cover the scrim's centre, where a tap lands.
                     await view.key('Escape');
-                    await view.waitFor(`document.querySelector('[data-testid="phone-picker"]') === null`, {
+                    await view.waitFor(`document.querySelector('[data-testid="phone-switcher"]') === null`, {
                         timeoutMs: 8000,
-                        label: 'the picker to close on its scrim'
+                        label: 'the switcher to close on Escape'
                     });
-
-                    // No edge swipe: on the owner's phone the edge is the system's back gesture
-                    // (device round, 2026-09-08), so the bar is the picker's only opener and a
-                    // swipe from the edge is left to the OS.
-                    // ── the picker at its Panes level, and a switch to a sibling ───────
-                    await view.tap('[data-testid="phone-title"]');
-                    await view.waitFor(`document.querySelector('[data-testid="phone-pane-list"]') !== null`, {
-                        timeoutMs: 8000,
-                        label: 'the picker at its Panes level'
-                    });
-                    const sheet = JSON.parse(
-                        String(
-                            await view.eval(
-                                `JSON.stringify({
-                                    rows: Array.from(document.querySelectorAll('[data-testid^="phone-pane-row-"]')).map((el) => ({ id: el.getAttribute('data-testid').slice('phone-pane-row-'.length), shown: el.getAttribute('data-shown') })),
-                                    heights: Array.from(document.querySelectorAll('[data-testid^="phone-pane-show-"]')).map((el) => Math.round(el.getBoundingClientRect().height))
-                                })`
-                            )
-                        )
-                    );
-                    recorder.note(`the pane sheet: ${JSON.stringify(sheet)}`);
-                    await recorder.shot(view, 'phone-shell-pane-sheet');
+                    await sleep(300);
+                    const closed = await readShell();
                     recorder.check(
-                        'the picker lists every pane of the workspace, the shown one marked, every row at least 44 px',
-                        [...sheet.rows.map((row) => row.id)].sort().join(',') === [...workspacePanes].sort().join(',') &&
-                            sheet.rows.filter((row) => row.shown === 'true').map((row) => row.id).join(',') === paneID &&
-                            sheet.heights.every((height) => height >= 44),
-                        `rows=${sheet.rows.map((row) => `${row.id}:${String(row.shown)}`).join(' ')} heights=${sheet.heights.join(',')}`
+                        'closing the switcher takes its history entry back, and only its entry',
+                        closed.depth === opened.depth && closed.screen === 'session',
+                        `depth ${String(opened.depth)} -> ${String(closed.depth)} screen=${String(closed.screen)}`
                     );
 
+                    // ── the layout grid, behind Show layout ────────────────────────────
+                    await phoneShowLayout(view, true);
+                    await view.waitFor(`document.querySelector('[data-testid="pane-grid"]') !== null`, {
+                        timeoutMs: 8000,
+                        label: 'the full layout'
+                    });
+                    const layout = await readShell();
+                    recorder.note(`the session in its layout: ${JSON.stringify(layout)}`);
+                    await recorder.shot(view, 'phone-shell-layout');
+                    recorder.check(
+                        'Show layout draws the full layout: the grid of the tab on screen with every pane body, as one history entry',
+                        layout.mode === 'layout' && layout.grid === true && [...layout.bodies].sort().join(',') === [...onScreenPanes].sort().join(',') && layout.depth === opened.depth + 1,
+                        `mode=${String(layout.mode)} bodies=${layout.bodies.join(',')} tab=${onScreenPanes.join(',')} depth=${String(layout.depth)}`
+                    );
+                    await phoneShowLayout(view, false);
+                    await view.waitFor(`document.querySelector('[data-testid="pane-grid"]') === null`, {
+                        timeoutMs: 8000,
+                        label: 'one pane again'
+                    });
+                    await sleep(300);
+                    const back = await readShell();
+                    const remembered = String(await view.eval(`localStorage.getItem('kelpi.phone.view-mode') ?? '(none)'`));
+                    recorder.check(
+                        'and Done returns to one pane, the same one, with the grid remembered nowhere',
+                        back.mode === 'pane' && back.bodies.length === 1 && back.bodies[0] === paneID && remembered === '(none)' && back.depth === opened.depth,
+                        `mode=${String(back.mode)} bodies=${back.bodies.join(',')} stored=${remembered} depth=${String(back.depth)}`
+                    );
+
+                    // ── a switch to a sibling, through the switcher ────────────────────
                     if (sibling === null) {
                         recorder.note('no sibling pane on screen to switch to; the switch is covered by the jsdom suite');
-                        // Escape rather than a scrim tap: the card can cover the scrim's centre, where a tap lands.
-                        await view.key('Escape');
                     } else {
-                        // Under the thumb first: the list scrolls, and a workspace with more
-                        // panes than fit the card puts a row past the fold.
+                        await view.tap('[data-testid="phone-switcher-pill"]');
+                        await view.waitFor(`document.querySelector('[data-testid="phone-pane-show-${sibling}"]') !== null`, {
+                            timeoutMs: 8000,
+                            label: 'the switcher again'
+                        });
+                        // Under the thumb first: the list scrolls, and a workspace with more panes
+                        // than fit the sheet puts a row past the fold.
                         await tapPhoneTarget(view, recorder, `[data-testid="phone-pane-show-${sibling}"]`, "the sibling pane's row");
                         await view.waitFor(`document.querySelector('[data-testid="pane-body-${sibling}"]') !== null && document.querySelector('[data-testid="pane-body-${paneID}"]') === null`, {
                             timeoutMs: 8000,
@@ -34697,12 +34688,9 @@ function buildFlows(ctx) {
                         /*
                          * The switch must attach the new terminal ONCE, at the grid it will keep.
                          * Owner device round (2026-09-08): "garbage symbols flash into a pane when
-                         * swapping". Measured on the dev instance: the new pane attached at 53
-                         * rows and was resized to 50 about 200 ms later, because the key bar's
-                         * 45 px left the content box between the old engine's unregister and the
-                         * new one's register, so the first replay was reflowed. `PhoneKeyBar`'s
-                         * `reserve` holds the room; this samples the new pane's rows through the
-                         * settle and asserts one value, with no paint hold that ended on a timeout.
+                         * swapping". `PhoneKeyBar`'s `reserve` holds the bar's room across the
+                         * switch; this samples the new pane's rows through the settle and asserts
+                         * one value, with no paint hold that ended on a timeout.
                          */
                         if (siblingIsShell) {
                             const rowSamples = [];
@@ -34724,23 +34712,20 @@ function buildFlows(ctx) {
                                 `rows seen while live: ${[...liveRows].join(',') || '(none)'}; samples: ${rowSamples.join(' ')}`
                             );
                         } else {
-                            // A markdown or web pane has no terminal host or row count. The
-                            // switch itself is still checked below; the terminal grid property
-                            // is only meaningful for a shell sibling.
                             recorder.note(`pane ${sibling} is not a shell; terminal row sampling does not apply`);
                         }
                         const switched = await readShell();
                         const zoomed = (await cli.json(['pane', 'list', '--json'])).filter((pane) => pane.is_zoomed === true).length;
                         recorder.check(
-                            'tapping a sibling row focuses it: its body replaces the shown one, the header follows, nothing is zoomed',
-                            switched.bodies.length === 1 && switched.bodies[0] === sibling && switched.headerPane === sibling && switched.paneSheet === false && zoomed === 0,
-                            `bodies=${switched.bodies.join(',')} headerPane=${String(switched.headerPane)} sheet=${String(switched.paneSheet)} zoomed=${String(zoomed)}`
+                            'tapping a sibling row focuses it: its body replaces the shown one, the pill follows, nothing is zoomed',
+                            switched.bodies.length === 1 && switched.bodies[0] === sibling && switched.headerPane === sibling && switched.switcher === false && zoomed === 0,
+                            `bodies=${switched.bodies.join(',')} headerPane=${String(switched.headerPane)} switcher=${String(switched.switcher)} zoomed=${String(zoomed)}`
                         );
-                        // …and back, through the same picker, so the roster reads as it did.
-                        await view.tap('[data-testid="phone-title"]');
+                        // …and back, through the same switcher, so the roster reads as it did.
+                        await view.tap('[data-testid="phone-switcher-pill"]');
                         await view.waitFor(`document.querySelector('[data-testid="phone-pane-show-${paneID}"]') !== null`, {
                             timeoutMs: 8000,
-                            label: 'the picker again'
+                            label: 'the switcher a third time'
                         });
                         await tapPhoneTarget(view, recorder, `[data-testid="phone-pane-show-${paneID}"]`, "the borrowed pane's row");
                         await view.waitFor(`document.querySelector('[data-testid="pane-body-${paneID}"]') !== null`, {
@@ -34766,7 +34751,9 @@ function buildFlows(ctx) {
             }
         },
         /*
-         * B8 - the VIEW toggle keeps the pane's terminal (issue #120).
+         * B8 - one pane <-> the layout grid keeps the pane's terminal (issue #120). The rebuilt
+         * shell reaches the grid through the switcher's Show layout and leaves it with Done
+         * (`phoneShowLayout`); the step id is the old header toggle's, which the shard map names.
          *
          * Owner, real Android phone, device round 10: "there is still garbage landing into the
          * console when swapping between single and multi pane view." Round 9's fix (C9's key bar
@@ -34786,14 +34773,14 @@ function buildFlows(ctx) {
          * answered by nobody. `phone/PhoneShell.tsx` carries the fix and the reason.
          *
          * This step borrows the widest shell pane already on screen, provisions nothing, writes no
-         * setting (the view mode it toggles is toggled back, so the remembered choice is what it
-         * was), creates and destroys no pane or workspace, restores the pane's line discipline and
-         * leaves it at a prompt, and clears the emulation in a `finally`.
+         * setting (the grid is not remembered), creates and destroys no pane or workspace,
+         * restores the pane's line discipline and leaves it at a prompt, and clears the emulation
+         * in a `finally`.
          */
         {
             id: 'phone-view-toggle',
             expect:
-                'Tapping the phone\'s view toggle moves the pane between the full box and its cell in the layout WITHOUT rebuilding its terminal: through the whole round trip the pane stays live with its canvas drawn, exactly one terminal is mounted for it, and its resize count only ever grows - one settled resize each way, which is the same message a desktop divider drag sends. A raw reader running in the pane sees the toggle type nothing at all into the PTY, so no terminal response lands at the prompt. When the layout puts the pane back at the columns it started with, the screen after the round trip is byte-identical to the screen before it.',
+                'Show layout (in the session\'s switcher) and Done move the pane between the full box and its cell in the layout WITHOUT rebuilding its terminal: through the whole round trip the pane stays live with its canvas drawn, exactly one terminal is mounted for it, and its resize count only ever grows - one settled resize each way, which is the same message a desktop divider drag sends. A raw reader running in the pane sees the toggle type nothing at all into the PTY, so no terminal response lands at the prompt. When the layout puts the pane back at the columns it started with, the screen after the round trip is byte-identical to the screen before it.',
             async run(recorder) {
                 // `reattach-after-relaunch` replaces the CDP session, and this step is after it.
                 const view = runtime.page ?? page;
@@ -34835,8 +34822,8 @@ function buildFlows(ctx) {
                 const rosterBefore = await readRoster();
                 recorder.note(`roster before: ${JSON.stringify(rosterBefore)}`);
 
-                /** Toggle one way and sample the pane the whole time it is settling. */
-                const toggleAndSample = async (label, until) => {
+                /** Switch one way and sample the pane the whole time it is settling. */
+                const toggleAndSample = async (label, until, show) => {
                     const samples = [];
                     const sampler = (async () => {
                         for (let index = 0; index < 60; index += 1) {
@@ -34844,7 +34831,7 @@ function buildFlows(ctx) {
                             await sleep(25);
                         }
                     })();
-                    await view.tap('[data-testid="phone-view-toggle"]');
+                    await phoneShowLayout(view, show);
                     await view.waitFor(until, { timeoutMs: 8000, label });
                     await sampler;
                     return samples;
@@ -34880,7 +34867,8 @@ function buildFlows(ctx) {
 
                     const out = await toggleAndSample(
                         'the full layout',
-                        `document.querySelector('[data-testid="pane-grid"]') !== null`
+                        `document.querySelector('[data-testid="pane-grid"]') !== null`,
+                        true
                     );
                     const inLayout = await readPane();
                     recorder.note(`pane in the layout: ${JSON.stringify(inLayout)}`);
@@ -34889,7 +34877,8 @@ function buildFlows(ctx) {
 
                     const back = await toggleAndSample(
                         'one pane again',
-                        `document.querySelector('[data-testid="pane-grid"]') === null`
+                        `document.querySelector('[data-testid="pane-grid"]') === null`,
+                        false
                     );
                     await sleep(600);
                     const after = await readPane();
@@ -34971,10 +34960,10 @@ function buildFlows(ctx) {
                     await cli.ok(['pane', 'send', '--target', paneID, 'clear; stty -icanon -echo min 1; cat -v']);
                     await sleep(1500);
                     const rawBefore = await cli.ok(['pane', 'capture', '--target', paneID]);
-                    await view.tap('[data-testid="phone-view-toggle"]');
+                    await phoneShowLayout(view, true);
                     await view.waitFor(`document.querySelector('[data-testid="pane-grid"]') !== null`, { timeoutMs: 8000, label: 'the full layout, with the raw reader up' });
                     await sleep(1200);
-                    await view.tap('[data-testid="phone-view-toggle"]');
+                    await phoneShowLayout(view, false);
                     await view.waitFor(`document.querySelector('[data-testid="pane-grid"]') === null`, { timeoutMs: 8000, label: 'one pane again, with the raw reader up' });
                     await sleep(1200);
                     const rawAfter = await cli.ok(['pane', 'capture', '--target', paneID]);
@@ -35008,14 +34997,16 @@ function buildFlows(ctx) {
             }
         },
         /**
-         * B7 - the phone's landing page, and every pane type through the shell.
+         * The phone's ROOTS, and every pane type through the shell. (The id is the B7 step's, whose
+         * landing page the rebuild's two roots replaced; the shard map and the surface map name it.)
          *
-         * Owner, 2026-09-08, after driving the B1 shell on a real Android phone: a landing page to
-         * pick a host, with local state, and all pane types (web panes included) passing through.
-         * Both halves only exist on screen, so both are driven here:
+         * Owner, 2026-09-08, after driving the B1 shell on a real Android phone: a first screen with
+         * local state, and all pane types (web panes included) passing through. The rebuild (task
+         * A1) made that first screen the Inbox, with Workspaces beside it on the bottom bar. Both
+         * halves only exist on screen, so both are driven here:
          *
-         *   - the landing page is the shell's THIRD top-level state (`data-phone-screen`), where a
-         *     phone with nothing remembered opens. This step is the one that clears the remembered
+         *   - a phone with nothing remembered opens on a ROOT (`data-phone-screen` `inbox`), with
+         *     no session and nothing streaming. This step is the one that clears the remembered
          *     place before it emulates, so it sees the first open every other phone step seeds past;
          *   - the shell hands the origin's panes to the desktop's own `renderPane`, so the markdown
          *     pane opened below is the very component the Mac draws. The one exception is a web
@@ -35030,7 +35021,7 @@ function buildFlows(ctx) {
         {
             id: 'phone-landing',
             expect:
-                'A phone with nothing remembered opens on HOME: no pane on screen; Needs you (or All clear) at the top; a pager card per host carrying its name, reachability and workspace count, with Add a host after the pager dots; the workspaces of the host the pager is on as tiles; and the location bar showing that host and Jump to…. Tapping a workspace tile opens it in one move, and the phone remembers host and workspace in localStorage so a reopen lands there. The picker\'s Hosts level lists the same hosts as Home\'s pager, in the same order. The picker\'s Panes level lists EVERY pane of the workspace with its own type glyph, and switching to each works: a markdown pane renders the desktop\'s own preview, a web pane renders a card that says the phone cannot host the page (never the desktop browser chrome), and the key bar is on screen for the terminal and gone for both of the others. The full layout shows all three at once with the web pane still a card. The header\'s Home button returns to Home and forgets the place. With the emulation cleared the desktop tree is back and the roster is what it was.',
+                'A phone with nothing remembered opens on its INBOX: no pane on screen and no key bar; Needs you (or All clear) at the top; and the bottom bar with Inbox, Workspaces, Search and New. The Workspaces root has a section per host carrying its name, reachability and workspace count, and a row per workspace. Tapping a workspace row opens its session in one move, and the phone remembers host and workspace in localStorage so a reopen lands there. The session\'s switcher lists EVERY pane of the workspace with its own type glyph, and switching to each works: a markdown pane renders the desktop\'s own preview, a web pane renders a card that says the phone cannot host the page (never the desktop browser chrome), and the key bar is on screen for the terminal and gone for both of the others. Show layout draws all three at once with the web pane still a card. Back returns to the Workspaces root and forgets the place, and Settings lists the same hosts as that root, in the same order. With the emulation cleared the desktop tree is back and the roster is what it was.',
             needsEyes: true,
             async run(recorder) {
                 // `reattach-after-relaunch` replaces the CDP session, and this step is after it.
@@ -35050,7 +35041,7 @@ function buildFlows(ctx) {
                                         screen: shell?.getAttribute('data-phone-screen') ?? '(none)',
                                         mode: shell?.getAttribute('data-phone-mode') ?? '(none)',
                                         host: shell?.getAttribute('data-phone-host') ?? '(none)',
-                                        landing: document.querySelector('[data-testid="phone-landing"]') !== null,
+                                        root: document.querySelector('[data-testid="phone-root"]') !== null,
                                         bodies,
                                         keyBar: document.querySelector('[data-terminal-key-bar]') !== null,
                                         place: localStorage.getItem('kelpi.phone.last-place') ?? '(none)'
@@ -35063,7 +35054,7 @@ function buildFlows(ctx) {
                 /*
                  * The workspace this step works IN, read before it provisions anything: the one on
                  * screen, which is where `kelpi md` and `kelpi web open` put their panes and which
-                 * the landing page will be asked to open.
+                 * the Workspaces root will be asked to open.
                  *
                  * Every roster read below is scoped to it. `pane list --json` is the daemon's whole
                  * roster, which in the lane (one workspace) is the same list and in a full run is
@@ -35104,128 +35095,132 @@ function buildFlows(ctx) {
                 );
                 if (mdPane === undefined || webPane === undefined) return;
 
-                // The pane the shell will show first: the shell shows the daemon's FOCUSED pane, so
+                // The pane the session will show first: it shows the daemon's FOCUSED pane, so
                 // focusing the terminal here is what decides which of the three is on screen when
-                // the landing page hands the workspace over.
+                // the Workspaces root hands the workspace over.
                 await focusPaneBody(view, terminalPane);
                 const workspacePanes = (await listPanes()).map((pane) => String(pane.id));
 
                 try {
-                    // ── the first open: nothing remembered, so the host list ────────────
+                    // ── the first open: nothing remembered, so the Inbox ────────────────
                     await emulatePhone(view, { place: null });
-                    await view.waitFor(`document.querySelector('[data-testid="phone-landing"]') !== null`, {
+                    await view.waitFor(`document.querySelector('[data-testid="phone-root"]') !== null`, {
                         timeoutMs: 10_000,
-                        label: 'the landing page'
+                        label: 'the Inbox'
                     });
                     const landing = await readShell();
-                    recorder.note(`the landing page: ${JSON.stringify(landing)}`);
+                    recorder.note(`the first screen: ${JSON.stringify(landing)}`);
                     await recorder.shot(view, 'phone-landing');
-                    recorder.check(
-                        'a phone with nothing remembered opens on the landing page, with no pane on screen and no key bar',
-                        landing.screen === 'landing' && landing.landing === true && landing.bodies.length === 0 && landing.keyBar === false,
-                        `screen=${String(landing.screen)} bodies=${landing.bodies.join(',')} keyBar=${String(landing.keyBar)}`
-                    );
-                    /** Home as a person reads it: the host cards in pager order, and the tiles under them. */
-                    const readHome = async () =>
+                    /** The roots as a person reads them: what the Inbox leads with, the bar, the Workspaces root's hosts and rows. */
+                    const readRoots = async () =>
                         JSON.parse(
                             String(
                                 await view.eval(
                                     `JSON.stringify({
-                                        hosts: Array.from(document.querySelectorAll('[data-testid^="phone-landing-host-"][data-host-kind]')).map((el) => ({
-                                            key: (el.getAttribute('data-testid') ?? '').slice('phone-landing-host-'.length),
+                                        attention: document.querySelector('[data-testid="phone-inbox-needs-you"], [data-testid="phone-inbox-all-clear"], [data-testid="phone-inbox-unreachable"]') !== null,
+                                        bar: ['phone-root-inbox', 'phone-root-workspaces', 'phone-search', 'phone-new'].filter((id) => document.querySelector('[data-testid="' + id + '"]') !== null),
+                                        hosts: Array.from(document.querySelectorAll('[data-testid^="phone-workspaces-host-"][data-host-kind]')).map((el) => ({
+                                            key: (el.getAttribute('data-testid') ?? '').slice('phone-workspaces-host-'.length),
                                             kind: el.getAttribute('data-host-kind'),
                                             status: el.getAttribute('data-status') ?? '',
-                                            text: (el.textContent ?? '').trim(),
-                                            h: Math.round(el.getBoundingClientRect().height)
+                                            text: (el.querySelector('[data-testid^="phone-workspaces-host-summary-"]')?.textContent ?? '').trim()
                                         })),
-                                        tiles: Array.from(document.querySelectorAll('[data-testid^="phone-home-workspace-"]')).map((el) => (el.getAttribute('data-testid') ?? '').slice('phone-home-workspace-'.length)),
-                                        attention: document.querySelector('[data-testid="phone-home-needs-you"], [data-testid="phone-home-all-clear"]') !== null,
-                                        addHost: document.querySelector('[data-testid="phone-landing-add-host"]') !== null,
-                                        bar: document.querySelector('[data-testid="phone-location-bar"]')?.getAttribute('data-phone-bar') ?? '(none)'
+                                        rows: Array.from(document.querySelectorAll('[data-testid^="phone-workspace-row-"]')).map((el) => ({ id: el.getAttribute('data-workspace-id'), h: Math.round(el.getBoundingClientRect().height) }))
                                     })`
                                 )
                             )
                         );
-                    const onLanding = await readHome();
-                    recorder.note(`Home: ${JSON.stringify(onLanding)}`);
-                    const originOnLanding = onLanding.hosts.find((host) => host.key === 'origin') ?? null;
+                    const onInbox = await readRoots();
+                    recorder.note(`the Inbox: ${JSON.stringify(onInbox)}`);
                     recorder.check(
-                        'Home leads with what needs you, has a card for the origin (reachable, its workspace count on it, at the thumb floor), its workspaces as tiles, Add a host, and the bar on its host and Jump to…',
-                        originOnLanding !== null &&
-                            originOnLanding.kind === 'origin' &&
-                            originOnLanding.status === 'connected' &&
-                            /workspace/.test(String(originOnLanding.text)) &&
-                            originOnLanding.h >= 44 &&
-                            onLanding.tiles.includes(workspaceID) &&
-                            onLanding.attention === true &&
-                            onLanding.addHost === true &&
-                            onLanding.bar === 'home',
-                        JSON.stringify({ origin: originOnLanding, tiles: onLanding.tiles.length, attention: onLanding.attention, addHost: onLanding.addHost, bar: onLanding.bar })
+                        'a phone with nothing remembered opens on its Inbox, leading with what needs it, with the bottom bar, no pane on screen and no key bar',
+                        landing.screen === 'inbox' &&
+                            landing.root === true &&
+                            landing.bodies.length === 0 &&
+                            landing.keyBar === false &&
+                            onInbox.attention === true &&
+                            onInbox.bar.length === 4,
+                        `screen=${String(landing.screen)} bodies=${landing.bodies.join(',')} keyBar=${String(landing.keyBar)} attention=${String(onInbox.attention)} bar=${onInbox.bar.join(',')}`
+                    );
+                    await view.tap('[data-testid="phone-root-workspaces"]');
+                    await view.waitFor(`document.querySelector('[data-testid="phone-workspaces"]') !== null`, {
+                        timeoutMs: 8000,
+                        label: 'the Workspaces root'
+                    });
+                    const onWorkspaces = await readRoots();
+                    recorder.note(`the Workspaces root: ${JSON.stringify(onWorkspaces)}`);
+                    await recorder.shot(view, 'phone-landing-workspaces');
+                    const originSection = onWorkspaces.hosts.find((host) => host.key === 'origin') ?? null;
+                    const targetRow = onWorkspaces.rows.find((row) => row.id === workspaceID) ?? null;
+                    recorder.check(
+                        'the Workspaces root has a section for the origin (reachable, its workspace count on it) and a row for the workspace at the thumb floor',
+                        originSection !== null &&
+                            originSection.kind === 'origin' &&
+                            originSection.status === 'connected' &&
+                            /workspace/.test(String(originSection.text)) &&
+                            targetRow !== null &&
+                            targetRow.h >= 44,
+                        JSON.stringify({ origin: originSection, row: targetRow, rows: onWorkspaces.rows.length })
                     );
 
                     /*
-                     * ── pick the workspace, straight off the page ───────────────────────
+                     * ── pick the workspace, straight off the root ───────────────────────
                      *
-                     * Scrolled under the thumb first: Home's grid holds every workspace on the host,
+                     * Scrolled under the thumb first: the root lists every workspace on every host,
                      * and in a full audit (14 workspaces on 2026-09-08) the target sits below the
                      * fold of a 844 px screen, where a tap at its centre goes off-screen and hits
                      * nothing.
                      *
-                     * The wait is deliberately pane-type-agnostic: what the tap causes is the
-                     * landing page giving way to a workspace, and what the workspace then shows is
-                     * whatever the daemon has focused - a `pane-body-…` for a terminal or a content
-                     * pane, and `phone-web-card-…` for a web pane, which draws no body at all
-                     * (MOBILE-PLAN.md §9). Waiting on the terminal's body specifically turned "the
-                     * focused pane is not the one this step focused" into an 8 s timeout instead of
-                     * the failed assertion below, which says so.
+                     * The wait is deliberately pane-type-agnostic: what the tap causes is the root
+                     * giving way to a session, and what the session then shows is whatever the
+                     * daemon has focused - a `pane-body-…` for a terminal or a content pane, and
+                     * `phone-web-card-…` for a web pane, which draws no body at all (MOBILE-PLAN.md
+                     * §9). Waiting on the terminal's body specifically turned "the focused pane is
+                     * not the one this step focused" into an 8 s timeout instead of the failed
+                     * assertion below, which says so.
                      */
-                    await tapPhoneTarget(
-                        view,
-                        recorder,
-                        `[data-testid="phone-home-workspace-${workspaceID}"]`,
-                        "the target workspace's tile"
-                    );
+                    await tapPhoneTarget(view, recorder, `[data-testid="phone-workspace-row-${workspaceID}"]`, "the target workspace's row");
                     await view.waitFor(
-                        `document.querySelector('[data-testid="phone-landing"]') === null &&
+                        `document.querySelector('[data-testid="phone-root"]') === null &&
                          (document.querySelector('[data-testid^="pane-body-"]') !== null || document.querySelector('[data-testid^="phone-web-card-"]') !== null)`,
                         {
                             timeoutMs: 10_000,
-                            label: 'the workspace, showing whatever pane the daemon has focused'
+                            label: 'the session, showing whatever pane the daemon has focused'
                         }
                     );
                     const opened = await readShell();
                     recorder.note(`after picking a workspace: ${JSON.stringify(opened)}`);
                     recorder.check(
-                        'tapping a workspace leaves the landing page for that workspace, and the phone remembers host and workspace',
-                        opened.screen === 'pane' &&
-                            opened.landing === false &&
+                        'tapping a workspace opens its session, and the phone remembers host and workspace',
+                        opened.screen === 'session' &&
+                            opened.root === false &&
                             opened.bodies.join(',') === terminalPane &&
                             opened.place.includes('"host":"origin"') &&
                             opened.place.includes(workspaceID),
                         `screen=${String(opened.screen)} bodies=${opened.bodies.join(',')} place=${String(opened.place)}`
                     );
 
-                    // ── every pane type in the picker, with its own glyph ───────────────
-                    await view.tap('[data-testid="phone-title"]');
+                    // ── every pane type in the switcher, with its own glyph ─────────────
+                    await view.tap('[data-testid="phone-switcher-pill"]');
                     await view.waitFor(`document.querySelector('[data-testid="phone-pane-list"]') !== null`, {
                         timeoutMs: 8000,
-                        label: 'the picker at its Panes level'
+                        label: 'the switcher'
                     });
                     const sheet = JSON.parse(
                         String(
                             await view.eval(
-                                `JSON.stringify(Array.from(document.querySelectorAll('[data-testid^="phone-pane-row-"]')).map((el) => ({
-                                    id: el.getAttribute('data-testid').slice('phone-pane-row-'.length),
+                                `JSON.stringify(Array.from(document.querySelectorAll('[data-testid^="phone-pane-show-"]')).map((el) => ({
+                                    id: el.getAttribute('data-testid').slice('phone-pane-show-'.length),
                                     glyph: el.querySelector('svg[data-glyph]')?.getAttribute('data-glyph') ?? ''
                                 })))`
                             )
                         )
                     );
-                    recorder.note(`the pane sheet: ${JSON.stringify(sheet)}`);
+                    recorder.note(`the switcher: ${JSON.stringify(sheet)}`);
                     await recorder.shot(view, 'phone-landing-pane-sheet');
                     const glyphOf = (id) => sheet.find((row) => row.id === id)?.glyph ?? '(missing)';
                     recorder.check(
-                        'the picker lists every pane of the workspace, whatever its type, each with its own glyph',
+                        'the switcher lists every pane of the workspace, whatever its type, each with its own glyph',
                         sheet.map((row) => row.id).sort().join(',') === [...workspacePanes].sort().join(',') &&
                             glyphOf(terminalPane) === 'terminal' &&
                             glyphOf(String(mdPane.id)) === 'doc' &&
@@ -35234,8 +35229,8 @@ function buildFlows(ctx) {
                     );
 
                     // ── the content pane: the desktop's own component ───────────────────
-                    // Under the thumb first, here and at the two picker taps below: the list
-                    // scrolls, and a busy workspace puts a row past the card's fold.
+                    // Under the thumb first, here and at the two switcher taps below: the list
+                    // scrolls, and a busy workspace puts a row past the sheet's fold.
                     await tapPhoneTarget(view, recorder, `[data-testid="phone-pane-show-${String(mdPane.id)}"]`, "the markdown pane's row");
                     await view.waitFor(`document.querySelector('[data-testid="pane-body-${String(mdPane.id)}"]') !== null`, {
                         timeoutMs: 10_000,
@@ -35257,10 +35252,10 @@ function buildFlows(ctx) {
                     );
 
                     // ── the web pane: a card, not the desktop's browser chrome ──────────
-                    await view.tap('[data-testid="phone-title"]');
+                    await view.tap('[data-testid="phone-switcher-pill"]');
                     await view.waitFor(`document.querySelector('[data-testid="phone-pane-show-${String(webPane.id)}"]') !== null`, {
                         timeoutMs: 8000,
-                        label: 'the picker again'
+                        label: 'the switcher again'
                     });
                     await tapPhoneTarget(view, recorder, `[data-testid="phone-pane-show-${String(webPane.id)}"]`, "the web pane's row");
                     await view.waitFor(`document.querySelector('[data-testid="phone-web-card-${String(webPane.id)}"]') !== null`, {
@@ -35296,7 +35291,7 @@ function buildFlows(ctx) {
                     );
 
                     // ── the full layout: all three at once, the web one still a card ────
-                    await view.tap('[data-testid="phone-view-toggle"]');
+                    await phoneShowLayout(view, true);
                     await view.waitFor(`document.querySelector('[data-testid="pane-grid"]') !== null`, {
                         timeoutMs: 8000,
                         label: 'the full layout'
@@ -35312,22 +35307,22 @@ function buildFlows(ctx) {
                     await recorder.shot(view, 'phone-landing-layout');
                     recorder.check(
                         'the full layout draws every pane type at once, and the web pane is the same card there',
-                        layout.screen === 'layout' &&
+                        layout.mode === 'layout' &&
                             [...layout.bodies].sort().join(',') === [...workspacePanes].sort().join(',') &&
                             layoutCard === 'true/false',
-                        `screen=${String(layout.screen)} bodies=${layout.bodies.join(',')} webCard/webChrome=${layoutCard}`
+                        `mode=${String(layout.mode)} bodies=${layout.bodies.join(',')} webCard/webChrome=${layoutCard}`
                     );
-                    await view.tap('[data-testid="phone-view-toggle"]');
+                    await phoneShowLayout(view, false);
                     await view.waitFor(`document.querySelector('[data-testid="pane-grid"]') === null`, {
                         timeoutMs: 8000,
                         label: 'one pane again'
                     });
 
                     // ── back to the terminal: the bar comes back ────────────────────────
-                    await view.tap('[data-testid="phone-title"]');
+                    await view.tap('[data-testid="phone-switcher-pill"]');
                     await view.waitFor(`document.querySelector('[data-testid="phone-pane-show-${terminalPane}"]') !== null`, {
                         timeoutMs: 8000,
-                        label: 'the picker a third time'
+                        label: 'the switcher a third time'
                     });
                     await tapPhoneTarget(view, recorder, `[data-testid="phone-pane-show-${terminalPane}"]`, "the terminal's row");
                     await view.waitFor(`document.querySelector('[data-terminal-key-bar]') !== null`, {
@@ -35341,48 +35336,46 @@ function buildFlows(ctx) {
                         `bodies=${back.bodies.join(',')} keyBar=${String(back.keyBar)}`
                     );
 
-                    // ── the picker's hosts are Home's hosts ─────────────────────────────
-                    await view.tap('[data-testid="phone-bar-host"]');
-                    await view.waitFor(`document.querySelector('[data-testid="phone-picker-hosts"]') !== null`, {
+                    // ── Back to the root it came from, and the place it forgets ─────────
+                    await view.tap('[data-testid="phone-back"]');
+                    await view.waitFor(`document.querySelector('[data-testid="phone-root"]') !== null`, {
                         timeoutMs: 8000,
-                        label: 'the picker at its Hosts level'
+                        label: 'the Workspaces root again'
                     });
-                    const pickerHosts = JSON.parse(
+                    const returned = await readShell();
+                    recorder.note(`back on the root: ${JSON.stringify(returned)}`);
+                    recorder.check(
+                        'Back returns to the Workspaces root, nothing is on screen, and the remembered place is forgotten (a root is a place too)',
+                        returned.screen === 'workspaces' && returned.bodies.length === 0 && returned.place === '(none)',
+                        `screen=${String(returned.screen)} bodies=${returned.bodies.join(',')} place=${String(returned.place)}`
+                    );
+                    const rootHosts = (await readRoots()).hosts.map((host) => host.key);
+
+                    // ── Settings' hosts are the root's hosts ────────────────────────────
+                    await view.tap('[data-testid="phone-workspaces-settings"]');
+                    await view.waitFor(`document.querySelector('[data-testid="phone-settings-hosts"]') !== null`, {
+                        timeoutMs: 8000,
+                        label: 'Settings'
+                    });
+                    const settingsHosts = JSON.parse(
                         String(
                             await view.eval(
-                                `JSON.stringify(Array.from(document.querySelectorAll('[data-testid="phone-picker-hosts"] [data-host-kind]')).map((el) => (el.getAttribute('data-testid') ?? '').slice('phone-host-'.length)))`
+                                `JSON.stringify(Array.from(document.querySelectorAll('[data-testid="phone-settings-hosts"] [data-host-kind]')).map((el) => (el.getAttribute('data-testid') ?? '').slice('phone-host-'.length)))`
                             )
                         )
                     );
-                    recorder.note(`the picker's hosts: ${JSON.stringify(pickerHosts)}`);
-                    await recorder.shot(view, 'phone-landing-drawer-tree');
-                    // Escape rather than a scrim tap: the card can cover the scrim's centre, where a tap lands.
-                    await view.key('Escape');
-                    await view.waitFor(`document.querySelector('[data-testid="phone-picker"]') === null`, {
-                        timeoutMs: 8000,
-                        label: 'the picker to close again'
-                    });
-
-                    // ── the way back Home, and the place it forgets ─────────────────────
-                    await view.tap('[data-testid="phone-open-landing"]');
-                    await view.waitFor(`document.querySelector('[data-testid="phone-landing"]') !== null`, {
-                        timeoutMs: 8000,
-                        label: 'Home again'
-                    });
-                    const returned = await readShell();
-                    recorder.note(`back Home: ${JSON.stringify(returned)}`);
+                    recorder.note(`Settings' hosts: ${JSON.stringify(settingsHosts)}`);
+                    await recorder.shot(view, 'phone-landing-settings');
                     recorder.check(
-                        'the header returns Home, nothing is on screen, and the remembered place is forgotten (Home is a place too)',
-                        returned.screen === 'landing' && returned.bodies.length === 0 && returned.place === '(none)',
-                        `screen=${String(returned.screen)} bodies=${returned.bodies.join(',')} place=${String(returned.place)}`
+                        "Settings and the Workspaces root list the same hosts in the same order",
+                        JSON.stringify(settingsHosts) === JSON.stringify(rootHosts) && rootHosts.length >= 1,
+                        `settings=${JSON.stringify(settingsHosts)} root=${JSON.stringify(rootHosts)}`
                     );
-                    const backOnLanding = await readHome();
-                    const homeHosts = backOnLanding.hosts.map((host) => host.key);
-                    recorder.check(
-                        "the picker's Hosts level and Home's pager list the same hosts in the same order",
-                        JSON.stringify(pickerHosts) === JSON.stringify(homeHosts) && homeHosts.length >= 1,
-                        `picker=${JSON.stringify(pickerHosts)} home=${JSON.stringify(homeHosts)}`
-                    );
+                    await view.tap('[data-testid="phone-settings-back"]');
+                    await view.waitFor(`document.querySelector('[data-testid="phone-settings"]') === null`, {
+                        timeoutMs: 8000,
+                        label: 'Settings to close'
+                    });
                 } finally {
                     await clearPhoneEmulation(view).catch(() => {});
                     // The roster this step found, restored: the panes it opened are its own.

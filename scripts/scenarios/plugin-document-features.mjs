@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { spawnDesktopHelper } from '../ui-audit/lib/desktop-lifecycle.mjs';
 import { fileURLToPath } from 'node:url';
 import { makeSandbox, startDaemon, waitForHealthz, makeCli, PROTOCOL_VERSION } from '../ui-audit/lib/stack.mjs';
-import { daemonIDFromSandbox, phoneRevealWorkspace, phoneToLanding, restoreBundledSlots } from '../ui-audit/lib/workbench.mjs';
+import { daemonIDFromSandbox, phoneRevealWorkspace, phoneToRoot, restoreBundledSlots } from '../ui-audit/lib/workbench.mjs';
 
 export const covers = ['examples/plugins/document-lab/', 'packages/plugin-sdk/', 'packages/client/src/features/',
     'packages/client/src/plugins/', 'packages/client/src/content/', 'packages/client/src/app/RemoteWorkspaceView.tsx',
@@ -185,17 +185,17 @@ export default async function ({ page, cli, sandbox, rec, d }) {
         await page.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
         await page.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 });
         const phoneRow = `[data-testid="phone-shell"] [data-workspace-id="${remoteWorkspace.workspace_id}"]`;
-        // Home shows one host's workspaces: page it to the host that holds this one.
+        // The Workspaces root lists every host's workspaces: bring this one's row on screen.
         await phoneRevealWorkspace(page, d, remoteWorkspace.workspace_id);
         if (await d.settleDom(page, `document.querySelector(${JSON.stringify(phoneRow)})`)) await page.click(phoneRow);
-        await page.click('[data-testid="phone-title"]');
+        await page.click('[data-testid="phone-switcher-pill"]');
         await d.settleDom(page, `document.querySelector('[data-testid="phone-pane-show-${remotePane.id}"]')`);
         await page.click(`[data-testid="phone-pane-show-${remotePane.id}"]`);
         rec.check('phone single-pane view mounts the same remote document renderer', await ready(remotePane.id) && await check(remotePane.id, `document.getElementById('editor').value === ${JSON.stringify('# Changed on the remote\n')}`));
         rec.check('document controls fit the phone viewport', await check(remotePane.id, `document.documentElement.scrollWidth <= document.documentElement.clientWidth`));
         await rec.shot(page, 'document-phone-ready');
-        // Back to the landing page BEFORE the window widens again, while the shell is still mounted.
-        if (!await phoneToLanding(page, d, { note: rec.note })) rec.note('the phone shell did not return to its landing page; the next phone scenario may open where this one left it');
+        // Back to a root BEFORE the window widens again, while the shell is still mounted.
+        if (!await phoneToRoot(page, d, { note: rec.note })) rec.note('the phone shell did not return to a root; the next phone scenario may open where this one left it');
         await page.send('Emulation.clearDeviceMetricsOverride'); await page.send('Emulation.setTouchEmulationEnabled', { enabled: false });
         const beforeRestart = JSON.parse(await remoteCLI.ok(['document', 'get', remotePane.id]));
         await remoteDaemon.stop(); remoteDaemon = startDaemon(remote, { repoRoot }); await waitForHealthz(remote.base);
@@ -219,7 +219,7 @@ export default async function ({ page, cli, sandbox, rec, d }) {
          * had drifted.
          *
          * The remembered place is `{host, workspaceID}` and the only gesture that forgets it is a
-         * tap on the landing page (`phone/place.ts`, `phone/view.ts`), which needs the shell
+         * tap back to a root (`phone/place.ts`, `phone/view.ts`), which needs the shell
          * MOUNTED - i.e. the viewport still narrow - to exist at all. Its siblings called this
          * after the config restore alone, which is one hazard; this one called it after the
          * WIDENING, so the shell it needed had already been unmounted and the call could only
@@ -227,7 +227,7 @@ export default async function ({ page, cli, sandbox, rec, d }) {
          * body's own daemon-restart arm, so the window a failed phone section handed on opened on
          * a remote host whose panes this sandbox was about to delete.
          */
-        try { if (!await phoneToLanding(page, d, { note: message => rec.note(`cleanup: ${message}`) })) rec.note('cleanup: the phone shell never reached its landing page'); } catch { /* the window may be mid-navigation */ }
+        try { if (!await phoneToRoot(page, d, { note: message => rec.note(`cleanup: ${message}`) })) rec.note('cleanup: the phone shell never reached a root'); } catch { /* the window may be mid-navigation */ }
         fs.writeFileSync(sandbox.configPath, config);
         await page.send('Emulation.clearDeviceMetricsOverride'); await page.send('Emulation.setTouchEmulationEnabled', { enabled: false });
         await page.send('Page.navigate', { url: originalURL }).catch(() => {});

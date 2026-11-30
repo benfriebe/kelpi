@@ -503,10 +503,12 @@ fullscreen, and again when its status socket reconnects (`packages/shell/src/tit
 offer Move to New Tab (§4.2); the keyboard has ⌥⌘T, ⌥⌘W, ⌥⌘[ / ⌥⌘], ⇧⌥⌘T and ⌥⌘1…⌥⌘9
 (config-keybindings.md §4 "Tabs"), the File and View menus carry all of them but ⌥⌘1…⌥⌘9,
 and the command palette offers New Tab, New Agent Tab, New Web Tab, Close Tab, Duplicate Tab and
-Move Pane to New Tab (§7). The phone shell shows the same tabs as a row of chips under the pane header once there
-are two (`packages/client/src/phone/PhoneTabChips.tsx`): status dot with the attention halo,
-title, and the pane count when there is more than one; a tap shows that tab, on a remote
-daemon's workspace through that daemon.
+Move Pane to New Tab (§7). The phone shell shows the same tabs in the session's switcher sheet
+(`packages/client/src/phone/switcher/PhoneSwitcherSheet.tsx`): the tab on screen first, then each
+other tab as a heading with its pane count and its panes under it; a tap on a heading shows that
+tab, a pane in another tab selects the tab first, and a long press or the heading's ⋯ opens the
+tab's actions (rename, duplicate, move, close), on a remote daemon's workspace through that
+daemon (docs/phone-ui.md).
 
 ---
 

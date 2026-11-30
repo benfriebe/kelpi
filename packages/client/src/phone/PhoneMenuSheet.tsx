@@ -1,25 +1,23 @@
 /**
- * The pane's actions (⋯ in the pane header, or the Kelpi mark on Home): the verbs that make sense
- * with a thumb and one pane on screen.
+ * An actions sheet: the pane's actions (⋯ in the session header), a tab's actions (a long press on
+ * its heading in the switcher), Move to workspace, and the two stopgap choosers the switcher's
+ * + Agent and the bottom bar's New open until B4's New sheet replaces them.
  *
- * Split, layouts, divider drags and the Inspector are a desktop's; what is left is the subset the
- * plan names - new pane, rename, close, sync input, size control, the palette, Settings - and each
- * row calls the SAME daemon command the desktop verb calls. The surface shrinks; the commands do
- * not change.
- *
- * Laid out as the handoff's actions sheet: the pane it acts on at the top, a row per verb with what
- * it does underneath and its current value on the right, and Close set apart at the foot because it
- * is the one that cannot be taken back. A row that opens another sheet (Rename) hands the sheet
- * over rather than closing first, so the phone's one history entry stays with the sheet on screen.
+ * Laid out as the handoff's actions sheet, on the kit's `Sheet` (grabber, drag down to dismiss,
+ * Close): what the sheet acts on at the top, a row per verb with what it does underneath and its
+ * current value on the right, and the destructive row set apart at the foot because it is the one
+ * that cannot be taken back. Each row calls the SAME daemon command the desktop verb calls. A row
+ * that opens another sheet (Rename) hands the sheet over rather than closing first, so the one
+ * history entry the sheets share stays with the sheet on screen (`nav-history.ts`).
  */
 
 import type { ReactElement } from 'react';
 
 import { tokens } from '../chrome/tokens';
 import { PhoneGlyph, type PhoneGlyphName } from './glyphs';
+import { Sheet } from './kit';
 import { GlyphTile } from './parts';
 import { phoneStyle } from './style';
-import { PhoneSheet } from './ui';
 
 export interface PhoneMenuItem {
     readonly id: string;
@@ -43,12 +41,15 @@ export interface PhoneMenuSheetProps {
     readonly subtitle?: string | undefined;
     readonly glyph?: PhoneGlyphName | undefined;
     readonly items: readonly PhoneMenuItem[];
-    /** A note at the foot, above Close: what a choice here does to other screens. */
+    /** A note at the foot, above the destructive row: what a choice here does to other screens. */
     readonly note?: string | undefined;
     readonly onClose: () => void;
+    /** Defaults to `phone-menu`; each row is `<testID>-<item id>`. */
+    readonly testID?: string | undefined;
 }
 
 export function PhoneMenuSheet(props: PhoneMenuSheetProps): ReactElement | null {
+    const testID = props.testID ?? 'phone-menu';
     const select = (item: PhoneMenuItem): void => {
         if (item.opensSheet !== true) props.onClose();
         item.onSelect();
@@ -56,68 +57,67 @@ export function PhoneMenuSheet(props: PhoneMenuSheetProps): ReactElement | null 
     const rows = props.items.filter((item) => item.danger !== true);
     const danger = props.items.filter((item) => item.danger === true);
     return (
-        <PhoneSheet open={props.open} side="bottom" label={props.title} testID="phone-menu" onClose={props.onClose}>
-            <div className="mt-2 h-[5px] w-[38px] shrink-0 self-center rounded-[3px]" style={{ background: phoneStyle.raisedBorder }} />
-            <div className="flex shrink-0 items-center gap-3 pt-2 pr-2 pb-1 pl-4" data-testid="phone-menu-head">
-                <GlyphTile name={props.glyph ?? 'terminal'} size={36} />
-                <span className="flex min-w-0 flex-1 flex-col gap-[1px]">
-                    <span className="truncate text-[16px] font-semibold" style={{ color: tokens.textPrimary }}>
-                        {props.title}
-                    </span>
-                    {props.subtitle === undefined ? null : (
-                        <span className="truncate text-[12px]" style={{ color: tokens.textSecondary }}>
-                            {props.subtitle}
+        <Sheet
+            open={props.open}
+            label={props.title}
+            testID={testID}
+            detent="fit"
+            onClose={props.onClose}
+            header={
+                <div className="flex min-w-0 items-center gap-3" data-testid={`${testID}-head`}>
+                    <GlyphTile name={props.glyph ?? 'terminal'} size={36} />
+                    <span className="flex min-w-0 flex-1 flex-col gap-[1px]">
+                        <span className="truncate text-[16px] font-semibold" style={{ color: tokens.textPrimary }}>
+                            {props.title}
                         </span>
-                    )}
-                </span>
-                <button
-                    type="button"
-                    data-testid="phone-menu-header-close"
-                    aria-label="Close"
-                    className="flex h-[44px] w-[44px] shrink-0 items-center justify-center"
-                    style={{ color: tokens.textSecondary }}
-                    onClick={props.onClose}
-                >
-                    <PhoneGlyph name="x" size={20} weight={2} />
-                </button>
-            </div>
-            <div className="flex min-h-0 flex-col overflow-y-auto px-3 pb-3" data-testid="phone-menu-items">
-                <div className="flex flex-col overflow-hidden rounded-[16px] border" style={{ background: phoneStyle.raised, borderColor: phoneStyle.raisedBorder }}>
-                    {rows.map((item, index) => (
-                        <button
-                            key={item.id}
-                            type="button"
-                            data-testid={`phone-menu-${item.id}`}
-                            disabled={item.disabled ?? false}
-                            className="flex min-h-[52px] items-center gap-3 px-[14px] py-2 text-left"
-                            style={{
-                                color: tokens.textPrimary,
-                                borderTop: index === 0 ? 'none' : `1px solid ${phoneStyle.raisedBorder}`,
-                                opacity: item.disabled === true ? 0.45 : 1
-                            }}
-                            onClick={() => select(item)}
-                        >
-                            <span className="flex shrink-0" style={{ color: tokens.textSecondary }}>
-                                <PhoneGlyph name={item.glyph ?? 'chevron-right'} size={19} />
+                        {props.subtitle === undefined || props.subtitle.length === 0 ? null : (
+                            <span className="truncate text-[12.5px]" style={{ color: tokens.textSecondary }}>
+                                {props.subtitle}
                             </span>
-                            <span className="flex min-w-0 flex-1 flex-col gap-[1px]">
-                                <span className="truncate text-[15px]">{item.label}</span>
-                                {item.detail === undefined ? null : (
-                                    <span className="truncate text-[12px]" style={{ color: tokens.textSecondary }}>
-                                        {item.detail}
+                        )}
+                    </span>
+                </div>
+            }
+        >
+            <div className="flex flex-col px-3 pt-1 pb-3" data-testid={`${testID}-items`}>
+                {rows.length === 0 ? null : (
+                    <div className="flex flex-col overflow-hidden rounded-[16px] border" style={{ background: phoneStyle.card, borderColor: phoneStyle.cardBorder }}>
+                        {rows.map((item, index) => (
+                            <button
+                                key={item.id}
+                                type="button"
+                                data-testid={`${testID}-${item.id}`}
+                                disabled={item.disabled ?? false}
+                                className="flex min-h-[56px] items-center gap-3 px-[14px] py-2 text-left"
+                                style={{
+                                    color: tokens.textPrimary,
+                                    borderTop: index === 0 ? 'none' : `1px solid ${phoneStyle.cardBorder}`,
+                                    opacity: item.disabled === true ? 0.45 : 1
+                                }}
+                                onClick={() => select(item)}
+                            >
+                                <span className="flex shrink-0" style={{ color: tokens.textSecondary }}>
+                                    <PhoneGlyph name={item.glyph ?? 'chevron-right'} size={19} />
+                                </span>
+                                <span className="flex min-w-0 flex-1 flex-col gap-[1px]">
+                                    <span className="truncate text-[15.5px]">{item.label}</span>
+                                    {item.detail === undefined ? null : (
+                                        <span className="truncate text-[12.5px]" style={{ color: tokens.textSecondary }}>
+                                            {item.detail}
+                                        </span>
+                                    )}
+                                </span>
+                                {item.value === undefined ? null : (
+                                    <span className="shrink-0 text-[13px]" style={{ color: tokens.textSecondary }}>
+                                        {item.value}
                                     </span>
                                 )}
-                            </span>
-                            {item.value === undefined ? null : (
-                                <span className="shrink-0 text-[13px]" style={{ color: tokens.textSecondary }}>
-                                    {item.value}
-                                </span>
-                            )}
-                        </button>
-                    ))}
-                </div>
+                            </button>
+                        ))}
+                    </div>
+                )}
                 {props.note === undefined ? null : (
-                    <p className="m-0 flex gap-2 px-2 pt-3 text-[12px] leading-[17px]" style={{ color: tokens.textSecondary }} data-testid="phone-menu-note">
+                    <p className="m-0 flex gap-2 px-2 pt-3 text-[12.5px] leading-[17px]" style={{ color: tokens.textSecondary }} data-testid={`${testID}-note`}>
                         {props.note}
                     </p>
                 )}
@@ -125,10 +125,15 @@ export function PhoneMenuSheet(props: PhoneMenuSheetProps): ReactElement | null 
                     <button
                         key={item.id}
                         type="button"
-                        data-testid={`phone-menu-${item.id}`}
+                        data-testid={`${testID}-${item.id}`}
                         disabled={item.disabled ?? false}
                         className="mt-3 flex min-h-[48px] items-center justify-center gap-2 rounded-[14px] border text-[15px] font-semibold"
-                        style={{ color: '#E5484D', borderColor: 'color-mix(in srgb, #E5484D 35%, transparent)', background: 'color-mix(in srgb, #E5484D 8%, transparent)' }}
+                        style={{
+                            color: '#E5484D',
+                            borderColor: 'color-mix(in srgb, #E5484D 35%, transparent)',
+                            background: 'color-mix(in srgb, #E5484D 8%, transparent)',
+                            opacity: item.disabled === true ? 0.45 : 1
+                        }}
                         onClick={() => select(item)}
                     >
                         <PhoneGlyph name="x" size={16} weight={2.2} />
@@ -136,6 +141,6 @@ export function PhoneMenuSheet(props: PhoneMenuSheetProps): ReactElement | null 
                     </button>
                 ))}
             </div>
-        </PhoneSheet>
+        </Sheet>
     );
 }

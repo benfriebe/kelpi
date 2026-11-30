@@ -1,6 +1,6 @@
 /**
- * The picker's New pane grid: which kinds of pane a phone can open, and how each is opened on the
- * host the workspace lives on.
+ * New panes: which kinds of pane a phone can open (the switcher's + Agent and + Terminal, the New
+ * sheet), and how each is opened on the host the workspace lives on.
  *
  * Every kind goes through that host's own `runtime.commands`, so the origin and a remote host are
  * one code path, and every one is a FOCUSING open (#295's rule for a person's gesture), which is
@@ -22,7 +22,7 @@
  *
  * A markdown pane is not offered: it opens a FILE, and a phone has no file to point at. A diff
  * opens on the repository the pane on screen is working in, so it needs no path. Plugin views are
- * listed beside these by the picker, from the host's plugin list.
+ * listed beside these by the New sheet, from the host's plugin list.
  */
 
 import { isOkReply, replyError, replyText } from '../connection';

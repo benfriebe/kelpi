@@ -1158,7 +1158,8 @@ function Shell(props: AppProps): ReactElement {
     /** Read by the text-size step, which is built once (#267). */
     const phoneRemoteSelectedRef = useRef(phoneRemoteSelected);
     phoneRemoteSelectedRef.current = phoneRemoteSelected;
-    const phoneAtLanding = phoneView.atLanding;
+    /** No session is open: the phone is on a root (or Settings over one), showing no workspace. */
+    const phoneOffSession = !phoneView.inSession;
     const visible = useMemo(() => {
         const layoutVisible = visiblePaneIDs({
             paneOrder,
@@ -1171,9 +1172,9 @@ function Shell(props: AppProps): ReactElement {
             shownPaneID: phoneShownPaneID,
             layoutVisible,
             remoteSelected: phoneRemoteSelected,
-            landing: phoneAtLanding
+            inSession: !phoneOffSession
         });
-    }, [paneOrder, workspace, phoneActive, phoneMode, phoneShownPaneID, phoneRemoteSelected, phoneAtLanding]);
+    }, [paneOrder, workspace, phoneActive, phoneMode, phoneShownPaneID, phoneRemoteSelected, phoneOffSession]);
 
     /**
      * The root arrangement's report to this window's shell: the toolbar is hidden, so the macOS
@@ -2877,13 +2878,13 @@ function Shell(props: AppProps): ReactElement {
      * agent-lifecycle §5.10: visiting a workspace acknowledges its hand-set Awaiting Input, on
      * the pane's own timer (§5.8) keyed on the active workspace instead of the focused pane. So
      * it arms on a switch or an activation, never on the status change itself, and only while
-     * this window is showing that workspace: not a remote daemon's, not the phone's host list.
+     * this window is showing that workspace: not a remote daemon's, not one of the phone's roots.
      */
     useFocusDwell({
         paneID: workspace?.id ?? null,
         status: workspace?.status ?? null,
         onDwellClear: act.dwellClearWorkspace,
-        enabled: isAppActive(ui) && remoteSelection === null && !(phoneActive && (phoneAtLanding || phoneRemoteSelected))
+        enabled: isAppActive(ui) && remoteSelection === null && !(phoneActive && (phoneOffSession || phoneRemoteSelected))
     });
 
     // ⌃Tab (docs/config-keybindings.md §7.8). The activation
@@ -5466,8 +5467,6 @@ function Shell(props: AppProps): ReactElement {
                         closePane: act.closePane,
                         renamePane: act.renamePane,
                         createPane: act.createPane,
-                        toggleSyncInput: act.toggleSyncInput,
-                        openPalette: () => { surface.palette.open({ id: 'native:phone-menu', kind: 'native', displayName: 'Command Palette' }); },
                         openSettings: () => openSettings(),
                         runTabCommand: run,
                         confirmTabClose

@@ -1,8 +1,8 @@
 /**
  * What needs the person, across every host (the handoff's attention model).
  *
- * The phone's Home leads with it, the Needs-you sheet lists it, and the pill above the location bar
- * counts it, so all three read this one derivation over `fleet.ts`'s reading of every host:
+ * The Inbox lists it, the bottom bar's Inbox badge and the session's Next count it, and the switcher
+ * marks it, so all of them read this one derivation over `fleet.ts`'s reading of every host:
  *
  *   - a pane is WAITING when its status is `waitingForInput` and its workspace is not muted. A muted
  *     workspace raises no attention signal anywhere (agent-lifecycle §7.6), which is the rule the
@@ -39,6 +39,8 @@ export interface PhoneAttentionItem {
     readonly agentKind: string | null;
     readonly workingDirectory: string | null;
     readonly backgroundTaskCount: number;
+    /** When the agent started its current run (epoch ms), for a Working row's "2m"; null if not one. */
+    readonly agentStartedAt: number | null;
 }
 
 export interface PhoneAttention {
@@ -65,7 +67,8 @@ function item(reading: PhoneHostReading, workspace: WorkspaceState, pane: PaneMo
         paneTitle: phonePaneTitle(pane, homeDirectory),
         agentKind: pane.agentKind,
         workingDirectory: pane.workingDirectory,
-        backgroundTaskCount: pane.backgroundTaskCount
+        backgroundTaskCount: pane.backgroundTaskCount,
+        agentStartedAt: pane.agentStartedAt
     };
 }
 
@@ -112,7 +115,16 @@ export function noteWaiting(items: readonly PhoneAttentionItem[], now: number): 
 /** "now", "4m", "2h", "3d": how long this page has seen the item waiting. */
 export function waitedFor(key: string, now: number): string {
     const since = firstSeenWaiting.get(key);
-    if (since === undefined) return 'now';
+    return since === undefined ? 'now' : ageWords(since, now);
+}
+
+/** When this page first saw the item waiting, or undefined: the order Next walks (oldest first). */
+export function waitingSince(key: string): number | undefined {
+    return firstSeenWaiting.get(key);
+}
+
+/** "now", "4m", "2h", "3d": the time from `since` to `now`, both epoch ms. */
+export function ageWords(since: number, now: number): string {
     const minutes = Math.floor((now - since) / 60_000);
     if (minutes < 1) return 'now';
     if (minutes < 60) return `${String(minutes)}m`;

@@ -1,5 +1,5 @@
 /**
- * The keyboard and the shell's bottom chrome (the pane strip and the location bar, which sit below
+ * The keyboard and the session's bottom chrome (the dock and the toolbar, which sit below
  * the content row).
  *
  * A keyboard reaches the page in one of two ways, and the shell answers each differently:

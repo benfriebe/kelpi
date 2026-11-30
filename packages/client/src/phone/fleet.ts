@@ -113,11 +113,13 @@ export function usePhoneFleet(hosts: readonly PhoneHostModel[]): readonly PhoneH
 
     const snapshot = useCallback((): readonly PhoneHostReading[] => {
         const previous = cache.current?.hosts === hosts ? cache.current : null;
+        // An outage outlives a change to the host list (a host added or renamed): looked up by key.
+        const lastByKey = new Map((cache.current?.readings ?? []).map((entry) => [entry.reading.host.key, entry.reading]));
         let changed = previous === null;
         const readings = hosts.map((host, index): CachedReading => {
             const before = previous?.readings[index];
             const connection = host.runtime.store.getState().ui.connection;
-            const fresh = readHost(host, offlineSinceAfter(before?.reading, connection, Date.now()));
+            const fresh = readHost(host, offlineSinceAfter(before?.reading ?? lastByKey.get(host.key), connection, Date.now()));
             const same = (reading: PhoneHostReading): boolean =>
                 reading.connection === fresh.connection &&
                 reading.known === fresh.known &&

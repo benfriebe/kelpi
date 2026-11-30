@@ -237,13 +237,16 @@ export function Unreachable(props: { readonly fleet: readonly PhoneHostReading[]
 /** How long Undo is offered. */
 export const SNACKBAR_MS = 5_000;
 
-/** A transient line above the bottom bar with one action; it goes on its own after a few seconds. */
+/**
+ * A transient line above the bottom bar with one action; it goes on its own after a few seconds.
+ * Its timer starts when it mounts, so a caller gives each occasion its own `key`.
+ */
 export function Snackbar(props: { readonly text: string; readonly action: string; readonly onAction: () => void; readonly onDone: () => void; readonly testID: string }): ReactElement {
     const { onDone } = props;
     useEffect(() => {
         const timer = setTimeout(onDone, SNACKBAR_MS);
         return () => clearTimeout(timer);
-    }, [onDone, props.text]);
+    }, [onDone]);
     return (
         <div
             role="status"

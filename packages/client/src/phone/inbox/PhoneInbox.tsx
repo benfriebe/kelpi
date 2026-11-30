@@ -68,9 +68,27 @@ export function PhoneInbox(props: PhoneInboxProps): ReactElement {
     const hostCount = filter === null ? fleet.length : 1;
     const shown = useCallback((item: PhoneAttentionItem): boolean => filter === null || item.hostKey === filter, [filter]);
 
-    const connectedHosts = useMemo(() => new Set(fleet.filter((reading) => reading.connection === 'connected').map((reading) => reading.host.key)), [fleet]);
-    const seen = useInboxSeen(props.storage, attention, connectedHosts);
-    const [undo, setUndo] = useState<PhoneAttentionItem | null>(null);
+    // A host counts as seen-able only once its snapshot has landed: before that it says nothing
+    // about its panes, and a seen mark judged against an empty mirror would be thrown away.
+    const settledHosts = useMemo(() => new Set(fleet.filter((reading) => reading.connection === 'connected' && reading.known).map((reading) => reading.host.key)), [fleet]);
+    const seen = useInboxSeen(props.storage, attention, settledHosts);
+    // The card marked last, and a count that gives each mark its own snackbar (and its own timer).
+    const [undo, setUndo] = useState<{ readonly item: PhoneAttentionItem; readonly mark: number } | null>(null);
+
+    /*
+     * An open that lands after an await (the "No, tell Claude…" answer, then the session) only
+     * happens while the Inbox is still on screen: the person may have gone somewhere else since.
+     */
+    const live = useRef(true);
+    useEffect(() => {
+        live.current = true;
+        return () => {
+            live.current = false;
+        };
+    }, []);
+    const open = (item: PhoneAttentionItem, options?: PhoneOpenOptions): void => {
+        if (live.current) props.onOpenItem(item, options);
+    };
 
     const needsYou = attention.needsYou.filter(shown);
     const finished = attention.finished.filter(shown).filter((item) => !seen.isSeen(item));
@@ -140,7 +158,7 @@ export function PhoneInbox(props: PhoneInboxProps): ReactElement {
                     {needsYou.map((item) => {
                         const runtime = runtimeOf(item);
                         if (runtime === null) return null;
-                        return <NeedsYouCard key={item.key} item={item} hosts={hostCount} runtime={runtime} onOpen={(options) => props.onOpenItem(item, options)} />;
+                        return <NeedsYouCard key={item.key} item={item} hosts={hostCount} runtime={runtime} onOpen={(options) => open(item, options)} />;
                     })}
                 </section>
             )}
@@ -156,10 +174,10 @@ export function PhoneInbox(props: PhoneInboxProps): ReactElement {
                                 item={item}
                                 hosts={hostCount}
                                 runtime={runtime}
-                                onOpen={(options) => props.onOpenItem(item, options)}
+                                onOpen={(options) => open(item, options)}
                                 onSeen={() => {
                                     seen.markSeen(item);
-                                    setUndo(item);
+                                    setUndo((current) => ({ item, mark: (current?.mark ?? 0) + 1 }));
                                 }}
                             />
                         );
@@ -170,7 +188,7 @@ export function PhoneInbox(props: PhoneInboxProps): ReactElement {
                 <section aria-label="Working" data-testid="phone-inbox-working">
                     <SectionLabel count={working.length}>Working</SectionLabel>
                     {working.map((item) => (
-                        <WorkingRow key={item.key} item={item} hosts={hostCount} now={now} onOpen={() => props.onOpenItem(item)} />
+                        <WorkingRow key={item.key} item={item} hosts={hostCount} now={now} onOpen={() => open(item)} />
                     ))}
                 </section>
             )}
@@ -182,11 +200,12 @@ export function PhoneInbox(props: PhoneInboxProps): ReactElement {
             )}
             {undo === null ? null : (
                 <Snackbar
+                    key={undo.mark}
                     testID="phone-inbox-undo"
-                    text={`${undo.workspaceName} marked seen`}
+                    text={`${undo.item.workspaceName} marked seen`}
                     action="Undo"
                     onAction={() => {
-                        seen.unmark(undo);
+                        seen.unmark(undo.item);
                         setUndo(null);
                     }}
                     onDone={clearUndo}

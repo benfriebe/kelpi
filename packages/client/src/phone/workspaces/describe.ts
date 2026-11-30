@@ -92,10 +92,11 @@ export function kindWord(kind: PhoneStatusKind): string {
 
 /**
  * What a workspace is doing from its mirror alone: for a host the phone cannot reach, whose waits
- * cannot be read, so a wait is just "waiting" as of when the link dropped.
+ * cannot be read, so a wait is just "waiting" as of when the link dropped. A muted workspace's
+ * wait raises nothing here either (agent-lifecycle §7.6), as it raises nothing while reachable.
  */
 export function mirrorKind(workspace: WorkspaceState): PhoneStatusKind {
-    if (workspace.panes.some((pane) => pane.status === 'waitingForInput')) return 'question';
+    if (!workspace.muted && workspace.panes.some((pane) => pane.status === 'waitingForInput')) return 'question';
     if (workspace.panes.some((pane) => pane.status === 'running')) return 'working';
     return 'idle';
 }

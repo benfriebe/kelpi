@@ -52,6 +52,26 @@ describe('usePhoneFleet', () => {
         }
     });
 
+    it('keeps a host’s "offline since" when the host list changes around it', () => {
+        vi.useFakeTimers();
+        vi.setSystemTime(1_000);
+        try {
+            const origin = fakeHost('origin', [{ id: 'w1', name: 'kelpi', panes: [{ id: 'p1' }] }]);
+            const air = fakeHost('phone:air', [{ id: 'w2', name: 'site', panes: [{ id: 'p2' }] }]);
+            const { result, rerender } = renderHook((hosts: readonly (typeof origin)[]) => usePhoneFleet(hosts), { initialProps: [origin, air] });
+            vi.setSystemTime(5_000);
+            act(() => air.runtime.store.getState().setConnectionStatus('reconnecting'));
+            expect(result.current[1]?.offlineSince).toBe(5_000);
+            // Another host is added: a new list, the same outage.
+            const mini = fakeHost('phone:mini', []);
+            vi.setSystemTime(9_000);
+            rerender([origin, air, mini]);
+            expect(result.current[1]?.offlineSince).toBe(5_000);
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
     it('has no "offline since" for a host this page never reached', () => {
         const never = fakeHost('phone:h1', [], false);
         expect(offlineSinceAfter(undefined, 'reconnecting', 10)).toBeNull();

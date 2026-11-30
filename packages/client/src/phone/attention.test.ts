@@ -93,6 +93,20 @@ describe('phoneAttention', () => {
         expect(attention.running[0]?.kind).toBe('working');
     });
 
+    it('puts a wait that took longer to read below the cards already shown, whatever it waited', () => {
+        const host = fakeHost('origin', [
+            { id: 'w1', name: 'api', panes: [{ id: 'p1', status: 'waitingForInput', agentKind: 'claude' }] },
+            { id: 'w2', name: 'web', panes: [{ id: 'p2', status: 'waitingForInput', agentKind: 'claude' }] }
+        ]);
+        const prompts: Record<string, PhonePromptEntry> = { 'origin/p2': read(YES_NO, 'Go? [y/N]') };
+        const sources: PhoneAttentionSources = { prompt: (key) => prompts[key] };
+        // p1 has waited longest, but its screen is still being read.
+        noteWaiting(phoneAttention([readHost(host)], sources, 0).waiting.filter((item) => item.paneID === 'p1'), 0);
+        expect(phoneAttention([readHost(host)], sources, 10).needsYou.map((item) => item.paneID)).toEqual(['p2']);
+        prompts['origin/p1'] = read(YES_NO, 'Overwrite? [y/N]');
+        expect(phoneAttention([readHost(host)], sources, 20).needsYou.map((item) => item.paneID)).toEqual(['p2', 'p1']);
+    });
+
     it('carries the agent’s task, the branch and the run start on every item', () => {
         const host = fakeHost('origin', [{ id: 'w1', name: 'web', panes: [{ id: 'p1', status: 'running', agentKind: 'claude', title: '⠐ Draw the map labels', gitBranch: 'feat/labels', agentStartedAt: 5 }] }]);
         const item = phoneAttention([readHost(host)], NONE).running[0];
@@ -136,6 +150,10 @@ describe('classifyWait', () => {
         expect(classifyWait('claude', undefined, FAILED)).toEqual({ kind: 'question', resolved: true });
         // A send that got no answer: the permission stays one, with Open only.
         expect(classifyWait('claude', signal({ type: 'notification', notificationType: 'permission_prompt' }), FAILED)).toEqual({ kind: 'permission', resolved: true });
+    });
+
+    it('lets the turn’s Stop end it, over a menu the screen was read with earlier in the wait', () => {
+        expect(classifyWait('claude', signal({ type: 'stop' }), read(menu('Yes', 'No')))).toEqual({ kind: 'finished', resolved: true });
     });
 
     it('keeps the last reading while the prompt is read again after a refused answer', () => {

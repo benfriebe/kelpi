@@ -48,9 +48,11 @@ function writeSeen(storage: StorageLike | null, marks: SeenMarks): void {
 }
 
 /**
- * The marks to keep, given what the phone can see now: a mark goes when its pane is on a connected
- * host and is no longer a finished wait in the turn it was marked in. A pane whose wait is still
- * being read keeps its mark, and so does one on a host the phone cannot reach.
+ * The marks to keep, given what the phone can see now: a mark goes when its pane is on a settled
+ * host (connected, with its snapshot landed) and is no longer a finished wait in the turn it was
+ * marked in. A pane whose wait is still being read keeps its mark, and so does one on a host the
+ * phone cannot reach or has not heard from yet (a reload sees every host connect before its
+ * snapshot, and an empty mirror says nothing about the marks).
  */
 export function prunedSeen(marks: SeenMarks, attention: PhoneAttention, connectedHosts: ReadonlySet<string>): SeenMarks {
     const finished = new Map(attention.finished.map((item) => [item.key, item]));

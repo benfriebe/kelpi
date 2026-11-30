@@ -15,9 +15,12 @@
  *   error         the agent's API error, with its message
  *   start         a new turn: whatever the last one said is history
  *
- * Kept out: `idle_prompt` (Claude's reminder about a turn the Stop already ended, which must not
- * replace that Stop's reply) and the notification types that change no status (sign-in done, an
- * elicitation answered: `NON_WAITING_NOTIFICATION_TYPES`). A `permission-request` the provider
+ * `idle_prompt` (Claude's reminder, about a minute after a turn ended with nobody answering) is
+ * an end of turn: it never replaces the Stop it reminds about (that Stop carries the reply), and
+ * where the phone heard no Stop in this turn (it was lost, and the daemon took the reminder as the
+ * turn's end) it is kept AS a Stop, so the turn reads finished rather than as whatever it asked
+ * before. Kept out: the notification types that change no status (sign-in done, an elicitation
+ * answered: `NON_WAITING_NOTIFICATION_TYPES`). A `permission-request` the provider
  * decided (allow or deny) puts nothing on screen, so only one it abstained from is kept, for the
  * tool's name.
  *
@@ -104,7 +107,14 @@ export function recordAgentEvent(hostKey: string, data: unknown, now: number, tu
     }
     if (type !== 'start' && type !== 'stop' && type !== 'notification' && type !== 'error' && type !== 'permission-request') return false;
     const notificationType = text(data['notificationType']);
-    if (type === 'notification' && notificationType !== null && (notificationType === IDLE_PROMPT_NOTIFICATION_TYPE || NON_WAITING_NOTIFICATION_TYPES.has(notificationType))) return false;
+    if (type === 'notification' && notificationType !== null && NON_WAITING_NOTIFICATION_TYPES.has(notificationType)) return false;
+    if (type === 'notification' && notificationType === IDLE_PROMPT_NOTIFICATION_TYPE) {
+        const before = signals.get(key);
+        if (before?.type === 'stop' && before.turn === turn) return false;
+        signals.set(key, { type: 'stop', at: now, turn, notificationType: null, title: null, body: null, message: null, lastAssistantMessage: null, truncated: false, toolName: null });
+        publish();
+        return true;
+    }
     // A decided permission shows nothing on screen; only an abstention leaves the prompt up.
     if (type === 'permission-request' && data['behavior'] !== 'abstain') return false;
     const previous = signals.get(key);

@@ -199,6 +199,22 @@ describe('Needs you', () => {
         expect(opened[1]?.item.paneID).toBe('p-api');
     });
 
+    it('opens nothing after an answer lands once the person has left the Inbox', async () => {
+        const origin = testHost('origin', [API]);
+        origin.screens.set('p-api', CLAUDE_BASH);
+        let land: (reply: { ok: boolean }) => void = () => undefined;
+        (origin.host.runtime as unknown as { commands: Record<string, unknown> }).commands['sendKey'] = () => new Promise((resolve) => (land = resolve));
+        const { opened, view } = setup([origin]);
+        await waitFor(() => expect(screen.getByTestId('phone-reply-p-api-3')).toBeTruthy());
+        fireEvent.click(screen.getByTestId('phone-reply-p-api-3'));
+        view.unmount();
+        await act(async () => {
+            land({ ok: true });
+            await Promise.resolve();
+        });
+        expect(opened).toEqual([]);
+    });
+
     it('takes the permission from the agent’s event before the screen is read, and the tool from its words', () => {
         const origin = testHost('origin', [API]);
         setup([origin]);
@@ -336,6 +352,45 @@ describe('Finished', () => {
         act(() => origin.host.setWorkspaces([{ ...FLAKY, panes: [{ ...FLAKY.panes[0]!, status: 'waitingForInput', agentStartedAt: 900 }] }]));
         act(() => origin.agentEvent({ type: 'stop', paneID: 'p-flaky', lastAssistantMessage: 'Done again.' }));
         expect(screen.getByTestId('phone-finished-card-p-flaky')).toBeTruthy();
+    });
+
+    it('keeps a seen mark through a reload, while the host has connected but not yet sent its snapshot', () => {
+        const storage = memoryStorage();
+        storage.setItem(PHONE_INBOX_SEEN_KEY, JSON.stringify({ 'origin/p-flaky': '200' }));
+        const origin = testHost('origin', [FLAKY]);
+        // A reload: the socket says hello before the mirror holds anything.
+        const store = origin.host.runtime.store;
+        act(() => store.setState({ daemon: { ...store.getState().daemon, hasSnapshot: false, state: { ...store.getState().daemon.state, workspaces: [] } } }));
+        setup([origin], { storage });
+        expect(JSON.parse(storage.map.get(PHONE_INBOX_SEEN_KEY) ?? '{}')).toEqual({ 'origin/p-flaky': '200' });
+        act(() => origin.host.setWorkspaces([FLAKY]));
+        act(() => origin.agentEvent({ type: 'stop', paneID: 'p-flaky', lastAssistantMessage: 'Done.' }));
+        expect(screen.queryByTestId('phone-finished-card-p-flaky')).toBeNull();
+        expect(JSON.parse(storage.map.get(PHONE_INBOX_SEEN_KEY) ?? '{}')).toEqual({ 'origin/p-flaky': '200' });
+    });
+
+    it('gives each mark its own Undo, for the full time', () => {
+        const twin: FakeWorkspace = { id: 'w-flaky-2', name: 'flaky tests', panes: [{ id: 'p-flaky-2', status: 'waitingForInput', agentKind: 'claude', agentStartedAt: 300 }] };
+        const origin = testHost('origin', [FLAKY, twin]);
+        setup([origin]);
+        act(() => {
+            origin.agentEvent({ type: 'stop', paneID: 'p-flaky', lastAssistantMessage: 'One.' });
+            origin.agentEvent({ type: 'stop', paneID: 'p-flaky-2', lastAssistantMessage: 'Two.' });
+        });
+        vi.useFakeTimers();
+        try {
+            fireEvent.click(screen.getByTestId('phone-finished-seen-p-flaky'));
+            act(() => vi.advanceTimersByTime(4_000));
+            fireEvent.click(screen.getByTestId('phone-finished-seen-p-flaky-2'));
+            act(() => vi.advanceTimersByTime(2_000));
+            // Same words as the first, but its own five seconds.
+            expect(screen.getByTestId('phone-inbox-undo')).toBeTruthy();
+            fireEvent.click(screen.getByTestId('phone-inbox-undo-action'));
+            expect(screen.getByTestId('phone-finished-card-p-flaky-2')).toBeTruthy();
+            expect(screen.queryByTestId('phone-finished-card-p-flaky')).toBeNull();
+        } finally {
+            vi.useRealTimers();
+        }
     });
 
     it('lets a vertical drag scroll and never marks the card seen', () => {

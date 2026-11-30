@@ -16,8 +16,10 @@
  *
  * The daemon says only `waitingForInput`. The phone tells the kinds apart (DESIGN.md §3.2) from
  * two readings: the agent's last hook event (`agent-signals.ts`, live, the agent's own words) and
- * the pane's screen (`prompt-capture.ts`, read once per wait). The screen is what is true NOW, so
- * a live prompt on it decides; the event decides when the screen has nothing to say:
+ * the pane's screen (`prompt-capture.ts`, read once per wait). An error or a Stop in this turn
+ * decides outright (a Stop ends the turn, so a menu read earlier in the wait is over); otherwise
+ * the screen is what is true NOW, so a live prompt on it decides, and the event decides when the
+ * screen has nothing to say:
  *
  *   error       the agent's last event was an API error
  *   permission  a permission prompt: Claude's `permission_prompt` notification, or a numbered menu
@@ -35,9 +37,11 @@
  *
  * How long a pane has waited is not daemon state either. The phone notes the moment it first SAW a
  * pane waiting and keeps that for the page's life, so "4m" means "at least four minutes, by this
- * phone's clock". A pane that was already waiting when the page loaded counts from the load. Needs
- * you and Finished are both ordered by it, oldest first, so a new arrival joins the foot of its
- * section and nothing above it moves.
+ * phone's clock". A pane that was already waiting when the page loaded counts from the load.
+ *
+ * Needs you and Finished keep the order their cards joined them in (`inSectionOrder`), then the
+ * longest wait: a new arrival, or a wait whose kind took a moment to read, joins the foot of its
+ * section, and nothing above it moves.
  */
 
 import { useEffect, useMemo, useRef, useSyncExternalStore } from 'react';
@@ -50,7 +54,7 @@ import type { PhoneHostReading } from './fleet';
 import type { PhoneStatusKind } from './kit/status';
 import type { PhoneHostModel } from './model';
 import { phonePaneName } from './naming';
-import { peekPrompt, requestPrompt, usePromptsVersion, type PhonePromptEntry } from './prompt-capture';
+import { forgetPrompts, peekPrompt, requestPrompt, usePromptsVersion, type PhonePromptEntry } from './prompt-capture';
 import type { PhonePromptChoice } from './prompts';
 
 /** What a waiting pane is waiting for. */
@@ -143,6 +147,9 @@ export interface PhoneWaitClassification {
  */
 export function classifyWait(agentKind: string | null, signal: PhoneAgentSignal | undefined, prompt: PhonePromptEntry | undefined): PhoneWaitClassification {
     if (signal?.type === 'error') return { kind: 'error', resolved: true };
+    // The turn's Stop ends it: any menu the screen was read with earlier in this wait (a prompt
+    // answered at the desk) is over, and nothing can ask again until a new turn starts.
+    if (signal?.type === 'stop') return { kind: 'finished', resolved: true };
     // The prompt as last read: while it is read again (after a refused answer) the last reading stands.
     const choices = prompt?.prompt?.choices ?? [];
     if (choices.length > 0) {
@@ -151,7 +158,6 @@ export function classifyWait(agentKind: string | null, signal: PhoneAgentSignal 
     }
     if (permissionSignal(signal)) return { kind: 'permission', resolved: true };
     if (signal?.type === 'notification' && signal.notificationType !== null && ELICITATION_TYPES.has(signal.notificationType)) return { kind: 'question', resolved: true };
-    if (signal?.type === 'stop') return { kind: 'finished', resolved: true };
     const unread = prompt === undefined || (prompt.state === 'reading' && prompt.prompt === null);
     if (unread) return { kind: 'question', resolved: false };
     // Read, and no live prompt on it (or the read failed). An agent whose screen asks nothing has
@@ -211,16 +217,31 @@ function item(
     };
 }
 
-/** Oldest wait first (by this page's clock), then host and sidebar order. */
-function byWait(items: readonly PhoneAttentionItem[]): PhoneAttentionItem[] {
+/**
+ * When each item joined the section it is in, by item key: the order a section keeps. A card that
+ * joins later goes below every card already there (a wait whose kind took a moment to read
+ * included), so nothing on screen moves when one arrives; a card that changes section joins its
+ * new one afresh. Module state, like the waiting clock below.
+ */
+const sectionEntry = new Map<string, { readonly section: 'needsYou' | 'finished'; readonly at: number }>();
+
+/** In the order they joined the section, then the longest wait, then host and sidebar order. */
+function inSectionOrder(items: readonly PhoneAttentionItem[], section: 'needsYou' | 'finished', now: number): PhoneAttentionItem[] {
+    for (const entry of items) {
+        if (sectionEntry.get(entry.key)?.section !== section) sectionEntry.set(entry.key, { section, at: now });
+    }
     return items
-        .map((entry, at) => ({ entry, at, since: firstSeenWaiting.get(entry.key) ?? Number.POSITIVE_INFINITY }))
-        .sort((a, b) => a.since - b.since || a.at - b.at)
+        .map((entry, at) => ({ entry, at, joined: sectionEntry.get(entry.key)?.at ?? now, since: firstSeenWaiting.get(entry.key) ?? Number.POSITIVE_INFINITY }))
+        .sort((a, b) => a.joined - b.joined || a.since - b.since || a.at - b.at)
         .map((sorted) => sorted.entry);
 }
 
 /** The attention model over every host, in host order then sidebar order. */
-export function phoneAttention(fleet: readonly PhoneHostReading[], sources: PhoneAttentionSources = { signal: signalFor, prompt: peekPrompt }): PhoneAttention {
+export function phoneAttention(
+    fleet: readonly PhoneHostReading[],
+    sources: PhoneAttentionSources = { signal: signalFor, prompt: peekPrompt },
+    now: number = Date.now()
+): PhoneAttention {
     const waiting: PhoneAttentionItem[] = [];
     const running: PhoneAttentionItem[] = [];
     const waitingByHost = new Map<string, number>();
@@ -250,11 +271,16 @@ export function phoneAttention(fleet: readonly PhoneHostReading[], sources: Phon
         }
     }
     const resolved = waiting.filter((entry) => entry.resolved);
+    const needsYou = inSectionOrder(resolved.filter((entry) => entry.kind !== 'finished'), 'needsYou', now);
+    const finished = inSectionOrder(resolved.filter((entry) => entry.kind === 'finished'), 'finished', now);
+    // A pane out of both sections (it runs, it is being read again, its host dropped) joins afresh.
+    const inSections = new Set([...needsYou, ...finished].map((entry) => entry.key));
+    for (const key of [...sectionEntry.keys()]) if (!inSections.has(key)) sectionEntry.delete(key);
     return {
         waiting,
         running,
-        needsYou: byWait(resolved.filter((entry) => entry.kind !== 'finished')),
-        finished: byWait(resolved.filter((entry) => entry.kind === 'finished')),
+        needsYou,
+        finished,
         pending: waiting.filter((entry) => !entry.resolved),
         waitingByHost,
         waitingByWorkspace,
@@ -316,7 +342,18 @@ export function usePhoneAttention(fleet: readonly PhoneHostReading[]): PhoneAtte
         // The versions stand for the module state `phoneAttention` reads (the signals and prompts).
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [fleet, signals, prompts]);
+    /*
+     * A Stop heard after the screen was read with a menu on it (answered at the desk): that reading
+     * is over, so it is dropped and read again, once per Stop, for the Finished card's excerpt.
+     */
+    const reread = useRef(new Set<string>());
     useEffect(() => {
+        const stale = value.waiting.filter((entry) => entry.signal?.type === 'stop' && (peekPrompt(entry.key)?.prompt?.choices.length ?? 0) > 0 && peekPrompt(entry.key)?.sending !== true && !reread.current.has(`${entry.key}@${String(entry.signal.at)}`));
+        if (stale.length > 0) {
+            for (const entry of stale) reread.current.add(`${entry.key}@${String(entry.signal?.at ?? '')}`);
+            const drop = new Set(stale.map((entry) => entry.key));
+            forgetPrompts(new Set(value.waiting.map((entry) => entry.key).filter((key) => !drop.has(key))));
+        }
         for (const entry of value.waiting) {
             // A Finished card with the agent's own reply needs nothing off the screen. (The daemon
             // sends the state change before the event, so a turn that ends while the phone watches
@@ -429,4 +466,5 @@ export function useWaitClock(): number {
 /** Test seam: forget every wait. */
 export function resetWaitingClock(): void {
     firstSeenWaiting.clear();
+    sectionEntry.clear();
 }

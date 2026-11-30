@@ -20,7 +20,13 @@ describe('recordAgentEvent', () => {
         recordAgentEvent('origin', { type: 'stop', paneID: 'p1', lastAssistantMessage: 'Done.' }, 1, 100);
         expect(recordAgentEvent('origin', { type: 'notification', paneID: 'p1', notificationType: 'idle_prompt' }, 2, 100)).toBe(false);
         expect(recordAgentEvent('origin', { type: 'notification', paneID: 'p1', notificationType: 'auth_success' }, 3, 100)).toBe(false);
-        expect(agentSignal('origin/p1')?.type).toBe('stop');
+        expect(agentSignal('origin/p1')).toMatchObject({ type: 'stop', lastAssistantMessage: 'Done.' });
+    });
+
+    it('takes the idle reminder as the turn’s end when its Stop was lost', () => {
+        recordAgentEvent('origin', { type: 'notification', paneID: 'p1', notificationType: 'permission_prompt' }, 1, 100);
+        expect(recordAgentEvent('origin', { type: 'notification', paneID: 'p1', notificationType: 'idle_prompt' }, 2, 100)).toBe(true);
+        expect(agentSignal('origin/p1')).toMatchObject({ type: 'stop', at: 2, turn: 100, lastAssistantMessage: null });
     });
 
     it('keeps a permission request only when the provider left it to the prompt, and hands its tool to the notification after it', () => {

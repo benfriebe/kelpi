@@ -90,6 +90,42 @@ function rowIDs(): string[] {
         .map((row) => row.getAttribute('data-workspace-id') ?? '');
 }
 
+function rowOf(id: string): HTMLElement {
+    const found = screen.getAllByTestId('workspace-row').find((row) => row.getAttribute('data-workspace-id') === id);
+    if (found === undefined) throw new Error(`no row for ${id}`);
+    return found;
+}
+
+function selectedRowIDs(): string[] {
+    return screen
+        .getAllByTestId('workspace-row')
+        .filter((row) => row.getAttribute('data-selected') === 'true')
+        .map((row) => row.getAttribute('data-workspace-id') ?? '');
+}
+
+/**
+ * A double-click as a browser dispatches it, not a bare `dblclick`: two press, release, click
+ * rounds, the second with `detail: 2`, then the `dblclick`. `betweenClicks` runs after the
+ * first click (where a workspace switch would land); `afterFirstPress` right after the first
+ * press (where a press would take the caret off a field).
+ */
+function doubleClickAsBrowser(
+    element: HTMLElement,
+    init: MouseEventInit = {},
+    betweenClicks?: () => void,
+    afterFirstPress?: () => void
+): void {
+    fireEvent.mouseDown(element, { ...init, detail: 1 });
+    afterFirstPress?.();
+    fireEvent.mouseUp(element, { ...init, detail: 1 });
+    fireEvent.click(element, { ...init, detail: 1 });
+    betweenClicks?.();
+    fireEvent.mouseDown(element, { ...init, detail: 2 });
+    fireEvent.mouseUp(element, { ...init, detail: 2 });
+    fireEvent.click(element, { ...init, detail: 2 });
+    fireEvent.doubleClick(element, { ...init, detail: 2 });
+}
+
 describe('rendering', () => {
     it('renders workspaces and groups in daemon order, with ⌘N badges from visibleWorkspaceOrder', () => {
         render(<Sidebar {...noopProps()} entries={entries()} />);
@@ -520,6 +556,108 @@ describe('context menus (portal-based)', () => {
         expect(screen.queryByTestId('inline-editor')).toBeNull();
         expect(document.activeElement).toBe(document.body);
         expect(screen.getByTestId('chrome-caret').getAttribute('data-held')).toBe('false');
+    });
+
+    it('renames the active row on a double-click, and activates it once, not twice', () => {
+        const onRenameWorkspace = vi.fn();
+        const onActivateWorkspace = vi.fn();
+        render(
+            <Sidebar
+                {...noopProps()}
+                entries={entries()}
+                onRenameWorkspace={onRenameWorkspace}
+                onActivateWorkspace={onActivateWorkspace}
+            />
+        );
+        doubleClickAsBrowser(rowOf(W1));
+
+        expect(onActivateWorkspace).toHaveBeenCalledExactlyOnceWith(W1);
+        const input = screen.getByLabelText('Rename alpha') as HTMLInputElement;
+        expect(document.activeElement).toBe(input);
+        fireEvent.change(input, { target: { value: 'renamed' } });
+        fireEvent.keyDown(input, { key: 'Enter' });
+        expect(onRenameWorkspace).toHaveBeenCalledExactlyOnceWith(W1, 'renamed');
+    });
+
+    it('only switches to a row that was not active when the double-click began', () => {
+        const onActivateWorkspace = vi.fn();
+        const view = render(<Sidebar {...noopProps()} entries={entries()} onActivateWorkspace={onActivateWorkspace} />);
+        // The first click switches, and the switch lands before the second click does: the row
+        // is active by the time `dblclick` arrives, which is exactly what must not count.
+        doubleClickAsBrowser(rowOf(W4), {}, () => {
+            view.rerender(
+                <Sidebar {...noopProps()} activeWorkspaceID={W4} entries={entries()} onActivateWorkspace={onActivateWorkspace} />
+            );
+        });
+        expect(onActivateWorkspace).toHaveBeenCalledExactlyOnceWith(W4);
+        expect(screen.queryByTestId('inline-editor')).toBeNull();
+
+        // A second double-click, on the row that is active now, renames it.
+        doubleClickAsBrowser(rowOf(W4));
+        expect(screen.getByLabelText('Rename delta')).toBeTruthy();
+    });
+
+    it.each(['metaKey', 'ctrlKey'] as const)('a %s double-click on the active row is two toggles, not a rename', (key) => {
+        const onActivateWorkspace = vi.fn();
+        render(<Sidebar {...noopProps()} entries={entries()} onActivateWorkspace={onActivateWorkspace} />);
+        const row = rowOf(W1);
+        doubleClickAsBrowser(row, { [key]: true }, () => {
+            expect(row.getAttribute('data-selected')).toBe('true');
+        });
+        // The second click toggles it back out, as two toggle clicks always have.
+        expect(row.getAttribute('data-selected')).toBe('false');
+        expect(onActivateWorkspace).not.toHaveBeenCalled();
+        expect(screen.queryByTestId('inline-editor')).toBeNull();
+    });
+
+    it('a shift double-click on the active row range-selects from the anchor, not a rename', () => {
+        const onActivateWorkspace = vi.fn();
+        render(
+            <Sidebar {...noopProps()} activeWorkspaceID={W2} entries={entries()} onActivateWorkspace={onActivateWorkspace} />
+        );
+        fireEvent.click(rowOf(W1), { metaKey: true, detail: 1 }); // the anchor
+        doubleClickAsBrowser(rowOf(W2), { shiftKey: true });
+        expect(selectedRowIDs()).toEqual([W1, W4, W2]);
+        expect(onActivateWorkspace).not.toHaveBeenCalled();
+        expect(screen.queryByTestId('inline-editor')).toBeNull();
+    });
+
+    it('a double-click that begins while the row is renaming commits, and does not reopen the field', () => {
+        const onRenameWorkspace = vi.fn();
+        render(<Sidebar {...noopProps()} entries={entries()} onRenameWorkspace={onRenameWorkspace} />);
+        doubleClickAsBrowser(rowOf(W1));
+        const input = screen.getByLabelText('Rename alpha') as HTMLInputElement;
+        fireEvent.change(input, { target: { value: 'renamed' } });
+
+        // In a browser the first press (on the avatar, say) takes the caret off the field and
+        // commits it; jsdom moves no focus on a press, so the blur is raised by hand.
+        doubleClickAsBrowser(rowOf(W1), {}, undefined, () => {
+            fireEvent.blur(input);
+        });
+        expect(onRenameWorkspace).toHaveBeenCalledExactlyOnceWith(W1, 'renamed');
+        expect(screen.queryByTestId('inline-editor')).toBeNull();
+    });
+
+    it('does not write the name the field opened with back over a newer one', () => {
+        const onRenameWorkspace = vi.fn();
+        const view = render(<Sidebar {...noopProps()} entries={entries()} onRenameWorkspace={onRenameWorkspace} />);
+        fireEvent.contextMenu(rowOf(W1));
+        fireEvent.click(screen.getByText('Rename…'));
+        const input = screen.getByLabelText('Rename alpha') as HTMLInputElement;
+
+        // The name changes under the open field (the echo of an earlier rename, or an agent).
+        const renamed = entries().map((entry) =>
+            entry.kind === 'workspace' && entry.workspace.id === W1
+                ? { ...entry, workspace: { ...entry.workspace, name: 'alpha 2' } }
+                : entry
+        );
+        view.rerender(<Sidebar {...noopProps()} entries={renamed} onRenameWorkspace={onRenameWorkspace} />);
+        expect(input.value).toBe('alpha');
+
+        // Untouched, so clicking away is a cancel, not a rename back to "alpha".
+        fireEvent.blur(input);
+        expect(onRenameWorkspace).not.toHaveBeenCalled();
+        expect(screen.queryByTestId('inline-editor')).toBeNull();
     });
 
     it('commits an Escaped rename exactly once, and lets the caret go (#174)', () => {

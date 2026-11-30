@@ -65,44 +65,71 @@ export function readPhoneTerminalFontSize(storage: StorageLike | null = defaultS
 const listeners = new Set<() => void>();
 
 /**
- * Set the phone's size (clamped), or drop it (`null`) so panes follow the daemon again.
- *
- * Every mounted phone pane re-reads at once: the store is module-level so a pinch in one pane moves
- * them all. A write the store refuses (a private window that blocks storage) still moves the panes
- * for this page's life, because the value is held here as well as in the store.
+ * What this page last wrote, used ONLY where the store cannot be read (a private window that blocks
+ * storage): there the size still holds for the page's life. Anywhere the store works, the store is
+ * the one source of truth, so a size another window wrote (or a reset) is the size, and nothing
+ * here can disagree with it.
  */
-export function writePhoneTerminalFontSize(size: number | null, storage: StorageLike | null = defaultStorage()): void {
-    const next = size === null ? null : clampPhoneTerminalFontSize(size);
-    memory = { value: next };
-    try {
-        if (next === null) storage?.removeItem(PHONE_TERMINAL_FONT_SIZE_KEY);
-        else storage?.setItem(PHONE_TERMINAL_FONT_SIZE_KEY, String(next));
-    } catch {
-        // Convenience only: the size still holds for this page's life (see above).
-    }
+let memory: number | null = null;
+
+function notify(): void {
     for (const listener of [...listeners]) listener();
 }
 
 /**
- * What this page last wrote, which wins over the store for the page's life (see the write).
- * `undefined` until the first write, so a fresh page reads the store.
+ * Set the phone's size (clamped), or drop it (`null`) so panes follow the daemon again.
+ *
+ * Every mounted phone pane re-reads at once: the store is module-level so a pinch in one pane moves
+ * them all.
  */
-let memory: { value: number | null } | undefined;
+export function writePhoneTerminalFontSize(size: number | null, storage: StorageLike | null = defaultStorage()): void {
+    const next = size === null ? null : clampPhoneTerminalFontSize(size);
+    memory = next;
+    try {
+        if (next === null) storage?.removeItem(PHONE_TERMINAL_FONT_SIZE_KEY);
+        else storage?.setItem(PHONE_TERMINAL_FONT_SIZE_KEY, String(next));
+    } catch {
+        // Convenience only: the size still holds for this page's life (see `memory`).
+    }
+    notify();
+}
 
-/** The current size: this page's last write, else the store. */
+/** The current size: the store's, or this page's last write where there is no usable store. */
 export function currentPhoneTerminalFontSize(storage: StorageLike | null = defaultStorage()): number | null {
-    return memory !== undefined ? memory.value : readPhoneTerminalFontSize(storage);
+    if (storage === null) return memory;
+    try {
+        const raw = storage.getItem(PHONE_TERMINAL_FONT_SIZE_KEY);
+        if (raw === null || raw.trim() === '') return null;
+        const parsed = Number(raw);
+        return Number.isFinite(parsed) ? clampPhoneTerminalFontSize(parsed) : null;
+    } catch {
+        return memory;
+    }
+}
+
+/**
+ * Another window on this phone (a second installed-PWA window, a browser tab) changed the size: the
+ * browser raises `storage` HERE for a write made THERE, and the panes follow it.
+ */
+function onStorage(event: Event): void {
+    const key = (event as StorageEvent).key;
+    if (key === null || key === undefined || key === PHONE_TERMINAL_FONT_SIZE_KEY) notify();
 }
 
 export function subscribePhoneTerminalFontSize(listener: () => void): () => void {
+    const win = (globalThis as { window?: Window }).window;
+    if (listeners.size === 0) win?.addEventListener('storage', onStorage);
     listeners.add(listener);
-    return () => listeners.delete(listener);
+    return () => {
+        listeners.delete(listener);
+        if (listeners.size === 0) win?.removeEventListener('storage', onStorage);
+    };
 }
 
 /** Tests only: forget this page's writes, so each test starts from the store. */
 export function resetPhoneTerminalFontSizeForTests(): void {
-    memory = undefined;
-    for (const listener of [...listeners]) listener();
+    memory = null;
+    notify();
 }
 
 const noSubscription = (): (() => void) => () => undefined;

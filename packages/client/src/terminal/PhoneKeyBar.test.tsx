@@ -30,6 +30,7 @@ import {
     PhoneKeyBar
 } from './PhoneKeyBar';
 import { ENGINE_AUTOFOCUS_WINDOW_MS, TerminalPane } from './TerminalPane';
+import { isPhysicalKeyEvent, isSoftKeyEvent } from './hardware-keyboard';
 import { PHONE_KEYBOARD_SETTLE_MS } from './keyboard-inset';
 import {
     createFakePhoneWindow,
@@ -57,6 +58,11 @@ afterEach(() => {
     observers.restore();
     vi.useRealTimers();
 });
+
+/** The fields the hardware-keyboard rule reads, off a jsdom key event. */
+function shapeOf(event: KeyboardEvent): { key: string; code: string; keyCode: number; isComposing: boolean } {
+    return { key: event.key, code: event.code, keyCode: event.keyCode, isComposing: event.isComposing };
+}
 
 async function settle(): Promise<void> {
     await act(async () => {
@@ -151,10 +157,10 @@ function ContentRow(props: {
                 reserve={props.reserve === true && focused !== null && focused.terminal !== false}
                 belowPx={props.belowPx}
                 agentKind={props.agentKind}
-                // jsdom's key events are never trusted, so the test names its own: a `code` that
-                // is a letter is a hardware key, keyCode 229 or an empty `code` a software one.
-                isPhysicalKey={(event) => event.keyCode !== 229 && /^Key[A-Z]$/.test(event.code)}
-                isSoftKey={(event) => event.keyCode === 229 || event.code === ''}
+                // jsdom's key events are never trusted, so the seams run the real rule on the
+                // event as if it were (`hardware-keyboard.ts`).
+                isPhysicalKey={(event) => isPhysicalKeyEvent({ ...shapeOf(event), isTrusted: true })}
+                isSoftKey={(event) => isSoftKeyEvent({ ...shapeOf(event), isTrusted: true })}
                 measure={(element) => ({
                     width: WINDOW.width,
                     height: props.win.innerHeight - Number.parseFloat(element.style.paddingBottom || '0')
@@ -681,8 +687,15 @@ describe('B3: the key set, and a hardware keyboard', () => {
         expect(h.bar()).not.toBeNull();
         expect(h.padding()).toBe(KEY_BAR_HEIGHT_PX);
 
+        // A letter with its physical key in `code` is what the audit's typing looks like, and it
+        // proves nothing: the bar stays.
         act(() => {
             fireEvent.keyDown(document.body, { key: 'l', code: 'KeyL', keyCode: 76 });
+        });
+        expect(h.bar()).not.toBeNull();
+        // A modifier on its own is what only a hardware keyboard sends.
+        act(() => {
+            fireEvent.keyDown(document.body, { key: 'Shift', code: 'ShiftLeft', keyCode: 16 });
         });
         expect(h.bar()).toBeNull();
         expect(h.padding()).toBe(0);
@@ -706,7 +719,7 @@ describe('B3: the key set, and a hardware keyboard', () => {
     it('comes back when a software keyboard takes space, and ignores a hardware key while one is up', async () => {
         const h = await mount([{ id: 'a', focused: true }]);
         act(() => {
-            fireEvent.keyDown(document.body, { key: 'x', code: 'KeyX', keyCode: 88 });
+            fireEvent.keyDown(document.body, { key: 'Control', code: 'ControlLeft', keyCode: 17 });
         });
         expect(h.bar()).toBeNull();
         // C7's attribute, which is how the window says a software keyboard is measurably up.
@@ -716,7 +729,7 @@ describe('B3: the key set, and a hardware keyboard', () => {
         });
         expect(h.bar()).not.toBeNull();
         act(() => {
-            fireEvent.keyDown(document.body, { key: 'x', code: 'KeyX', keyCode: 88 });
+            fireEvent.keyDown(document.body, { key: 'Control', code: 'ControlLeft', keyCode: 17 });
         });
         expect(h.bar()).not.toBeNull();
         document.documentElement.removeAttribute('data-keyboard-viewport');
@@ -726,7 +739,7 @@ describe('B3: the key set, and a hardware keyboard', () => {
         const h = await mount([{ id: 'a', focused: true }], { coarse: false });
         expect(h.bar()).toBeNull();
         act(() => {
-            fireEvent.keyDown(document.body, { key: 'l', code: 'KeyL', keyCode: 76 });
+            fireEvent.keyDown(document.body, { key: 'Shift', code: 'ShiftLeft', keyCode: 16 });
         });
         expect(h.row().hasAttribute(PHONE_HARDWARE_KEYBOARD_ATTR)).toBe(false);
         expect(h.row().style.paddingBottom).toBe('');

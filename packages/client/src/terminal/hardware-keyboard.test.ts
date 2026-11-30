@@ -10,28 +10,33 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { isPhysicalKeyEvent, isSoftKeyEvent, watchHardwareKeyboard, type KeyEventLike } from './hardware-keyboard';
 
-const key = (init: Partial<KeyEventLike>): KeyEventLike => ({ isTrusted: true, code: '', keyCode: 0, isComposing: false, ...init });
+const key = (init: Partial<KeyEventLike>): KeyEventLike => ({ isTrusted: true, key: '', code: '', keyCode: 0, isComposing: false, ...init });
 
 describe('isPhysicalKeyEvent', () => {
-    it('is a trusted letter, digit or space with its physical key in `code`', () => {
-        expect(isPhysicalKeyEvent(key({ code: 'KeyA', keyCode: 65 }))).toBe(true);
-        expect(isPhysicalKeyEvent(key({ code: 'Digit7', keyCode: 55 }))).toBe(true);
-        expect(isPhysicalKeyEvent(key({ code: 'Space', keyCode: 32 }))).toBe(true);
+    it('is a trusted modifier key on its own, with the physical key in `code`', () => {
+        expect(isPhysicalKeyEvent(key({ key: 'Shift', code: 'ShiftLeft', keyCode: 16 }))).toBe(true);
+        expect(isPhysicalKeyEvent(key({ key: 'Control', code: 'ControlRight', keyCode: 17 }))).toBe(true);
+        expect(isPhysicalKeyEvent(key({ key: 'Alt', code: 'AltLeft', keyCode: 18 }))).toBe(true);
+        expect(isPhysicalKeyEvent(key({ key: 'Meta', code: 'MetaLeft', keyCode: 91 }))).toBe(true);
     });
 
-    it('is not the Android soft keyboard’s placeholder, an iOS soft key, or an IME composition', () => {
-        expect(isPhysicalKeyEvent(key({ code: '', keyCode: 229 }))).toBe(false);
-        expect(isPhysicalKeyEvent(key({ code: '', keyCode: 65 }))).toBe(false);
-        expect(isPhysicalKeyEvent(key({ code: 'KeyA', keyCode: 229 }))).toBe(false);
-        expect(isPhysicalKeyEvent(key({ code: 'KeyA', isComposing: true }))).toBe(false);
+    it('is not a letter, even one with its physical key in `code`: the audit types those, and so might a soft keyboard', () => {
+        expect(isPhysicalKeyEvent(key({ key: 'a', code: 'KeyA', keyCode: 65 }))).toBe(false);
+        expect(isPhysicalKeyEvent(key({ key: 'A', code: 'KeyA', keyCode: 65 }))).toBe(false);
+        for (const code of ['Backspace', 'Enter', 'ArrowUp', 'Escape', 'Tab', 'Space']) {
+            expect(isPhysicalKeyEvent(key({ key: code, code }))).toBe(false);
+        }
     });
 
-    it('is not a key a soft keyboard also sends with a code (Backspace, Enter, arrows)', () => {
-        for (const code of ['Backspace', 'Enter', 'ArrowUp', 'Escape', 'Tab']) expect(isPhysicalKeyEvent(key({ code }))).toBe(false);
+    it('is not the Android soft keyboard’s placeholder, a key with no position, or an IME composition', () => {
+        expect(isPhysicalKeyEvent(key({ key: 'Unidentified', code: '', keyCode: 229 }))).toBe(false);
+        expect(isPhysicalKeyEvent(key({ key: 'Shift', code: '' }))).toBe(false);
+        expect(isPhysicalKeyEvent(key({ key: 'Shift', code: 'ShiftLeft', keyCode: 229 }))).toBe(false);
+        expect(isPhysicalKeyEvent(key({ key: 'Shift', code: 'ShiftLeft', isComposing: true }))).toBe(false);
     });
 
-    it('is never the bar’s own synthesized key', () => {
-        expect(isPhysicalKeyEvent(key({ code: 'KeyC', isTrusted: false }))).toBe(false);
+    it('is never a synthesized key', () => {
+        expect(isPhysicalKeyEvent(key({ key: 'Control', code: 'ControlLeft', isTrusted: false }))).toBe(false);
     });
 });
 
@@ -49,10 +54,17 @@ describe('watchHardwareKeyboard', () => {
         document.documentElement.removeAttribute('data-keyboard-viewport');
     });
 
-    // jsdom's events are untrusted, so the seams read the shape alone.
+    // jsdom's events are untrusted, so the seams read the real rule as if they were trusted.
+    const trusted = (event: KeyboardEvent): KeyEventLike => ({
+        isTrusted: true,
+        key: event.key,
+        code: event.code,
+        keyCode: event.keyCode,
+        isComposing: event.isComposing
+    });
     const seams = {
-        isPhysical: (event: KeyboardEvent): boolean => /^Key[A-Z]$/.test(event.code) && event.keyCode !== 229,
-        isSoft: (event: KeyboardEvent): boolean => event.keyCode === 229 || event.code === ''
+        isPhysical: (event: KeyboardEvent): boolean => isPhysicalKeyEvent(trusted(event)),
+        isSoft: (event: KeyboardEvent): boolean => isSoftKeyEvent(trusted(event))
     };
     const press = (init: KeyboardEventInit & { keyCode?: number }): void => {
         const event = new KeyboardEvent('keydown', { bubbles: true, ...init });
@@ -64,7 +76,9 @@ describe('watchHardwareKeyboard', () => {
         const changes = vi.fn();
         const watch = watchHardwareKeyboard(document, changes, seams);
         press({ key: 'a', code: 'KeyA', keyCode: 65 });
-        press({ key: 'b', code: 'KeyB', keyCode: 66 });
+        expect(watch.active()).toBe(false);
+        press({ key: 'Shift', code: 'ShiftLeft', keyCode: 16 });
+        press({ key: 'Control', code: 'ControlLeft', keyCode: 17 });
         expect(watch.active()).toBe(true);
         press({ key: 'Unidentified', code: '', keyCode: 229 });
         expect(watch.active()).toBe(false);
@@ -75,11 +89,12 @@ describe('watchHardwareKeyboard', () => {
     it('turns off when a software keyboard measurably takes space, and stays off for a key while it does', async () => {
         const changes = vi.fn();
         const watch = watchHardwareKeyboard(document, changes, seams);
-        press({ key: 'a', code: 'KeyA', keyCode: 65 });
+        press({ key: 'Shift', code: 'ShiftLeft', keyCode: 16 });
+        expect(watch.active()).toBe(true);
         document.documentElement.setAttribute('data-keyboard-viewport', 'resizes-content');
         await Promise.resolve();
         expect(watch.active()).toBe(false);
-        press({ key: 'a', code: 'KeyA', keyCode: 65 });
+        press({ key: 'Shift', code: 'ShiftLeft', keyCode: 16 });
         expect(watch.active()).toBe(false);
         watch.dispose();
     });
@@ -88,7 +103,7 @@ describe('watchHardwareKeyboard', () => {
         const changes = vi.fn();
         const watch = watchHardwareKeyboard(document, changes, seams);
         watch.dispose();
-        press({ key: 'a', code: 'KeyA', keyCode: 65 });
+        press({ key: 'Shift', code: 'ShiftLeft', keyCode: 16 });
         expect(changes).not.toHaveBeenCalled();
     });
 });

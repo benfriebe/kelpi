@@ -95,6 +95,20 @@ describe('usePhoneTerminalFontSize', () => {
         expect(result.current).toBeNull();
     });
 
+    it('follows a size another window on the phone wrote (the storage event), and a reset of the store', () => {
+        const { result } = renderHook(() => usePhoneTerminalFontSize(true));
+        act(() => {
+            localStorage.setItem(PHONE_TERMINAL_FONT_SIZE_KEY, '12');
+            window.dispatchEvent(new StorageEvent('storage', { key: PHONE_TERMINAL_FONT_SIZE_KEY }));
+        });
+        expect(result.current).toBe(12);
+        act(() => {
+            localStorage.removeItem(PHONE_TERMINAL_FONT_SIZE_KEY);
+            window.dispatchEvent(new StorageEvent('storage', { key: PHONE_TERMINAL_FONT_SIZE_KEY }));
+        });
+        expect(result.current).toBeNull();
+    });
+
     it('is always null off the phone, whatever is stored', () => {
         writePhoneTerminalFontSize(15);
         const { result } = renderHook(() => usePhoneTerminalFontSize(false));

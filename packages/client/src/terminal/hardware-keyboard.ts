@@ -5,7 +5,7 @@
  * (`chrome/form-factor.ts` says so once for all of it).
  *
  * The key bar is there for the keys a SOFTWARE keyboard lacks. A person who has paired a keyboard
- * (an iPad-style folio on a phone, a Bluetooth keyboard on an Android) has Esc, Ctrl and the arrows
+ * (a Bluetooth keyboard on an Android, a keyboard case on an iPhone) has Esc, Ctrl and the arrows
  * under their fingers, and the bar is 50 px of terminal they do not get back. So the bar steps
  * aside while a hardware keyboard is in use, and comes back the moment a software one is.
  *
@@ -13,30 +13,35 @@
  *
  * There is no API that says "a keyboard is attached" (`navigator.keyboard` is Chromium-only and
  * says nothing about attachment), and `maxTouchPoints` is no signal at all (Zellij #5890). What a
- * page CAN see is the shape of a key event, and the two kinds of keyboard produce different ones
- * (measured for the software side on the owner's Android in device round 2, `KeyBar.tsx`'s header):
+ * page CAN see is a key event, and the signal is the one key event a phone's software keyboard
+ * never raises: **a modifier key pressed on its own** - a trusted `keydown` whose `key` is Shift,
+ * Control, Alt or Meta and whose `code` names the physical key (`ShiftLeft`, `ControlRight`,
+ * `MetaLeft`). A software keyboard's Shift is internal to the keyboard (the letter arrives
+ * already capitalised, measured on the owner's Android as a keyCode 229 placeholder and a
+ * `beforeinput`; see `KeyBar.tsx`'s header), and it has no Ctrl, Alt or Cmd at all. A hardware
+ * keyboard raises one the first time the person types a capital, a `|`, a `~`, or any chord.
  *
- *   - a software keyboard's letter arrives as `keyCode` 229 with an EMPTY `code` on Android
- *     (the letter itself comes in a later `beforeinput`), and with an empty `code` on iOS;
- *   - a hardware keyboard's letter arrives with its physical key in `code` (`KeyA`, `Digit7`),
- *     the same event a desktop gets.
+ * Why not "a letter that arrives with its physical key in `code`", which a hardware keyboard also
+ * does and a soft one does not? Because it is not the only thing that does: the UI audit's phone
+ * lane types its commands as trusted CDP key events with a real `code` (`cdp.mjs`
+ * `typedKeyEvents`), which is a desktop keyboard by construction, and a rule that read those as a
+ * paired keyboard would take the bar away in the middle of every step that types and then taps a
+ * key. A bare modifier is never sent by the harness's typing, by a phone's software keyboard or by
+ * this bar (whose keys are synthesized, so untrusted), and is sent by every hardware keyboard.
  *
- * So {@link isPhysicalKeyEvent} answers yes for a TRUSTED keydown (the bar's own synthesized keys
- * are untrusted and never count) whose `code` names a letter, a digit or the space bar, and that is
- * not part of an IME composition. Letters, digits and space only, on purpose: a software keyboard's
- * Backspace was measured arriving WITH a `code` (its textarea is empty, so Chrome sends a genuine
- * key event for it), and a few software keyboards send real key events for Enter or the arrows, so
- * those keys prove nothing either way.
+ * The cost, stated: a person typing only lowercase letters, digits and spaces on a paired keyboard
+ * keeps the bar until their first Shift, Ctrl, Alt or Cmd. In a terminal that is rarely more than
+ * a few keys (`|`, `~`, `_`, `"`, `>` and a capital all take a Shift).
  *
  * ## When it stops being in use
  *
- * When a software keyboard shows up: C7's `data-keyboard-viewport` reads anything but `none`
- * (a software keyboard is measurably taking space), or a software keystroke arrives (`keyCode` 229,
+ * When a software keyboard shows up: C7's `data-keyboard-viewport` reads anything but `none` (a
+ * software keyboard is measurably taking space), or a software keystroke arrives (`keyCode` 229,
  * or an empty `code`). A person who unpairs their keyboard and taps the terminal gets the software
  * keyboard and, with it, the bar.
  *
- * And a hardware key event that arrives while a software keyboard is measurably up does not hide
- * the bar: a person with both is using the software one.
+ * And a modifier pressed while a software keyboard is measurably up does not hide the bar: a
+ * person with both is using the software one.
  */
 
 import { readKeyboardViewportMode, watchKeyboardViewportMode } from '../chrome/keyboard-viewport';
@@ -44,15 +49,20 @@ import { readKeyboardViewportMode, watchKeyboardViewportMode } from '../chrome/k
 /** The key-event fields the detector reads. Structural, so a test can pass a plain object. */
 export interface KeyEventLike {
     readonly isTrusted: boolean;
+    readonly key: string;
     readonly code: string;
     readonly keyCode: number;
     readonly isComposing: boolean;
 }
 
-/** A keydown only a hardware keyboard produces. See the header for the rule and its reasons. */
+/** The modifier keys, by `key`, and the physical keys they come from, by `code`. */
+const MODIFIER_KEYS = new Set(['Shift', 'Control', 'Alt', 'Meta', 'AltGraph']);
+const MODIFIER_CODE = /^(Shift|Control|Alt|Meta|OS)(Left|Right)$/;
+
+/** A keydown only a hardware keyboard produces: a modifier, on its own. See the header. */
 export function isPhysicalKeyEvent(event: KeyEventLike): boolean {
     if (!event.isTrusted || event.isComposing || event.keyCode === 229) return false;
-    return /^(Key[A-Z]|Digit[0-9]|Space)$/.test(event.code);
+    return MODIFIER_KEYS.has(event.key) && MODIFIER_CODE.test(event.code);
 }
 
 /** A keydown only a software keyboard produces: the placeholder, or a key with no physical position. */

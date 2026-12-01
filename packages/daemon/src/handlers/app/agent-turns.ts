@@ -13,6 +13,12 @@
  * One instance per daemon, shared by the hook handlers (`./events.ts`) and the WS status verbs
  * (`ws/sync.ts`), so the pane header's Status override disarms a resume a hook armed. Only
  * non-empty memories are kept, so a pane that never prompted costs nothing.
+ *
+ * Beside it, the daemon's own note of what the pane's latest permission request asked, in words
+ * ("Claude wants to run npm test", `push/words.ts` `promptAsk`), for the phone push that
+ * announces the prompt (agent-lifecycle.md §7.8). The machine never sees it, so it lives here
+ * rather than in `AgentTurnMemory`, and it lasts exactly as long as its prompt stays open: every
+ * `set` that closes the prompt drops it. Only the words are kept, never the tool input.
  */
 
 import { EMPTY_AGENT_TURN, type AgentEvent, type AgentEventResult, type AgentTurnMemory } from '@kelpi/core/agent';
@@ -26,6 +32,13 @@ export interface AgentTurns {
     set(paneID: string, turn: AgentTurnMemory): void;
     /** #472: a banner for the pane went out to a window, so `idle_prompt` must not repeat it. */
     bannerPosted(paneID: string): void;
+    /**
+     * The open prompt `key` asks this, in words. The pane's latest request replaces an earlier
+     * one; a key that is not open in the pane's memory is ignored.
+     */
+    asked(paneID: string, key: string, ask: string): void;
+    /** The words of the pane's latest permission request while that prompt is still open, else null. */
+    openAsk(paneID: string): string | null;
     /** The pane is gone, or its agent is (a respawned shell). */
     forget(paneID: string): void;
     /** Forget every pane `keep` says no to (boot passes "still in some workspace"). */
@@ -36,9 +49,14 @@ export interface AgentTurns {
 
 export function createAgentTurns(): AgentTurns {
     const turns = new Map<string, AgentTurnMemory>();
+    /** The pane's latest permission request in words, by its prompt key; only while that prompt is open. */
+    const asks = new Map<string, { readonly key: string; readonly ask: string }>();
+    const isOpen = (paneID: string, key: string): boolean => (turns.get(paneID)?.pendingPrompts ?? []).some((open) => open.key === key);
     const set = (paneID: string, turn: AgentTurnMemory): void => {
         if (turn.resumeArmed === null && !turn.bannerSinceRun && turn.pendingPrompts.length === 0) turns.delete(paneID);
         else turns.set(paneID, turn);
+        const last = asks.get(paneID);
+        if (last !== undefined && !isOpen(paneID, last.key)) asks.delete(paneID);
     };
     return {
         get: (paneID) => turns.get(paneID) ?? EMPTY_AGENT_TURN,
@@ -46,12 +64,23 @@ export function createAgentTurns(): AgentTurns {
         bannerPosted(paneID) {
             set(paneID, { ...(turns.get(paneID) ?? EMPTY_AGENT_TURN), bannerSinceRun: true });
         },
+        asked(paneID, key, ask) {
+            if (isOpen(paneID, key)) asks.set(paneID, { key, ask });
+        },
+        openAsk(paneID) {
+            const last = asks.get(paneID);
+            return last !== undefined && isOpen(paneID, last.key) ? last.ask : null;
+        },
         forget(paneID) {
             turns.delete(paneID);
+            asks.delete(paneID);
         },
         prune(keep) {
             for (const paneID of [...turns.keys()]) {
                 if (!keep(paneID)) turns.delete(paneID);
+            }
+            for (const paneID of [...asks.keys()]) {
+                if (!keep(paneID)) asks.delete(paneID);
             }
         },
         get size() {

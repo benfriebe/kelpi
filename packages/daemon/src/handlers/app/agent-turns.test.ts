@@ -66,6 +66,48 @@ describe('createAgentTurns', () => {
     });
 });
 
+describe('the words of an open prompt (the phone push’s body)', () => {
+    const OTHER = { key: 'p1:fedcba9876543210', agentID: null, toolName: 'Edit' };
+
+    it('keeps the latest request’s words while its prompt is open, and only then', () => {
+        const turns = createAgentTurns();
+        turns.asked(P1, KEY, 'Claude wants to run npm test');
+        // Not open yet: nothing to describe.
+        expect(turns.openAsk(P1)).toBeNull();
+
+        turns.set(P1, { ...EMPTY_AGENT_TURN, pendingPrompts: [PROMPT] });
+        turns.asked(P1, KEY, 'Claude wants to run npm test');
+        expect(turns.openAsk(P1)).toBe('Claude wants to run npm test');
+
+        turns.set(P1, { ...EMPTY_AGENT_TURN, pendingPrompts: [PROMPT, OTHER] });
+        turns.asked(P1, OTHER.key, 'Claude wants to edit a.ts');
+        expect(turns.openAsk(P1)).toBe('Claude wants to edit a.ts');
+        // The same command asked again (its key already open, so the memory does not move it) is still the latest.
+        turns.asked(P1, KEY, 'Claude wants to run npm test');
+        expect(turns.openAsk(P1)).toBe('Claude wants to run npm test');
+        expect(turns.openAsk(P2)).toBeNull();
+    });
+
+    it('drops the words when their prompt closes, the pane is forgotten, or pruned', () => {
+        const turns = createAgentTurns();
+        turns.set(P1, { ...EMPTY_AGENT_TURN, pendingPrompts: [PROMPT] });
+        turns.asked(P1, KEY, 'Claude wants to run npm test');
+        // The turn ended (a Stop closes every prompt); a prompt reopened later must not find the old words.
+        turns.set(P1, { ...EMPTY_AGENT_TURN, bannerSinceRun: true });
+        turns.set(P1, { ...EMPTY_AGENT_TURN, pendingPrompts: [PROMPT] });
+        expect(turns.openAsk(P1)).toBeNull();
+
+        turns.asked(P1, KEY, 'Claude wants to run npm test');
+        turns.forget(P1);
+        expect(turns.openAsk(P1)).toBeNull();
+
+        turns.set(P2, { ...EMPTY_AGENT_TURN, pendingPrompts: [PROMPT] });
+        turns.asked(P2, KEY, 'Claude wants to run npm test');
+        turns.prune(() => false);
+        expect(turns.openAsk(P2)).toBeNull();
+    });
+});
+
 describe('dispatchAgentEvent', () => {
     it('applies the transition the preview decided and keeps the memory it left', () => {
         const store = createStore(seeded(1));

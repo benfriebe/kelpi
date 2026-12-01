@@ -472,6 +472,12 @@ export interface TerminalRenderer {
      */
     remeasure?(cellHeightAdjust?: number): void;
     /**
+     * The window moved to a display of another scale (`display-scale.ts`): redraw the canvas at
+     * `ratio` device pixels per CSS pixel. Optional because only ghostty-web needs telling:
+     * xterm.js watches the ratio itself, and a fake has no canvas.
+     */
+    setDevicePixelRatio?(ratio: number): void;
+    /**
      * Is the engine currently holding its paint across a resize→replay window? (§N24.)
      *
      * Diagnostics only — the pane mirrors it into a `data-` attribute so the audit can assert
@@ -558,6 +564,12 @@ export interface EngineHandle {
      * with a row-height option takes the freshly resolved adjustment here.
      */
     remeasure?(cellHeightAdjust?: number): void;
+    /**
+     * Resize the canvas's backing store to a new display scale and repaint. ghostty-web reads
+     * the ratio once, when it opens (`0.4.0-kelpi.27` adds the setter); xterm.js follows the
+     * ratio by itself, so its handle omits this.
+     */
+    setDevicePixelRatio?(ratio: number): void;
     /** Force a full redraw. */
     repaint?(): void;
     /**
@@ -1641,6 +1653,13 @@ class AdapterRenderer implements TerminalRenderer {
         this.swallow(() => this.handle?.remeasure?.(cellHeightAdjust));
     }
 
+    setDevicePixelRatio(ratio: number): void {
+        if (this.disposed || this.poisoned) return;
+        // Nothing to remember for an engine still loading: it reads the live ratio when it opens.
+        // A failed redraw leaves a blurry pane, which is not worth poisoning one whose PTY is fine.
+        this.swallow(() => this.handle?.setDevicePixelRatio?.(ratio));
+    }
+
     revealMatch(match: TerminalMatchLocation): void {
         if (this.disposed || this.poisoned) return;
         // Cosmetic: a scroll or a selection that did not take is not worth poisoning a pane
@@ -2417,6 +2436,11 @@ export const loadGhosttyEngine: EngineLoader = async (options) => {
             } else {
                 terminal.refreshMetrics();
             }
+        },
+        // `0.4.0-kelpi.27`: resizes the backing store and paints a full frame; a no-op when the
+        // engine is already at `ratio`.
+        setDevicePixelRatio: (ratio: number): void => {
+            terminal.setDevicePixelRatio(ratio);
         },
         // §N20 — `ghostty_surface_set_focus`'s port. Safe before `open()`: the engine keeps the
         // flag and hands it to the renderer it builds there (`0.4.0-kelpi.4`).

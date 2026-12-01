@@ -1631,7 +1631,7 @@ class R {
     const B = A.getContext("2d", { alpha: !0 });
     if (!B)
       throw new Error("Failed to get 2D rendering context");
-    this.ctx = B, this.fontSize = Q.fontSize ?? 15, this.fontFamily = Q.fontFamily ?? "monospace", this.cellHeightAdjust = R.wholePixels(Q.cellHeightAdjust), this.cursorStyle = Q.cursorStyle ?? "block", this.cursorBlink = Q.cursorBlink ?? !1, this.theme = { ...W, ...Q.theme }, this.allowTransparency = Q.allowTransparency ?? !1, this.focused = Q.focused ?? !0, this.defaultBackgroundRGB = R.parseRGB(this.theme.background), this.devicePixelRatio = Q.devicePixelRatio ?? window.devicePixelRatio ?? 1, this.palette = [
+    this.ctx = B, this.fontSize = Q.fontSize ?? 15, this.fontFamily = Q.fontFamily ?? "monospace", this.cellHeightAdjust = R.wholePixels(Q.cellHeightAdjust), this.cursorStyle = Q.cursorStyle ?? "block", this.cursorBlink = Q.cursorBlink ?? !1, this.theme = { ...W, ...Q.theme }, this.allowTransparency = Q.allowTransparency ?? !1, this.focused = Q.focused ?? !0, this.defaultBackgroundRGB = R.parseRGB(this.theme.background), this.devicePixelRatio = Q.devicePixelRatio ?? window.devicePixelRatio ?? 1, this.backingRatio = this.devicePixelRatio, this.palette = [
       this.theme.black,
       this.theme.red,
       this.theme.green,
@@ -1771,18 +1771,14 @@ class R {
     const B = A * this.metrics.width, E = Q * this.metrics.height;
     let C = null;
     if (this.paintSuspended && this.canvas.width > 0 && this.canvas.height > 0) {
-      const I = document.createElement("canvas");
-      I.width = this.canvas.width, I.height = this.canvas.height;
-      const D = I.getContext("2d");
-      D && (D.drawImage(this.canvas, 0, 0), C = I);
+      const D = document.createElement("canvas");
+      D.width = this.canvas.width, D.height = this.canvas.height;
+      const i = D.getContext("2d");
+      i && (i.drawImage(this.canvas, 0, 0), C = D);
     }
-    this.canvas.style.width = `${B}px`, this.canvas.style.height = `${E}px`, this.canvas.width = B * this.devicePixelRatio, this.canvas.height = E * this.devicePixelRatio, this.ctx.scale(this.devicePixelRatio, this.devicePixelRatio), this.ctx.textBaseline = "alphabetic", this.ctx.textAlign = "left", this.paintDefaultBackground(0, 0, B, E), C !== null && this.ctx.drawImage(
-      C,
-      0,
-      0,
-      C.width / this.devicePixelRatio,
-      C.height / this.devicePixelRatio
-    );
+    this.canvas.style.width = `${B}px`, this.canvas.style.height = `${E}px`;
+    const I = this.backingRatio;
+    this.canvas.width = B * this.devicePixelRatio, this.canvas.height = E * this.devicePixelRatio, this.backingRatio = this.devicePixelRatio, this.ctx.scale(this.devicePixelRatio, this.devicePixelRatio), this.ctx.textBaseline = "alphabetic", this.ctx.textAlign = "left", this.paintDefaultBackground(0, 0, B, E), C !== null && this.ctx.drawImage(C, 0, 0, C.width / I, C.height / I);
   }
   // ==========================================================================
   // Main Rendering
@@ -2197,6 +2193,25 @@ class R {
    */
   setCellHeightAdjust(A) {
     this.invalidate(), this.cellHeightAdjust = R.wholePixels(A), this.metrics = this.measureFont();
+  }
+  /**
+   * Follow a change of the display's scale (vendor 0.4.0-kelpi.27).
+   *
+   * Upstream read the ratio once, in the constructor, and sized every canvas and scaled every
+   * context from it after that. A window that moved to a display of another scale (dragged, or
+   * left behind when an external monitor was unplugged) kept a backing store at the old one: a
+   * 1x canvas stretched over a 2x panel blurs every glyph until the terminal is rebuilt.
+   *
+   * Returns whether the ratio changed. The caller resizes and repaints
+   * (`Terminal.setDevicePixelRatio`); one that does neither still gets a correct frame, because
+   * `render()` compares the canvas with this ratio and resizes when they disagree.
+   */
+  setDevicePixelRatio(A) {
+    return !Number.isFinite(A) || A <= 0 || A === this.devicePixelRatio ? !1 : (this.invalidate(), this.devicePixelRatio = A, !0);
+  }
+  /** The ratio the canvas is sized at (`setDevicePixelRatio`). */
+  getDevicePixelRatio() {
+    return this.devicePixelRatio;
   }
   /**
    * Update cursor style
@@ -3356,6 +3371,25 @@ const T = class H {
   setFocused(A) {
     var Q;
     this.surfaceFocused = A, (Q = this.renderer) == null || Q.setFocused(A);
+  }
+  /**
+   * Follow a change of the display's scale (vendor 0.4.0-kelpi.27).
+   *
+   * The renderer reads `window.devicePixelRatio` when `open()` builds it, and sized the canvas
+   * from that for the rest of its life. Moving the window between a 1x and a 2x display left the
+   * text drawn at the old resolution and scaled by the compositor until the terminal was rebuilt
+   * (a page reload). Noticing the change is the embedder's job, since one `matchMedia` watcher
+   * can serve every terminal on the page; this resizes the canvas at the new ratio and paints one
+   * full frame. Cell metrics are CSS pixels and do not change with the ratio, so unlike a font
+   * change the grid stays as it is and the selection is kept.
+   *
+   * Before `open()` there is nothing to do: the renderer reads the live ratio when it is built.
+   * While paint is suspended (`-kelpi.6`) the resize carries the frozen frame across and the
+   * full frame comes when paint resumes.
+   */
+  setDevicePixelRatio(A) {
+    const Q = this.renderer;
+    !Q || !Q.setDevicePixelRatio(A) || !this.isOpen || !this.wasmTerm || (Q.resize(this.cols, this.rows), Q.render(this.wasmTerm, !0, this.viewportY, this, this.scrollbarOpacity));
   }
   /**
    * Suspend or resume PAINTING (vendor 0.4.0-kelpi.6 — Nex §N24).

@@ -27,6 +27,8 @@
  *      computed before the engine exists matches the geometry it reports afterwards.
  */
 
+import { currentDisplayScale } from './display-scale';
+
 /** The bundled family, declared by `styles.css`'s `@font-face` rules. */
 export const BUNDLED_TERMINAL_FONT_FAMILY = 'JetBrainsMono Nerd Font';
 
@@ -219,12 +221,6 @@ export function measureCellSize(fontSize: number, fontFamily: string): MeasuredC
 /** The engine pads every row by 2px; that padding is all a shrink may take. */
 export const MAX_CELL_HEIGHT_SHRINK_PX = 2;
 
-/** The display's scale, or 1 where there is no window or it reports nothing usable. */
-function displayScale(): number {
-    const scale = (globalThis as { devicePixelRatio?: unknown }).devicePixelRatio;
-    return typeof scale === 'number' && Number.isFinite(scale) && scale > 0 ? scale : 1;
-}
-
 /**
  * ghostty's `adjust-cell-height` as whole CSS pixels. A percentage is of the font's own row
  * height, measured here the way the engine measures it, so it follows a per-pane font size.
@@ -233,8 +229,9 @@ function displayScale(): number {
  * display's own resolution: `adjust-cell-height = 4` is two points of extra height on a 2x
  * display and four on a 1x one. Taken as CSS pixels it would be twice what ghostty draws from
  * the same file on a Retina display, so it is divided by the display's scale. The scale is read
- * when the value is resolved, which is as often as the engine itself reads it (once, when it is
- * built), and the engine takes whole CSS pixels, so an odd count on a 2x display rounds.
+ * when the value is resolved: when the engine is built, and again by `TerminalPane` when the
+ * window moves to a display of another scale (`display-scale.ts`). The engine takes whole CSS
+ * pixels, so an odd count on a 2x display rounds.
  *
  * A shrink stops at the 2px of padding the engine adds to every row, the same floor the engine
  * keeps: past it the glyph and its underline no longer fit the row. This is the ONE place that
@@ -245,7 +242,7 @@ export function resolveCellHeightAdjust(
     adjust: { readonly unit: 'px' | 'percent'; readonly value: number } | null | undefined,
     fontSize: number,
     fontFamily: string,
-    devicePixelRatio: number = displayScale()
+    devicePixelRatio: number = currentDisplayScale()
 ): number {
     if (adjust === null || adjust === undefined || !Number.isFinite(adjust.value)) return 0;
     const scale = Number.isFinite(devicePixelRatio) && devicePixelRatio > 0 ? devicePixelRatio : 1;

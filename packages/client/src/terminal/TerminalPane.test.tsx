@@ -575,6 +575,116 @@ describe('TerminalPane — row height adjustment', () => {
     });
 });
 
+describe('TerminalPane: display scale', () => {
+    // jsdom has no `matchMedia`, so the watcher's window `resize` check is what sees the move.
+    function moveToScale(scale: number): void {
+        vi.stubGlobal('devicePixelRatio', scale);
+        act(() => {
+            window.dispatchEvent(new Event('resize'));
+        });
+    }
+
+    function pane(
+        renderers: ReturnType<typeof createFakeRendererFactory>,
+        pty: ReturnType<typeof createFakePtyApi>,
+        cellHeightAdjust?: { unit: 'px' | 'percent'; value: number }
+    ): React.ReactElement {
+        return (
+            <TerminalPane
+                paneID="pane-1"
+                ptyApi={pty}
+                focused={false}
+                visible
+                createRenderer={renderers.factory}
+                measure={box(800, 480)}
+                {...(cellHeightAdjust === undefined ? {} : { cellHeightAdjust })}
+            />
+        );
+    }
+
+    beforeEach(() => {
+        vi.stubGlobal('devicePixelRatio', 1);
+    });
+
+    afterEach(() => {
+        vi.unstubAllGlobals();
+    });
+
+    it('hands the new scale to the engine and leaves the grid alone', async () => {
+        const renderers = createFakeRendererFactory();
+        const pty = createFakePtyApi();
+        render(pane(renderers, pty));
+        await settle();
+        const resizes = pty.last().resizes.length;
+        // The font-ready hook re-measures once at mount; the move must add nothing to that.
+        const remeasures = renderers.last().remeasures.length;
+
+        // The external monitor is unplugged: the window lands on the 2x panel.
+        moveToScale(2);
+        expect(renderers.instances).toHaveLength(1);
+        expect(renderers.last().devicePixelRatios).toEqual([2]);
+        expect(renderers.last().remeasures).toHaveLength(remeasures);
+        expect(pty.last().resizes).toHaveLength(resizes);
+
+        // A resize that keeps the scale is not a move.
+        moveToScale(2);
+        expect(renderers.last().devicePixelRatios).toEqual([2]);
+        moveToScale(1);
+        expect(renderers.last().devicePixelRatios).toEqual([2, 1]);
+    });
+
+    it('resolves a row height in device pixels again at the new scale', async () => {
+        const renderers = createFakeRendererFactory();
+        render(pane(renderers, createFakePtyApi(), { unit: 'px', value: 4 }));
+        await settle();
+        expect(renderers.last().options?.cellHeightAdjust).toBe(4);
+        const remeasures = renderers.last().remeasures.length;
+
+        // Four device pixels are four CSS pixels at 1x and two at 2x.
+        moveToScale(2);
+        expect(renderers.last().devicePixelRatios).toEqual([2]);
+        expect(renderers.last().remeasures.slice(remeasures)).toEqual([2]);
+    });
+
+    it('leaves a percentage row height alone, since it is already CSS pixels', async () => {
+        const renderers = createFakeRendererFactory();
+        render(pane(renderers, createFakePtyApi(), { unit: 'percent', value: 50 }));
+        await settle();
+        const remeasures = renderers.last().remeasures.length;
+
+        moveToScale(2);
+        expect(renderers.last().devicePixelRatios).toEqual([2]);
+        expect(renderers.last().remeasures).toHaveLength(remeasures);
+    });
+
+    it('stops watching the display when the last pane goes away', async () => {
+        // Asserted on the watcher itself, not on the renderer: an unmounted pane's renderer ref is
+        // already null, so a listener left subscribed would record nothing there either.
+        // Only the resolution queries count: the form-factor hook watches its own pointer query.
+        const armed = new Set<() => void>();
+        vi.stubGlobal('matchMedia', (media: string) => {
+            const ours = media.startsWith('(resolution:');
+            return {
+                media,
+                matches: !ours,
+                addEventListener: (_type: string, listener: () => void) => {
+                    if (ours) armed.add(listener);
+                },
+                removeEventListener: (_type: string, listener: () => void) => {
+                    if (ours) armed.delete(listener);
+                }
+            };
+        });
+        const renderers = createFakeRendererFactory();
+        render(pane(renderers, createFakePtyApi()));
+        await settle();
+        expect(armed.size).toBe(1);
+
+        cleanup();
+        expect(armed.size).toBe(0);
+    });
+});
+
 describe('TerminalPane — input and focus', () => {
     it('forwards engine output upstream as pane input', async () => {
         const renderers = createFakeRendererFactory();

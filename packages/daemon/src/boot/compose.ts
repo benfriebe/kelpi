@@ -1420,8 +1420,8 @@ export function createDaemon(options: DaemonOptions = {}): Daemon {
         term,
         input,
         version,
-        broadcast: (event) => {
-            ws?.broadcast(event);
+        broadcast: (event, broadcastOptions) => {
+            ws?.broadcast(event, broadcastOptions);
         },
         // `ping` reports this: a daemon that cannot save must never answer a health check as if
         // it could.

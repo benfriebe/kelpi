@@ -25,7 +25,7 @@ import type { Duplex } from 'node:stream';
 import { getRequestListener } from '@hono/node-server';
 import { WebSocketServer, type RawData, type WebSocket } from 'ws';
 
-import type { ControlDispatcher, PtyManager, TerminalStateService } from '../seams.js';
+import type { BroadcastOptions, ControlDispatcher, PtyManager, TerminalStateService } from '../seams.js';
 import {
     WS_PATH,
     authorizeUpgrade,
@@ -174,7 +174,7 @@ export interface WsServer {
     readonly urls: readonly string[];
     readonly clients: number;
     /** The `HandlerContext.broadcast` seam. */
-    broadcast(event: Record<string, unknown>): void;
+    broadcast(event: Record<string, unknown>, options?: BroadcastOptions): void;
     presence(): SyncPresence;
     isPaneAttended(workspaceID: string, paneID: string): boolean;
     readonly sync: SyncHub;
@@ -542,8 +542,8 @@ export function createWsServer(options: WsServerOptions): WsServer {
         get clients() {
             return sockets.size;
         },
-        broadcast(event) {
-            sync.broadcast(event);
+        broadcast(event, options) {
+            sync.broadcast(event, options);
         },
         presence() {
             return sync.presence();

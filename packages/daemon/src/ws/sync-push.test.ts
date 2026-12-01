@@ -56,8 +56,9 @@ function fakePush(): FakePush {
 
 function setup(clock = { now: 1_700_000_000_000 }) {
     const push = fakePush();
+    const state = storeHarness(seededState(W1, PANE_A));
     const hub = createSyncHub({
-        store: storeHarness(seededState(W1, PANE_A)).store,
+        store: state.store,
         dispatcher: () => {},
         daemon: DAEMON,
         validateToken: (token) => token === 'tok' || token.startsWith('kd_'),
@@ -70,7 +71,7 @@ function setup(clock = { now: 1_700_000_000_000 }) {
         session.handleMessage(JSON.stringify({ type: 'hello', protocolVersion: WS_PROTOCOL_VERSION, token, client: { kind: 'browser', name: 'kelpi-web' } }));
         return { session, transport };
     };
-    return { hub, push, connect, clock };
+    return { hub, push, connect, clock, state };
 }
 
 const SUBSCRIBE = {
@@ -287,5 +288,67 @@ describe('the push fan-out of a notification broadcast', () => {
         hub.broadcast({ type: 'attention-request', paneID: PANE_A, workspaceID: W1 });
         hub.broadcast({ type: 'notification', kind: 'info', title: 't', body: 'b' });
         expect(push.delivered).toEqual([]);
+    });
+});
+
+describe('the push’s own words for an agent (push/words.ts)', () => {
+    const PERMISSION = {
+        type: 'notification',
+        kind: 'agent-notification',
+        paneID: PANE_A,
+        workspaceID: W1,
+        title: 'Claude Code',
+        body: 'Claude needs your permission to use Bash',
+        dedupeKey: `kelpi-${PANE_A}`
+    };
+    const ASK = { agent: 'claude' as const, ask: 'Claude wants to run ./scripts/deploy.sh staging-113443' };
+
+    it('pushes the workspace’s name and what the prompt asks, and sends every window the broadcast unchanged', () => {
+        const { hub, push, connect } = setup();
+        const desk = connect('tok');
+        hub.broadcast(PERMISSION, { push: ASK });
+        expect(push.delivered.map(({ notice }) => notice)).toEqual([
+            { kind: 'agent-notification', title: 'dev', body: ASK.ask, dedupeKey: `kelpi-${PANE_A}`, paneID: PANE_A, workspaceID: W1 }
+        ]);
+        expect(desk.transport.json.filter((message) => message['type'] === 'notification')).toEqual([PERMISSION]);
+    });
+
+    it('pushes Claude’s own words in the workspace’s name when the daemon does not know the command', () => {
+        const { hub, push } = setup();
+        hub.broadcast(PERMISSION, { push: { agent: 'claude', ask: null } });
+        expect(push.delivered[0]?.notice).toMatchObject({ title: 'dev', body: 'Claude needs your permission to use Bash' });
+        hub.broadcast(NOTIFICATION, { push: { agent: 'claude', ask: null } });
+        expect(push.delivered[1]?.notice).toMatchObject({ title: 'dev', body: 'Claude is waiting for input' });
+    });
+
+    it('keeps the event’s title for a workspace that is gone, and the event’s words without facts', () => {
+        const { hub, push, state } = setup();
+        state.dispatch({ type: 'delete-workspace', id: W1 });
+        hub.broadcast(PERMISSION, { push: ASK });
+        hub.broadcast({ ...PERMISSION, title: '✳ Fix the build', body: 'done' });
+        expect(push.delivered.map(({ notice }) => ({ title: notice.title, body: notice.body, dedupeKey: notice.dedupeKey }))).toEqual([
+            { title: 'Claude Code', body: ASK.ask, dedupeKey: `kelpi-${PANE_A}` },
+            { title: '✳ Fix the build', body: 'done', dedupeKey: `kelpi-${PANE_A}` }
+        ]);
+    });
+
+    it('re-sends the same words on the late look, whatever happened to the workspace meanwhile', () => {
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+        try {
+            const { hub, push, connect, state } = setup();
+            const phone = connect('kd_phone');
+            phone.session.handleMessage(JSON.stringify({ type: 'command', id: 's1', payload: SUBSCRIBE }));
+            phone.session.handleMessage(presence(true));
+            hub.broadcast(PERMISSION, { push: ASK });
+            state.dispatch({ type: 'rename-workspace', id: W1, name: 'renamed' });
+            state.dispatch({ type: 'delete-workspace', id: W1 });
+            vi.advanceTimersByTime(30_000);
+            expect(push.delivered.map(({ notice, skip, only }) => ({ title: notice.title, body: notice.body, skip, only }))).toEqual([
+                { title: 'dev', body: ASK.ask, skip: [ENDPOINT], only: undefined },
+                { title: 'dev', body: ASK.ask, skip: [], only: [ENDPOINT] }
+            ]);
+        } finally {
+            vi.useRealTimers();
+        }
     });
 });

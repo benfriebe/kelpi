@@ -1036,3 +1036,58 @@ describe('notification types that wait on nobody (#483)', () => {
         }
     );
 });
+
+describe('the phone push’s facts (agent-lifecycle §7.8)', () => {
+    const PERMISSION_BANNER = {
+        type: 'notification',
+        kind: 'agent-notification',
+        paneID: P1,
+        workspaceID: W1,
+        title: 'Claude Code',
+        body: 'Claude needs your permission to use Bash',
+        dedupeKey: `kelpi-${P1}`
+    };
+
+    it('hands the push what a permission prompt asks, and leaves the broadcast as it was', () => {
+        const h = harness({ initial: seeded(1) });
+        prompted(h, { name: 'Bash', input: { command: './scripts/deploy.sh staging-113443', description: 'Deploy' } });
+        expect(notifications(h)).toEqual([PERMISSION_BANNER]);
+        expect(h.pushFacts).toEqual([{ agent: 'claude', ask: 'Claude wants to run ./scripts/deploy.sh staging-113443' }]);
+    });
+
+    it('has no words for a prompt whose request never came (a config without the PermissionRequest hook)', () => {
+        const h = harness({ initial: seeded(1) });
+        h.send({ command: 'start', pane_id: P1, session_id: SESSION });
+        h.send(permissionPrompt());
+        expect(notifications(h)).toEqual([PERMISSION_BANNER]);
+        expect(h.pushFacts).toEqual([{ agent: 'claude', ask: null }]);
+    });
+
+    it('describes the latest request, and nothing but a permission prompt by it', () => {
+        const h = harness({ initial: seeded(1) });
+        h.send({ command: 'start', pane_id: P1, session_id: SESSION });
+        h.send(permissionRequest({ name: 'Bash', input: { command: 'git push' } }));
+        h.send(permissionRequest({ name: 'Edit', input: { file_path: '/work/app/a.ts', old_string: 'a', new_string: 'b' } }));
+        h.send(permissionPrompt({ body: 'Claude needs your permission to use Edit' }));
+        // Answered at the desk with no PostToolUse hook: the prompt stays open until the Stop, and
+        // a later notification of another type in the turn is not described as it.
+        h.send({ command: 'notification', pane_id: P1, title: 'Claude Code', body: 'Signed in', notification_type: 'auth_success', session_id: SESSION });
+        h.send({ command: 'stop', pane_id: P1, session_id: SESSION });
+        expect(h.broadcasts.map((event) => event['type'])).toEqual(['notification', 'notification', 'notification', 'attention-request']);
+        expect(h.pushFacts).toEqual([
+            { agent: 'claude', ask: 'Claude wants to edit /work/app/a.ts' },
+            { agent: 'claude', ask: null },
+            { agent: 'claude', ask: null },
+            undefined
+        ]);
+    });
+
+    it('names the agent of a finished turn and an error, and gives an attention request nothing', () => {
+        const h = harness({ initial: seeded(1) });
+        h.send({ command: 'start', pane_id: P1, agent: 'codex' });
+        h.send({ command: 'stop', pane_id: P1 });
+        h.send({ command: 'error', pane_id: P1, message: 'boom' });
+        expect(h.broadcasts.map((event) => event['type'])).toEqual(['notification', 'attention-request', 'notification']);
+        expect(h.pushFacts).toEqual([{ agent: 'codex', ask: null }, undefined, { agent: 'codex', ask: null }]);
+    });
+});

@@ -540,4 +540,27 @@ describe('New, Workspace', () => {
             expect(props.onOpenWorkspace).toHaveBeenCalledWith('origin', NEW_WS);
         });
     });
+
+    it('offers the host’s profiles, and remembers the one a create used for the next', async () => {
+        const host = studio({}, { profiles: ['claude2'] });
+        const { props, storage } = setup({ intent: { kind: 'workspace' } }, { host });
+        expect((screen.getByTestId('phone-new-workspace-profile') as HTMLSelectElement).value).toBe('default');
+        expect(optionLabels('phone-new-workspace-profile')).toEqual(['default', 'claude2']);
+        choose('phone-new-workspace-profile', 'claude2');
+        fireEvent.change(screen.getByTestId('phone-new-workspace-name'), { target: { value: 'Fix Login' } });
+        fireEvent.submit(screen.getByTestId('phone-new-workspace-form'));
+        expect(host.sent('createWorkspace')[0]).toMatchObject({ name: 'Fix Login', profile: 'claude2' });
+        await waitFor(() => {
+            expect(props.onOpenWorkspace).toHaveBeenCalledWith('origin', NEW_WS);
+        });
+        expect(readNewMemory(storage).profiles).toEqual({ origin: 'claude2' });
+        cleanup();
+        setup({ intent: { kind: 'workspace' } }, { host: studio({}, { profiles: ['claude2'] }), storage: { [PHONE_NEW_KEY]: JSON.stringify(readNewMemory(storage)) } });
+        expect((screen.getByTestId('phone-new-workspace-profile') as HTMLSelectElement).value).toBe('claude2');
+    });
+
+    it('has no Profile field on a host with no profiles of its own', () => {
+        setup({ intent: { kind: 'workspace' } });
+        expect(screen.queryByTestId('phone-new-workspace-profile')).toBeNull();
+    });
 });

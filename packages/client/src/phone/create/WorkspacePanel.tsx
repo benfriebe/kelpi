@@ -14,11 +14,19 @@
  * repository or touches the switch, and it is re-applied when the registry arrives after the sheet
  * opened. The worktree name follows the workspace name, and the branch the worktree name, until
  * each is typed over. A refusal shows inline and keeps everything typed.
+ *
+ * The Profile field (device round 3) is the desktop sheet's Profile picker: `default` first, then
+ * the host's `profile` lines. It opens on the profile of the workspace the phone was last in,
+ * else the last one a create on that host used, else `default` (`new-workspace.ts`
+ * `defaultProfile`), and a create remembers its choice for the next (`create-memory.ts`). It is
+ * shown only when the host defines a profile beyond `default`: with nothing to choose it would be
+ * a row of noise on a phone.
  */
 
 import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactElement, type RefObject } from 'react';
 import { useStore } from 'zustand';
 
+import type { StorageLike } from '../../app/config';
 import { parseRepos } from '../../app/inspector';
 import { tokens } from '../../chrome/tokens';
 import type { ChromeRepo, WorktreeCreateProgress } from '../../chrome/types';
@@ -28,14 +36,19 @@ import type { PhoneHostModel, PhoneWorkspaceSelection } from '../model';
 import {
     TOP_PLACEMENT,
     createPhoneWorkspace,
+    defaultProfile,
+    livePlacement,
     parsePlacementValue,
+    placementChoices,
     placementDefaults,
     placementOptions,
     placementValue,
+    profileChoices,
     type PhonePlacement
 } from '../new-workspace';
 import { phoneStyle } from '../style';
-import { Field, InlineError, SelectField, StartButton, Switch, type PickerGroup, type PickerOption } from './parts';
+import { readNewMemory, rememberProfile } from './create-memory';
+import { Field, InlineError, SelectField, StartButton, Switch } from './parts';
 
 export interface WorkspacePanelProps {
     /** The host the workspace is created on. */
@@ -47,6 +60,8 @@ export interface WorkspacePanelProps {
     readonly inheritGroup: boolean;
     /** The name field, which the sheet focuses inside the tap that opened it. */
     readonly nameRef: RefObject<HTMLInputElement | null>;
+    /** Where the New sheet's memory lives: the profile last used on this host. */
+    readonly storage?: StorageLike | null | undefined;
     readonly onCreated: (workspaceID: string) => void;
     readonly onClose: () => void;
 }
@@ -58,6 +73,11 @@ export function WorkspacePanel(props: WorkspacePanelProps): ReactElement {
     const entries = useStore(host.runtime.store, selectSidebarEntries);
     const options = useMemo(() => placementOptions(entries), [entries]);
     const [repos, setRepos] = useState<readonly ChromeRepo[]>(EMPTY_REPOS);
+    const storage = props.storage === undefined ? undefined : props.storage;
+    const configProfiles = useStore(host.runtime.store, (state) => state.settings.value.profiles);
+    const profiles = useMemo(() => profileChoices(configProfiles.map((entry) => entry.name)), [configProfiles]);
+    // Read once per opening, like the Agent's memory.
+    const [rememberedProfile] = useState(() => readNewMemory(storage).profiles[host.key]);
 
     // §SET-011: beside the workspace the phone was last in, when it is on this host.
     const [initialPlacement] = useState<PhonePlacement>(() => {
@@ -75,6 +95,7 @@ export function WorkspacePanel(props: WorkspacePanelProps): ReactElement {
     const [worktreeTouched, setWorktreeTouched] = useState(false);
     const [worktreeName, setWorktreeName] = useState<string | null>(null);
     const [branch, setBranch] = useState<string | null>(null);
+    const [profileChoice, setProfileChoice] = useState<string | null>(null);
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState<string | null>(null);
     const [progress, setProgress] = useState<WorktreeCreateProgress | null>(null);
@@ -103,12 +124,13 @@ export function WorkspacePanel(props: WorkspacePanelProps): ReactElement {
     }, [host.runtime]);
 
     // A placement whose group or parent went away while the sheet was open falls back to top level.
-    const chosen = parsePlacementValue(placement);
-    const live: PhonePlacement =
-        (chosen.kind === 'group' && !options.groups.some((group) => group.id === chosen.groupID)) ||
-        (chosen.kind === 'parent' && !options.parents.some((parent) => parent.id === chosen.workspaceID))
-            ? TOP_PLACEMENT
-            : chosen;
+    const live = livePlacement(parsePlacementValue(placement), options);
+
+    // The profile: the last workspace's, else the last used on this host, else `default`.
+    const lastWorkspace = useStore(host.runtime.store, (state) =>
+        props.selection === null || props.selection.host !== host.key ? null : (state.daemon.state.workspaces.find((workspace) => workspace.id === props.selection?.workspaceID) ?? null)
+    );
+    const profile = profileChoice !== null && profiles.includes(profileChoice) ? profileChoice : defaultProfile({ choices: profiles, workspace: lastWorkspace, remembered: rememberedProfile });
 
     const defaults = placementDefaults(live, options, repos);
     const defaultsKey = `${defaults.repoIDs.join(',')}|${String(defaults.worktree)}`;
@@ -141,7 +163,7 @@ export function WorkspacePanel(props: WorkspacePanelProps): ReactElement {
     // A refusal answers the draft that was sent: any change to the draft makes it stale, so it goes.
     useEffect(() => {
         setError(null);
-    }, [name, placement, repoID, worktree, updateMain, worktreeName, branch]);
+    }, [name, placement, repoID, worktree, updateMain, worktreeName, branch, profile]);
 
     const canSubmit = !busy && name.trim().length > 0 && (!makeWorktree || preview?.valid === true);
 
@@ -158,7 +180,8 @@ export function WorkspacePanel(props: WorkspacePanelProps): ReactElement {
                 name,
                 placement: live,
                 repo,
-                worktree: makeWorktree ? { name: followedWorktreeName, branch: followedBranch, updateMain } : null
+                worktree: makeWorktree ? { name: followedWorktreeName, branch: followedBranch, updateMain } : null,
+                profile
             },
             {
                 focus: host.kind === 'origin',
@@ -174,25 +197,13 @@ export function WorkspacePanel(props: WorkspacePanelProps): ReactElement {
                 setError(result.error);
                 return;
             }
+            rememberProfile(host.key, profile, storage);
             // Closed while it ran: the create finished anyway, and the person asked for it.
             props.onCreated(result.workspaceID);
             if (mounted.current) props.onClose();
         });
     };
 
-    const placementOptionsList: (PickerOption | PickerGroup)[] = [{ value: 'top', label: 'No group' }];
-    if (options.groups.length > 0) {
-        placementOptionsList.push({ label: 'In group', options: options.groups.map((group) => ({ value: placementValue({ kind: 'group', groupID: group.id }), label: group.name })) });
-    }
-    if (options.parents.length > 0) {
-        placementOptionsList.push({
-            label: 'Nested under',
-            options: options.parents.map((parent) => ({
-                value: placementValue({ kind: 'parent', workspaceID: parent.id }),
-                label: parent.groupName === null ? parent.name : `${parent.name} (${parent.groupName})`
-            }))
-        });
-    }
     const running = progress?.steps.find((step) => step.status === 'running');
 
     return (
@@ -207,7 +218,16 @@ export function WorkspacePanel(props: WorkspacePanelProps): ReactElement {
                 ) : null}
                 <Field testID="phone-new-workspace-name" label="Name" value={name} placeholder="workspace name" inputRef={props.nameRef} enterKeyHint="go" onChange={setName} />
                 {options.groups.length > 0 || options.parents.length > 0 ? (
-                    <SelectField testID="phone-new-workspace-placement" label="Location" value={placementValue(live)} options={placementOptionsList} onChange={setPlacement} />
+                    <SelectField testID="phone-new-workspace-placement" label="Location" value={placementValue(live)} options={placementChoices(options)} onChange={setPlacement} />
+                ) : null}
+                {profiles.length > 1 ? (
+                    <SelectField
+                        testID="phone-new-workspace-profile"
+                        label="Profile"
+                        value={profile}
+                        options={profiles.map((entry) => ({ value: entry, label: entry }))}
+                        onChange={setProfileChoice}
+                    />
                 ) : null}
                 {repos.length > 0 ? (
                     <SelectField

@@ -161,6 +161,7 @@ export function PhoneCreateSheet(props: PhoneCreateSheetProps): ReactElement {
                         selection={props.selection}
                         inheritGroup={props.inheritGroup}
                         nameRef={nameRef}
+                        storage={props.storage}
                         onCreated={(workspaceID) => props.onOpenWorkspace(workspaceHost.key, workspaceID)}
                         onClose={props.onClose}
                     />

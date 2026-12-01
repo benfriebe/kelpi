@@ -1442,16 +1442,32 @@ async function emulatePhone(page, { place = 'origin', keyBar = null } = {}) {
 
 /**
  * Device round 1, "Composer only, Keys toggle": in the one-pane phone session every terminal pane
- * is typed into through its composer (`data-phone-typing="compose"` on the content box), and a tap
- * on the terminal no longer takes the caret or raises a keyboard. Raw typing (the key bar, keys
- * straight into the terminal) is the composer's leading ⌨, which commits RAW mode and hands the
- * caret to the engine's textarea inside the same tap. A step that types into the terminal, or
- * raises a keyboard for it, gets there this way, as a person does. The layout grid has no composer
- * and no mode, and is left as it was.
+ * is typed into through its composer (`data-phone-typing="compose"` on the content box). Raw typing
+ * (the key bar, keys straight into the terminal) is the composer's leading ⌨, which commits RAW
+ * mode and hands the caret to the engine's textarea inside the same tap; since 2026-12-01 a plain
+ * tap on the terminal does the same (the owner's "Switch to raw keys"), and a scroll never does. A
+ * step that types into the terminal, or raises a keyboard for it, gets there through ⌨, as a person
+ * does. The layout grid has no composer and no mode, and is left as it was.
  */
 const PHONE_TYPING_MODE_KEY = 'kelpi.phone.typing-mode';
 
 async function phoneRawMode(page, { label = 'raw mode after the composer’s ⌨' } = {}) {
+    /*
+     * The owner, 2026-12-01: a plain tap on the terminal is ⌨ too ("Switch to raw keys"), so a step
+     * that tapped the terminal is already raw and has no ⌨ to press. What it wants from here is
+     * the engine holding the caret, and in raw mode the key bar's Show is the way to ask for that
+     * when it does not (a double tap's second half, for one, puts the keyboard back down).
+     */
+    if ((await readPhoneTyping(page)) === 'raw') {
+        const host = '[data-testid="phone-content"] [data-terminal-host]';
+        const holds = `document.querySelector('${host}')?.contains(document.activeElement) === true`;
+        if (await page.eval(holds)) return;
+        await page.eval(`(() => { document.querySelector('[data-terminal-key="hide-keyboard"]')?.scrollIntoView({ inline: 'start', block: 'nearest' }); return true; })()`);
+        await sleep(150);
+        await page.tap('[data-terminal-key="hide-keyboard"]');
+        await page.waitFor(holds, { timeoutMs: 5000, label: `${label}: the engine's caret back from the bar's Show` });
+        return;
+    }
     await page.waitFor(`document.querySelector('[data-testid="phone-composer-keys"]') !== null`, {
         timeoutMs: 10_000,
         label: 'the composer’s ⌨ (Type into the terminal)'
@@ -32141,7 +32157,7 @@ function buildFlows(ctx) {
         {
             id: 'phone-touch-scroll',
             expect:
-                'Under a 390x844 phone viewport a one-finger drag on the terminal scrolls its SCROLLBACK: the pane publishes how far above the live bottom it is (`data-terminal-scroll`), a drag down goes back through history by about one line per cell of travel, and a flick of the same distance lands deeper than a slow drag of it because the tail keeps going after the finger is up. Dragging the other way returns the viewport to the bottom. The host computes `touch-action: none` and `user-select: none`, so the page never pans and no platform selection UI appears over the canvas. Nothing any of it does reaches the PTY: with mouse reporting off the capture shows no report bytes and the shell is still at a prompt. A long press selects the word under the finger and offers it on the Copy pill; tapping the pill takes the offer, and a tap on the terminal drops the highlight. A double tap selects and offers a word the same way and pastes nothing (B3). In compose mode, the one-pane session\'s default (device round 1), a plain tap on the terminal does not focus the engine\'s textarea, so it raises no keyboard; the step types its last command after entering raw mode through the composer\'s ⌨. Spreading two fingers previews a bigger text size as a scale, commits it on release to this phone\'s localStorage only, and the pane re-measures to a bigger cell and fewer rows; dropping the stored size puts the grid back. With the emulation cleared the pane carries no scroll attribute at all and the host is back to its default `touch-action`.',
+                'Under a 390x844 phone viewport a one-finger drag on the terminal scrolls its SCROLLBACK: the pane publishes how far above the live bottom it is (`data-terminal-scroll`), a drag down goes back through history by about one line per cell of travel, and a flick of the same distance lands deeper than a slow drag of it because the tail keeps going after the finger is up. Dragging the other way returns the viewport to the bottom. The host computes `touch-action: none` and `user-select: none`, so the page never pans and no platform selection UI appears over the canvas. Nothing any of it does reaches the PTY: with mouse reporting off the capture shows no report bytes and the shell is still at a prompt. A long press selects the word under the finger and offers it on the Copy pill; tapping the pill takes the offer, and a tap on the terminal drops the highlight. A double tap selects and offers a word the same way and pastes nothing (B3). In compose mode, the one-pane session\'s default (device round 1), the drag and the flick switch nothing and take no caret, and a plain tap on the terminal is the composer\'s ⌨ (the owner, 2026-12-01: "Switch to raw keys"): the pane goes raw and the engine\'s textarea holds the caret. From there, raw with no keyboard on screen and the caret kept (what Android\'s back leaves), a slow drag, a flick, and a flick with the touch that stops it move no caret at all (the owner\'s "after any time you scroll it brings back the keyboard"), and the touch that stops the flick leaves the viewport where it stopped. The step types its last command in raw mode. Spreading two fingers previews a bigger text size as a scale, commits it on release to this phone\'s localStorage only, and the pane re-measures to a bigger cell and fewer rows; dropping the stored size puts the grid back. With the emulation cleared the pane carries no scroll attribute at all and the host is back to its default `touch-action`.',
             needsEyes: true,
             async run(recorder) {
                 // `reattach-after-relaunch` replaces the CDP session, and this step is after it.
@@ -32366,6 +32382,30 @@ function buildFlows(ctx) {
                         `data-terminal-scroll=${String(flicked.scroll)} then ${String(settled.scroll)} a second later`
                     );
 
+                    /** The session's typing mode and where the caret is, in one read. */
+                    const readTyping = async () =>
+                        JSON.parse(
+                            String(
+                                await view.eval(
+                                    `JSON.stringify({
+                                        typing: document.querySelector('[data-testid="phone-content"]')?.getAttribute('data-phone-typing') ?? '(none)',
+                                        inHost: document.querySelector('${hostSelector}')?.contains(document.activeElement) ?? false,
+                                        active: (document.activeElement?.tagName ?? '(none)').toLowerCase(),
+                                        mode: document.documentElement.dataset.keyboardViewport ?? '(unset)'
+                                    })`
+                                )
+                            )
+                        );
+                    // Compose mode, the one-pane session's default: none of those three gestures
+                    // asked to type (the owner, 2026-12-01: a TAP is the way into raw keys, a
+                    // scroll never is).
+                    const afterScrolls = await readTyping();
+                    recorder.check(
+                        'in compose mode a drag and a flick switch nothing and take no caret: still the text box, the engine holding nothing',
+                        afterScrolls.typing === 'compose' && afterScrolls.inHost === false,
+                        `data-phone-typing=${String(afterScrolls.typing)}, activeElement=${String(afterScrolls.active)}, inside the host=${String(afterScrolls.inHost)}`
+                    );
+
                     // ── NOT ONE BYTE (the spike's rule) ─────────────────────────────────
                     const capture = await cli.ok(['pane', 'capture', '--target', paneID]);
                     recorder.block('kelpi pane capture (after three gestures)', capture.slice(-400));
@@ -32386,8 +32426,8 @@ function buildFlows(ctx) {
                     // arrive carrying a selection an earlier step made (`phone-paste` hands one
                     // over), and "the press selected something" would then be true before the press
                     // happened. A tap drops it, which is the rule the press half depends on.
-                    // Device round 1: nothing holds the caret before the tap, so what the tap does
-                    // with it (below) is the tap's alone.
+                    // Nothing holds the caret before the tap, so what the tap does with it (below)
+                    // is the tap's alone.
                     await view.eval(`(() => { document.activeElement?.blur?.(); return true; })()`);
                     await view.tap({ x: pressX, y: pressY });
                     await sleep(300);
@@ -32398,26 +32438,73 @@ function buildFlows(ctx) {
                         `data-terminal-selection=${String(beforePress.selection)} before the press`
                     );
                     /*
-                     * DEVICE ROUND 1, "Composer only, Keys toggle": the one-pane session types
-                     * through its composer, so a plain tap on the terminal scrolls, selects or
-                     * clicks, and never takes the caret (the engine's own `touchend` focus is what
-                     * raised the keyboard, and it never sees the tap).
+                     * THE OWNER, 2026-12-01, asked what a tap on the terminal should do in the text
+                     * box mode: "Switch to raw keys". So a plain tap is the composer's ⌨: the pane
+                     * goes raw and the engine's textarea has the caret from inside the tap, which is
+                     * what raises a phone's keyboard (headless has no keyboard to raise, so the
+                     * caret is the measurement).
                      */
-                    const tapCaret = JSON.parse(
-                        String(
-                            await view.eval(
-                                `JSON.stringify({
-                                    typing: document.querySelector('[data-testid="phone-content"]')?.getAttribute('data-phone-typing') ?? '(none)',
-                                    inHost: document.querySelector('${hostSelector}')?.contains(document.activeElement) ?? false,
-                                    active: (document.activeElement?.tagName ?? '(none)').toLowerCase()
-                                })`
-                            )
-                        )
+                    const tapCaret = await readTyping();
+                    recorder.check(
+                        'in compose mode a plain tap on the terminal is the composer’s ⌨: the pane goes raw and the engine holds the caret',
+                        tapCaret.typing === 'raw' && tapCaret.inHost === true && tapCaret.active === 'textarea',
+                        `data-phone-typing=${String(tapCaret.typing)}, activeElement=${String(tapCaret.active)}, inside the host=${String(tapCaret.inHost)}`
+                    );
+
+                    /*
+                     * ── RAW MODE WITH THE KEYBOARD PUT AWAY (the owner, 2026-12-01) ─────────
+                     *
+                     * "after any time you scroll it brings back the keyboard". The tap above left
+                     * the pane raw with the engine's textarea holding the caret and no keyboard on
+                     * screen (`data-keyboard-viewport=none`): exactly what Android's back leaves. On
+                     * a phone a keyboard comes up when the caret MOVES onto the textarea inside a
+                     * gesture, so the measurement is every focus and blur of that textarea while a
+                     * slow drag, a flick, and a flick with the touch that stops it all run. The
+                     * last is the gesture that did it: it used to end as a tap.
+                     */
+                    await view.eval(
+                        `(() => {
+                            window.__tsCaretMoves = [];
+                            const area = document.querySelector('${hostSelector} textarea');
+                            if (area !== null && area.__tsCaretWatched !== true) {
+                                area.__tsCaretWatched = true;
+                                area.addEventListener('focus', () => window.__tsCaretMoves?.push('focus'));
+                                area.addEventListener('blur', () => window.__tsCaretMoves?.push('blur'));
+                            }
+                            return area !== null;
+                        })()`
+                    );
+                    const rawBox = (await readPane()).box ?? box;
+                    const rawTop = Math.round(rawBox.top + rawBox.height * 0.2);
+                    const rawBottom = rawTop + TRAVEL;
+                    await view.swipe({ x, y: rawTop }, { x, y: rawBottom }, { steps: 12, durationMs: 1200 });
+                    await sleep(500);
+                    await view.swipe({ x, y: rawBottom }, { x, y: rawTop }, { steps: 12, durationMs: 150 });
+                    await sleep(1500);
+                    const beforeCatch = await readPane();
+                    await view.swipe({ x, y: rawTop }, { x, y: rawBottom }, { steps: 12, durationMs: 150 });
+                    await sleep(120);
+                    // The touch that stops it: down on the moving tail, up without moving.
+                    await view.tap({ x, y: rawTop + 40 }, { holdMs: 80 });
+                    const caught = await readPane();
+                    await sleep(700);
+                    const caughtLater = await readPane();
+                    const rawAfter = await readTyping();
+                    const rawMoves = JSON.parse(String(await view.eval(`JSON.stringify((window.__tsCaretMoves ?? []).splice(0))`)));
+                    recorder.note(
+                        `raw, keyboard down: data-terminal-scroll ${String(beforeCatch.scroll)} before the last flick, ${String(caught.scroll)} as the touch lifted, ` +
+                            `${String(caughtLater.scroll)} 700 ms later; caret moves ${JSON.stringify(rawMoves)}; ${JSON.stringify(rawAfter)}`
                     );
                     recorder.check(
-                        'in compose mode a plain tap on the terminal does not focus the engine, so it raises no keyboard (device round 1)',
-                        tapCaret.typing === 'compose' && tapCaret.inHost === false,
-                        `data-phone-typing=${String(tapCaret.typing)}, activeElement=${String(tapCaret.active)}, inside the host=${String(tapCaret.inHost)}`
+                        'THE OWNER’S REPORT: in raw mode with the keyboard put away, a drag, a flick and the touch that stops a flick move no caret, so no keyboard comes back',
+                        rawMoves.length === 0 && rawAfter.typing === 'raw' && rawAfter.inHost === true && rawAfter.mode === 'none',
+                        `caret moves ${JSON.stringify(rawMoves)}, data-phone-typing=${String(rawAfter.typing)}, activeElement=${String(rawAfter.active)}, ` +
+                            `data-keyboard-viewport=${String(rawAfter.mode)}`
+                    );
+                    recorder.check(
+                        'and the touch that stopped the flick stopped it where it was',
+                        caught.scroll !== null && caught.scroll === caughtLater.scroll && caught.scroll !== beforeCatch.scroll,
+                        `data-terminal-scroll=${String(caught.scroll)} as it lifted, ${String(caughtLater.scroll)} 700 ms later (${String(beforeCatch.scroll)} before the flick)`
                     );
                     await view.longPress({ x: pressX, y: pressY });
                     await sleep(500);
@@ -32560,9 +32647,9 @@ function buildFlows(ctx) {
                     );
 
                     // The shell is still a shell: only a prompt evaluates the arithmetic, and its
-                    // output is also what snaps the viewport back to the live bottom. A tap no longer
-                    // gives the terminal the caret (device round 1), so the command is typed in raw
-                    // mode, through the composer's ⌨.
+                    // output is also what snaps the viewport back to the live bottom. The pane is raw
+                    // since the tap above; the command is typed there, with the engine holding the
+                    // caret (`phoneRawMode` asks the bar's Show for it if the double tap let it go).
                     await phoneRawMode(view);
                     await runInTerminal(view, `printf 'TS-%s\\n' $((6*7))`, { settleMs: 900 });
                     const afterAll = await cli.ok(['pane', 'capture', '--target', paneID]);
@@ -32841,10 +32928,11 @@ function buildFlows(ctx) {
                     );
                     /*
                      * Device round 1: the gestures below run in COMPOSE mode, the mode an agent's
-                     * session opens in (the composer is where you type, and a tap on the terminal
-                     * never takes the caret). That is the mode the owner's Claude Code pane is in,
-                     * so it is the one the click rule has to hold in; raw mode's tap is checked
-                     * after them.
+                     * session opens in (the composer is where you type). That is the mode the
+                     * owner's Claude Code pane is in, so it is the one the click rule has to hold
+                     * in; raw mode's tap is checked after them. A plain tap there is the way into
+                     * raw keys (2026-12-01), except over an application that asked for the mouse,
+                     * whose click it is: that tap must switch nothing.
                      */
                     const typingAtStart = await readPhoneTyping(view);
                     recorder.check('the session drives these gestures in compose mode, its default (device round 1)', typingAtStart === 'compose', `data-phone-typing=${typingAtStart}`);
@@ -32956,6 +33044,13 @@ function buildFlows(ctx) {
                             tapPress[0].col === tapRelease[0].col &&
                             tapPress[0].row === tapRelease[0].row,
                         `press at ${JSON.stringify(tapPress[0] ?? null)}, release at ${JSON.stringify(tapRelease[0] ?? null)}`
+                    );
+                    const tapTyping = await readPhoneTyping(view);
+                    const tapInHost = await view.eval(`document.querySelector('${body} [data-terminal-host]')?.contains(document.activeElement) ?? false`);
+                    recorder.check(
+                        'and that click is the application’s alone: the pane is still in compose mode and the engine holds no caret, so no keyboard came up for it',
+                        tapTyping === 'compose' && tapInHost === false,
+                        `data-phone-typing=${tapTyping}, inside the host=${String(tapInHost)}`
                     );
 
                     // ── a LONG PRESS: C3's in this mode too, and nothing on the wire ─────

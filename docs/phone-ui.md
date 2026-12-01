@@ -900,34 +900,47 @@ dock for every terminal pane; the phone lab also shows it (below).
 
 ## One way to type
 
-Device round 1, the owner's "Composer only, Keys toggle": the composer is the one place you type,
-for agents and shells; the terminal takes keys only when you ask (`session/typing-mode.ts`,
-`terminal/phone-typing.ts`).
+Device round 1, the owner's "Composer only, Keys toggle": the composer is where you type, for
+agents and shells, and the terminal takes keys when you ask (`session/typing-mode.ts`,
+`terminal/phone-typing.ts`). There are two ways to ask: the composer's ⌨, and (the owner,
+2026-12-01, "Switch to raw keys") a plain tap on the terminal.
 
 - **Compose mode**, every terminal pane's default. The shell marks the session's content box
   `data-phone-typing="compose"`, and `TerminalPane` on a phone reads it where the engine took the
-  caret on its own: a plain tap's `touchend` is consumed (so the engine's canvas listener never
-  focuses its textarea), the engine's grab as it opens is undone (`phoneGrabTookChrome`), and C9's
-  hand-over between panes does not fire. Scrolling, long press and double tap, the Copy pill, the
-  pinch, a tapped link and a tap reported as a click to a mouse-reporting TUI (C10) are answered
-  before any of that and are unchanged.
-- **Raw mode**, from the composer's ⌨ (or the tray's Keys). In one tap the Terminal view comes back
-  if Text was on, the mode is committed, and the caret goes to the engine, so iOS raises the
-  keyboard. The dock (composer and tray) steps aside, the key bar shows with **Done** (a check,
-  named Done for a screen reader) after Enter,
-  and Android's shorter window takes the toolbar away while the keyboard is up (iOS's keyboard
-  covers it, and the bar rides the keyboard). Done blurs the engine, the keyboard goes down and the
-  composer is back. With the keyboard put away (Android's back) the pane stays raw, so a menu can
-  still be answered with arrows and Enter; a tap on the terminal raises the keyboard again (a
-  textarea that kept the caret is let go and taken again inside the tap, as the bar's Show does).
-  The keyboard toggle stays at the end of the middle: Hide puts the keyboard away and stays raw,
-  Done leaves raw mode.
+  caret on its own: the engine's grab as it opens is undone (`phoneGrabTookChrome`), C9's hand-over
+  between panes does not fire, and the engine's own `touchend` focus never sees a tap.
+- **A plain tap on the terminal is ⌨.** The pane raises `PHONE_TYPING_REQUEST_EVENT` on itself and
+  the shell answers it with the same `enterRawMode` ⌨ calls, synchronously, so the mode is committed
+  and the caret is on the engine inside the tap's `touchend`. That is the only focus that raises a
+  phone's keyboard. A tap is a contact that never moved more than 8 px (the platform's own slop)
+  and lifted before 500 ms; a tapped link is still offered on the pill.
+- **What never switches a mode or raises a keyboard**, in either mode: a drag (or wheel reports
+  to an application that asked for the mouse), its momentum, **the touch that stops a fling**, a
+  long press and its selection, a double tap's word, the pinch, and a tap over a TUI that asked
+  for the mouse (that tap is the application's click). The touch that stops a fling is the one
+  the owner's report found ("after any time you scroll it brings back the keyboard"): it used to
+  end as a tap. It is now the scroll's from its first event, as a platform scroll view's is
+  (`terminal/touch-scroll.ts`, "The touch that stops a fling"). The first tap of a double tap
+  cannot be told from a tap when it lifts, so it acts; the second, which selects the word, puts
+  back what it did (compose again, or the keyboard down again).
+- **Raw mode**, from ⌨, the tray's Keys or a tap. In one tap the Terminal view comes back if Text
+  was on, the mode is committed, and the caret goes to the engine, so the keyboard comes up. The
+  dock (composer and tray) steps aside, the key bar shows with **Done** (a check, named Done for a
+  screen reader) after Enter, and Android's shorter window takes the toolbar away while the
+  keyboard is up (iOS's keyboard covers it, and the bar rides the keyboard). Done blurs the engine,
+  the keyboard goes down and the composer is back. With the keyboard put away (Android's back, or
+  the bar's Hide) the pane stays raw, so a menu can still be answered with arrows and Enter. A
+  scroll never brings the keyboard back; a tap on the terminal does (a textarea that kept the
+  caret is let go and taken again inside the tap, as the bar's Show does), and so does Show. With
+  the keyboard up a tap is the engine's, and moves no caret. The keyboard toggle stays at the end
+  of the middle: Hide puts the keyboard away and stays raw, Done leaves raw mode.
 - **Remembered per pane** on the phone (`kelpi.phone.typing-mode`, a list of `host/pane` keys, at
-  most 100), so a pane left in vim reopens raw. The Text view is always compose; the layout grid has
-  no composer and no mode, and a tap there raises the keyboard as before.
+  most 100), so a pane left in vim reopens raw, whichever way it got there. The Text view is always
+  compose; the layout grid has no composer and no mode, and a tap there raises the keyboard as
+  before.
 - **The tray.** While a prompt's tray covers the composer, its foot offers **Keys**, which enters raw
-  mode. The tray stays until the prompt is answered: raw mode hides it with the dock, and Done brings
-  it back while the prompt still waits.
+  mode (so does a tap on the terminal). The tray stays until the prompt is answered: raw mode hides
+  it with the dock, and Done brings it back while the prompt still waits.
 
 ## The switcher
 
@@ -1207,9 +1220,11 @@ shell passes (`agentKind`). It has three zones:
 ### Gestures on the terminal
 
 - One finger drags the scrollback (or sends wheel reports to an application that asked for the
-  mouse); a long press selects the word under it and offers a Copy pill. A tap raises the keyboard
-  only in raw mode and in the layout grid: in the session's compose mode it never takes the caret
-  (a click to a TUI that asked for the mouse, and a tapped link, still go).
+  mouse); a long press selects the word under it and offers a Copy pill. A touch that lands while
+  a flick is still moving only stops it: lifted without moving it is no tap, held it is no long
+  press, dragged it scrolls. A tap types: in the session's compose mode it switches the pane to
+  raw keys as ⌨ does, in raw mode and the layout grid it raises the keyboard ([One way to
+  type](#one-way-to-type)). A click to a TUI that asked for the mouse, and a tapped link, still go.
 - **A double tap** selects the word under it and offers it the same way. It never pastes: the
   second tap is consumed (`terminal/touch-scroll.ts`).
 - **Two fingers** pan a grid sized by another client, or **pinch** to change this phone's text

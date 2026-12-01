@@ -1027,8 +1027,14 @@ for it, which is the phone's counterpart to Shift on a desktop. A double tap (tw
 300 ms and 24 px) is the same word and the same pill, at the first tap's cell, and never a paste:
 the second tap is consumed, so it neither reaches the engine (no focus, no synthesized click, no
 platform Paste callout) nor is reported to an application. The first tap stays an ordinary tap,
-because telling it apart would mean holding every tap for 300 ms. The gestures are
-`packages/client/src/terminal/touch-scroll.ts`; the offer is `state/clipboard.ts` `offerLink`.
+because telling it apart would mean holding every tap for 300 ms. A touch that lands while a
+flick's momentum is still moving only stops it, as on a platform scroll view: it is consumed from
+its first event, so lifted without moving it is no tap (no focus, so no keyboard; no link offer;
+no click reported to an application), held still it is no long press, and dragged it scrolls. What
+a tap then does with the caret in a phone session (switch a compose pane to raw keys, raise a
+keyboard put away in raw mode) is the phone UI's rule (`docs/phone-ui.md`, One way to type). The
+gestures are `packages/client/src/terminal/touch-scroll.ts`; the offer is `state/clipboard.ts`
+`offerLink`.
 
 **Where a ⌘-click opens a link** is the `open-links-in` setting (Settings ▸ General ▸ Links):
 `browser`, the default, hands an `external` answer to the system opener as above; `kelpi` opens

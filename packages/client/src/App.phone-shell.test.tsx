@@ -10,7 +10,7 @@
 import { DEFAULT_WS_SETTINGS, type JsonObject } from '@kelpi/protocol';
 import { createStore as createDaemonStore, emptyDaemonState, sidebarWorkspaceOrder } from '@kelpi/daemon/store';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { App } from './App';
 import type { StorageLike } from './app/config';
@@ -2602,6 +2602,75 @@ describe('the session dock, views and banner (B2)', () => {
             expect(screen.getByTestId('phone-composer')).toBeTruthy();
             await waitFor(() => expect(bar()).toBeNull());
             expect(localStorage.getItem(TYPING_MODE_KEY)).toBeNull();
+        });
+
+        /*
+         * The shell hands its phone window to the key bar and the dock but a pane body reads the
+         * page's own window, which in jsdom is a desktop; `?form=phone` is the override a real page
+         * can carry too (`chrome/form-factor.ts`), so the terminal's touch handling is bound.
+         */
+        const asPhonePage = (): (() => void) => {
+            const before = window.location.href;
+            window.history.replaceState(window.history.state, '', '?form=phone');
+            return () => window.history.replaceState(window.history.state, '', before);
+        };
+        /**
+         * The pane's engine is up. Its touch listeners are bound per engine (a restart builds a
+         * fresh one), so a gesture that straddles the switch from loading to live has no start on
+         * the listener that sees its end, and is no tap: wait for live before touching.
+         */
+        const terminalLive = async (): Promise<void> => {
+            await waitFor(() => expect(paneHandle(PANE_A)?.root()?.getAttribute('data-terminal-status')).toBe('live'));
+        };
+        /** One finger on the shown pane's terminal, at the host's capture listeners. */
+        const touchTerminal = (type: 'touchstart' | 'touchmove' | 'touchend', y: number): Event => {
+            const host = paneHandle(PANE_A)?.root()?.querySelector('[data-terminal-host]');
+            if (!(host instanceof HTMLElement)) throw new Error('no terminal host');
+            const event = new Event(type, { bubbles: true, cancelable: true });
+            const point = { clientX: 120, clientY: y };
+            Object.defineProperty(event, 'touches', { value: type === 'touchend' ? [] : [point] });
+            Object.defineProperty(event, 'changedTouches', { value: [point] });
+            act(() => {
+                host.dispatchEvent(event);
+            });
+            return event;
+        };
+
+        it('a plain tap on the terminal does what ⌨ does: raw mode, remembered, the engine s caret in the tap (the owner, 2026-12-01)', async () => {
+            onTestFinished(asPhonePage());
+            setup();
+            await waitFor(() => expect(paneHandle(PANE_A)).not.toBeNull());
+            await terminalLive();
+            engineTextarea(PANE_A);
+            touchTerminal('touchstart', 400);
+            const end = touchTerminal('touchend', 400);
+            expect(end.defaultPrevented).toBe(true);
+            // In the tap itself, which is what raises a phone's keyboard.
+            expect(typing()).toBe('raw');
+            expect(document.activeElement).toBe(engine());
+            expect(screen.queryByTestId('phone-composer')).toBeNull();
+            await waitFor(() => expect(bar()).not.toBeNull());
+            expect(document.querySelector('[data-terminal-key="done"]')).not.toBeNull();
+            expect(localStorage.getItem(TYPING_MODE_KEY)).toBe(JSON.stringify([`origin/${PANE_A}`]));
+            // …and Done goes back to the text box, as after ⌨.
+            fireEvent.click(document.querySelector('[data-terminal-key="done"]') as HTMLElement);
+            expect(typing()).toBe('compose');
+            expect(document.activeElement).not.toBe(engine());
+        });
+
+        it('a drag on the terminal scrolls and switches nothing', async () => {
+            onTestFinished(asPhonePage());
+            setup();
+            await waitFor(() => expect(paneHandle(PANE_A)).not.toBeNull());
+            await terminalLive();
+            engineTextarea(PANE_A);
+            touchTerminal('touchstart', 300);
+            touchTerminal('touchmove', 360);
+            const end = touchTerminal('touchend', 360);
+            expect(end.defaultPrevented).toBe(true);
+            expect(typing()).toBe('compose');
+            expect(document.activeElement).not.toBe(engine());
+            expect(screen.getByTestId('phone-composer')).toBeTruthy();
         });
 
         it('in raw mode the toolbar steps aside while the keyboard is up; with it put away the toolbar is back and the bar stays', async () => {

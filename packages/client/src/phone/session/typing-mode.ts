@@ -1,13 +1,14 @@
 /**
  * How a pane is typed into on the phone (device round 1, the owner's "Composer only, Keys toggle").
  *
- *   - **compose** (every terminal pane's default, agent or shell): the composer is the one place
- *     the person types. A tap on the terminal only scrolls, selects, or clicks in a TUI that asked
- *     for the mouse; it never takes the caret, so it never raises the keyboard (`TerminalPane`
+ *   - **compose** (every terminal pane's default, agent or shell): the composer is where the person
+ *     types. A plain tap on the terminal is the other way into raw mode, exactly as ⌨ (the owner,
+ *     2026-12-01: "Switch to raw keys"); a scroll, a long press, a double tap, the pinch and a
+ *     click to a TUI that asked for the mouse take no caret and change no mode (`TerminalPane`
  *     reads {@link PHONE_TYPING_ATTR} on the content box the shell marks).
- *   - **raw** (the composer's ⌨): the composer row goes, the key bar comes with a Done key, and
- *     keys go straight to the terminal (vim, a menu, Tab completion). A tap on the terminal raises
- *     the keyboard again. Done goes back to compose.
+ *   - **raw** (the composer's ⌨, or that tap): the composer row goes, the key bar comes with a
+ *     Done key, and keys go straight to the terminal (vim, a menu, Tab completion). A tap on the
+ *     terminal raises a keyboard put away again; a scroll never does. Done goes back to compose.
  *
  * The mode is remembered per PANE on this phone (`kelpi.phone.typing-mode`, keyed by host key and
  * pane id, like the composer's drafts), so a pane left in vim reopens in raw mode. Only raw is
@@ -33,6 +34,12 @@ export const TYPING_MODE_LIMIT = 100;
  * takes no caret from a tap or from its engine opening (`terminal/phone-typing.ts`).
  */
 export { PHONE_TYPING_ATTR } from '../../terminal/phone-typing';
+
+/**
+ * …and the event a terminal in the box raises on itself to ask for a mode: a plain tap in compose
+ * mode asks for raw, exactly as ⌨ does (`terminal/phone-typing.ts`; `PhoneShell` answers it).
+ */
+export { PHONE_TYPING_REQUEST_EVENT, type PhoneTypingRequestDetail } from '../../terminal/phone-typing';
 
 /** The key a pane's mode is kept under: the host and the pane, as the composer's drafts are. */
 export function typingModeKey(hostKey: string, paneID: string): string {

@@ -51,6 +51,8 @@ interface Harness {
     readonly clicks: TouchPointLike[];
     /** Every `onTap`, in order, with whether the click had been reported first. */
     readonly taps: { point: TouchPointLike; afterClicks: number }[];
+    /** Every `onDoubleTap`, when the harness was built with `doubleTap`. */
+    readonly doubles: TouchPointLike[];
     offset(): number;
     /** Advance the clock; run the pending frame if one is due. */
     tick(ms: number): void;
@@ -63,7 +65,7 @@ interface Harness {
     report(on: boolean): void;
 }
 
-function harness({ cell = CELL, cap = 1_000, offset = 0, reporting = false } = {}): Harness {
+function harness({ cell = CELL, cap = 1_000, offset = 0, reporting = false, doubleTap = false } = {}): Harness {
     let time = 0;
     let viewport = offset;
     let reports = reporting;
@@ -75,6 +77,7 @@ function harness({ cell = CELL, cap = 1_000, offset = 0, reporting = false } = {
     const wheels: { lines: number; point: TouchPointLike }[] = [];
     const clicks: TouchPointLike[] = [];
     const taps: { point: TouchPointLike; afterClicks: number }[] = [];
+    const doubles: TouchPointLike[] = [];
 
     const scroller = createTouchScroll(
         {
@@ -89,7 +92,8 @@ function harness({ cell = CELL, cap = 1_000, offset = 0, reporting = false } = {
             reportsMouse: () => reports,
             reportWheel: (lines, point) => wheels.push({ lines, point }),
             reportClick: (point) => clicks.push(point),
-            onTap: (point) => taps.push({ point, afterClicks: clicks.length })
+            onTap: (point) => taps.push({ point, afterClicks: clicks.length }),
+            ...(doubleTap ? { onDoubleTap: (point: TouchPointLike) => void doubles.push(point) } : {})
         },
         {
             now: () => time,
@@ -115,6 +119,7 @@ function harness({ cell = CELL, cap = 1_000, offset = 0, reporting = false } = {
         wheels,
         clicks,
         taps,
+        doubles,
         offset: () => viewport,
         frames: () => frameCount,
         report(on: boolean): void {
@@ -284,6 +289,134 @@ describe('the touch gesture: the flick keeps going', () => {
         expect(h.scroller.gesture).toBe('press');
         h.tick(16);
         expect(h.offset()).toBe(caught);
+    });
+});
+
+/**
+ * 2026-12-01, the owner in raw typing mode with the keyboard put away: "after any time you scroll it
+ * brings back the keyboard". Measured over CDP touch: the touch a person puts down to stop a flick
+ * ended as a TAP, which the engine answered by focusing its textarea. A platform scroll view keeps
+ * that touch (see the header, "The touch that stops a fling").
+ */
+describe('the touch that stops a fling', () => {
+    /** The same flick as above: 2 px/ms, then one frame of tail so it is moving when caught. */
+    function flickAndTail(h: Harness): void {
+        h.scroller.start(one(at(400)));
+        for (let step = 1; step <= 5; step += 1) {
+            h.wait(10);
+            h.scroller.move(one(at(400 + step * 20)));
+        }
+        h.wait(10);
+        h.scroller.end(one(at(500), { down: false }));
+        h.tick(16);
+        expect(h.scroller.gesture).toBe('momentum');
+    }
+
+    it('stops the tail, is consumed from its first event, and lifted without moving is no tap', () => {
+        const h = harness();
+        flickAndTail(h);
+        const caught = h.offset();
+        // Consumed from the touchstart: the engine sees none of this contact.
+        expect(h.scroller.start(one(at(300)))).toBe(true);
+        h.tick(16);
+        expect(h.offset()).toBe(caught);
+        // A thumb's wobble inside the slop is still the same catch, and still consumed.
+        expect(h.scroller.move(one(at(303)))).toBe(true);
+        h.wait(80);
+        // THE OWNER'S GESTURE: consumed, so the engine's own `touchend` never focuses its textarea.
+        expect(h.scroller.end(one(at(303), { down: false }))).toBe(true);
+        expect(h.taps).toEqual([]);
+        expect(h.clicks).toEqual([]);
+        expect(h.scroller.gesture).toBe('none');
+        h.tick(16);
+        expect(h.offset()).toBe(caught);
+    });
+
+    it('is never a long press: held still, the person is reading what they stopped on', () => {
+        const h = harness();
+        flickAndTail(h);
+        h.scroller.start(one(at(300)));
+        h.hold(LONG_PRESS_MS + 100);
+        expect(h.presses).toEqual([]);
+        expect(h.scroller.pressed).toBe(false);
+        expect(h.scroller.end(one(at(300), { down: false }))).toBe(true);
+        expect(h.taps).toEqual([]);
+    });
+
+    it('dragged past the slop, it is a drag like any other and scrolls', () => {
+        const h = harness();
+        flickAndTail(h);
+        const caught = h.offset();
+        h.scroller.start(one(at(300)));
+        expect(h.scroller.move(one(at(360)))).toBe(true);
+        expect(h.offset()).toBe(caught + 3);
+        h.wait(200);
+        h.scroller.move(one(at(360)));
+        h.wait(10);
+        expect(h.scroller.end(one(at(360), { down: false }))).toBe(true);
+        expect(h.taps).toEqual([]);
+    });
+
+    it('is not the first half of a double tap, and the next contact is an ordinary tap', () => {
+        const h = harness({ doubleTap: true });
+        flickAndTail(h);
+        h.scroller.start(one(at(300)));
+        h.wait(60);
+        h.scroller.end(one(at(300), { down: false }));
+        // 100 ms later, on the same spot: inside the double tap's window, and still one tap.
+        h.wait(100);
+        expect(h.scroller.start(one(at(300)))).toBe(false);
+        h.wait(60);
+        expect(h.scroller.end(one(at(300), { down: false }))).toBe(false);
+        expect(h.doubles).toEqual([]);
+        expect(h.taps.map((tap) => tap.point)).toEqual([at(300)]);
+    });
+
+    it('over an application that reports the mouse, stops the wheel and reports no click', () => {
+        const h = harness({ reporting: true });
+        flickAndTail(h);
+        const wheels = h.wheels.length;
+        expect(wheels).toBeGreaterThan(0);
+        expect(h.scroller.start(one(at(300)))).toBe(true);
+        h.tick(16);
+        h.wait(60);
+        expect(h.scroller.end(one(at(300), { down: false }))).toBe(true);
+        expect(h.wheels.length).toBe(wheels);
+        expect(h.clicks).toEqual([]);
+        expect(h.taps).toEqual([]);
+    });
+
+    it('a contact after the tail has come to rest is an ordinary tap again', () => {
+        const h = harness();
+        flickAndTail(h);
+        for (let frame = 0; frame < 300 && h.scroller.gesture === 'momentum'; frame += 1) h.tick(16);
+        expect(h.scroller.gesture).toBe('none');
+        expect(h.scroller.start(one(at(300)))).toBe(false);
+        h.wait(60);
+        expect(h.scroller.end(one(at(300), { down: false }))).toBe(false);
+        expect(h.taps.map((tap) => tap.point)).toEqual([at(300)]);
+    });
+
+    it('a cancel or a second finger drops the catch, so a later tap is a tap', () => {
+        const h = harness();
+        flickAndTail(h);
+        h.scroller.start(one(at(300)));
+        h.scroller.cancel();
+        expect(h.scroller.start(one(at(300)))).toBe(false);
+        h.wait(60);
+        expect(h.scroller.end(one(at(300), { down: false }))).toBe(false);
+        expect(h.taps).toHaveLength(1);
+
+        const pinched = harness();
+        flickAndTail(pinched);
+        pinched.scroller.start(one(at(300)));
+        pinched.scroller.move(two(at(300), at(400)));
+        pinched.scroller.end(one(at(300), { down: false }));
+        expect(pinched.taps).toEqual([]);
+        expect(pinched.scroller.start(one(at(300)))).toBe(false);
+        pinched.wait(60);
+        expect(pinched.scroller.end(one(at(300), { down: false }))).toBe(false);
+        expect(pinched.taps).toHaveLength(1);
     });
 });
 

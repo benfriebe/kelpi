@@ -12,10 +12,13 @@
  * the create fetched first.
  *
  *   1. the sheet opens in the last workspace's group, prefilled with its repository and a
- *      worktree off latest main, and the worktree and branch names follow the typed name
+ *      worktree off latest main, and the worktree and branch names follow the typed name; its
+ *      Location picker is the app's own sheet stacked over New (device round 3), and the system's
+ *      Back closes the picker and leaves New open
  *   2. Create makes the worktree workspace in the group and the phone shows it
  *   3. the same name again is refused inline, and the sheet stays open
- *   4. Nested under a top-level workspace creates a child with no group and no repository
+ *   4. Nested under a top-level workspace (picked with two taps: the field, then the row) creates
+ *      a child with no group and no repository
  *   5. Agent: the prompt has the caret as New opens; the Group chip names the repository's group
  *      and every chip is a 44 pt target; the Profile chip lists the config's profile; the Where
  *      editor opens on screen with no field taking the caret (device round 3: its keyboard covered
@@ -114,13 +117,14 @@ export default async function ({ page, cli, sandbox, rec, d, sleep, repoRoot }) 
             String(
                 await page.eval(`(() => {
                     const q = (id) => document.querySelector('[data-testid="' + id + '"]');
-                    const placement = q('phone-new-workspace-placement');
+                    const picker = q('phone-new-workspace-placement-picker');
                     return JSON.stringify({
                         open: q('phone-create-sheet') !== null,
-                        placement: placement?.value ?? null,
-                        placementLabel: placement?.selectedOptions?.[0]?.textContent ?? null,
-                        options: Array.from(placement?.options ?? []).map(o => o.textContent),
-                        repo: q('phone-new-workspace-repo')?.selectedOptions?.[0]?.textContent ?? null,
+                        placement: q('phone-new-workspace-placement')?.getAttribute('data-value') ?? null,
+                        placementLabel: q('phone-new-workspace-placement-value')?.textContent ?? null,
+                        // The Location picker's rows, while it is open.
+                        options: picker === null ? null : Array.from(picker.querySelectorAll('[role="option"]')).map((o) => o.getAttribute('data-label')),
+                        repo: q('phone-new-workspace-repo-value')?.textContent ?? null,
                         worktree: q('phone-new-workspace-worktree')?.checked ?? null,
                         updateMain: q('phone-new-workspace-update-main')?.checked ?? null,
                         worktreeName: q('phone-new-workspace-worktree-name')?.value ?? null,
@@ -150,13 +154,33 @@ export default async function ({ page, cli, sandbox, rec, d, sleep, repoRoot }) 
         await page.tap(sel('phone-create-kind-workspace'));
         return d.settleDom(page, `document.querySelector('${sel('phone-new-workspace-form')}') !== null`, { ceilingMs: 5_000 });
     };
-    /** A native `<select>` opens a system picker CDP cannot drive, so its choice is set the way React reads one. */
-    const choose = (id, value) =>
-        page.eval(`(() => {
-            const el = document.querySelector('${sel(id)}');
-            Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set.call(el, ${JSON.stringify(value)});
-            el.dispatchEvent(new Event('change', { bubbles: true }));
-        })()`);
+    /** A picker's sheet (`kit/PickerSheet.tsx`), stacked over New, is open. */
+    const pickerOpen = (id) => `document.querySelector('${sel(`${id}-picker`)}') !== null`;
+    /** A row of `id`'s open picker, by its value (a CSS string, so quoted as one). */
+    const pickerRow = (id, value) => `${sel(`${id}-picker`)} [role="option"][data-value="${String(value).replace(/["\\]/g, '\\$&')}"]`;
+    /**
+     * Pick the way a person does: a tap on the chip (or field) opens the app's own picker sheet
+     * over New, and a tap on the row picks it and closes the picker (device round 3: the system's
+     * own picker dialog is gone). The row is brought into the list's view first, as a thumb would.
+     */
+    const choose = async (id, value) => {
+        const at = await page.tap(sel(id));
+        if (!(await d.settleDom(page, pickerOpen(id), { ceilingMs: 5_000 }))) {
+            const seen = await page.eval(`JSON.stringify({
+                hit: document.elementFromPoint(${at.x}, ${at.y})?.closest('[data-testid]')?.getAttribute('data-testid') ?? null,
+                picker: document.querySelector('[data-testid="phone-shell"]')?.getAttribute('data-phone-picker') ?? null,
+                sheet: document.querySelector('[data-testid="phone-shell"]')?.getAttribute('data-phone-sheet') ?? null,
+                expanded: document.querySelector('${sel(id)}')?.getAttribute('aria-expanded') ?? null,
+                depth: window.history.state?.['kelpi.phone.nav'] ?? 0
+            })`);
+            throw new Error(`${id}: its picker did not open on a tap at ${JSON.stringify(at)}: ${String(seen)}`);
+        }
+        await page.eval(`document.querySelector(${JSON.stringify(pickerRow(id, value))})?.scrollIntoView({ block: 'center' })`);
+        await page.tap(pickerRow(id, value));
+        if (!(await d.settleDom(page, `!(${pickerOpen(id)})`, { ceilingMs: 5_000 }))) throw new Error(`${id}: its picker did not close on the row's tap`);
+    };
+    /** How deep the phone's stack is in the browser's history (`nav-history.ts`). */
+    const depth = async () => Number(await page.eval(`window.history.state?.['kelpi.phone.nav'] ?? 0`));
     const typeName = async (text) => {
         await page.tap(sel('phone-new-workspace-name'));
         await page.eval(`document.querySelector('${sel('phone-new-workspace-name')}').select()`);
@@ -222,15 +246,63 @@ export default async function ({ page, cli, sandbox, rec, d, sleep, repoRoot }) 
             prefilled && first.placementLabel === GROUP && first.repo === 'app' && first.updateMain === true,
             JSON.stringify(first)
         );
-        // The sandbox's own first workspace is listed too, so this asks for ours rather than the whole list.
-        rec.check(
-            'Location leads with No group, then the group, and offers both workspaces as parents',
-            first.options[0] === 'No group' && first.options[1] === GROUP && first.options.includes(`dev (${GROUP})`) && first.options.includes('docs'),
-            JSON.stringify(first.options)
-        );
         rec.check('the sheet fits the phone’s width', first.panel !== null && first.panel[0] <= 390, JSON.stringify(first.panel));
         await sleep(200);
         await rec.shot(page, 'phone-new-workspace-prefilled');
+
+        // Location is the app's own picker, a sheet over New with a history entry of its own.
+        const newDepth = await depth();
+        await page.tap(sel('phone-new-workspace-placement'));
+        const pickerShown = await d.settleDom(page, pickerOpen('phone-new-workspace-placement'), { ceilingMs: 5_000 });
+        const listed = await sheet();
+        const picker = JSON.parse(
+            String(
+                await page.eval(`(() => {
+                    const q = (id) => document.querySelector('[data-testid="' + id + '"]');
+                    const root = q('phone-new-workspace-placement-picker');
+                    const current = root?.querySelector('[role="option"][aria-selected="true"]') ?? null;
+                    const rows = Array.from(root?.querySelectorAll('[role="option"]') ?? []);
+                    return JSON.stringify({
+                        title: q('phone-new-workspace-placement-picker-panel')?.getAttribute('aria-label') ?? null,
+                        current: current?.getAttribute('data-label') ?? null,
+                        checked: current !== null && current.querySelector('[data-glyph="check"]') !== null,
+                        rowHeights: rows.map((row) => Math.round(row.getBoundingClientRect().height)),
+                        sections: Array.from(root?.querySelectorAll('[data-testid="phone-new-workspace-placement-picker-section"]') ?? []).map((s) => s.textContent),
+                        typing: document.activeElement instanceof HTMLInputElement || document.activeElement instanceof HTMLTextAreaElement
+                    });
+                })()`)
+            )
+        );
+        // The sandbox's own first workspace is listed too, so this asks for ours rather than the whole list.
+        rec.check(
+            'Location opens the app’s own picker over New: No group, then the group, and both workspaces as parents, under section headers',
+            pickerShown &&
+                listed.options !== null &&
+                listed.options[0] === 'No group' &&
+                listed.options[1] === GROUP &&
+                listed.options.includes(`dev (${GROUP})`) &&
+                listed.options.includes('docs') &&
+                picker.sections.join('|') === 'In group|Nested under',
+            JSON.stringify({ options: listed.options, picker })
+        );
+        rec.check(
+            'the picker is titled Location, ✓s the group in use, has 48 pt rows, and raised no keyboard',
+            picker.title === 'Location' && picker.current === GROUP && picker.checked && picker.rowHeights.length > 0 && picker.rowHeights.every((height) => height >= 48) && !picker.typing,
+            JSON.stringify(picker)
+        );
+        const pickerDepth = await depth();
+        rec.check('the picker is an entry of its own in the history', pickerDepth === newDepth + 1, JSON.stringify({ pickerDepth, newDepth }));
+        await sleep(200);
+        await rec.shot(page, 'phone-new-workspace-location-picker');
+        // The system's Back: the picker goes, New stays.
+        await page.eval(`window.history.back()`);
+        const pickerGone = await d.settleDom(page, `!(${pickerOpen('phone-new-workspace-placement')})`, { ceilingMs: 5_000 });
+        const backDepth = await depth();
+        rec.check(
+            'Back closes the picker and leaves New open, on the sheet’s own history entry',
+            pickerGone && (await sheet()).open === true && backDepth === newDepth,
+            JSON.stringify({ backDepth, newDepth })
+        );
 
         await typeName('Fix Login');
         const followed = await sheet();
@@ -329,7 +401,8 @@ export default async function ({ page, cli, sandbox, rec, d, sleep, repoRoot }) 
                             where: q('phone-create-where-chip')?.textContent ?? null,
                             agent: q('phone-create-agent-kind-value')?.textContent ?? null,
                             profile: q('phone-create-profile-value')?.textContent ?? null,
-                            profiles: Array.from(q('phone-create-profile')?.options ?? []).map((o) => o.value),
+                            // The Profile picker's rows, while it is open.
+                            profiles: Array.from(q('phone-create-profile-picker')?.querySelectorAll('[role="option"]') ?? []).map((o) => o.getAttribute('data-value')),
                             send: q('phone-create-send')?.checked ?? null,
                             name: q('phone-create-name')?.value ?? null,
                             error: q('phone-create-error')?.innerText ?? null,
@@ -355,10 +428,18 @@ export default async function ({ page, cli, sandbox, rec, d, sleep, repoRoot }) 
         );
         rec.check('every chip is a 44 pt thumb target', agentChips.chipHeights.length >= 5 && agentChips.chipHeights.every((height) => height >= 44), JSON.stringify(agentChips.chipHeights));
         // The config's profile reaches the phone through the settings snapshot, `default` first.
+        await d.settleDom(page, `document.querySelector('${sel('phone-create-profile')}') !== null`, { ceilingMs: 10_000 });
+        await page.tap(sel('phone-create-profile'));
         const profiled = await d.settle(async () => (await chips()).profiles.includes(PROFILE), { ceilingMs: 10_000, intervalMs: 200 });
         const profileChips = await chips();
-        rec.check('the Profile chip lists default, then the config’s profile', profiled && profileChips.profiles[0] === 'default', JSON.stringify(profileChips));
+        rec.check('the Profile chip opens a picker listing default, then the config’s profile', profiled && profileChips.profiles[0] === 'default', JSON.stringify(profileChips));
+        await sleep(200);
+        await rec.shot(page, 'phone-new-agent-profile-picker');
+        await page.tap(sel('phone-create-profile-picker-close'));
+        await d.settleDom(page, `!(${pickerOpen('phone-create-profile')})`, { ceilingMs: 5_000 });
         await choose('phone-create-profile', PROFILE);
+        const profilePicked = await chips();
+        rec.check('a tap on its row picks the profile and closes the picker', profilePicked.profile === PROFILE, JSON.stringify(profilePicked));
         await page.tap(sel('phone-create-where-chip'));
         const named = await d.settle(async () => (await chips()).name === 'add-rest-days-field', { ceilingMs: 3_000, intervalMs: 100 });
         const editing = await chips();

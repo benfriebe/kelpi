@@ -193,7 +193,7 @@ describe('the answers', () => {
 describe('the tray’s notices', () => {
     it('says where to look in the pane rather than to open it, and never repeats its own Sent', () => {
         expect(trayNotice('No answer from the host. Open the pane to check.')).toBe('No answer from the host. Check the terminal before answering again.');
-        expect(trayNotice('That reply did not go through. Open the pane.')).toBe('That reply did not go through. Answer it in the Terminal view.');
+        expect(trayNotice('That reply did not go through. Open the pane.')).toBe('That reply did not go through. Answer it in the terminal with ⌨.');
         expect(trayNotice('The prompt changed. Check it again.')).toBe('The prompt changed. Check it again.');
         expect(trayNotice('Sent “Yes”')).toBeNull();
         expect(trayNotice(null)).toBeNull();

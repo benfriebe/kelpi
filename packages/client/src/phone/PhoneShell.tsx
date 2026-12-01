@@ -118,7 +118,9 @@ import { PhoneSessionAltView } from './session/PhoneSessionAltView';
 import { PhoneLayoutHeader, PhoneSessionHeader } from './session/PhoneSessionHeader';
 import { PhoneSessionToolbar, type PhoneFlipTarget, type PhoneWorkspaceFlip } from './session/PhoneSessionToolbar';
 import { PhoneMirrorScroll, PhoneSizeBanner, usePaneMirror } from './session/PhoneSizeBanner';
-import { usePhoneSessionView } from './session/session-view';
+import { copyPaneOutput, copyToast } from './session/copy-output';
+import type { PhoneTextViewOpening } from './session/PhoneTextView';
+import { sessionOffersText } from './session/session-view';
 import { useNoteHostsSeen } from './settings/host-status';
 import { PHONE_SETTINGS_SHEETS, PhoneSettings } from './settings/PhoneSettings';
 import { phoneStyle, phoneThemeVars } from './style';
@@ -235,6 +237,9 @@ const SHEETS: ReadonlySet<string> = new Set<Sheet>([
 
 const ZERO_RECT = { x: 0, y: 0, width: 0, height: 0 } as const;
 const EMPTY_IDS: readonly string[] = [];
+/** The pane actions' Copy last output says what it did here: one toast, replaced by the next copy. */
+const PHONE_COPY_TOAST = 'phone-copy-output';
+const PHONE_COPY_TOAST_MS = 3000;
 
 function defaultLocation(): { readonly hostname: string } | null {
     const loc = (globalThis as { location?: { hostname: string } }).location;
@@ -615,12 +620,59 @@ export function PhoneShell(props: PhoneShellProps): ReactElement {
     );
 
     /*
+     * Device round 3 - reading the pane: Find…, Copy last output and Select text, the pane's first
+     * actions. The header's Terminal/Text toggle is gone (`session/session-view.ts` says why), and
+     * the Text view is a temporary mode these open: a `text` entry over the session (`nav.ts`), so
+     * one history entry that Back and the view's Done take away. Each open mounts a fresh view for
+     * its errand (`textOpening.seq` is its key), inside the tap (`flushSync`), so Find…'s field
+     * takes the caret where iOS allows it to raise the keyboard. Copy last output reads and copies
+     * without opening anything, and says what it did in a toast.
+     */
+    const textPaneKey = inSession && onScreenHost !== null && sessionOffersText(shownPane) && shownPane !== null ? `${onScreenHost.key}/${shownPane.id}` : null;
+    const [textOpening, setTextOpening] = useState<{ readonly kind: PhoneTextViewOpening; readonly seq: number }>({ kind: 'select', seq: 0 });
+    const openTextView = useCallback(
+        (kind: PhoneTextViewOpening): void => {
+            if (textPaneKey === null) return;
+            flushSync(() => {
+                setTextOpening((current) => ({ kind, seq: current.seq + 1 }));
+                view.openText(textPaneKey);
+            });
+        },
+        [textPaneKey, view]
+    );
+    const copyToastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+    useEffect(
+        () => () => {
+            if (copyToastTimer.current !== null) clearTimeout(copyToastTimer.current);
+        },
+        []
+    );
+    const copyRuntime = onScreenHost?.runtime ?? null;
+    const copyPaneID = shownPane?.id ?? null;
+    const copyLastOutput = useCallback((): void => {
+        if (copyRuntime === null || copyPaneID === null) return;
+        // Inside the tap: the clipboard write starts before the pane is read (`copy-output.ts`).
+        void copyPaneOutput(copyRuntime, copyPaneID).then((outcome) => {
+            const words = copyToast(outcome);
+            const store = props.runtime.store.getState();
+            store.pushToast({ id: PHONE_COPY_TOAST, kind: 'info', title: words.title, body: words.body, paneID: null, workspaceID: null, createdAt: Date.now() });
+            if (copyToastTimer.current !== null) clearTimeout(copyToastTimer.current);
+            copyToastTimer.current = setTimeout(() => props.runtime.store.getState().dismissToast(PHONE_COPY_TOAST), PHONE_COPY_TOAST_MS);
+        });
+    }, [copyRuntime, copyPaneID, props.runtime]);
+
+    /*
      * The pane's actions: the verbs that make sense with a thumb and one pane on screen. Sync input
      * and the command palette are the desktop's and stay there (the palette is still a keyboard
      * chord away, which is how a hardware keyboard on a tablet reaches it).
      */
     const menuItems = useMemo<readonly PhoneMenuItem[]>(() => {
         const items: PhoneMenuItem[] = [];
+        if (textPaneKey !== null) {
+            items.push({ id: 'find', label: 'Find…', glyph: 'search', detail: "Search this pane's output", onSelect: () => openTextView('find') });
+            items.push({ id: 'copy-output', label: 'Copy last output', glyph: 'clipboard', detail: 'What the last command printed, or the screen', onSelect: copyLastOutput });
+            items.push({ id: 'select-text', label: 'Select text', glyph: 'text-cursor', detail: 'The pane as plain text, to select and copy', onSelect: () => openTextView('select') });
+        }
         if (workspace !== null && inSession) {
             if (shownPane !== null) items.push({ id: 'rename-pane', label: 'Rename', glyph: 'pencil', opensSheet: true, onSelect: () => openSheet('rename') });
             items.push({ id: 'new-pane', label: 'New terminal', glyph: 'plus', detail: 'A terminal beside this pane', onSelect: verbs.createPane });
@@ -665,7 +717,7 @@ export function PhoneShell(props: PhoneShellProps): ReactElement {
         items.push({ id: 'settings', label: 'Settings', glyph: 'gear', detail: 'Hosts, notifications, all settings', onSelect: view.openSettings });
         if (shownPane !== null && inSession) items.push({ id: 'close-pane', label: 'Close pane', danger: true, onSelect: () => verbs.closePane(shownPane.id) });
         return items;
-    }, [workspace, shownPane, verbs, tabActions, inSession, sizeOwnedElsewhere, props.runtime, takeSizeControlLabel, workspaceServices, servicesHere, openSheet, view.openSettings]);
+    }, [workspace, shownPane, verbs, tabActions, inSession, sizeOwnedElsewhere, props.runtime, takeSizeControlLabel, workspaceServices, servicesHere, openSheet, view.openSettings, textPaneKey, openTextView, copyLastOutput]);
 
     // ── the one mounted pane body (B8) ──────────────────────────────────────────────
 
@@ -1099,7 +1151,22 @@ export function PhoneShell(props: PhoneShellProps): ReactElement {
     // named), so the header and the card never disagree; the screen's reading otherwise.
     const shownItem = shownKey === null ? undefined : attention.waiting.find((item) => item.key === shownKey && item.resolved);
     const statusKind = shownItem?.kind ?? (shownPane === null ? 'idle' : paneStatusKind(shownPane, prompt, workspace?.muted ?? false));
-    const sessionView = usePhoneSessionView(shownPane);
+
+    /*
+     * Device round 3 - the Text view is on while the stack holds it for the pane on screen. It names
+     * the pane it reads, so showing any other pane (the switcher, a pill flip, a pane closed under
+     * it, the desktop moving focus) is the terminal at once, and the entry is let go so Back does not
+     * land on a view that is gone. A pane that is missing for a moment (a snapshot on a reconnect)
+     * keeps it.
+     */
+    const shownPaneKey = shownPane === null ? null : `${sessionHostKey}/${shownPane.id}`;
+    const textOn = view.mode === 'pane' && view.textPane !== null && view.textPane === shownPaneKey;
+    const sessionViewMode = textOn ? 'text' : 'terminal';
+    const textPane = view.textPane;
+    const closeText = view.closeText;
+    useEffect(() => {
+        if (textPane !== null && shownPaneKey !== null && textPane !== shownPaneKey) closeText();
+    }, [textPane, shownPaneKey, closeText]);
 
     /*
      * B2 - a field in the session's chrome has the keyboard: the composer (`PhoneDock`), or the
@@ -1120,7 +1187,6 @@ export function PhoneShell(props: PhoneShellProps): ReactElement {
     const [viewInputFocused, setViewInputFocused] = useState(false);
     const chromeInputFocused = inSession && view.mode === 'pane' && (composerFocused || viewInputFocused);
     const chromeKeyboard = chromeInputFocused && softKeyboard;
-    const shownPaneKey = shownPane === null ? null : `${sessionHostKey}/${shownPane.id}`;
     const sessionRef = useRef<HTMLDivElement | null>(null);
     // Whether a keyboard has been up during this field's focus: only its going away lets the field go
     // (a field focused with no keyboard yet, or a hardware keyboard's, is left alone).
@@ -1151,7 +1217,7 @@ export function PhoneShell(props: PhoneShellProps): ReactElement {
      * B2 - the wide-pane banner (DESIGN.md 4.3): the shown pane mirroring another client's grid
      * with cells cut off, on its own host's size control. Terminal view only: Text reflows.
      */
-    const terminalView = inSession && view.mode === 'pane' && sessionView.mode === 'terminal' && shownPane !== null;
+    const terminalView = inSession && view.mode === 'pane' && !textOn && shownPane !== null;
     const mirror = usePaneMirror(onScreenHost?.runtime ?? props.runtime, shownPane?.id ?? null, terminalView);
 
     /*
@@ -1165,7 +1231,7 @@ export function PhoneShell(props: PhoneShellProps): ReactElement {
      */
     const composerOnScreen = inSession && view.mode === 'pane' && shownPane !== null && shownPane.type === 'shell' && onScreenHost !== null;
     const [typingMode, setTypingMode] = usePhoneTypingMode(composerOnScreen ? shownPaneKey : null);
-    const rawMode = composerOnScreen && typingMode === 'raw' && sessionView.mode === 'terminal';
+    const rawMode = composerOnScreen && typingMode === 'raw' && !textOn;
     const typingAttr = composerOnScreen ? (rawMode ? 'raw' : 'compose') : undefined;
 
     /*
@@ -1185,17 +1251,15 @@ export function PhoneShell(props: PhoneShellProps): ReactElement {
      * iOS raises the keyboard inside the gesture.
      */
     const keysPaneID = shownPane?.id ?? null;
-    const setSessionViewMode = sessionView.setMode;
-    const sessionViewMode = sessionView.mode;
     const enterRawMode = useCallback((): void => {
         if (keysPaneID === null) return;
         flushSync(() => {
-            if (sessionViewMode !== 'terminal') setSessionViewMode('terminal');
+            if (textOn) closeText();
             setTypingMode('raw');
             setComposerFocused(false);
         });
         paneHandle(keysPaneID)?.showKeyboard();
-    }, [keysPaneID, sessionViewMode, setSessionViewMode, setTypingMode]);
+    }, [keysPaneID, textOn, closeText, setTypingMode]);
     /** Done: the engine lets go (the keyboard goes down with it) and the composer is back. */
     const exitRawMode = useCallback((): void => {
         if (keysPaneID !== null) paneHandle(keysPaneID)?.hideKeyboard();
@@ -1347,27 +1411,30 @@ export function PhoneShell(props: PhoneShellProps): ReactElement {
      * B2's slot: a non-terminal view (Text) drawn OVER the content box, with the terminal kept
      * mounted and attached under it, hidden rather than removed. It covers the key bar's strip too
      * (z-20 over the bar's z-10) rather than unmounting the bar: the bar's 45 px stay in the row,
-     * so toggling views never changes the terminal's box, and a PTY the phone sizes is never
-     * resized (and its agent never redrawn) by a look at the text.
+     * so opening the text never changes the terminal's box, and a PTY the phone sizes is never
+     * resized (and its agent never redrawn) by a look at the text. A fresh view per errand (`key`),
+     * so Find… always opens on Find and Select text never does; Done is the stack's way back.
      */
-    const altMode = view.mode === 'pane' && sessionView.mode !== 'terminal' ? sessionView.mode : null;
     const altView =
-        altMode === null || shownPane === null || onScreenHost === null || workspace === null ? null : (
+        !textOn || shownPane === null || onScreenHost === null || workspace === null ? null : (
             <div className="absolute inset-0 z-20">
                 <PhoneSessionAltView
-                    mode={altMode}
+                    key={textOpening.seq}
+                    mode="text"
                     pane={shownPane}
                     runtime={onScreenHost.runtime}
                     hostKey={onScreenHost.key}
                     workspaceID={workspace.id}
                     onInputFocusChange={setViewInputFocused}
+                    opening={textOpening.kind}
+                    onDone={closeText}
                 />
             </div>
         );
 
     const backTo = view.root === 'inbox' ? 'Inbox' : 'Workspaces';
     const session = !inSession ? null : (
-        <div ref={sessionRef} data-testid="phone-session" data-chrome-keyboard={chromeKeyboard ? 'true' : undefined} className="flex min-h-0 flex-1 flex-col">
+        <div ref={sessionRef} data-testid="phone-session" data-chrome-keyboard={chromeKeyboard ? 'true' : undefined} data-session-view={sessionViewMode} className="flex min-h-0 flex-1 flex-col">
             {view.mode === 'layout' ? (
                 <PhoneLayoutHeader title={workspaceLabel} paneCount={paneOrder.length} onDone={view.hideLayout} />
             ) : (
@@ -1377,9 +1444,6 @@ export function PhoneShell(props: PhoneShellProps): ReactElement {
                     status={statusKind}
                     waitingKey={shownKey}
                     startedAt={shownPane?.status === 'running' ? shownPane.agentStartedAt : null}
-                    views={sessionView.modes}
-                    view={sessionView.mode}
-                    onView={sessionView.setMode}
                     menuOpen={sheet === 'menu'}
                     onMenu={() => openSheet('menu')}
                 />
@@ -1444,7 +1508,7 @@ export function PhoneShell(props: PhoneShellProps): ReactElement {
                     prompt={prompt}
                     keyboardUp={keyboardUp}
                     softKeyboard={softKeyboard}
-                    viewMode={sessionView.mode}
+                    viewMode={sessionViewMode}
                     workspaceName={workspace?.name ?? null}
                     home={onScreenHost?.runtime.store.getState().daemon.info?.home ?? screenHome}
                     autoFocusComposer={composerFocusFor !== null && composerFocusFor === shownPaneKey}
@@ -1460,7 +1524,8 @@ export function PhoneShell(props: PhoneShellProps): ReactElement {
                 covers it, and the key bar rides that keyboard (`belowPx`). */}
             {keyboardUp || chromeKeyboard ? null : (
                 <PhoneSessionToolbar
-                    backTo={backTo}
+                    // ‹ goes back one step, as the gesture does: from the Text view, to the terminal.
+                    backTo={textOn ? 'the terminal' : backTo}
                     onBack={view.back}
                     workspaceLabel={workspaceLabel}
                     group={pillGroup}

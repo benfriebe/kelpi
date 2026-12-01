@@ -29,7 +29,6 @@ import {
 } from './phone';
 import { resetAgentSignals } from './phone/agent-signals';
 import { resetPrompts } from './phone/prompt-capture';
-import { SESSION_VIEW_KEY } from './phone/session/session-view';
 import { TYPING_MODE_KEY } from './phone/session/typing-mode';
 import { resetSizeBannerDismissals } from './phone/session/size-banner';
 import { PHONE_GROUP_FOLDS_KEY } from './phone/workspaces/folds';
@@ -543,11 +542,11 @@ describe('the session: one pane at a time', () => {
         // No group: the name alone, and no pane dots (panes are the switcher's chip row now).
         expect(screen.queryByTestId('phone-switcher-pill-group')).toBeNull();
         expect(screen.queryByTestId('phone-switcher-dots')).toBeNull();
-        // A terminal pane is offered as the terminal and as text (B2); no Chat until D3.
-        expect(within(screen.getByTestId('phone-session-views')).getAllByRole('button').map((button) => button.getAttribute('data-testid'))).toEqual([
-            'phone-session-view-terminal',
-            'phone-session-view-text'
-        ]);
+        // Device round 3: no view toggle. The header is the glyph, the name and ⋯, and the session
+        // shows the terminal.
+        expect(screen.queryByTestId('phone-session-views')).toBeNull();
+        expect(within(screen.getByTestId('phone-header')).getAllByRole('button').map((button) => button.getAttribute('data-testid'))).toEqual(['phone-more']);
+        expect(screen.getByTestId('phone-session').getAttribute('data-session-view')).toBe('terminal');
         await waitFor(() => {
             expect(h.lastOfType('visibility-report')).toMatchObject({ workspaceID: W1, visiblePaneIDs: [PANE_A] });
         });
@@ -1308,7 +1307,18 @@ describe('the pane’s actions', () => {
             .map((button) => button.getAttribute('data-testid'))
             .filter((id) => id !== null && id.startsWith('phone-menu-') && id !== 'phone-menu-close');
         // Sync input and the command palette are the desktop's; the palette stays a chord away.
-        expect(ids).toEqual(['phone-menu-rename-pane', 'phone-menu-new-pane', 'phone-menu-new-tab', 'phone-menu-services', 'phone-menu-settings', 'phone-menu-close-pane']);
+        // Reading the pane comes first (device round 3: Find, Copy and Select left the header).
+        expect(ids).toEqual([
+            'phone-menu-find',
+            'phone-menu-copy-output',
+            'phone-menu-select-text',
+            'phone-menu-rename-pane',
+            'phone-menu-new-pane',
+            'phone-menu-new-tab',
+            'phone-menu-services',
+            'phone-menu-settings',
+            'phone-menu-close-pane'
+        ]);
         tap('phone-menu-new-pane');
         expect(screen.queryByTestId('phone-menu')).toBeNull();
         expect(h.commands().some((command) => command['command'] === 'pane-create')).toBe(true);
@@ -2303,7 +2313,7 @@ describe('workspace tabs on the phone (workspace-feature.md §12)', () => {
 });
 
 /**
- * B2 - the session dock (the composer and the prompt tray), the view toggle, the keyboard's chrome
+ * B2 - the session dock (the composer and the prompt tray), the Text view, the keyboard's chrome
  * and the wide-pane banner, at the assembly (docs/phone-ui.md "The dock", "Wide panes"). The
  * dock's own rules (the held height, a lost answer, autoFocusComposer) are in
  * `phone/session/PhoneDock.test.tsx`.
@@ -2312,7 +2322,6 @@ describe('the session dock, views and banner (B2)', () => {
     afterEach(() => {
         resetPrompts();
         resetSizeBannerDismissals();
-        localStorage.removeItem(SESSION_VIEW_KEY);
     });
 
     function agentPane(h: Harness, fields: Record<string, unknown>): void {
@@ -2658,7 +2667,8 @@ describe('the session dock, views and banner (B2)', () => {
 
     it('steps the chrome aside for the Text view’s Find field too, and lets it go with its keyboard', async () => {
         const h = setup();
-        tap('phone-session-view-text');
+        tap('phone-more');
+        tap('phone-menu-select-text');
         tap('phone-text-view-find-open');
         const find = (): HTMLInputElement => screen.getByTestId('phone-text-view-find-field') as HTMLInputElement;
         act(() => find().focus());
@@ -2819,29 +2829,212 @@ describe('the session dock, views and banner (B2)', () => {
         expect(screen.getByTestId('phone-tray-title').textContent).toBe('Do you want to perform these actions in workspace "prod"?');
     });
 
-    it('toggles Terminal and Text over the one mounted terminal, and remembers the choice per pane kind on the phone', () => {
-        setup();
-        const terminal = screen.getByTestId(`pane-body-${PANE_A}`);
-        tap('phone-session-view-text');
-        expect(screen.getByTestId('phone-session-text-view')).toBeTruthy();
-        expect(screen.getByTestId('phone-text-view')).toBeTruthy();
-        // The terminal is still mounted under the text, hidden, never rebuilt.
-        expect(screen.getByTestId(`pane-body-${PANE_A}`)).toBe(terminal);
-        expect(screen.getByTestId('phone-session-content').style.visibility).toBe('hidden');
-        expect(JSON.parse(localStorage.getItem(SESSION_VIEW_KEY) ?? '{}')).toEqual({ shell: 'text' });
-        // The composer stays in the Text view too.
-        expect(screen.getByTestId('phone-composer')).toBeTruthy();
+    /*
+     * Device round 3 (owner: "this looks the exact same besides one not having colours"): the
+     * header's Terminal/Text toggle is gone, and reading the pane is the pane's actions. The Text
+     * view is a temporary mode they open, one history entry over the session, never remembered.
+     */
+    describe('reading the pane from its actions (device round 3)', () => {
+        const sessionView = (): string | null => screen.getByTestId('phone-session').getAttribute('data-session-view');
+        const depth = (): number => navHistoryDepth(window.history.state);
 
-        // Another shell opens as text, and so does the next page.
-        tap('phone-switcher-pill');
-        tap(`phone-pane-show-${PANE_B}`);
-        expect(screen.getByTestId('phone-session-view-text').getAttribute('aria-pressed')).toBe('true');
-        cleanup();
-        setup();
-        expect(screen.getByTestId('phone-session-view-text').getAttribute('aria-pressed')).toBe('true');
-        tap('phone-session-view-terminal');
-        expect(screen.queryByTestId('phone-text-view')).toBeNull();
-        expect(JSON.parse(localStorage.getItem(SESSION_VIEW_KEY) ?? '{}')).toEqual({ shell: 'terminal' });
+        it('Find… opens the Text view over the one mounted terminal with Find’s field focused, and Find’s Done is the way back', async () => {
+            setup();
+            await settleHistory();
+            const terminal = screen.getByTestId(`pane-body-${PANE_A}`);
+            const before = depth();
+            tap('phone-more');
+            tap('phone-menu-find');
+            expect(screen.queryByTestId('phone-menu')).toBeNull();
+            expect(sessionView()).toBe('text');
+            expect(screen.getByTestId('phone-session-text-view')).toBeTruthy();
+            // Focused inside the tap, so a phone raises the keyboard for it.
+            expect(document.activeElement).toBe(screen.getByTestId('phone-text-view-find-field'));
+            expect(screen.getByTestId('phone-text-view-find-done').getAttribute('aria-label')).toBe('Done, back to the terminal');
+            // The terminal is still mounted under the text, hidden, never rebuilt; the composer stays.
+            expect(screen.getByTestId(`pane-body-${PANE_A}`)).toBe(terminal);
+            expect(screen.getByTestId('phone-session-content').style.visibility).toBe('hidden');
+            expect(screen.getByTestId('phone-composer')).toBeTruthy();
+            // The menu's history entry became the view's: one entry over the session.
+            await settleHistory();
+            expect(depth()).toBe(before + 1);
+            expect(screen.getByTestId('phone-back').getAttribute('aria-label')).toBe('Back to the terminal');
+
+            tap('phone-text-view-find-done');
+            expect(sessionView()).toBe('terminal');
+            expect(screen.queryByTestId('phone-text-view')).toBeNull();
+            expect(screen.getByTestId('phone-session-content').style.visibility).toBe('');
+            expect(screen.getByTestId(`pane-body-${PANE_A}`)).toBe(terminal);
+            await settleHistory();
+            expect(depth()).toBe(before);
+            expect(screenOf()).toBe('session');
+        });
+
+        it('Select text opens the Text view without Find, says how to select, and the strip’s Done returns to the terminal', async () => {
+            setup();
+            await settleHistory();
+            const before = depth();
+            tap('phone-more');
+            tap('phone-menu-select-text');
+            expect(sessionView()).toBe('text');
+            expect(screen.queryByTestId('phone-text-view-find')).toBeNull();
+            expect(screen.getByTestId('phone-text-view-notice').textContent).toBe('Touch and hold the text to select it.');
+            // No keyboard: nothing in the view took the caret.
+            expect(document.activeElement?.tagName).not.toBe('INPUT');
+            // The view's own tools are all still there, with Done at the end.
+            const tools = within(screen.getByTestId('phone-text-view-tools'))
+                .getAllByRole('button')
+                .map((button) => button.getAttribute('data-testid'));
+            expect(tools).toEqual(['phone-text-view-copy', 'phone-text-view-find-open', 'phone-text-view-smaller', 'phone-text-view-larger', 'phone-text-view-done']);
+            // A Find opened from the strip closes back to the strip, not to the terminal.
+            tap('phone-text-view-find-open');
+            tap('phone-text-view-find-done');
+            expect(sessionView()).toBe('text');
+            tap('phone-text-view-done');
+            expect(sessionView()).toBe('terminal');
+            await settleHistory();
+            expect(depth()).toBe(before);
+        });
+
+        it('is a history entry of its own: the back gesture leaves the Text view for the terminal, not the session', async () => {
+            setup();
+            await settleHistory();
+            tap('phone-more');
+            tap('phone-menu-find');
+            await settleHistory();
+            act(() => {
+                window.history.back();
+            });
+            await settleHistory();
+            expect(screenOf()).toBe('session');
+            expect(sessionView()).toBe('terminal');
+            expect(screen.queryByTestId('phone-text-view')).toBeNull();
+            // The next back leaves the session, as it always did.
+            act(() => {
+                window.history.back();
+            });
+            await settleHistory();
+            expect(screenOf()).toBe('inbox');
+        });
+
+        it('returns to the terminal when the session shows another pane, and lets its history entry go', async () => {
+            setup();
+            await settleHistory();
+            const before = depth();
+            tap('phone-more');
+            tap('phone-menu-select-text');
+            expect(sessionView()).toBe('text');
+            tap('phone-switcher-pill');
+            tap(`phone-pane-show-${PANE_B}`);
+            expect(screen.getByTestId('phone-switcher-pill').getAttribute('data-pane-id')).toBe(PANE_B);
+            expect(sessionView()).toBe('terminal');
+            expect(screen.queryByTestId('phone-text-view')).toBeNull();
+            await settleHistory();
+            await settleHistory();
+            expect(depth()).toBe(before);
+            // …and the same when the first pane comes back: nothing remembers the text.
+            tap('phone-switcher-pill');
+            tap(`phone-pane-show-${PANE_A}`);
+            expect(sessionView()).toBe('terminal');
+        });
+
+        it('always opens a session in the terminal: leaving drops the Text view, and an old remembered choice of Text is not read', async () => {
+            setup();
+            await settleHistory();
+            tap('phone-more');
+            tap('phone-menu-select-text');
+            expect(sessionView()).toBe('text');
+            // ‹ goes back one step, as the gesture does: the terminal, then the root.
+            tap('phone-back');
+            expect(sessionView()).toBe('terminal');
+            tap('phone-back');
+            expect(screenOf()).toBe('inbox');
+            tap('phone-root-workspaces');
+            tap(`phone-workspace-row-${W1}`);
+            expect(sessionView()).toBe('terminal');
+            cleanup();
+            // The toggle's per-kind memory (`kelpi.phone.session-view`) from before round 3.
+            localStorage.setItem('kelpi.phone.session-view', JSON.stringify({ shell: 'text', agent: 'text' }));
+            try {
+                setup();
+                expect(sessionView()).toBe('terminal');
+                expect(screen.queryByTestId('phone-text-view')).toBeNull();
+            } finally {
+                localStorage.removeItem('kelpi.phone.session-view');
+            }
+        });
+
+        it('⌨ from the Text view brings the terminal back first, so raw typing has a terminal to type into', async () => {
+            setup();
+            await waitFor(() => expect(paneHandle(PANE_A)).not.toBeNull());
+            engineTextarea(PANE_A);
+            tap('phone-more');
+            tap('phone-menu-select-text');
+            tap('phone-composer-keys');
+            expect(sessionView()).toBe('terminal');
+            expect(screen.getByTestId('phone-content').getAttribute('data-phone-typing')).toBe('raw');
+        });
+
+        it('offers no reading actions for a pane that is not a terminal', () => {
+            setup({ everyPaneType: true });
+            tap('phone-switcher-pill');
+            tap(`phone-pane-show-${PANE_MD}`);
+            tap('phone-more');
+            expect(screen.queryByTestId('phone-menu-find')).toBeNull();
+            expect(screen.queryByTestId('phone-menu-copy-output')).toBeNull();
+            expect(screen.queryByTestId('phone-menu-select-text')).toBeNull();
+        });
+
+        describe('Copy last output', () => {
+            const writeText = vi.fn((_text: string) => Promise.resolve());
+            afterEach(() => {
+                writeText.mockClear();
+                delete (navigator as { clipboard?: unknown }).clipboard;
+            });
+
+            /** Answer every `pane-capture` sent since `from` with `text`, as the daemon would. */
+            function answerCaptures(h: Harness, from: number, text: string): void {
+                const asked = h
+                    .sent()
+                    .slice(from)
+                    .filter((message) => message['type'] === 'command' && (message['payload'] as Record<string, unknown>)['command'] === 'pane-capture');
+                expect(asked.map((message) => (message['payload'] as Record<string, unknown>)['target'])).toEqual([PANE_A, PANE_A]);
+                act(() => {
+                    for (const message of asked) h.socket().emit({ type: 'command-reply', id: message['id'] as string, reply: { ok: true, text, revision: 7, alt_screen: false } });
+                });
+            }
+
+            it('copies what the last command printed without opening the Text view, and says so in a toast', async () => {
+                Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
+                const h = setup();
+                await settleHistory();
+                const before = depth();
+                const from = h.sent().length;
+                tap('phone-more');
+                tap('phone-menu-copy-output');
+                expect(screen.queryByTestId('phone-menu')).toBeNull();
+                expect(sessionView()).toBe('terminal');
+                answerCaptures(h, from, ['$ npm test', '✔ 12 passed', '✖ 1 failed', '$ '].join('\n'));
+                await waitFor(() => expect(writeText).toHaveBeenCalledWith('✔ 12 passed\n✖ 1 failed'));
+                const toast = await screen.findByTestId('toast-phone-copy-output');
+                expect(toast.textContent).toBe('Copied the last output2 lines');
+                expect(sessionView()).toBe('terminal');
+                await settleHistory();
+                expect(depth()).toBe(before);
+            });
+
+            it('says clearly when there was nothing to copy, and leaves the clipboard alone', async () => {
+                Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
+                const h = setup();
+                const from = h.sent().length;
+                tap('phone-more');
+                tap('phone-menu-copy-output');
+                answerCaptures(h, from, 'studio:api ben$ ');
+                const toast = await screen.findByTestId('toast-phone-copy-output');
+                expect(toast.textContent).toBe('Nothing to copyThis pane has no output yet. The clipboard is unchanged.');
+                expect(writeText).not.toHaveBeenCalled();
+            });
+        });
     });
 
     it('shows the wide-pane banner while another window owns the size and the pane is clipped, with Fit and a dismissal that holds until the clip grows', () => {
@@ -2886,9 +3079,10 @@ describe('the session dock, views and banner (B2)', () => {
             expect(screen.getByTestId('phone-size-banner').textContent).toContain('120 of 160 columns');
 
             // Not over the Text view, which reflows.
-            tap('phone-session-view-text');
+            tap('phone-more');
+            tap('phone-menu-select-text');
             expect(screen.queryByTestId('phone-size-banner')).toBeNull();
-            tap('phone-session-view-terminal');
+            tap('phone-text-view-done');
             expect(screen.getByTestId('phone-size-banner')).toBeTruthy();
 
             // This phone takes the size back: no banner.

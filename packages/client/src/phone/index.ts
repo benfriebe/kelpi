@@ -134,7 +134,7 @@ export { PhoneWorkspaces, type PhoneWorkspacesProps } from './workspaces/PhoneWo
 export { PhoneSettings, type PhoneSettingsProps } from './settings/PhoneSettings';
 export { PhoneDock, type PhoneDockProps } from './session/PhoneDock';
 export { PhoneSessionAltView, type PhoneSessionAltViewProps } from './session/PhoneSessionAltView';
-export { SESSION_VIEW_KEY, sessionViewModes, usePhoneSessionView, type PhoneSessionView, type PhoneSessionViewMode } from './session/session-view';
+export { sessionOffersText, sessionViewModes, type PhoneSessionViewMode } from './session/session-view';
 export { PhoneSwitcherSheet, type PhoneSwitcherSheetProps } from './switcher/PhoneSwitcherSheet';
 export { PhoneBottomBar, type PhoneBottomBarProps } from './PhoneBottomBar';
 

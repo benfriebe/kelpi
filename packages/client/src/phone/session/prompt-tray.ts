@@ -233,5 +233,5 @@ export function grantPlace(workingDirectory: string | null | undefined, home: st
  */
 export function trayNotice(notice: string | null): string | null {
     if (notice === null || /^Sent\b/.test(notice)) return null;
-    return notice.replace(/\s*Open the pane to check\.$/, ' Check the terminal before answering again.').replace(/\s*Open the pane\.$/, ' Answer it in the Terminal view.');
+    return notice.replace(/\s*Open the pane to check\.$/, ' Check the terminal before answering again.').replace(/\s*Open the pane\.$/, ' Answer it in the terminal with ⌨.');
 }

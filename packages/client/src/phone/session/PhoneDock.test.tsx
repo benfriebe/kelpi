@@ -84,7 +84,7 @@ describe('the dock', () => {
         h.rerender({ prompt: { state: 'reading', prompt: null, revision: null, sending: false, notice: null } });
         expect((screen.getByTestId('phone-composer-send') as HTMLButtonElement).disabled).toBe(true);
         h.rerender({ prompt: { state: 'failed', prompt: null, revision: null, sending: false, notice: null } });
-        expect(screen.getByTestId('phone-composer-notice').textContent).toBe("Couldn't read the screen, so nothing is sent from here. Use the Terminal view.");
+        expect(screen.getByTestId('phone-composer-notice').textContent).toBe("Couldn't read the screen, so nothing is sent from here. Type into the terminal with ⌨.");
         expect((screen.getByTestId('phone-composer-send') as HTMLButtonElement).disabled).toBe(true);
         // Read, and not a menu: Send is live.
         h.rerender({ prompt: { state: 'ready', prompt: parsePrompt('Done. Anything else?\n> '), revision: 3, sending: false, notice: null } });

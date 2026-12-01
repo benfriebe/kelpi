@@ -156,7 +156,7 @@ export function PhoneDock(props: PhoneDockProps): ReactElement | null {
         ? `Waiting for ${agentName(composerAgent(pane?.agentKind ?? null))} to leave the prompt…`
         : screenUnknown
           ? entry?.state === 'failed'
-              ? "Couldn't read the screen, so nothing is sent from here. Use the Terminal view."
+              ? "Couldn't read the screen, so nothing is sent from here. Type into the terminal with ⌨."
               : 'Reading the screen before anything is sent…'
           : null;
 

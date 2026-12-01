@@ -30,6 +30,8 @@ export type PhoneGlyphName =
     | 'x'
     | 'qr'
     | 'clipboard'
+    /** Select text (the pane's actions): an I-beam, the text cursor. */
+    | 'text-cursor'
     | 'gear'
     | 'ellipsis'
     | 'layout'
@@ -75,6 +77,7 @@ const PATHS: Readonly<Record<PhoneGlyphName, string>> = {
     x: 'M6 6l12 12M18 6L6 18',
     qr: 'M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h2v2h-2zM18 18h2v2h-2zM18 14h2M14 18v2',
     clipboard: 'M9 3h6v4H9zM9 5H6v16h12V5h-3M9 12h6M9 16h4',
+    'text-cursor': 'M9 4h2a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H9M15 4h-2a1 1 0 0 0-1 1M15 20h-2a1 1 0 0 1-1-1M9.5 12h5',
     gear: 'M12 9a3 3 0 1 0 0 6a3 3 0 1 0 0-6M12 2v3M12 19v3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M2 12h3M19 12h3M4.9 19.1L7 17M17 7l2.1-2.1',
     ellipsis: 'M5 12h.01M12 12h.01M19 12h.01',
     layout: 'M4 4h16v16H4zM12 4v16M12 12h8',

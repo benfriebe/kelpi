@@ -532,7 +532,17 @@ because no client is watching, section 4.1).
   continuous divider drag, so the geometry is republished about 10 times a second while the
   drag runs, as a native terminal does. The daemon applies `pty.resize(cols, rows)` and the vt
   dimensions (section 5.2 for the ordering).
-- **Scale changes** (monitor DPI change): `devicePixelRatio` changes re-derive the pixel size.
+- **Scale changes** (the window moves to a display of another scale, for example when an
+  external monitor is unplugged): one watcher in the client
+  (`packages/client/src/terminal/display-scale.ts`, a `(resolution: Ndppx)` media query re-armed
+  at each new ratio plus a window `resize` check) tells every open pane, and the pane hands the
+  ratio to ghostty-web's `setDevicePixelRatio` (`0.4.0-kelpi.27`), which reallocates the canvas's
+  backing store and repaints. Cells are CSS pixels, so the grid does not change and nothing is
+  sent to the daemon, except where `adjust-cell-height` is a pixel count: that is re-resolved at
+  the new scale, which can change the row height (and then, like any row height change, clears a
+  selection). The xterm fallback follows the ratio itself.
+  Before this, a canvas kept the ratio its engine was built with and the text stayed soft until
+  a reload.
 - **Grid/cell queries**:
   - `gridSize(paneID) → {cols, rows} | null` is answered by the daemon's terminal state
     service (`packages/daemon/src/term/service.ts:690`), and

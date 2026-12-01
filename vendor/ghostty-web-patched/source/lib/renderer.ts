@@ -193,6 +193,12 @@ export class CanvasRenderer {
   /** The construction `fg_color`, the foreground half of the pair above. */
   private terminalDefaultForegroundRGB: { r: number; g: number; b: number } | null = null;
   private devicePixelRatio: number;
+  /**
+   * The ratio the canvas's backing store was last allocated at (vendor 0.4.0-kelpi.27). It
+   * trails `devicePixelRatio` between `setDevicePixelRatio` and the `resize` that follows, which
+   * is when a frozen frame (`-kelpi.6`) has to be scaled by the old ratio rather than the new.
+   */
+  private backingRatio: number;
   private metrics: FontMetrics;
   private palette: string[];
 
@@ -306,6 +312,7 @@ export class CanvasRenderer {
     this.focused = options.focused ?? true;
     this.defaultBackgroundRGB = CanvasRenderer.parseRGB(this.theme.background);
     this.devicePixelRatio = options.devicePixelRatio ?? window.devicePixelRatio ?? 1;
+    this.backingRatio = this.devicePixelRatio;
 
     // Build color palette (16 ANSI colors)
     this.palette = [
@@ -523,8 +530,10 @@ export class CanvasRenderer {
     this.canvas.style.height = `${cssHeight}px`;
 
     // Set actual canvas size (scaled for DPI)
+    const frozenRatio = this.backingRatio;
     this.canvas.width = cssWidth * this.devicePixelRatio;
     this.canvas.height = cssHeight * this.devicePixelRatio;
+    this.backingRatio = this.devicePixelRatio;
 
     // Scale context to match DPI (setting canvas.width/height resets the context)
     this.ctx.scale(this.devicePixelRatio, this.devicePixelRatio);
@@ -537,15 +546,11 @@ export class CanvasRenderer {
     this.paintDefaultBackground(0, 0, cssWidth, cssHeight);
 
     // …and, when suspended, put the frozen frame back on top of it (kelpi.6). The context is
-    // scaled by the DPR, so the device-pixel copy is drawn at its CSS size.
+    // scaled by the DPR, so the device-pixel copy is drawn at its CSS size. That size comes from
+    // the ratio the copy was PAINTED at (vendor 0.4.0-kelpi.27): after `setDevicePixelRatio` the
+    // two differ, and dividing by the new one drew a 1x frame at half size on a 2x display.
     if (frozen !== null) {
-      this.ctx.drawImage(
-        frozen,
-        0,
-        0,
-        frozen.width / this.devicePixelRatio,
-        frozen.height / this.devicePixelRatio
-      );
+      this.ctx.drawImage(frozen, 0, 0, frozen.width / frozenRatio, frozen.height / frozenRatio);
     }
   }
 
@@ -1414,6 +1419,30 @@ export class CanvasRenderer {
     this.invalidate();
     this.cellHeightAdjust = CanvasRenderer.wholePixels(pixels);
     this.metrics = this.measureFont();
+  }
+
+  /**
+   * Follow a change of the display's scale (vendor 0.4.0-kelpi.27).
+   *
+   * Upstream read the ratio once, in the constructor, and sized every canvas and scaled every
+   * context from it after that. A window that moved to a display of another scale (dragged, or
+   * left behind when an external monitor was unplugged) kept a backing store at the old one: a
+   * 1x canvas stretched over a 2x panel blurs every glyph until the terminal is rebuilt.
+   *
+   * Returns whether the ratio changed. The caller resizes and repaints
+   * (`Terminal.setDevicePixelRatio`); one that does neither still gets a correct frame, because
+   * `render()` compares the canvas with this ratio and resizes when they disagree.
+   */
+  public setDevicePixelRatio(ratio: number): boolean {
+    if (!Number.isFinite(ratio) || ratio <= 0 || ratio === this.devicePixelRatio) return false;
+    this.invalidate();
+    this.devicePixelRatio = ratio;
+    return true;
+  }
+
+  /** The ratio the canvas is sized at (`setDevicePixelRatio`). */
+  public getDevicePixelRatio(): number {
+    return this.devicePixelRatio;
   }
 
   /**

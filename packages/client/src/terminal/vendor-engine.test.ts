@@ -45,7 +45,7 @@ const repoRoot = path.resolve(here, '..', '..', '..', '..');
 const vendorRoot = path.join(repoRoot, 'vendor', 'ghostty-web-patched');
 
 /** The version the audit evidence and PROVENANCE.md were written against. */
-const EXPECTED_VERSION = '0.4.0-kelpi.26';
+const EXPECTED_VERSION = '0.4.0-kelpi.27';
 
 /** Markers of the caret-anchored IME, in the built ESM bundle the client imports. */
 const CARET_MARKERS = ['data-ime-preedit', 'data-ime-caret', 'syncImeCaret'];
@@ -522,6 +522,19 @@ describe('vendored ghostty-web engine', () => {
         expect(rendererSource).toContain(
             'const height = Math.max(naturalHeight - 2, naturalHeight + this.cellHeightAdjust);'
         );
+    });
+
+    it('follows the display scale after open (§-kelpi.27)', () => {
+        // Take a future npm release wholesale and a window moved between a 1x and a 2x display
+        // keeps its terminals' canvases at the old scale: blurry text until a reload.
+        const bundle = read(path.join(vendorRoot, 'dist', 'ghostty-web.js'));
+        expect(bundle).toContain('setDevicePixelRatio');
+        expect(bundle).toContain('this.backingRatio');
+        const terminalSource = read(path.join(vendorRoot, 'source', 'lib', 'terminal.ts'));
+        expect(terminalSource).toContain('if (!renderer || !renderer.setDevicePixelRatio(ratio)) return;');
+        // A frozen frame is laid back down at the scale it was painted at, not the new one.
+        const rendererSource = read(path.join(vendorRoot, 'source', 'lib', 'renderer.ts'));
+        expect(rendererSource).toContain('frozen.width / frozenRatio, frozen.height / frozenRatio');
     });
 
     it('keeps the snapshotted source in step with the bundle', () => {

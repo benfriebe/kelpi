@@ -1,11 +1,11 @@
-# ghostty-web 0.4.0-kelpi.26 (vendored)
+# ghostty-web 0.4.0-kelpi.27 (vendored)
 
 **Version labels.** These versions were tagged `-nex.N` before the Nex to Kelpi rename and were
 relabelled `-kelpi.N` on 2026-10-03 with the same numbering, so an older commit, log or audit
 record that says `0.4.0-nex.N` means the same build as `0.4.0-kelpi.N`.
 
 A build of `ghostty-web` v0.4.0 carrying two open upstream PRs — applied after a line-by-line
-review in the orchestrating session and explicit user authorization to integrate both, plus twenty-four
+review in the orchestrating session and explicit user authorization to integrate both, plus twenty-six
 Kelpi-authored adaptations on top of them (`-kelpi.2`: the caret-anchored IME; `-kelpi.3`: an
 `allowTransparency` that does something; `-kelpi.4`: a cursor that knows whether its surface has
 focus; `-kelpi.5`: a `write()` that survives zero bytes; `-kelpi.6`: a paint that can be suspended;
@@ -25,7 +25,7 @@ copy-on-select can be turned off; `-kelpi.22`: a click selects nothing; `-kelpi.
 from the pressed cell to the cell under the pointer, both included, once it leaves a dead zone
 around the press; `-kelpi.24`: the cursor is repainted when it changes, not every frame;
 `-kelpi.25`: the render loop runs only when something has changed; `-kelpi.26`: a cell's height
-can be adjusted by whole pixels).
+can be adjusted by whole pixels; `-kelpi.27`: the canvas follows the display's scale after it opens).
 
 **`-kelpi.13` is the first adaptation that is NOT TypeScript-only.** Every version up to `-kelpi.12`
 shipped `ghostty-vt.wasm` byte-identical to the npm `ghostty-web@0.4.0` package; `-kelpi.13`
@@ -62,6 +62,50 @@ reproduces the `0.4.0` wasm BYTE-IDENTICALLY when run without the patch, is in
 | `0.4.0-kelpi.24` | the cursor lines are repainted and the cursor drawn only when the cursor as drawn differs from the last painted one (position, shown or hidden, style, focus treatment), not on every frame while `cursorBlink` is set; a DECTCEM hide now erases the cursor |
 | `0.4.0-kelpi.25` | the render loop runs on demand: output, renderer setters, the blink timer, scrolling, the scrollbar fade, selection and input events wake it for a ten-frame tail, then it stops; a 2 s heartbeat renders anything still dirty |
 | `0.4.0-kelpi.26` | `cellHeightAdjust`: whole CSS pixels added to (or taken from) every cell's height, settable at construction and at runtime; the glyph stays centred in the cell |
+| `0.4.0-kelpi.27` | `setDevicePixelRatio`: the canvas's backing store is reallocated at a new display scale and repainted, with the grid, CSS size and selection kept; a frame frozen across the change is laid down at the scale it was painted at |
+
+## Kelpi adaptation: the canvas follows the display's scale (`0.4.0-kelpi.27`, 2026-12-01)
+
+**The defect.** `CanvasRenderer` read `window.devicePixelRatio` once, in its constructor, and
+sized every canvas and scaled every context from that value for the rest of its life. The
+per-frame "does the canvas need resizing?" check in `render()` compared against the same stored
+value, so it never noticed a change either. A window that moved to a display of another scale
+kept its backing store at the old one. The common case is a laptop with a 1x external monitor:
+panes opened on the monitor have 1x canvases, and when the monitor is unplugged the window lands
+on the 2x panel, where the compositor stretches each canvas to twice its size and every glyph
+comes out soft. Users found that a reload (which rebuilds every terminal) fixed it.
+
+**The change.** `CanvasRenderer.setDevicePixelRatio(ratio)` stores the new ratio and returns
+whether it changed. `Terminal.setDevicePixelRatio(ratio)` calls it and, on a change, runs
+`renderer.resize(cols, rows)` and one full render with the terminal's own scrollbar opacity. Cell
+metrics are CSS pixels and do not depend on the ratio, so the grid, the canvas's CSS size and the
+selection all stay as they were. That is why this is not routed through `handleFontChange`, which
+clears the selection. Before `open()` the call does nothing, because the renderer reads the live
+ratio when it is built. Noticing the change is the embedder's job, since one `matchMedia` watcher
+can serve every terminal on a page. Kelpi's is `packages/client/src/terminal/display-scale.ts`.
+
+**A frozen frame is laid down at the scale it was painted at.** `resize()` carries the frozen
+frame across a resize while paint is suspended (`-kelpi.6`) and drew it at `frozen.width /
+devicePixelRatio`. After a ratio change those two disagree: a 1x frame divided by the new 2 was
+drawn at half its size. A ratio change inside a resize hold is likely rather than rare, because
+unplugging a monitor usually resizes the window too. `backingRatio` records the ratio the backing
+store was allocated at, and the frozen copy is scaled by that.
+
+**Verification (2026-12-01).** `device-pixel-ratio.wasm.test.ts` covers the engine in jsdom: the
+backing store goes 320x72 to 640x144 for a 40x6 terminal of 8x12 cells with the CSS size, grid,
+metrics and selection unchanged; an equal or invalid ratio allocates nothing; a frozen frame is
+drawn at 320x72 CSS (half size, 160x36, before the `backingRatio` fix); and `render()` alone
+corrects a renderer that was only told the ratio. End to end, a dev instance built from this
+tree was driven over CDP, with `Emulation.setDeviceMetricsOverride` standing in for a display
+change. Every terminal canvas followed the live ratio through 2, 1, 2, 3, 2, 1.5 and 2 (1572x1102
+backing over 1048x735 CSS at 1.5). In the reported scenario (override 1, open a pane, clear the
+override) both panes went from 520x735 at 1x to 1040x1470 over 520x735 CSS.
+
+**An emulation caveat for anyone re-running that check.** Chromium re-evaluates media queries
+when a device-metrics override starts or ends, but not when one override replaces another: going
+from an override of 1 straight to 3 dispatched no `change` event at all, not even on a fixed
+`(resolution: 1dppx)` query that was never re-armed. Clear the override between steps. A real
+move between displays is not an override and is not affected.
 
 ## Kelpi adaptation: a cell's height can be adjusted (`0.4.0-kelpi.26`, 2026-11-10)
 

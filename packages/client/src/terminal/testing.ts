@@ -450,6 +450,13 @@ export class FakeRenderer implements TerminalRenderer {
         this.cell = { width: (this.cell.width * size) / previous, height: (this.cell.height * size) / previous };
     }
 
+    /** Every display scale the pane handed over, in order (`display-scale.ts`). */
+    readonly devicePixelRatios: number[] = [];
+
+    setDevicePixelRatio(ratio: number): void {
+        this.devicePixelRatios.push(ratio);
+    }
+
     revealMatch(match: TerminalMatchLocation): void {
         this.revealed.push(match);
     }

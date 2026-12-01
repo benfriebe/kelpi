@@ -49,6 +49,7 @@ import { modalPresenceCount } from '../chrome/modal-presence';
 import type { PtyStreamHandle, PtySubscription, TerminalHistoryAt } from '../connection';
 import { offerLink, offerSelection } from '../state/clipboard';
 import { dispatchPaste } from './KeyBar';
+import { onDisplayScaleChange } from './display-scale';
 import { loadTerminalFonts, onTerminalFontsReady, resolveCellHeightAdjust, terminalFontsReady } from './fonts';
 import { createTerminalIngest } from './ingest';
 import { phoneComposeOnly, phoneRawTyping } from './phone-typing';
@@ -1913,6 +1914,35 @@ function TerminalPaneImpl(props: TerminalPaneProps): ReactElement {
                           current.fontFamily ?? DEFAULT_FONT_FAMILY
                       )
             );
+            syncGeometry(true);
+            renderer.repaint();
+        });
+    }, [syncGeometry]);
+
+    // ── display scale ───────────────────────────────────────────────────────────────
+    //
+    // The engine sized its canvas at the display's scale when it opened. A window that moves to
+    // a display of another scale (dragged across, or left on the Retina panel when an external
+    // monitor is unplugged) otherwise keeps a backing store at the old ratio, which the
+    // compositor stretches: blurry text until a reload rebuilt the pane. Cells are CSS pixels, so
+    // the grid stays put and a selection survives. The exception is a row height configured in
+    // pixels, which are DEVICE pixels (`resolveCellHeightAdjust`) and so resolve to a different CSS
+    // height at the new scale. When the rounded value moves, the remeasure is a font change to the
+    // engine: it reallocates the canvas a second time and clears the selection, as changing the
+    // row height in settings does.
+    useEffect(() => {
+        return onDisplayScaleChange((scale) => {
+            const renderer = rendererRef.current;
+            if (renderer === null) return;
+            renderer.setDevicePixelRatio?.(scale);
+            const current = latest.current;
+            if (current.cellHeightAdjust?.unit !== 'px') return;
+            renderer.remeasure?.(resolveCellHeightAdjust(
+                current.cellHeightAdjust,
+                current.fontSize ?? DEFAULT_FONT_SIZE,
+                current.fontFamily ?? DEFAULT_FONT_FAMILY,
+                scale
+            ));
             syncGeometry(true);
             renderer.repaint();
         });

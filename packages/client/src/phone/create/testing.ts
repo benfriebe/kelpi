@@ -42,6 +42,8 @@ export function fakeCreateHost(options: {
     readonly kind?: PhoneHostKind;
     readonly build: (daemon: DaemonStore) => void;
     readonly settings?: Partial<(typeof DEFAULT_WS_SETTINGS)['general']>;
+    /** The config's `profile` names, as the settings snapshot carries them. */
+    readonly profiles?: readonly string[];
     readonly connected?: boolean;
 }): FakeCreateHost {
     const daemon = createDaemonStore(emptyDaemonState('/Users/test'));
@@ -54,7 +56,11 @@ export function fakeCreateHost(options: {
     };
     sync();
     store.getState().setConnectionStatus(options.connected === false ? 'reconnecting' : 'connected');
-    store.getState().applySettings({ ...DEFAULT_WS_SETTINGS, general: { ...DEFAULT_WS_SETTINGS.general, ...(options.settings ?? {}) } });
+    store.getState().applySettings({
+        ...DEFAULT_WS_SETTINGS,
+        profiles: (options.profiles ?? []).map((name) => ({ name, env: { CLAUDE_CONFIG_DIR: `~/.${name}` } })),
+        general: { ...DEFAULT_WS_SETTINGS.general, ...(options.settings ?? {}) }
+    });
 
     const calls: FakeCall[] = [];
     const replies = new Map<string, unknown>();

@@ -3,16 +3,21 @@
  * docs/phone-ui.md has the rules.
  */
 
-export { PHONE_NEW_KEY, readNewMemory, rememberStart, restoreNewDraft, writeNewDraft, type PhoneNewMemory } from './create-memory';
+export { PHONE_NEW_KEY, readNewMemory, rememberProfile, rememberStart, restoreNewDraft, writeNewDraft, type PhoneNewMemory } from './create-memory';
 export {
     agentWorkspaceDraft,
+    agentWorktreeDefault,
+    chooseAgentGroup,
+    chooseAgentRepo,
     defaultAgentKind,
+    defaultAgentPlace,
     defaultAgentWhere,
     defaultCreateHost,
     defaultRepoID,
     repoGroupID,
     sortedRepos,
     type PhoneAgentKind,
+    type PhoneAgentPlace,
     type PhoneAgentWhere,
     type PhoneCreateIntent,
     type PhoneCreateKind

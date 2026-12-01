@@ -16,15 +16,20 @@ const P_API = 'DDDDDDDD-0000-4000-8000-000000000001';
 const P_NOTES = 'DDDDDDDD-0000-4000-8000-000000000002';
 const P_NEW = 'DDDDDDDD-0000-4000-8000-000000000099';
 const GROUP = 'BBBBBBBB-0000-4000-8000-000000000001';
+const PLAY = 'BBBBBBBB-0000-4000-8000-000000000002';
 const REPO = '99999999-0000-4000-8000-000000000001';
 const OTHER_REPO = '99999999-0000-4000-8000-000000000002';
 
-/** "api: grazing days" in the paddock group, whose repository is paddock-api; "notes" at top level. */
-function studio(settings: Record<string, unknown> = {}): FakeCreateHost {
+/**
+ * "api: grazing days" in the paddock group, whose repository is paddock-api; "notes" at top level;
+ * and an empty "playground" group whose repository is other, with its worktree switch on.
+ */
+function studio(settings: Record<string, unknown> = {}, extra: { readonly profiles?: readonly string[] } = {}): FakeCreateHost {
     const host = fakeCreateHost({
         key: 'origin',
         name: 'Studio',
         settings,
+        ...(extra.profiles === undefined ? {} : { profiles: extra.profiles }),
         build: (daemon) => {
             daemon.dispatch({ type: 'add-repo', repo: { id: OTHER_REPO, path: '/src/other', name: 'other', remoteURL: null, lastAccessedAt: 1, isAutoDiscovered: false } });
             daemon.dispatch({ type: 'add-repo', repo: { id: REPO, path: '/src/paddock-api', name: 'paddock-api', remoteURL: null, lastAccessedAt: 2, isAutoDiscovered: false } });
@@ -33,6 +38,8 @@ function studio(settings: Record<string, unknown> = {}): FakeCreateHost {
             daemon.dispatch({ type: 'create-group', id: GROUP, name: 'paddock', now: NOW, initialWorkspaceIDs: [API] });
             daemon.dispatch({ type: 'set-group-repo', id: GROUP, repoID: REPO, createWorktree: true });
             daemon.dispatch({ type: 'create-workspace', id: NOTES, paneID: P_NOTES, name: 'notes', color: 'green', now: NOW });
+            daemon.dispatch({ type: 'create-group', id: PLAY, name: 'playground', now: NOW, initialWorkspaceIDs: [] });
+            daemon.dispatch({ type: 'set-group-repo', id: PLAY, repoID: OTHER_REPO, createWorktree: true });
         }
     });
     // A daemon that starts agents echoes the kind it was asked for.
@@ -80,6 +87,10 @@ const typePrompt = (text: string): void => {
     fireEvent.change(prompt(), { target: { value: text } });
 };
 const chip = (id: string): string => screen.getByTestId(`${id}-value`).textContent ?? '';
+const choose = (id: string, value: string): void => {
+    fireEvent.change(screen.getByTestId(id), { target: { value } });
+};
+const optionLabels = (id: string): string[] => Array.from((screen.getByTestId(id) as HTMLSelectElement).options).map((option) => option.textContent ?? '');
 
 afterEach(() => {
     cleanup();
@@ -127,8 +138,8 @@ describe('New, Agent', () => {
             }
         ]);
         expect(props.onClose).toHaveBeenCalled();
-        // The start took the prompt: the draft is gone, the host and repository are remembered.
-        expect(readNewMemory(storage)).toEqual({ host: 'origin', repos: { origin: REPO }, places: {}, profiles: {}, draft: '' });
+        // The start took the prompt: the draft is gone; the host, repository, place and profile are remembered.
+        expect(readNewMemory(storage)).toEqual({ host: 'origin', repos: { origin: REPO }, places: { origin: `group:${GROUP}` }, profiles: { origin: 'default' }, draft: '' });
     });
 
     it('lets the Where chip rename the worktree and its branch, the branch following the name', async () => {
@@ -329,6 +340,158 @@ describe('New, Agent', () => {
         const toast = origin.getState().ui.toasts[0];
         expect(toast?.id).toBe(`agent-launch-${P_NEW}`);
         expect(toast?.body).toContain('It begins: "Fix it"');
+    });
+});
+
+describe('New, Agent, the group a worktree lands in (device round 3)', () => {
+    it('names the group, and a group chosen brings its repository and worktree switch', async () => {
+        const { host, props } = setup();
+        expect(chip('phone-create-place')).toBe('paddock');
+        expect(optionLabels('phone-create-place')).toEqual(['No group', 'paddock', 'playground', 'api: grazing days (paddock)', 'notes']);
+        typePrompt('Try the new map tiles');
+        choose('phone-create-place', `group:${PLAY}`);
+        expect(chip('phone-create-place')).toBe('playground');
+        expect(chip('phone-create-repo')).toBe('other');
+        expect(screen.getByTestId('phone-create-where-chip').textContent).toBe('innew worktree from main');
+        fireEvent.click(screen.getByTestId('phone-create-start'));
+        await waitFor(() => {
+            expect(props.onOpenWorkspace).toHaveBeenCalledWith('origin', NEW_WS);
+        });
+        expect(host.sent('createWorkspace')[0]).toMatchObject({ name: 'try-new-map-tiles', group: PLAY, repo: '/src/other', worktree: 'try-new-map-tiles', updateMain: true, groupDefaults: false });
+    });
+
+    it('moves the group with a repository chosen by hand, and keeps a group chosen by hand', () => {
+        const { host } = setup();
+        choose('phone-create-repo', OTHER_REPO);
+        expect(chip('phone-create-place')).toBe('playground');
+        choose('phone-create-repo', '');
+        expect(chip('phone-create-place')).toBe('none');
+        choose('phone-create-repo', OTHER_REPO);
+        // Both chosen now: the group no longer brings its repository, and the repository no longer moves it.
+        choose('phone-create-place', `group:${GROUP}`);
+        expect(chip('phone-create-repo')).toBe('other');
+        choose('phone-create-repo', REPO);
+        expect(chip('phone-create-place')).toBe('paddock');
+        typePrompt('Fix it');
+        fireEvent.click(screen.getByTestId('phone-create-start'));
+        expect(host.sent('createWorkspace')[0]).toMatchObject({ group: GROUP, repo: '/src/paddock-api' });
+    });
+
+    it('nests the worktree under a workspace, taking that workspace’s group’s repository', () => {
+        const { host } = setup({ inSession: false, selection: { host: 'origin', workspaceID: NOTES } });
+        choose('phone-create-place', `parent:${API}`);
+        expect(screen.getByTestId('phone-create-place-chip').textContent).toContain('underapi: grazing days');
+        expect(chip('phone-create-repo')).toBe('paddock-api');
+        typePrompt('Fix it');
+        fireEvent.click(screen.getByTestId('phone-create-start'));
+        expect(host.sent('createWorkspace')[0]).toMatchObject({ parent: API, repo: '/src/paddock-api' });
+        expect(host.sent('createWorkspace')[0]).not.toHaveProperty('group');
+    });
+
+    it('opens where the last start on the host went, off a session, but beside the session in one', () => {
+        const memory = { [PHONE_NEW_KEY]: JSON.stringify({ host: 'origin', repos: { origin: OTHER_REPO }, places: { origin: `group:${PLAY}` }, draft: '' }) };
+        setup({ inSession: false }, { storage: memory });
+        expect(chip('phone-create-place')).toBe('playground');
+        expect(chip('phone-create-repo')).toBe('other');
+        cleanup();
+        setup({ inSession: true }, { storage: memory });
+        expect(chip('phone-create-place')).toBe('paddock');
+        expect(chip('phone-create-repo')).toBe('paddock-api');
+    });
+
+    it('starts in the repository’s own checkout when its group’s worktree switch is off', async () => {
+        const host = studio();
+        host.daemon.dispatch({ type: 'set-group-repo', id: PLAY, repoID: OTHER_REPO, createWorktree: false });
+        host.sync();
+        const { props } = setup({}, { host });
+        choose('phone-create-place', `group:${PLAY}`);
+        expect(screen.getByTestId('phone-create-where-chip').textContent).toBe('innew workspace in its checkout');
+        expect(screen.getByTestId('phone-create-hint').textContent).toBe('Names the new workspace. Edit it with the chips below.');
+        fireEvent.click(screen.getByTestId('phone-create-where-chip'));
+        expect((screen.getByTestId('phone-create-worktree') as HTMLInputElement).checked).toBe(false);
+        expect(screen.queryByTestId('phone-create-branch')).toBeNull();
+        typePrompt('Look at the logs');
+        fireEvent.click(screen.getByTestId('phone-create-start'));
+        await waitFor(() => {
+            expect(props.onOpenWorkspace).toHaveBeenCalledWith('origin', NEW_WS);
+        });
+        expect(host.sent('createWorkspace')[0]).toEqual({
+            name: 'look-logs',
+            group: PLAY,
+            path: '/src/other',
+            groupDefaults: false,
+            focus: true,
+            ...agentCreateFields({ kind: 'claude', prompt: 'Look at the logs', send: true })
+        });
+        expect(host.sent('addRepoAssociation')).toEqual([{ workspaceID: NEW_WS, path: '/src/other' }]);
+    });
+
+    it('lets the editor make it a worktree after all', () => {
+        const host = studio();
+        host.daemon.dispatch({ type: 'set-group-repo', id: PLAY, repoID: OTHER_REPO, createWorktree: false });
+        host.sync();
+        setup({}, { host });
+        choose('phone-create-place', `group:${PLAY}`);
+        fireEvent.click(screen.getByTestId('phone-create-where-chip'));
+        fireEvent.click(screen.getByTestId('phone-create-worktree'));
+        expect(screen.getByTestId('phone-create-where-chip').textContent).toBe('innew worktree from main');
+        typePrompt('Look at the logs');
+        fireEvent.click(screen.getByTestId('phone-create-start'));
+        expect(host.sent('createWorkspace')[0]).toMatchObject({ group: PLAY, repo: '/src/other', worktree: 'look-logs' });
+    });
+
+    it('says an existing workspace’s group and repository, and cannot change them', () => {
+        setup({ intent: { kind: 'agent', workspace: { hostKey: 'origin', workspaceID: API } } });
+        expect(chip('phone-create-place')).toBe('paddock');
+        expect(chip('phone-create-repo')).toBe('paddock-api');
+        expect((screen.getByTestId('phone-create-place') as HTMLSelectElement).disabled).toBe(true);
+        expect((screen.getByTestId('phone-create-repo') as HTMLSelectElement).disabled).toBe(true);
+        cleanup();
+        setup({ intent: { kind: 'agent', workspace: { hostKey: 'origin', workspaceID: NOTES } } });
+        expect(chip('phone-create-place')).toBe('none');
+        expect(chip('phone-create-repo')).toBe('none');
+    });
+});
+
+describe('New, Agent, the profile (device round 3)', () => {
+    it('has no Profile chip on a host with no profiles of its own, and sends none', () => {
+        const { host } = setup();
+        expect(screen.queryByTestId('phone-create-profile')).toBeNull();
+        typePrompt('Fix it');
+        fireEvent.click(screen.getByTestId('phone-create-start'));
+        expect(host.sent('createWorkspace')[0]).not.toHaveProperty('profile');
+    });
+
+    it('lists the host’s profiles with default first, opens on the last one used here, and sends and remembers the choice', async () => {
+        const host = studio({}, { profiles: ['claude2', 'work'] });
+        const { props, storage } = setup({}, { host, storage: { [PHONE_NEW_KEY]: JSON.stringify({ profiles: { origin: 'claude2' } }) } });
+        expect(optionLabels('phone-create-profile')).toEqual(['default', 'claude2', 'work']);
+        expect(chip('phone-create-profile')).toBe('claude2');
+        choose('phone-create-profile', 'work');
+        typePrompt('Fix it');
+        fireEvent.click(screen.getByTestId('phone-create-start'));
+        await waitFor(() => {
+            expect(props.onOpenWorkspace).toHaveBeenCalledWith('origin', NEW_WS);
+        });
+        expect(host.sent('createWorkspace')[0]).toMatchObject({ profile: 'work', startAgent: 'claude' });
+        expect(readNewMemory(storage).profiles).toEqual({ origin: 'work' });
+    });
+
+    it('opens on the profile of the workspace the phone was last in, over the last one used', () => {
+        const host = studio({}, { profiles: ['claude2', 'work'] });
+        host.daemon.dispatch({ type: 'set-workspace-profile', id: API, profileName: 'work' });
+        host.sync();
+        setup({}, { host, storage: { [PHONE_NEW_KEY]: JSON.stringify({ profiles: { origin: 'claude2' } }) } });
+        expect(chip('phone-create-profile')).toBe('work');
+    });
+
+    it('shows an existing workspace’s profile, which its new tab runs under, and cannot change it', () => {
+        const host = studio({}, { profiles: ['claude2'] });
+        host.daemon.dispatch({ type: 'set-workspace-profile', id: NOTES, profileName: 'claude2' });
+        host.sync();
+        setup({ intent: { kind: 'agent', workspace: { hostKey: 'origin', workspaceID: NOTES } } }, { host });
+        expect(chip('phone-create-profile')).toBe('claude2');
+        expect((screen.getByTestId('phone-create-profile') as HTMLSelectElement).disabled).toBe(true);
     });
 });
 

@@ -5,7 +5,11 @@ import { agentCreateFields } from '../../features/workspaces-actions';
 import { phoneCreateInput } from '../new-workspace';
 import {
     agentWorkspaceDraft,
+    agentWorktreeDefault,
+    chooseAgentGroup,
+    chooseAgentRepo,
     defaultAgentKind,
+    defaultAgentPlace,
     defaultAgentWhere,
     defaultCreateHost,
     defaultRepoID,
@@ -90,11 +94,20 @@ describe('the create a new agent worktree sends', () => {
     const agent = { kind: 'claude' as const, prompt: 'Add a "rest days" field', send: true };
 
     it('is the desktop sheet’s create with its Agent row filled in (#452 on the wire)', () => {
-        const draft = agentWorkspaceDraft({ name: 'add-rest-days-field', branch: 'add-rest-days-field', repo: REPOS[0]!, updateMain: true, groupID: 'g1', agent });
+        const draft = agentWorkspaceDraft({
+            name: 'add-rest-days-field',
+            branch: 'add-rest-days-field',
+            repo: REPOS[0]!,
+            updateMain: true,
+            placement: { kind: 'group', groupID: 'g1' },
+            agent,
+            profile: 'claude2'
+        });
         const input = phoneCreateInput(draft, true);
         expect(input).toEqual({
             name: 'add-rest-days-field',
             group: 'g1',
+            profile: 'claude2',
             repo: '/src/api',
             worktree: 'add-rest-days-field',
             branch: 'add-rest-days-field',
@@ -121,12 +134,86 @@ describe('the create a new agent worktree sends', () => {
             branch: 'add-rest-days-field',
             update_main: true,
             group: 'g1',
-            group_defaults: false
+            group_defaults: false,
+            profile: 'claude2'
         });
     });
 
     it('is a plain new workspace with no repository, top level, prefilling an unsent prompt', () => {
-        const draft = agentWorkspaceDraft({ name: 'new-agent', branch: 'new-agent', repo: null, updateMain: true, groupID: null, agent: { ...agent, send: false } });
+        const draft = agentWorkspaceDraft({ name: 'new-agent', branch: 'new-agent', repo: null, updateMain: true, placement: { kind: 'top' }, agent: { ...agent, send: false }, profile: 'default' });
+        // `default` is "no assignment" on the wire, as the desktop sends it.
         expect(phoneCreateInput(draft, false)).toEqual({ name: 'new-agent', groupDefaults: false, focus: false, startAgent: 'claude', agentPrompt: 'Add a "rest days" field' });
+    });
+
+    it('is the repository’s own checkout when the worktree switch is off, nested under a parent when placed there', () => {
+        const draft = agentWorkspaceDraft({ name: 'fix-it', branch: 'fix-it', repo: REPOS[0]!, worktree: false, updateMain: true, placement: { kind: 'parent', workspaceID: 'w2' }, agent });
+        expect(phoneCreateInput(draft, true)).toEqual({ name: 'fix-it', parent: 'w2', path: '/src/api', groupDefaults: false, focus: true, ...agentCreateFields(agent) });
+    });
+});
+
+describe('where a new worktree goes (device round 3)', () => {
+    const group = (id: string, name: string, repoID: string | null, createWorktree: boolean) => ({ id, name, color: null, icon: null, isCollapsed: false, repoID, createWorktree });
+    const options = {
+        groups: [group('kelpi', 'kelpi', 'r1', false), group('play', 'playground', 'r2', true), group('misc', 'misc', null, false)],
+        parents: [{ id: 'w1', name: 'api', groupID: 'kelpi', groupName: 'kelpi' }]
+    };
+    const inKelpi = { repoAssociations: [association('r1')], groupID: 'kelpi' };
+    const remembered = { place: 'group:play', repoID: 'r2' };
+
+    it('is beside the session’s workspace in a session, whatever was remembered', () => {
+        expect(defaultAgentPlace({ options, repos: REPOS, workspace: inKelpi, inSession: true, remembered })).toEqual({ placement: { kind: 'group', groupID: 'kelpi' }, repoID: 'r1' });
+    });
+
+    it('is where the last start on the host went, off a session, with the repository it used', () => {
+        expect(defaultAgentPlace({ options, repos: REPOS, workspace: inKelpi, inSession: false, remembered })).toEqual({ placement: { kind: 'group', groupID: 'play' }, repoID: 'r2' });
+        // A repository the registry no longer lists: the place's own default repository.
+        expect(defaultAgentPlace({ options, repos: REPOS, workspace: null, inSession: false, remembered: { place: 'group:play', repoID: 'gone' } })).toEqual({
+            placement: { kind: 'group', groupID: 'play' },
+            repoID: 'r2'
+        });
+        // Top level is a place too.
+        expect(defaultAgentPlace({ options, repos: REPOS, workspace: inKelpi, inSession: false, remembered: { place: 'top', repoID: 'r1' } })).toEqual({ placement: { kind: 'top' }, repoID: 'r1' });
+        expect(defaultAgentPlace({ options, repos: REPOS, workspace: null, inSession: false, remembered: { place: 'parent:w1', repoID: null } })).toEqual({
+            placement: { kind: 'parent', workspaceID: 'w1' },
+            repoID: 'r1'
+        });
+    });
+
+    it('is beside the last workspace when nothing is remembered, or the remembered place is gone', () => {
+        const besideKelpi = { placement: { kind: 'group', groupID: 'kelpi' }, repoID: 'r1' };
+        expect(defaultAgentPlace({ options, repos: REPOS, workspace: inKelpi, inSession: false, remembered: { place: undefined, repoID: undefined } })).toEqual(besideKelpi);
+        expect(defaultAgentPlace({ options, repos: REPOS, workspace: inKelpi, inSession: false, remembered: { place: 'group:deleted', repoID: 'r2' } })).toEqual(besideKelpi);
+        // Nothing at all: the most recently used repository, in its group.
+        expect(defaultAgentPlace({ options, repos: REPOS, workspace: null, inSession: false, remembered: { place: null, repoID: null } })).toEqual(besideKelpi);
+    });
+
+    it('takes a chosen group’s repository, unless one was chosen by hand or the group has none', () => {
+        const current = { placement: { kind: 'group', groupID: 'kelpi' }, repoID: 'r1' } as const;
+        expect(chooseAgentGroup(current, { kind: 'group', groupID: 'play' }, { options, repos: REPOS, repoTouched: false })).toEqual({ placement: { kind: 'group', groupID: 'play' }, repoID: 'r2' });
+        expect(chooseAgentGroup(current, { kind: 'group', groupID: 'play' }, { options, repos: REPOS, repoTouched: true })).toEqual({ placement: { kind: 'group', groupID: 'play' }, repoID: 'r1' });
+        expect(chooseAgentGroup(current, { kind: 'group', groupID: 'misc' }, { options, repos: REPOS, repoTouched: false })).toEqual({ placement: { kind: 'group', groupID: 'misc' }, repoID: 'r1' });
+        expect(chooseAgentGroup(current, { kind: 'top' }, { options, repos: REPOS, repoTouched: false })).toEqual({ placement: { kind: 'top' }, repoID: 'r1' });
+        // Nested under a workspace: the parent's group lends its repository.
+        expect(chooseAgentGroup({ placement: { kind: 'top' }, repoID: 'r2' }, { kind: 'parent', workspaceID: 'w1' }, { options, repos: REPOS, repoTouched: false })).toEqual({
+            placement: { kind: 'parent', workspaceID: 'w1' },
+            repoID: 'r1'
+        });
+    });
+
+    it('moves the group to a chosen repository’s, unless a group was chosen by hand', () => {
+        const current = { placement: { kind: 'group', groupID: 'kelpi' }, repoID: 'r1' } as const;
+        expect(chooseAgentRepo(current, 'r2', { options, placeTouched: false, preferredGroupID: 'kelpi' })).toEqual({ placement: { kind: 'group', groupID: 'play' }, repoID: 'r2' });
+        expect(chooseAgentRepo(current, 'r2', { options, placeTouched: true, preferredGroupID: 'kelpi' })).toEqual({ placement: { kind: 'group', groupID: 'kelpi' }, repoID: 'r2' });
+        // No group has it, or no repository at all: top level, as it always was.
+        expect(chooseAgentRepo(current, null, { options, placeTouched: false, preferredGroupID: 'kelpi' })).toEqual({ placement: { kind: 'top' }, repoID: null });
+    });
+
+    it('is a worktree unless the repository is its group’s default and the group’s switch is off', () => {
+        expect(agentWorktreeDefault({ placement: { kind: 'group', groupID: 'play' }, repoID: 'r2' }, options, REPOS)).toBe(true);
+        expect(agentWorktreeDefault({ placement: { kind: 'group', groupID: 'kelpi' }, repoID: 'r1' }, options, REPOS)).toBe(false);
+        // Another repository in that group, or none of the group's: the Agent's own default.
+        expect(agentWorktreeDefault({ placement: { kind: 'group', groupID: 'kelpi' }, repoID: 'r2' }, options, REPOS)).toBe(true);
+        expect(agentWorktreeDefault({ placement: { kind: 'top' }, repoID: 'r1' }, options, REPOS)).toBe(true);
+        expect(agentWorktreeDefault({ placement: { kind: 'top' }, repoID: null }, options, REPOS)).toBe(false);
     });
 });

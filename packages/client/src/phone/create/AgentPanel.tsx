@@ -1,27 +1,30 @@
 /**
  * The New sheet's Agent (DESIGN.md §3.7, prototype Create.dc.html, issue #454): a large prompt
- * field, then chips for the host, the repository, where the agent starts and which agent, a "Send
- * the prompt now" switch, and Start.
+ * field, then chips for the host, the group, the repository, where the agent starts, which agent
+ * and which profile, a "Send the prompt now" switch, and Start.
  *
  *   - **A new worktree** (the default) is one `workspace-create` with the desktop sheet's agent
  *     fields (#452: `start_agent`, `agent_prompt`, `send_prompt`), named after the prompt
- *     (`create-name.ts`), off the latest main, in the repository's group. The daemon starts the
- *     agent and delivers the prompt; what became of it arrives on `agent-launch`
- *     (`undelivered.ts`).
+ *     (`create-name.ts`), off the latest main, in the group the Group chip names, under the
+ *     profile the Profile chip names. The daemon starts the agent and delivers the prompt; what
+ *     became of it arrives on `agent-launch` (`undelivered.ts`).
  *   - **This workspace / an existing one** opens a new tab there and starts the agent in it from
  *     the phone (`openPhoneAgentTab`, the way `new-pane.ts` starts one in a new pane), then hands
- *     the prompt to the agent once its input is there: pasted and sent, or pasted unsent.
+ *     the prompt to the agent once its input is there: pasted and sent, or pasted unsent. The tab
+ *     is that workspace's, in its group and under its profile, so those two chips (and the
+ *     repository's) say what it has and cannot be changed from here.
  *
  * The session it lands in is pushed as soon as there is one. Errors before anything exists show
  * here, and the sheet keeps everything typed; a prompt that could not be delivered afterwards
- * comes back as the draft and as a toast whose tap copies it. The Where chip opens the place's
- * own editor: the workspace's name and branch (the slug, until typed over) and "from the latest
- * main".
+ * comes back as the draft and as a toast whose tap copies it.
  *
- * **Device round 3** (the owner, on an Android phone): the Where chip's editor no longer puts the
- * caret in the name. The keyboard it raised covered the editor and the chips the person had
- * tapped to see. The editor opens scrolled into view, the keyboard down, and its fields take the
- * caret only when tapped.
+ * **Device round 3** (the owner, on an Android phone): "I couldn't find the playground group",
+ * so the Group chip names where a new worktree lands and choosing a group brings its repository
+ * and worktree switch (`create-model.ts` has the follow rule); a `default` profile whose login had
+ * expired started every agent "Not logged in", so the Profile chip; and the Where chip's editor
+ * no longer puts the caret in the name: the keyboard it raised covered the editor and the chips
+ * the person had tapped to see. The editor opens scrolled into view, the keyboard down, and its
+ * fields take the caret only when tapped.
  */
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactElement, type RefObject } from 'react';
@@ -37,18 +40,35 @@ import { WORKTREE_STEP_LABELS, worktreePreview } from '../../chrome/worktree';
 import { noteAgentCreateSent, reportAgentStartUnsupported, selectGroupForWorkspace, selectSidebarEntries, type KelpiStoreApi } from '../../state';
 import type { PhoneHostModel, PhoneWorkspaceSelection } from '../model';
 import { openPhoneAgentTab } from '../new-pane';
-import { createPhoneWorkspace, placementOptions } from '../new-workspace';
+import {
+    PHONE_DEFAULT_PROFILE,
+    createPhoneWorkspace,
+    defaultProfile,
+    livePlacement,
+    parsePlacementValue,
+    placementChoices,
+    placementGroupID,
+    placementOptions,
+    placementValue,
+    placementWords,
+    profileChoices,
+    workspaceProfile,
+    type PhonePlacement
+} from '../new-workspace';
 import { phoneStyle } from '../style';
 import { readNewMemory, rememberStart, restoreNewDraft, writeNewDraft } from './create-memory';
 import {
     agentWorkspaceDraft,
+    agentWorktreeDefault,
+    chooseAgentGroup,
+    chooseAgentRepo,
     defaultAgentKind,
+    defaultAgentPlace,
     defaultAgentWhere,
     defaultCreateHost,
-    defaultRepoID,
-    repoGroupID,
     sortedRepos,
     type PhoneAgentKind,
+    type PhoneAgentPlace,
     type PhoneAgentWhere,
     type PhoneCreateIntent
 } from './create-model';
@@ -98,6 +118,13 @@ function dropTextFocus(): void {
     if (active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement) active.blur();
 }
 
+/** What the person has chosen of the place, once they have touched the Group or Repo chip. */
+interface PlaceChoice {
+    readonly place: PhoneAgentPlace;
+    readonly placeTouched: boolean;
+    readonly repoTouched: boolean;
+}
+
 export function AgentPanel(props: AgentPanelProps): ReactElement {
     const { hosts, selection, storage } = props;
     const storageArg = storage === undefined ? undefined : storage;
@@ -120,6 +147,7 @@ export function AgentPanel(props: AgentPanelProps): ReactElement {
     const daemonState = useStore(store, (state) => state.daemon.state);
     const entries = useStore(store, selectSidebarEntries);
     const agentSetting = useStore(store, (state) => state.settings.value.general.newWorkspaceAgent);
+    const configProfiles = useStore(store, (state) => state.settings.value.profiles);
     const options = useMemo(() => placementOptions(entries), [entries]);
     const workspaces = useMemo(() => {
         const byID = new Map(daemonState.workspaces.map((workspace) => [workspace.id, workspace]));
@@ -129,6 +157,8 @@ export function AgentPanel(props: AgentPanelProps): ReactElement {
     }, [daemonState]);
     const sessionHere = props.inSession && selection !== null && selection.host === host.key ? selection.workspaceID : null;
     const lastHere = selection !== null && selection.host === host.key ? (workspaces.find((workspace) => workspace.id === selection.workspaceID) ?? null) : null;
+    const groupOf = (workspaceID: string): { readonly id: string; readonly name: string } | null => selectGroupForWorkspace(store.getState(), workspaceID);
+    const lastHereGroupID = lastHere === null ? null : (groupOf(lastHere.id)?.id ?? null);
 
     // ── repositories: the mirror's registry at once, the host's `repo-registry` for worktree bases ──
     const [registry, setRegistry] = useState<{ readonly host: string; readonly repos: readonly ChromeRepo[] } | null>(null);
@@ -154,10 +184,30 @@ export function AgentPanel(props: AgentPanelProps): ReactElement {
         for (const repo of listed) if (!merged.some((entry) => entry.id === repo.id)) merged.push({ ...repo, lastAccessedAt: 0 });
         return merged;
     }, [daemonState.repos, registry, host.key]);
-    /** undefined follows the default; null is "no repository". */
-    const [repoChoice, setRepoChoice] = useState<string | null | undefined>(undefined);
-    const repoID = repoChoice !== undefined ? repoChoice : defaultRepoID({ repos, workspace: lastHere, remembered: memory.repos[host.key] ?? null });
-    const repo = repos.find((candidate) => candidate.id === repoID) ?? null;
+
+    // ── place: the group and the repository, each following the other until chosen ──
+    const fallbackPlace = defaultAgentPlace({
+        options,
+        repos,
+        workspace: lastHere === null ? null : { repoAssociations: lastHere.repoAssociations, groupID: lastHereGroupID },
+        inSession: sessionHere !== null,
+        remembered: { place: memory.places[host.key], repoID: memory.repos[host.key] }
+    });
+    const [placeChoice, setPlaceChoice] = useState<PlaceChoice | null>(null);
+    const place: PhoneAgentPlace = placeChoice === null ? fallbackPlace : { placement: livePlacement(placeChoice.place.placement, options), repoID: placeChoice.place.repoID };
+    const placement = place.placement;
+    const repo = repos.find((candidate) => candidate.id === place.repoID) ?? null;
+    const chooseGroup = (next: PhonePlacement): void => {
+        const touched = { placeTouched: true, repoTouched: placeChoice?.repoTouched ?? false };
+        setPlaceChoice({ ...touched, place: chooseAgentGroup(place, next, { options, repos, repoTouched: touched.repoTouched }) });
+    };
+    const chooseRepo = (repoID: string | null): void => {
+        const touched = { placeTouched: placeChoice?.placeTouched ?? false, repoTouched: true };
+        setPlaceChoice({
+            ...touched,
+            place: chooseAgentRepo(place, repoID, { options, placeTouched: touched.placeTouched, preferredGroupID: placementGroupID(placement, options) ?? lastHereGroupID })
+        });
+    };
 
     // ── where ──
     const [whereChoice, setWhereChoice] = useState<PhoneAgentWhere | null>(null);
@@ -166,6 +216,7 @@ export function AgentPanel(props: AgentPanelProps): ReactElement {
         // A workspace that went away while the sheet was open falls back to a new one.
         return chosen.kind === 'existing' && !workspaces.some((workspace) => workspace.id === chosen.workspaceID) ? { kind: 'new' } : chosen;
     })();
+    const existing = where.kind === 'existing' ? (workspaces.find((workspace) => workspace.id === where.workspaceID) ?? null) : null;
     const [editingWhere, setEditingWhere] = useState(false);
     const editorRef = useRef<HTMLDivElement | null>(null);
 
@@ -176,17 +227,26 @@ export function AgentPanel(props: AgentPanelProps): ReactElement {
     const [prompt, setPrompt] = useState(memory.draft);
     const [send, setSend] = useState(true);
 
+    // ── profile: the workspace's, else the last used here, else `default` ──
+    const profiles = useMemo(() => profileChoices(configProfiles.map((entry) => entry.name)), [configProfiles]);
+    const [profileChoice, setProfileChoice] = useState<string | null>(null);
+    const newProfile =
+        profileChoice !== null && profiles.includes(profileChoice) ? profileChoice : defaultProfile({ choices: profiles, workspace: lastHere, remembered: memory.profiles[host.key] });
+    const profile = existing === null ? newProfile : workspaceProfile(existing);
+    // Nothing to choose and nothing to say: a host with no profiles of its own keeps the row short.
+    const showProfile = profiles.length > 1 || profile !== PHONE_DEFAULT_PROFILE;
+
     // ── names: the prompt's slug until typed over; the branch follows the name ──
     const [nameTyped, setNameTyped] = useState<string | null>(null);
     const [branchTyped, setBranchTyped] = useState<string | null>(null);
     const [updateMain, setUpdateMain] = useState(true);
+    const [worktreeChoice, setWorktreeChoice] = useState<boolean | null>(null);
+    const worktree = repo !== null && (worktreeChoice ?? agentWorktreeDefault({ placement, repoID: repo.id }, options, repos));
     const takenNames = useMemo(() => daemonState.workspaces.map((workspace) => workspace.name), [daemonState.workspaces]);
     const name = nameTyped ?? uniqueName(promptSlug(prompt), takenNames);
     const branch = branchTyped ?? name;
-    const preview = repo === null ? null : worktreePreview({ name, branch, base: repo.worktreeBase });
-    const preferredGroup = lastHere === null ? null : (selectGroupForWorkspace(store.getState(), lastHere.id)?.id ?? null);
-    const groupID = repoGroupID(repo?.id ?? null, options.groups, preferredGroup);
-    const groupName = groupID === null ? null : (options.groups.find((group) => group.id === groupID)?.name ?? null);
+    const preview = repo === null || !worktree ? null : worktreePreview({ name, branch, base: repo.worktreeBase });
+    const placeWords = placementWords(placement, options);
 
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState<string | null>(null);
@@ -194,17 +254,18 @@ export function AgentPanel(props: AgentPanelProps): ReactElement {
     const submitting = useRef(false);
 
     // A refusal answers the start that was asked for: any change to it makes the words stale.
+    const placeKey = placementValue(placement);
     useEffect(() => {
         setError(null);
-    }, [hostKey, repoID, where.kind, where.kind === 'existing' ? where.workspaceID : '', agent, prompt, send, nameTyped, branchTyped, updateMain]);
+    }, [hostKey, placeKey, repo?.id, where.kind, existing?.id, agent, prompt, send, nameTyped, branchTyped, updateMain, worktree, profile]);
 
     // #294: a worktree off the latest main starts fetching while the prompt is still being written.
     const prefetched = useRef(new Set<string>());
     useEffect(() => {
-        if (where.kind !== 'new' || repo === null || !updateMain || prefetched.current.has(`${host.key}/${repo.id}`)) return;
+        if (where.kind !== 'new' || repo === null || !worktree || !updateMain || prefetched.current.has(`${host.key}/${repo.id}`)) return;
         prefetched.current.add(`${host.key}/${repo.id}`);
         void host.runtime.commands.prefetchRepo(repo.id).catch(() => undefined);
-    }, [where.kind, repo, updateMain, host]);
+    }, [where.kind, repo, worktree, updateMain, host]);
 
     // The editor opens to be read: scrolled into view, with no field taking the caret (above).
     useLayoutEffect(() => {
@@ -213,7 +274,7 @@ export function AgentPanel(props: AgentPanelProps): ReactElement {
     }, [editingWhere]);
 
     const promptBlank = prompt.trim().length === 0;
-    const nameUsable = where.kind !== 'new' || repo === null ? name.trim().length > 0 : preview?.valid === true;
+    const nameUsable = where.kind !== 'new' || !worktree ? name.trim().length > 0 : preview?.valid === true;
     // A new workspace is named after its prompt, so it needs one (or a typed name); a new tab does not.
     // A start this page has under way (this sheet's, or one a closed sheet left running): Start waits for it.
     const inFlight = useStartInFlight();
@@ -239,10 +300,11 @@ export function AgentPanel(props: AgentPanelProps): ReactElement {
         setProgress(null);
         const request: WorkspaceAgentRequest = { kind: agent, prompt, send };
         const startedOn = host;
-        const remembered = { host: startedOn.key, repoID: repo?.id ?? null };
 
         if (where.kind === 'existing') {
             const workspaceID = where.workspaceID;
+            // The tab is the workspace's, in its place and under its profile: nothing was chosen to remember.
+            const remembered = { host: startedOn.key, repoID: null };
             const end = beginStart({ label: `Starting ${agentName} in ${existingName === '' ? 'a new tab' : existingName}` });
             void openPhoneAgentTab(
                 { runtime: startedOn.runtime, workspaceID },
@@ -274,9 +336,10 @@ export function AgentPanel(props: AgentPanelProps): ReactElement {
             return;
         }
 
+        const remembered = { host: startedOn.key, repoID: repo?.id ?? null, place: placementValue(placement), profile };
         const sentAt = Date.now();
-        const end = beginStart({ label: `Starting ${agentName} in a new ${repo === null ? 'workspace' : 'worktree'}` });
-        void createPhoneWorkspace(startedOn.runtime.commands, agentWorkspaceDraft({ name, branch, repo, updateMain, groupID, agent: request }), {
+        const end = beginStart({ label: `Starting ${agentName} in a new ${worktree ? 'worktree' : 'workspace'}` });
+        void createPhoneWorkspace(startedOn.runtime.commands, agentWorkspaceDraft({ name, branch, repo, worktree, updateMain, placement, agent: request, profile }), {
             focus: startedOn.kind === 'origin',
             onProgress: (next) => {
                 if (mounted.current) setProgress(next);
@@ -311,21 +374,29 @@ export function AgentPanel(props: AgentPanelProps): ReactElement {
 
     // ── the chips' words ──
     const otherWorkspaces = workspaces.filter((workspace) => workspace.id !== sessionHere);
-    const existingName = where.kind === 'existing' ? (workspaces.find((workspace) => workspace.id === where.workspaceID)?.name ?? '') : '';
-    const newLabel = repo === null ? 'a new workspace' : updateMain ? 'new worktree from main' : 'new worktree from its checkout';
+    const existingName = existing?.name ?? '';
+    const newLabel = repo === null ? 'a new workspace' : !worktree ? 'new workspace in its checkout' : updateMain ? 'new worktree from main' : 'new worktree from its checkout';
     const whereDisplay = where.kind === 'new' ? newLabel : where.workspaceID === sessionHere ? 'this workspace' : existingName;
-    const whereOptions: (PickerOption | PickerGroup)[] = [{ value: NEW_VALUE, label: repo === null ? 'A new workspace' : 'A new worktree from main' }];
+    const whereOptions: (PickerOption | PickerGroup)[] = [
+        { value: NEW_VALUE, label: repo === null ? 'A new workspace' : !worktree ? 'A new workspace in its checkout' : 'A new worktree from main' }
+    ];
     if (sessionHere !== null) {
         whereOptions.push({ value: `${EXISTING_PREFIX}${sessionHere}`, label: `This workspace (${workspaces.find((workspace) => workspace.id === sessionHere)?.name ?? ''})` });
     }
     if (otherWorkspaces.length > 0) {
         whereOptions.push({ label: 'An existing workspace', options: otherWorkspaces.map((workspace) => ({ value: `${EXISTING_PREFIX}${workspace.id}`, label: workspace.name })) });
     }
+    // An existing workspace's chips say what it has: its group, its repository, its profile.
+    const existingRepo =
+        existing === null ? null : (existing.repoAssociations.map((association) => repos.find((candidate) => candidate.id === association.repoID)).find((candidate) => candidate !== undefined) ?? null);
+    const groupChip = existing === null ? placeWords : { label: 'group', display: groupOf(existing.id)?.name ?? 'none' };
+    const repoChip = existing === null ? repo : existingRepo;
+    const profileOptions = (profiles.includes(profile) ? profiles : [...profiles, profile]).map((entry) => ({ value: entry, label: entry }));
     const running = progress?.steps.find((step) => step.status === 'running');
     const startLabel = busy ? (running === undefined ? 'Starting…' : `${WORKTREE_STEP_LABELS[running.id]}…`) : 'Start';
     const hint =
         where.kind === 'new'
-            ? repo === null
+            ? !worktree
                 ? 'Names the new workspace. Edit it with the chips below.'
                 : 'Becomes the branch name and the workspace name. Edit either with the chips below.'
             : `${agentName} starts in a new tab of ${whereDisplay === 'this workspace' ? 'this workspace' : existingName}.`;
@@ -381,12 +452,17 @@ export function AgentPanel(props: AgentPanelProps): ReactElement {
                             <>
                                 <Field
                                     testID="phone-create-name"
-                                    label={repo === null ? 'Workspace' : 'Workspace and worktree'}
+                                    label={worktree ? 'Workspace and worktree' : 'Workspace'}
                                     value={name}
                                     // Cleared, it follows the prompt again.
                                     onChange={(value) => setNameTyped(value === '' ? null : value)}
                                 />
                                 {repo === null ? null : (
+                                    <Switch testID="phone-create-worktree" checked={worktree} onChange={setWorktreeChoice}>
+                                        Create a git worktree
+                                    </Switch>
+                                )}
+                                {repo === null || !worktree ? null : (
                                     <>
                                         <Field testID="phone-create-branch" label="Branch" value={branch} onChange={(value) => setBranchTyped(value === '' ? null : value)} />
                                         <Switch testID="phone-create-update-main" checked={updateMain} onChange={setUpdateMain}>
@@ -397,10 +473,10 @@ export function AgentPanel(props: AgentPanelProps): ReactElement {
                                                 {preview.path}
                                                 <br />
                                                 {preview.branchLine}
-                                                {groupName === null ? null : (
+                                                {placement.kind === 'top' ? null : (
                                                     <>
                                                         <br />
-                                                        {`in ${groupName}`}
+                                                        {placement.kind === 'group' ? `in ${placeWords.display}` : `under ${placeWords.display}`}
                                                     </>
                                                 )}
                                             </span>
@@ -430,19 +506,31 @@ export function AgentPanel(props: AgentPanelProps): ReactElement {
                         options={hosts.map((candidate) => ({ value: candidate.key, label: candidate.name }))}
                         onChange={(value) => {
                             setHostKey(value);
-                            setRepoChoice(undefined);
+                            setPlaceChoice(null);
                             setWhereChoice(null);
+                            setWorktreeChoice(null);
+                            setProfileChoice(null);
                         }}
+                    />
+                    <SelectChip
+                        testID="phone-create-place"
+                        label={groupChip.label}
+                        display={groupChip.display}
+                        ariaLabel="Group"
+                        value={placeKey}
+                        disabled={where.kind === 'existing'}
+                        options={placementChoices(options)}
+                        onChange={(value) => chooseGroup(parsePlacementValue(value))}
                     />
                     <SelectChip
                         testID="phone-create-repo"
                         label="repo"
-                        display={repo?.name ?? 'none'}
+                        display={repoChip?.name ?? 'none'}
                         ariaLabel="Repository"
                         value={repo?.id ?? ''}
                         disabled={where.kind === 'existing'}
                         options={[{ value: '', label: 'No repository' }, ...repos.map((candidate) => ({ value: candidate.id, label: candidate.name }))]}
-                        onChange={(value) => setRepoChoice(value === '' ? null : value)}
+                        onChange={(value) => chooseRepo(value === '' ? null : value)}
                     />
                     <ButtonChip
                         testID="phone-create-where-chip"
@@ -468,6 +556,18 @@ export function AgentPanel(props: AgentPanelProps): ReactElement {
                         ]}
                         onChange={(value) => setAgentChoice(value === 'codex' ? 'codex' : 'claude')}
                     />
+                    {showProfile ? (
+                        <SelectChip
+                            testID="phone-create-profile"
+                            label="profile"
+                            display={profile}
+                            ariaLabel="Profile"
+                            value={profile}
+                            disabled={where.kind === 'existing'}
+                            options={profileOptions}
+                            onChange={setProfileChoice}
+                        />
+                    ) : null}
                 </div>
                 <div className="flex items-center gap-[10px]">
                     <div className="min-w-0 flex-1">

@@ -1030,6 +1030,29 @@ export class Terminal implements ITerminalCore {
   }
 
   /**
+   * Follow a change of the display's scale (vendor 0.4.0-kelpi.27).
+   *
+   * The renderer reads `window.devicePixelRatio` when `open()` builds it, and sized the canvas
+   * from that for the rest of its life. Moving the window between a 1x and a 2x display left the
+   * text drawn at the old resolution and scaled by the compositor until the terminal was rebuilt
+   * (a page reload). Noticing the change is the embedder's job, since one `matchMedia` watcher
+   * can serve every terminal on the page; this resizes the canvas at the new ratio and paints one
+   * full frame. Cell metrics are CSS pixels and do not change with the ratio, so unlike a font
+   * change the grid stays as it is and the selection is kept.
+   *
+   * Before `open()` there is nothing to do: the renderer reads the live ratio when it is built.
+   * While paint is suspended (`-kelpi.6`) the resize carries the frozen frame across and the
+   * full frame comes when paint resumes.
+   */
+  setDevicePixelRatio(ratio: number): void {
+    const renderer = this.renderer;
+    if (!renderer || !renderer.setDevicePixelRatio(ratio)) return;
+    if (!this.isOpen || !this.wasmTerm) return;
+    renderer.resize(this.cols, this.rows);
+    renderer.render(this.wasmTerm, true, this.viewportY, this, this.scrollbarOpacity);
+  }
+
+  /**
    * Suspend or resume PAINTING (vendor 0.4.0-kelpi.6 — Nex §N24).
    *
    * Suspended, the render loop and the forced render inside `resize()` produce nothing and the

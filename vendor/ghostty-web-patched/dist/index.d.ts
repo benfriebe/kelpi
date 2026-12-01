@@ -25,6 +25,12 @@ export declare class CanvasRenderer {
     /** The construction `fg_color`, the foreground half of the pair above. */
     private terminalDefaultForegroundRGB;
     private devicePixelRatio;
+    /**
+     * The ratio the canvas's backing store was last allocated at (vendor 0.4.0-kelpi.27). It
+     * trails `devicePixelRatio` between `setDevicePixelRatio` and the `resize` that follows, which
+     * is when a frozen frame (`-kelpi.6`) has to be scaled by the old ratio rather than the new.
+     */
+    private backingRatio;
     private metrics;
     private palette;
     private cursorVisible;
@@ -291,6 +297,21 @@ export declare class CanvasRenderer {
      * Update the extra cell height in CSS pixels (vendor 0.4.0-kelpi.26)
      */
     setCellHeightAdjust(pixels: number): void;
+    /**
+     * Follow a change of the display's scale (vendor 0.4.0-kelpi.27).
+     *
+     * Upstream read the ratio once, in the constructor, and sized every canvas and scaled every
+     * context from it after that. A window that moved to a display of another scale (dragged, or
+     * left behind when an external monitor was unplugged) kept a backing store at the old one: a
+     * 1x canvas stretched over a 2x panel blurs every glyph until the terminal is rebuilt.
+     *
+     * Returns whether the ratio changed. The caller resizes and repaints
+     * (`Terminal.setDevicePixelRatio`); one that does neither still gets a correct frame, because
+     * `render()` compares the canvas with this ratio and resizes when they disagree.
+     */
+    setDevicePixelRatio(ratio: number): boolean;
+    /** The ratio the canvas is sized at (`setDevicePixelRatio`). */
+    getDevicePixelRatio(): number;
     /**
      * Update cursor style
      */
@@ -2131,6 +2152,22 @@ export declare class Terminal implements ITerminalCore {
      * Safe before `open()`: the state is remembered and handed to the renderer when it is built.
      */
     setFocused(focused: boolean): void;
+    /**
+     * Follow a change of the display's scale (vendor 0.4.0-kelpi.27).
+     *
+     * The renderer reads `window.devicePixelRatio` when `open()` builds it, and sized the canvas
+     * from that for the rest of its life. Moving the window between a 1x and a 2x display left the
+     * text drawn at the old resolution and scaled by the compositor until the terminal was rebuilt
+     * (a page reload). Noticing the change is the embedder's job, since one `matchMedia` watcher
+     * can serve every terminal on the page; this resizes the canvas at the new ratio and paints one
+     * full frame. Cell metrics are CSS pixels and do not change with the ratio, so unlike a font
+     * change the grid stays as it is and the selection is kept.
+     *
+     * Before `open()` there is nothing to do: the renderer reads the live ratio when it is built.
+     * While paint is suspended (`-kelpi.6`) the resize carries the frozen frame across and the
+     * full frame comes when paint resumes.
+     */
+    setDevicePixelRatio(ratio: number): void;
     /**
      * Suspend or resume PAINTING (vendor 0.4.0-kelpi.6 — Nex §N24).
      *

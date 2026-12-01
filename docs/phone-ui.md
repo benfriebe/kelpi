@@ -13,7 +13,7 @@ UI rebuild's `DESIGN.md` (kelpi-docs, `mobile-ui-rebuild/`); this page says what
 | Inbox (root) | The first screen ([below](#the-inbox)). Host chips when there is more than one host. Needs you: a card per permission, question or error on every host, longest wait first, answered on the card where it can be. Finished: an agent's last message and "Reply to Claude"; swipe left marks it seen, with Undo. Working: a row per running agent or command, with its task and how long. "All clear" (and, with nothing going on, the recently active workspaces) when nothing needs the person; "Can't reach …" with Retry all when no host in view answers | `inbox/` |
 | Workspaces (root) | Every host stacked ([below](#workspaces)): its dot and workspace count, or "offline since 14:02" with Retry and its rows dimmed as they were. Its sidebar entries in the daemon's order: groups as blocks that fold on the phone, with what their workspaces are doing summed; a row per workspace (avatar, name, branch · size · agent, a status word or, idle, how long ago). A long press opens its actions. Its header button opens Settings | `workspaces/` |
 | Bottom bar | On the roots only: Inbox (badged with its Needs you count, in the needs-you amber) and Workspaces as one capsule, then Search, then New (the accent, trailing) | `PhoneBottomBar.tsx` |
-| Session (pushed) | One pane: the 48 pt header (the pane's glyph and name in words, its status in words and colour, the Terminal and Text toggle, ⋯), the content (the live terminal, with the wide-pane banner when it is sized for another window, or the Text view), the dock (the composer, and the prompt tray over it while a prompt waits; in raw mode the key bar with Done instead, [below](#one-way-to-type)), and the 52 pt toolbar (Back, the switcher pill showing the group on a small line above the workspace, which a sideways swipe flips to the previous or next workspace, Next) | `PhoneShell.tsx`, `session/` |
+| Session (pushed) | One pane: the 48 pt header (the pane's glyph and name in words, its status in words and colour, ⋯ for the pane's actions, which start with Find…, Copy last output and Select text), the content (the live terminal, with the wide-pane banner when it is sized for another window, or the Text view while Find… or Select text has it open, [below](#reading-the-pane-find-copy-select)), the dock (the composer, and the prompt tray over it while a prompt waits; in raw mode the key bar with Done instead, [below](#one-way-to-type)), and the 52 pt toolbar (Back, the switcher pill showing the group on a small line above the workspace, which a sideways swipe flips to the previous or next workspace, Next) | `PhoneShell.tsx`, `session/` |
 | Layout grid | The session's workspace as its `PaneGrid`, from the switcher's Show layout, with Done to go back to one pane (DESIGN.md D2) | `PhoneShell.tsx`, `session/PhoneSessionHeader.tsx` |
 | Settings (pushed) | Hosts (a dot and a status line per host, Retry where it applies, a tap for the host's sheet; Scan a Mac's code, Paste a link), Notifications (push on or off, "When an agent finishes", each host's registration, Send a test), Terminal on this phone (the phone's text size, the key bar's Auto, Always or Never), More (All settings, Appearance, About). See [Settings](#settings) | `settings/` |
 | A host (sheet) | From a host's row in Settings: its status, address (Copy, without the token), kind, push state and Kelpi version; Remove (a second tap) for a host this phone added | `settings/PhoneHostDetailSheet.tsx` |
@@ -59,6 +59,10 @@ one sheet, always on top.
   than stacking a second one, and Next moves the session to another pane in place.
 - **Layout grid.** An entry of its own right above the session, so Back leaves the grid for one
   pane, not the session.
+- **Text view.** The same: an entry right above the session, opened from the pane's actions (Find…,
+  Select text), so Back returns to the terminal. It names the pane it reads and ends when the
+  session shows another, and it is never remembered ([Reading the
+  pane](#reading-the-pane-find-copy-select)).
 - **Settings.** Pushed over a root or over the session; the session stays mounted under it. Its
   two sheets (a host, About) are entries in the same stack (`settings-host`, `settings-about`), so
   Back closes them; Settings draws them itself and the shell only names the one open.
@@ -921,27 +925,63 @@ understanding their groups, is what the pill and its sheet are for.
     opens;
   - the field at the foot opens Search, as before.
 
-## The view toggle
+## Reading the pane: Find, Copy, Select
 
-The session header's segmented control (`session/session-view.ts`, `PhoneSessionHeader.tsx`; the
-prototype's `>_` and `Aa`) offers a terminal pane, agent or shell, as **Terminal** and **Text**.
-Other panes have one view and no control. Chat (the agent's transcript, DESIGN.md D3) needs a
-daemon verb that reads it, so no pane offers it yet, rather than a Chat segment that would show
-the Text view under another name.
+Device round 3 (owner, 2026-12-01): **there is no view toggle.** The header used to offer a terminal
+pane as Terminal and Text (the prototype's `>_` and `Aa`), and on the owner's phone the two looked
+the same but for the colours. They were right: the phone claims the pane's size when it opens it
+(D1), so the terminal is already phone-width and Text had nothing to reflow, and Claude Code and
+Codex wrap their own paragraphs, so agent output never reflows either. What Text is still for is
+what a terminal canvas cannot do on a phone, so those are now the pane's first actions (⋯, in
+`PhoneShell.tsx`'s `menuItems`; `session/session-view.ts` has the rule), for a terminal pane, agent
+or shell, and for no other kind:
 
-- The choice is remembered per pane KIND (every agent alike, every shell alike) on this phone, in
-  `localStorage` (`kelpi.phone.session-view`, `{"agent":"text","shell":"terminal"}`), never in
-  daemon state.
-- The Text view is drawn in the alt-view slot (`PhoneSessionAltView.tsx`) OVER the content box. The
-  terminal stays mounted and attached under it, hidden. The slot covers the key bar's strip too
-  rather than unmounting the bar, so the terminal's box never changes on a toggle, and a PTY the
-  phone sizes is never resized (its agent never redrawn) by a look at the text.
-- The dock (the composer, the tray) is the same in both views.
+- **Find…** opens the Text view with Find's field open and focused. The view mounts inside the tap
+  (`flushSync`), so the field takes the caret where iOS allows the keyboard to come up. Finding was
+  the errand, so Find's own Done (or Escape) goes straight back to the terminal.
+- **Copy last output** copies without opening anything (`session/copy-output.ts`): it reads the
+  pane with the Text view's two captures, applies the same rule, and says what happened in a toast
+  for 3 s ("Copied the last output · 2 lines", "Copied the screen", "Nothing to copy · This pane has
+  no output yet. The clipboard is unchanged.", or why it could not). The clipboard write starts
+  inside the tap with the text still a promise (`ClipboardItem`, which Safari needs for a write
+  that follows a round trip), and falls back to `writeText` once the text is read (Chrome on
+  Android allows that) or to `execCommand('copy')` on a page that is not a secure context.
+- **Select text** opens the Text view for the system's own selection, with a hint for 3 s ("Touch
+  and hold the text to select it."). No field takes the caret, so no keyboard comes up.
+
+**The Text view is a temporary mode, not a place.**
+
+- It is a `text` entry right above the session in the phone's stack (`nav.ts` `navWithText`, which
+  names the pane it reads), so it is ONE history entry: the menu's entry becomes the view's, and the
+  system's Back returns to the terminal. ‹ in the toolbar does the same, as it does for the layout
+  grid ("Back to the terminal").
+- **Done**, pinned at the end of the view's tool strip (outside the tools' own sideways scroll, so
+  it is never scrolled off a 393 pt phone), returns to the terminal. A Find opened from the strip
+  closes back to the strip.
+- Leaving the session drops it with the session, and showing another pane (the switcher, a flip of
+  the pill, Next, a pane closed under it, the desktop moving focus) is the terminal at once; the
+  shell then lets the entry go so Back does not land on a view that is gone. ⌨ from the Text view
+  brings the terminal back first, so raw typing has a terminal to type into.
+- Nothing remembers it: a session always opens in the terminal. The toggle's per-kind memory
+  (`localStorage` `kelpi.phone.session-view`) is no longer read or written.
+- It is drawn in the alt-view slot (`PhoneSessionAltView.tsx`) OVER the content box, a fresh view per
+  errand. The terminal stays mounted and attached under it, hidden. The slot covers the key bar's
+  strip too rather than unmounting the bar, so the terminal's box never changes when the text
+  opens, and a PTY the phone sizes is never resized (its agent never redrawn) by a look at the text.
+- The dock (the composer, the tray) is the same over the text as over the terminal. The session
+  marks which is on screen as `data-session-view` (`terminal` or `text`) for the audit and tests.
+
+**The view toggle comes back with Chat in phase 2.** Chat (the agent's transcript, DESIGN.md D3)
+needs a daemon verb that reads it. Unlike Text it is a place you stay, so when it lands the header
+gets a toggle again for a pane that offers more than one place (Terminal and Chat), remembered per
+pane kind under a new key, and Text stays a mode of the pane's actions. `session/session-view.ts`
+lists the four steps.
 
 ## The Text view
 
 `phone/session/PhoneTextView.tsx`: the pane's screen and scrollback as selectable, wrapping text
-(DESIGN.md 3.4 "Text" and 4.3, prototype Reader.dc.html), the session's Text view.
+(DESIGN.md 3.4 "Text" and 4.3, prototype Reader.dc.html), the session's Text view, opened from the
+pane's actions ([above](#reading-the-pane-find-copy-select)).
 
 - **Reading.** `pane-capture` with `scrollback`. The daemon already joins soft-wrapped rows
   (`term/service.ts` `readRegion` appends every `isWrapped` row to the one before it), so the text
@@ -996,14 +1036,21 @@ the Text view under another name.
   prompts. Otherwise (a command still running) it is everything after the last prompt. With no
   prompt, or nothing between the two, it copies the last screenful, minus the idle prompt at its
   foot. A `clear` before the command lands there, because the clear took the command's own prompt
-  line with it. The copy happens inside the tap, which Safari requires.
+  line with it. A screen that is only the prompt (a fresh shell, a command that has printed nothing
+  yet) has nothing to copy, and the view says "Nothing to copy: this pane has no output yet." rather
+  than putting the prompt on the clipboard. The copy happens inside the tap, which Safari requires.
+  The words are `session/copy-output.ts`'s, shared with the pane's actions.
 - **Find** marks every case-insensitive match (at most 2000), starts at the newest, and steps with
-  ↑ and ↓, wrapping at both ends. Enter in the field steps to the previous (older) match.
+  ↑ and ↓, wrapping at both ends. Enter in the field steps to the previous (older) match. While the
+  field is empty the view still follows new output, so Find opened from the pane's actions starts
+  on the newest text.
+- **Done** ends the mode (`onDone`): the strip's, pinned at its end in the accent, and Find's when
+  the view was opened for Find (`opening: 'find'`). Without `onDone` (the lab) there is no Done.
 - **A− and A+** set the text size from 10 to 24 px (default 14). The size is kept on this phone
   (`kelpi.phone.text-view.size`), never in daemon state.
 - **Props**: `runtime`, `paneID`, `visible`; optional `onInputFocusChange` (Find's field took or
-  left the keyboard, so the shell steps its chrome aside); test seams `pollMs`, `storage`,
-  `copyText`.
+  left the keyboard, so the shell steps its chrome aside), `opening` (`find` or `select`, read once
+  as the view mounts), `onDone`; test seams `pollMs`, `storage`, `copyText`.
 
 ## Wide panes
 
@@ -1155,7 +1202,7 @@ touch `PhoneShell.tsx`:
 | Anyone naming a pane | `naming.ts` | `phonePaneName(pane, home)` (`{ name, task }`), `phonePaneLine` ("Claude · Fix the flaky tests"), `phonePaneContext({ workspaceName, branch, hostName, hostCount })`, `agentTaskTitle` |
 | Anyone reading an agent's words | `agent-signals.ts` | `signalFor(key, agentStartedAt)`: the agent's last hook event in the pane's current turn (a Stop's `lastAssistantMessage`, a notification's type, title and body, an error's message) |
 | The dock | `session/PhoneDock.tsx` | `pane`, `hostKey`, `runtime` (the pane's host), `status` (its kit kind), `waitingKey`, `prompt` (read once per wait by the shell and shared with the header), `keyboardUp`, `softKeyboard` (any software keyboard up: the accessory row rides it), `viewMode`, `workspaceName`, `home`, `autoFocusComposer` with `onAutoFocusComposerDone`, `onComposerFocusChange`, `onKeys` (⌨ and the tray's Keys: raw mode), `raw` (the dock steps aside) |
-| The views | `session/session-view.ts`, `session/PhoneSessionAltView.tsx` | `sessionViewModes(pane)` decides what the header's toggle offers (Terminal and Text for a terminal pane; Chat joins when the transcript verb exists); `usePhoneSessionView` holds the choice per pane kind on the phone; the alt view is drawn OVER the content box with the terminal kept mounted and attached under it (`visibility: hidden`), and gets `mode`, `pane`, `runtime`, `hostKey`, `workspaceID`, `onInputFocusChange` |
+| The views | `session/session-view.ts`, `session/PhoneSessionAltView.tsx`, `nav.ts` | `sessionViewModes(pane)` and `sessionOffersText(pane)` say what a pane can be shown as (Terminal, and Text for a terminal pane; Chat joins when the transcript verb exists, with a header toggle again); the Text view is the stack's `text` entry (`PhoneView`'s `textPane`, `openText(pane)`, `closeText()`); the alt view is drawn OVER the content box with the terminal kept mounted and attached under it (`visibility: hidden`), and gets `mode`, `pane`, `runtime`, `hostKey`, `workspaceID`, `onInputFocusChange`, `opening`, `onDone` |
 | Search and New | `openSearch`, `openNew` and `openCreate(intent)` in `PhoneShell.tsx` | One callback each, used by the bottom bar, the switcher's field and anything else that offers them; both open inside the tap (`flushSync`). `openCreate` takes a `PhoneCreateIntent` (`create/create-model.ts`): the kind, the workspace an agent starts in, the host a workspace is made on. Search's rows come back through `onPlace`, `onHost` and `onAction` (the shell runs the phone's verbs) |
 | Settings | `settings/PhoneSettings.tsx` | `fleet`, `attention`, `backLabel`, `onBack`, the host verbs (`onRetryHost`, `onRemoveHost`, `onScanHost`, `onPasteHost`), `hostURLs`, `push` (the device state, each host's registration, `onEnable`, `onDisable`, `onTest`), `sheet` with `onOpenSheet` and `onCloseSheet` for its own two sheets, `onAllSettings`, `onAppearance` |
 | The terminal's settings | `settings/PhoneTerminalSection.tsx` | `macFontSize`, `originName`; reads and writes `terminal/phone-font-size.ts` and `terminal/phone-key-bar-mode.ts` |
@@ -1178,9 +1225,10 @@ touch `PhoneShell.tsx`:
   the answer path, swipe and Undo), and `workspaces/PhoneWorkspaces.test.tsx` covers hosts, an
   offline host, folds and the long press. The session's parts (`session/`) test against a real
   runtime over a fake socket (`session/testing.ts`): the dock, the tray, the composer, the Text
-  view, the view memory and the banner's rules each have their own file, and the shell file drives
-  them together (the tray's grant confirm, Sent and "The prompt changed", the composer stepping the
-  toolbar and key bar aside, the toggle and its memory, the banner with Fit). Settings' are in
+  view, the pane's Copy last output (`copy-output.test.ts`) and the banner's rules each have their
+  own file, and the shell file drives them together (the tray's grant confirm, Sent and "The prompt
+  changed", the composer stepping the toolbar and key bar aside, Find…, Copy last output and Select
+  text from the pane's actions, the Text view's Done, Back and a pane switch, the banner with Fit). Settings' are in
   `settings/` (the screen with fake hosts and a fake push device, the host states, the
   finished-turn choice); the badge's in `badge.test.ts` (a fake navigator, document and record);
   the worker's decisions in `pwa/sw-state.test.ts`, with `pwa/push-state.test.ts` holding the

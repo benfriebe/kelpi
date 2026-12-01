@@ -22,9 +22,12 @@ import {
     navWithLayout,
     navWithSession,
     navWithSettings,
+    navTextPane,
     navWithSheet,
+    navWithText,
     navWithoutLayout,
     navWithoutSheet,
+    navWithoutText,
     rootNav,
     sheetEntry,
     type PhoneNav
@@ -99,6 +102,50 @@ describe('the layout grid', () => {
     it('needs a session', () => {
         expect(navWithLayout(inbox)).toBe(inbox);
         expect(navWithoutLayout(session)).toBe(session);
+    });
+});
+
+describe('the Text view (device round 3)', () => {
+    const PANE = 'origin/p1';
+
+    it('sits right above the session, naming its pane, and Back (or Done) returns to the terminal', () => {
+        const text = navWithText(session, PANE);
+        expect(text.stack).toEqual([SESSION_ENTRY, { kind: 'text', pane: PANE }]);
+        expect(navTextPane(text)).toBe(PANE);
+        expect(navScreen(text)).toBe('session');
+        expect(navInSession(text)).toBe(true);
+        expect(navInLayout(text)).toBe(false);
+        expect(navBack(text)).toEqual(session);
+        expect(navWithoutText(text)).toEqual(session);
+        expect(navTextPane(session)).toBeNull();
+    });
+
+    it('takes the place of the pane’s actions sheet that opened it, so the two share one history entry', () => {
+        const fromMenu = navWithText(navWithoutSheet(navWithSheet(session, 'menu')), PANE);
+        expect(fromMenu.stack).toHaveLength(2);
+        expect(navWithText(navWithSheet(session, 'menu'), PANE).stack).toEqual([SESSION_ENTRY, { kind: 'text', pane: PANE }]);
+    });
+
+    it('is opened again for another pane in place, and not twice for the same one', () => {
+        const text = navWithText(session, PANE);
+        expect(navWithText(text, PANE)).toBe(text);
+        expect(navWithText(text, 'origin/p2').stack).toEqual([SESSION_ENTRY, { kind: 'text', pane: 'origin/p2' }]);
+    });
+
+    it('goes with the session, gives way to the grid, and is never part of a session opened afresh', () => {
+        const text = navWithText(session, PANE);
+        expect(navAtRoot(text)).toEqual(inbox);
+        expect(navWithLayout(text).stack).toEqual([SESSION_ENTRY, LAYOUT_ENTRY]);
+        expect(navWithSession(text)).toEqual(session);
+        // A sheet over it (the switcher) closes back to it; its going takes the sheet too.
+        const sheet = navWithSheet(text, 'switcher');
+        expect(navWithoutSheet(sheet)).toEqual(text);
+        expect(navWithoutText(sheet)).toEqual(session);
+    });
+
+    it('needs a session', () => {
+        expect(navWithText(inbox, PANE)).toBe(inbox);
+        expect(navWithoutText(session)).toBe(session);
     });
 });
 

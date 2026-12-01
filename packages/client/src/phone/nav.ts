@@ -12,6 +12,10 @@
  *               `layout`    the session's workspace as its full grid, right above the session
  *                           (the owner's request of 2026-09-08, kept out of the main chrome:
  *                           DESIGN.md D2). It is an entry so Back leaves the grid, not the session
+ *               `text`      the session's pane read as plain text (the Text view), right above the
+ *                           session: a temporary mode the pane's actions open (Find…, Select
+ *                           text), never a place (device round 3). It is an entry so Back returns
+ *                           to the terminal, not to the root
  *               `settings`  the phone's Settings screen
  *               `sheet`     a sheet over whatever is under it; at most one, always on top
  *
@@ -35,6 +39,8 @@ export const DEFAULT_PHONE_ROOT: PhoneRoot = 'inbox';
 export type PhoneNavEntry =
     | { readonly kind: 'session' }
     | { readonly kind: 'layout' }
+    /** `pane` is the pane it reads (`host/pane`): the mode ends when the session shows another. */
+    | { readonly kind: 'text'; readonly pane: string }
     | { readonly kind: 'settings' }
     | { readonly kind: 'sheet'; readonly sheet: string };
 
@@ -64,7 +70,7 @@ export function navSheet(nav: PhoneNav): string | null {
     return top?.kind === 'sheet' ? top.sheet : null;
 }
 
-/** The screen under any sheet. A `layout` entry is the session, drawn as its grid. */
+/** The screen under any sheet. A `layout` or `text` entry is the session, drawn another way. */
 export function navScreen(nav: PhoneNav): PhoneNavScreen {
     for (let at = nav.stack.length - 1; at >= 0; at -= 1) {
         const entry = nav.stack[at];
@@ -147,6 +153,35 @@ export function navWithLayout(nav: PhoneNav): PhoneNav {
 /** Back to one pane: the grid and anything above it go. */
 export function navWithoutLayout(nav: PhoneNav): PhoneNav {
     const at = nav.stack.findIndex((entry) => entry.kind === 'layout');
+    if (at < 0) return nav;
+    return { root: nav.root, stack: nav.stack.slice(0, at) };
+}
+
+/** The pane the Text view reads (`host/pane`), while the session is in that mode; else null. */
+export function navTextPane(nav: PhoneNav): string | null {
+    for (const entry of nav.stack) {
+        if (entry.kind === 'text') return entry.pane;
+    }
+    return null;
+}
+
+/**
+ * The Text view of `pane`, right above the session (device round 3). Like the grid it replaces
+ * whatever was above the session, the pane's actions sheet that asked for it above all, so the
+ * sheet's history entry becomes the view's and Back from the view lands on the terminal. A no-op
+ * with no session.
+ */
+export function navWithText(nav: PhoneNav, pane: string): PhoneNav {
+    const at = nav.stack.findIndex((entry) => entry.kind === 'session');
+    if (at < 0) return nav;
+    const next = nav.stack[at + 1];
+    if (next?.kind === 'text' && next.pane === pane && at + 2 === nav.stack.length) return nav;
+    return { root: nav.root, stack: [...nav.stack.slice(0, at + 1), { kind: 'text', pane }] };
+}
+
+/** Back to the terminal: the Text view and anything above it go. */
+export function navWithoutText(nav: PhoneNav): PhoneNav {
+    const at = nav.stack.findIndex((entry) => entry.kind === 'text');
     if (at < 0) return nav;
     return { root: nav.root, stack: nav.stack.slice(0, at) };
 }

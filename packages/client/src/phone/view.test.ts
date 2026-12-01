@@ -155,6 +155,34 @@ describe('usePhoneView', () => {
         expect(result.current.screen).toBe('session');
     });
 
+    it('shows a pane as text over the session until Done, Back or a fresh session, and never remembers it (device round 3)', () => {
+        const storage = memoryStorage({ [PHONE_PLACE_KEY]: AT_ORIGIN });
+        const { result, unmount } = renderHook(() => usePhoneView(view({ placeStorage: storage })));
+        expect(result.current.textPane).toBeNull();
+        act(() => result.current.openSheet('menu'));
+        act(() => {
+            result.current.closeSheet();
+            result.current.openText('origin/a');
+        });
+        expect(result.current.textPane).toBe('origin/a');
+        expect(result.current.screen).toBe('session');
+        expect(result.current.mode).toBe('pane');
+        expect(result.current.nav.stack).toHaveLength(2);
+        act(() => result.current.closeText());
+        expect(result.current.textPane).toBeNull();
+        act(() => result.current.openText('origin/a'));
+        act(() => result.current.back());
+        expect(result.current.textPane).toBeNull();
+        expect(result.current.screen).toBe('session');
+        act(() => result.current.openText('origin/a'));
+        act(() => result.current.openSession());
+        expect(result.current.textPane).toBeNull();
+        // Only the place is stored: a reopen is the terminal.
+        act(() => result.current.openText('origin/a'));
+        unmount();
+        expect(renderHook(() => usePhoneView(view({ placeStorage: storage }))).result.current.textPane).toBeNull();
+    });
+
     it('keeps the session mounted under Settings, and under a sheet', () => {
         const { result } = renderHook(() => usePhoneView(view({ placeStorage: memoryStorage({ [PHONE_PLACE_KEY]: AT_ORIGIN }) })));
         act(() => result.current.openSheet('menu'));

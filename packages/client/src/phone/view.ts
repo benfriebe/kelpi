@@ -42,13 +42,16 @@ import {
     navInSession,
     navScreen,
     navSheet,
+    navTextPane,
     navTruncated,
     navWithLayout,
     navWithSession,
     navWithSettings,
     navWithSheet,
+    navWithText,
     navWithoutLayout,
     navWithoutSheet,
+    navWithoutText,
     rootNav,
     SESSION_ENTRY,
     type PhoneNav,
@@ -120,6 +123,11 @@ export interface PhoneView {
     readonly inSession: boolean;
     /** How the session draws its workspace. `pane` whenever no session is open. */
     readonly mode: PhoneViewMode;
+    /**
+     * The pane (`host/pane`) the session is showing as text, while it is in that mode (device
+     * round 3: a temporary mode, one history entry, never remembered); null in the terminal.
+     */
+    readonly textPane: string | null;
     readonly shownPaneID: string | null;
     readonly remote: PhoneRemoteSelection | null;
     selectRemote(selection: PhoneRemoteSelection | null): void;
@@ -136,6 +144,9 @@ export interface PhoneView {
     /** The session's full grid ("Show layout"), and back to one pane ("Done"). */
     showLayout(): void;
     hideLayout(): void;
+    /** The Text view of `pane` (`host/pane`), and back to the terminal ("Done", or Back). */
+    openText(pane: string): void;
+    closeText(): void;
     openSettings(): void;
 }
 
@@ -237,10 +248,13 @@ export function usePhoneView(options: UsePhoneViewOptions): PhoneView {
     const closeSheet = useCallback((): void => setNav(navWithoutSheet), []);
     const showLayout = useCallback((): void => setNav(navWithLayout), []);
     const hideLayout = useCallback((): void => setNav(navWithoutLayout), []);
+    const openText = useCallback((pane: string): void => setNav((current) => navWithText(current, pane)), []);
+    const closeText = useCallback((): void => setNav(navWithoutText), []);
     const openSettings = useCallback((): void => setNav(navWithSettings), []);
 
     const shownPaneID = useMemo(() => resolveShownPane(focusedPaneID, paneOrder), [focusedPaneID, paneOrder]);
     const mode: PhoneViewMode = navInLayout(nav) ? 'layout' : 'pane';
+    const textPane = navTextPane(nav);
 
     return useMemo(
         () => ({
@@ -250,6 +264,7 @@ export function usePhoneView(options: UsePhoneViewOptions): PhoneView {
             sheet: navSheet(nav),
             inSession,
             mode,
+            textPane,
             shownPaneID,
             remote,
             selectRemote: setRemote,
@@ -261,9 +276,11 @@ export function usePhoneView(options: UsePhoneViewOptions): PhoneView {
             closeSheet,
             showLayout,
             hideLayout,
+            openText,
+            closeText,
             openSettings
         }),
-        [nav, inSession, mode, shownPaneID, remote, selectRoot, openSession, openFromPush, back, openSheet, closeSheet, showLayout, hideLayout, openSettings]
+        [nav, inSession, mode, textPane, shownPaneID, remote, selectRoot, openSession, openFromPush, back, openSheet, closeSheet, showLayout, hideLayout, openText, closeText, openSettings]
     );
 }
 

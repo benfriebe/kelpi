@@ -34881,20 +34881,24 @@ function buildFlows(ctx) {
          * `phone/PhoneShell.tsx` instead of the desktop's title bar, sidebar, grid, inspector and
          * footer, and this is the live proof of the session: its header, its toolbar, the
          * switcher sheet the toolbar's pill opens, the layout grid behind the switcher's Show
-         * layout, and the history entry every level owns.
+         * layout, the pane's actions that read the pane (Find…, Copy last output, Select text:
+         * device round 3 took the header's Terminal/Text toggle away and made the Text view a
+         * temporary mode), and the history entry every level owns.
          *
          * A phone-lane step, so it owes the lane's clause: it borrows the widest shell pane and
          * focuses it at desktop size (the session shows the FOCUSED pane, so the borrowed pane is
          * the one on screen), moves focus to a sibling through the switcher and moves it BACK
          * through the same switcher, so the roster, the focused pane and the active workspace read
          * either side are byte-identical. Nothing is provisioned and no setting is written; the
-         * layout grid is not remembered, so going there and back leaves nothing behind. The
-         * emulation is cleared in a `finally`.
+         * layout grid and the Text view are not remembered, so going there and back leaves nothing
+         * behind. What it does leave is two marker lines printed in the borrowed pane (left at a
+         * prompt) and, on the machine's clipboard, what Copy last output copied. The emulation is
+         * cleared in a `finally`.
          */
         {
             id: 'phone-shell',
             expect:
-                'Under a 390x844 phone viewport the desktop chrome (title bar, sidebar, pane grid, status footer) is gone and the phone session is on screen: a header naming the focused pane in words (never a path) with every control at least 44 px, a toolbar at the bottom whose pill names the active workspace and the focused pane, and exactly ONE pane body - the focused pane\'s - filling the content box. Each level is one history entry. The pill opens the switcher sheet: it takes focus, lists every pane of the workspace with the shown one marked, and lists the second, unreachable host with how to reach it, every row at least 44 px; it closes on Escape. Its Show layout draws the workspace\'s own pane grid with every pane body, and Done returns to one pane, the same one, with nothing remembered. Tapping a sibling\'s row in the switcher focuses it (the sibling\'s body replaces the shown one, the pill follows) and the daemon zooms nothing. With the emulation cleared the desktop tree is back and the roster, the focused pane and the active workspace are exactly what they were.',
+                'Under a 390x844 phone viewport the desktop chrome (title bar, sidebar, pane grid, status footer) is gone and the phone session is on screen: a header naming the focused pane in words (never a path) with every control at least 44 px, a toolbar at the bottom whose pill names the active workspace and the focused pane, and exactly ONE pane body - the focused pane\'s - filling the content box. Each level is one history entry. The pill opens the switcher sheet: it takes focus, lists every pane of the workspace with the shown one marked, and lists the second, unreachable host with how to reach it, every row at least 44 px; it closes on Escape. Its Show layout draws the workspace\'s own pane grid with every pane body, and Done returns to one pane, the same one, with nothing remembered. The header has no Terminal/Text toggle (device round 3): the pane\'s actions (⋯) start with Find…, Copy last output and Select text. Find… opens the Text view over the still-live terminal with Find\'s field focused, as one history entry, and Find\'s Done returns to the terminal; Select text opens it without Find, says how to select, pins Done inside the phone\'s width, and the system Back returns to the terminal; Copy last output copies the marker lines without leaving the terminal and says so in a toast. Tapping a sibling\'s row in the switcher (from the Text view) focuses it (the sibling\'s body replaces the shown one, in the terminal, the pill follows) and the daemon zooms nothing. With the emulation cleared the desktop tree is back and the roster, the focused pane and the active workspace are exactly what they were.',
             async run(recorder) {
                 // `reattach-after-relaunch` replaces the CDP session, and this step is after it.
                 const view = runtime.page ?? page;
@@ -34946,7 +34950,11 @@ function buildFlows(ctx) {
                                         toolbar: toolbar === null ? null : { top: Math.round(toolbar.getBoundingClientRect().top), h: Math.round(toolbar.getBoundingClientRect().height) },
                                         depth: (history.state && typeof history.state === 'object' ? history.state['kelpi.phone.nav'] : null) ?? 0,
                                         switcher: document.querySelector('[data-testid="phone-switcher"]') !== null,
-                                        contentBox: (() => { const el = document.querySelector('[data-testid="phone-content"]'); if (el === null) return null; const b = el.getBoundingClientRect(); return { x: Math.round(b.x), y: Math.round(b.y), w: Math.round(b.width), h: Math.round(b.height) }; })()
+                                        contentBox: (() => { const el = document.querySelector('[data-testid="phone-content"]'); if (el === null) return null; const b = el.getBoundingClientRect(); return { x: Math.round(b.x), y: Math.round(b.y), w: Math.round(b.width), h: Math.round(b.height) }; })(),
+                                        // Device round 3: no view toggle; the Text view is a mode the pane's actions open.
+                                        viewToggle: document.querySelector('[data-testid="phone-session-views"]') !== null,
+                                        sessionView: document.querySelector('[data-testid="phone-session"]')?.getAttribute('data-session-view') ?? '(none)',
+                                        textView: document.querySelector('[data-testid="phone-text-view"]') !== null
                                     });
                                 })()`
                             )
@@ -35022,8 +35030,13 @@ function buildFlows(ctx) {
                     );
                     recorder.check(
                         'every header control is at least 44x44 CSS px',
-                        opened.controls.length >= 2 && opened.controls.every((control) => control.h >= 44 && control.w >= 44),
+                        opened.controls.length >= 1 && opened.controls.every((control) => control.h >= 44 && control.w >= 44),
                         opened.controls.map((control) => `${String(control.id)}:${String(control.w)}x${String(control.h)}`).join(' ')
+                    );
+                    recorder.check(
+                        'the header has no Terminal/Text toggle (device round 3): its one control is ⋯, and the session opens in the terminal',
+                        !opened.viewToggle && opened.controls.map((control) => control.id).join(',') === 'phone-more' && opened.sessionView === 'terminal' && !opened.textView,
+                        `toggle=${String(opened.viewToggle)} controls=${opened.controls.map((control) => String(control.id)).join(',')} view=${String(opened.sessionView)} textView=${String(opened.textView)}`
                     );
                     recorder.check(
                         'the content box spans the phone width between the header and the toolbar',
@@ -35131,10 +35144,169 @@ function buildFlows(ctx) {
                         `mode=${String(back.mode)} bodies=${back.bodies.join(',')} stored=${remembered} depth=${String(back.depth)}`
                     );
 
+                    // ── reading the pane, from its actions (device round 3) ────────────
+                    /*
+                     * The header's Terminal/Text toggle is gone; Find…, Copy last output and Select
+                     * text are the pane's first actions, and the Text view is a temporary mode they
+                     * open: one history entry over the session, with Done and Back to the terminal.
+                     * Two marker lines give Find something to find and Copy something to copy; the
+                     * pane is left at a prompt.
+                     */
+                    const MARK = 'kelpi-audit-copy';
+                    await cli.ok(['pane', 'send', '--target', paneID, `printf '${MARK}-1\\n${MARK}-2\\n'`]);
+                    for (let attempt = 0; attempt < 20; attempt += 1) {
+                        if (String(await cli.ok(['pane', 'capture', '--target', paneID])).includes(`${MARK}-2\n`)) break;
+                        await sleep(150);
+                    }
+                    const openMenu = async () => {
+                        await view.tap('[data-testid="phone-more"]');
+                        await view.waitFor(`document.querySelector('[data-testid="phone-menu-find"]') !== null`, { timeoutMs: 8000, label: "the pane's actions" });
+                        await sleep(300);
+                    };
+                    await openMenu();
+                    const menuRows = JSON.parse(
+                        String(
+                            await view.eval(
+                                `JSON.stringify(Array.from(document.querySelectorAll('[data-testid="phone-menu-items"] button')).map((el) => ({ id: el.getAttribute('data-testid'), h: Math.round(el.getBoundingClientRect().height) })))`
+                            )
+                        )
+                    );
+                    recorder.note(`the pane's actions: ${JSON.stringify(menuRows)}`);
+                    await recorder.shot(view, 'phone-shell-actions');
+                    recorder.check(
+                        "the pane's actions start with Find…, Copy last output and Select text, every row at least 44 px",
+                        menuRows.slice(0, 3).map((row) => row.id).join(',') === 'phone-menu-find,phone-menu-copy-output,phone-menu-select-text' && menuRows.every((row) => row.h >= 44),
+                        menuRows.map((row) => `${String(row.id)}:${String(row.h)}`).join(' ')
+                    );
+
+                    // Find…: the Text view with Find's field focused inside the tap.
+                    await tapPhoneTarget(view, recorder, '[data-testid="phone-menu-find"]', 'Find…');
+                    await view.waitFor(`document.querySelector('[data-testid="phone-text-view-find-field"]') !== null`, { timeoutMs: 8000, label: 'Find in the Text view' });
+                    const readText = async () =>
+                        JSON.parse(
+                            String(
+                                await view.eval(
+                                    `(() => {
+                                        const field = document.querySelector('[data-testid="phone-text-view-find-field"]');
+                                        const terminals = Array.from(document.querySelectorAll('[data-pane-id="${paneID}"][data-terminal-status]'));
+                                        return JSON.stringify({
+                                            sessionView: document.querySelector('[data-testid="phone-session"]')?.getAttribute('data-session-view') ?? '(none)',
+                                            textView: document.querySelector('[data-testid="phone-text-view"]') !== null,
+                                            find: field !== null,
+                                            focused: field !== null && document.activeElement === field,
+                                            count: (document.querySelector('[data-testid="phone-text-view-find-count"]')?.textContent ?? '').trim(),
+                                            done: (() => { const el = document.querySelector('[data-testid="phone-text-view-done"]'); if (el === null) return null; const b = el.getBoundingClientRect(); return { x: Math.round(b.x), right: Math.round(b.right), h: Math.round(b.height) }; })(),
+                                            notice: (document.querySelector('[data-testid="phone-text-view-notice"]')?.textContent ?? '').trim(),
+                                            text: (document.querySelector('[data-testid="phone-text-view-text"]')?.textContent ?? '').includes(${JSON.stringify(`${MARK}-2`)}),
+                                            terminals: terminals.length,
+                                            status: terminals[0]?.getAttribute('data-terminal-status') ?? '(none)',
+                                            menu: document.querySelector('[data-testid="phone-menu"]') !== null,
+                                            depth: (history.state && typeof history.state === 'object' ? history.state['kelpi.phone.nav'] : null) ?? 0
+                                        });
+                                    })()`
+                                )
+                            )
+                        );
+                    await view.waitFor(`(document.querySelector('[data-testid="phone-text-view-text"]')?.textContent ?? '').includes(${JSON.stringify(`${MARK}-2`)})`, {
+                        timeoutMs: 8000,
+                        label: 'the Text view to read the pane'
+                    }).catch(() => {});
+                    const finding = await readText();
+                    recorder.note(`Find…: ${JSON.stringify(finding)}`);
+                    recorder.check(
+                        'Find… opens the Text view over the still-live terminal with Find’s field focused, as ONE history entry in the menu’s place',
+                        finding.sessionView === 'text' && finding.find && finding.focused && finding.text && finding.terminals === 1 && finding.status === 'live' && !finding.menu && finding.depth === opened.depth + 1,
+                        JSON.stringify(finding)
+                    );
+                    await view.insertText(MARK);
+                    await sleep(300);
+                    const found = await readText();
+                    await recorder.shot(view, 'phone-shell-find');
+                    recorder.check('Find marks the marker lines and counts them', /^\d+ of \d+\+?$/.test(found.count) && !found.count.startsWith('0'), `count=${JSON.stringify(found.count)}`);
+                    // Finding was the errand: Find's Done is the way back to the terminal.
+                    await view.tap('[data-testid="phone-text-view-find-done"]');
+                    await view.waitFor(`document.querySelector('[data-testid="phone-text-view"]') === null`, { timeoutMs: 8000, label: 'the terminal after Find’s Done' });
+                    await sleep(400);
+                    const afterFind = await readShell();
+                    recorder.check(
+                        'Find’s Done returns to the terminal and takes the history entry back',
+                        afterFind.sessionView === 'terminal' && afterFind.depth === opened.depth && afterFind.bodies.length === 1 && afterFind.bodies[0] === paneID,
+                        `view=${String(afterFind.sessionView)} depth ${String(opened.depth)} -> ${String(afterFind.depth)} bodies=${afterFind.bodies.join(',')}`
+                    );
+
+                    // Select text: no Find, no keyboard, Done pinned at the strip's end; Back leaves it.
+                    await openMenu();
+                    await tapPhoneTarget(view, recorder, '[data-testid="phone-menu-select-text"]', 'Select text');
+                    await view.waitFor(`document.querySelector('[data-testid="phone-text-view-done"]') !== null`, { timeoutMs: 8000, label: 'the Text view with Done' });
+                    await sleep(500);
+                    const selecting = await readText();
+                    recorder.note(`Select text: ${JSON.stringify(selecting)}`);
+                    await recorder.shot(view, 'phone-shell-select-text');
+                    recorder.check(
+                        'Select text opens the Text view without Find or a focused field, says how to select, and pins Done inside the phone’s width',
+                        selecting.sessionView === 'text' &&
+                            !selecting.find &&
+                            selecting.notice === 'Touch and hold the text to select it.' &&
+                            selecting.done !== null &&
+                            selecting.done.right <= PHONE_VIEWPORT.width &&
+                            selecting.depth === opened.depth + 1,
+                        JSON.stringify(selecting)
+                    );
+                    await view.eval('history.back()');
+                    await view.waitFor(`document.querySelector('[data-testid="phone-text-view"]') === null`, { timeoutMs: 8000, label: 'the terminal after Back' });
+                    await sleep(400);
+                    const afterBack = await readShell();
+                    recorder.check(
+                        'the system Back leaves the Text view for the terminal, not the session',
+                        afterBack.screen === 'session' && afterBack.sessionView === 'terminal' && afterBack.depth === opened.depth,
+                        `screen=${String(afterBack.screen)} view=${String(afterBack.sessionView)} depth=${String(afterBack.depth)}`
+                    );
+
+                    // Copy last output: copied without opening anything, and said in a toast.
+                    await view.eval(`navigator.clipboard.writeText('kelpi-audit-sentinel').then(() => 'ok').catch((error) => 'ERR:' + String(error))`);
+                    await openMenu();
+                    await tapPhoneTarget(view, recorder, '[data-testid="phone-menu-copy-output"]', 'Copy last output');
+                    await view.waitFor(`document.querySelector('[data-testid="toast-phone-copy-output"]') !== null`, { timeoutMs: 8000, label: 'the copy toast' }).catch(() => {});
+                    const copied = JSON.parse(
+                        String(
+                            await view.eval(
+                                `(() => {
+                                    const toast = document.querySelector('[data-testid="toast-phone-copy-output"]');
+                                    const spans = toast === null ? [] : Array.from(toast.querySelectorAll('span')).map((el) => (el.textContent ?? '').trim());
+                                    return JSON.stringify({
+                                        toast: toast !== null,
+                                        title: spans[0] ?? '',
+                                        body: spans[1] ?? '',
+                                        sessionView: document.querySelector('[data-testid="phone-session"]')?.getAttribute('data-session-view') ?? '(none)',
+                                        textView: document.querySelector('[data-testid="phone-text-view"]') !== null
+                                    });
+                                })()`
+                            )
+                        )
+                    );
+                    const clip = String(await view.eval(`navigator.clipboard.readText().then((text) => text).catch((error) => 'ERR:' + String(error))`));
+                    recorder.note(`Copy last output: ${JSON.stringify(copied)}; clipboard reads ${JSON.stringify(clip.slice(0, 200))}`);
+                    await recorder.shot(view, 'phone-shell-copied');
+                    recorder.check(
+                        'Copy last output copies without leaving the terminal and says what it copied in a toast',
+                        copied.toast && copied.title.startsWith('Copied') && copied.sessionView === 'terminal' && !copied.textView,
+                        JSON.stringify(copied)
+                    );
+                    recorder.check(
+                        'what it copied is what the last command printed (the marker lines), when the shell’s prompt is recognised',
+                        copied.title !== 'Copied the last output' || (copied.body === '2 lines' && (clip.startsWith('ERR:') || clip === `${MARK}-1\n${MARK}-2`)),
+                        `title=${JSON.stringify(copied.title)} body=${JSON.stringify(copied.body)} clipboard=${JSON.stringify(clip.slice(0, 120))}`
+                    );
+
                     // ── a switch to a sibling, through the switcher ────────────────────
                     if (sibling === null) {
                         recorder.note('no sibling pane on screen to switch to; the switch is covered by the jsdom suite');
                     } else {
+                        // From the Text view: showing another pane is the terminal again (device round 3).
+                        await openMenu();
+                        await view.tap('[data-testid="phone-menu-select-text"]');
+                        await view.waitFor(`document.querySelector('[data-testid="phone-text-view"]') !== null`, { timeoutMs: 8000, label: 'the Text view before the switch' });
+                        await sleep(300);
                         await view.tap('[data-testid="phone-switcher-pill"]');
                         await view.waitFor(`document.querySelector('[data-testid="phone-pane-show-${sibling}"]') !== null`, {
                             timeoutMs: 8000,
@@ -35182,6 +35354,11 @@ function buildFlows(ctx) {
                             'tapping a sibling row focuses it: its body replaces the shown one, the pill follows, nothing is zoomed',
                             switched.bodies.length === 1 && switched.bodies[0] === sibling && switched.headerPane === sibling && switched.switcher === false && zoomed === 0,
                             `bodies=${switched.bodies.join(',')} headerPane=${String(switched.headerPane)} switcher=${String(switched.switcher)} zoomed=${String(zoomed)}`
+                        );
+                        recorder.check(
+                            'the Text view does not follow the switch: the sibling shows in the terminal, and the Text view’s history entry is gone',
+                            switched.sessionView === 'terminal' && !switched.textView && switched.depth === opened.depth,
+                            `view=${String(switched.sessionView)} textView=${String(switched.textView)} depth ${String(opened.depth)} -> ${String(switched.depth)}`
                         );
                         // …and back, through the same switcher, so the roster reads as it did.
                         await view.tap('[data-testid="phone-switcher-pill"]');

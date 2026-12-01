@@ -640,13 +640,9 @@ export function PhoneShell(props: PhoneShellProps): ReactElement {
         },
         [textPaneKey, view]
     );
+    // Not cleared when the shell unmounts: the toast is the store's and outlives the phone (a
+    // window that becomes a desktop), so its dismissal must too, or it would stay for good.
     const copyToastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-    useEffect(
-        () => () => {
-            if (copyToastTimer.current !== null) clearTimeout(copyToastTimer.current);
-        },
-        []
-    );
     const copyRuntime = onScreenHost?.runtime ?? null;
     const copyPaneID = shownPane?.id ?? null;
     const copyLastOutput = useCallback((): void => {

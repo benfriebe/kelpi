@@ -147,3 +147,31 @@ describe('parsePrompt', () => {
         expect(parsePrompt('\n\n')).toBeNull();
     });
 });
+
+describe('a screen with no prompt on it', () => {
+    /** Claude Code 2.1.333 after a turn, as a pane captured it on the owner's Mac (device round 3). */
+    const CLAUDE_DONE = [
+        '❯ In two sentences, what does this repo do? Read the files only and do not run anything.',
+        '  Read 6 files · 3 failed',
+        '⏺ It is a tiny JavaScript demo app used to try out Kelpi on a phone, and its only code is a price',
+        '  formatter in src/price.js with two functions.',
+        '',
+        '  Both have a bug: formatPrice uses toFixed(1), and applyDiscount returns the discount.',
+        '✻ Crunched for 11s · done 10:44 AM',
+        '────────────────────────────────────────────────────────────',
+        '❯ ',
+        '────────────────────────────────────────────────────────────',
+        '  ⏵⏵ auto mode on (shift+tab to cycle) · ← 2 agents'
+    ].join('\n');
+
+    it('reads Claude Code’s last message, rejoined where the pane wrapped it, and never its input box, footer or turn summary', () => {
+        expect(parsePrompt(CLAUDE_DONE)).toEqual({
+            question: ['It is a tiny JavaScript demo app used to try out Kelpi on a phone, and its only code is a price formatter in src/price.js with two functions.', 'Both have a bug: formatPrice uses toFixed(1), and applyDiscount returns the discount.'].join('\n'),
+            choices: []
+        });
+    });
+
+    it('keeps the last two lines of any other screen, a shell’s included', () => {
+        expect(parsePrompt(['$ npm test', '', 'ok 12 tests passed', 'ben@werk ~/api $'].join('\n'))).toEqual({ question: 'ok 12 tests passed\nben@werk ~/api $', choices: [] });
+    });
+});

@@ -176,8 +176,62 @@ export function yesNoPrimary(pair: { readonly yes: PhonePromptChoice; readonly n
     return null;
 }
 
-/** The last few non-empty lines, for a prompt this file does not recognise. */
-function tail(lines: readonly string[]): string {
+/** How far up from the bottom an agent's input box may start: a prompt line or two, rules, a footer. */
+const INPUT_BOX_SCAN = 12;
+/** How many lines a box's prompt may take between its rules. */
+const INPUT_BOX_LINES = 4;
+/** A bullet that starts a Claude Code message (`⏺ Found it: …`). */
+const MESSAGE_BULLET = /^⏺\s+/;
+/** Claude Code's turn summary under its last message ("✻ Crunched for 11s · done 10:44 AM"). */
+const TURN_SUMMARY = /^✻\s/;
+
+/**
+ * The screen without the agent's furniture at its foot. Claude Code ends its screen with an input
+ * box (its `❯` prompt line between two rules), a footer under it ("⏸ manual mode on · ? for
+ * shortcuts · ← 2 agents" from 2.1.333) and, above the box, a turn summary. None of it is what the
+ * agent said, and the footer was what a Finished card showed as its last words (device round 3).
+ */
+function withoutAgentChrome(lines: readonly string[]): string[] {
+    let end = lines.length;
+    for (let lower = lines.length - 1; lower >= Math.max(0, lines.length - INPUT_BOX_SCAN); lower -= 1) {
+        if (!isRule(lines[lower] ?? '')) continue;
+        let upper = lower - 1;
+        while (upper >= 0 && lower - upper <= INPUT_BOX_LINES && !isRule(lines[upper] ?? '')) upper -= 1;
+        if (upper >= 0 && upper < lower - 1 && isRule(lines[upper] ?? '') && /^\s*[❯›>]/.test(lines[upper + 1] ?? '')) {
+            end = upper;
+            break;
+        }
+    }
+    const kept = lines.slice(0, end);
+    while (kept.length > 0 && ((kept[kept.length - 1] ?? '').trim().length === 0 || TURN_SUMMARY.test((kept[kept.length - 1] ?? '').trim()))) kept.pop();
+    return kept;
+}
+
+/**
+ * The last few non-empty lines, for a prompt this file does not recognise. When the screen ends
+ * in a Claude Code message (`⏺ …`), that whole message instead, its lines rejoined where the pane
+ * wrapped them and its paragraphs kept apart, so a card shows the agent's last words and not the
+ * last two rows of them.
+ */
+function tail(screenLines: readonly string[]): string {
+    const lines = withoutAgentChrome(screenLines);
+    let start = lines.length - 1;
+    while (start >= 0 && !MESSAGE_BULLET.test((lines[start] ?? '').trim())) start -= 1;
+    if (start >= 0 && MESSAGE_BULLET.test((lines[start] ?? '').trim())) {
+        const paragraphs: string[][] = [[]];
+        for (const line of lines.slice(start)) {
+            const text = line.trim().replace(MESSAGE_BULLET, '');
+            if (text.length === 0) {
+                if ((paragraphs[paragraphs.length - 1] ?? []).length > 0) paragraphs.push([]);
+                continue;
+            }
+            paragraphs[paragraphs.length - 1]?.push(text);
+        }
+        return paragraphs
+            .filter((paragraph) => paragraph.length > 0)
+            .map((paragraph) => paragraph.join(' '))
+            .join('\n');
+    }
     return lines
         .filter((line) => line.trim().length > 0 && !isRule(line))
         .slice(-2)

@@ -128,7 +128,7 @@ describe('New, Agent', () => {
         ]);
         expect(props.onClose).toHaveBeenCalled();
         // The start took the prompt: the draft is gone, the host and repository are remembered.
-        expect(readNewMemory(storage)).toEqual({ host: 'origin', repos: { origin: REPO }, draft: '' });
+        expect(readNewMemory(storage)).toEqual({ host: 'origin', repos: { origin: REPO }, places: {}, profiles: {}, draft: '' });
     });
 
     it('lets the Where chip rename the worktree and its branch, the branch following the name', async () => {

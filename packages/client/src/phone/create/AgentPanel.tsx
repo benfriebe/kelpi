@@ -34,10 +34,12 @@ import { sidebarWorkspaceOrder } from '@kelpi/daemon/store';
 
 import type { StorageLike } from '../../app/config';
 import { parseRepos } from '../../app/inspector';
+import type { ChromeBucket } from '../../chrome/theme';
 import { tokens } from '../../chrome/tokens';
 import { AGENT_DISPLAY_NAMES, type ChromeRepo, type WorkspaceAgentRequest, type WorktreeCreateProgress } from '../../chrome/types';
 import { WORKTREE_STEP_LABELS, worktreePreview } from '../../chrome/worktree';
 import { noteAgentCreateSent, reportAgentStartUnsupported, selectGroupForWorkspace, selectSidebarEntries, type KelpiStoreApi } from '../../state';
+import { PhoneGlyph } from '../glyphs';
 import type { PhoneHostModel, PhoneWorkspaceSelection } from '../model';
 import { openPhoneAgentTab } from '../new-pane';
 import {
@@ -46,7 +48,6 @@ import {
     defaultProfile,
     livePlacement,
     parsePlacementValue,
-    placementChoices,
     placementGroupID,
     placementOptions,
     placementValue,
@@ -73,7 +74,8 @@ import {
     type PhoneCreateIntent
 } from './create-model';
 import { promptSlug, uniqueName } from './create-name';
-import { ButtonChip, Field, InlineError, SelectChip, StartButton, Switch, type PickerGroup, type PickerOption } from './parts';
+import { ButtonChip, Field, InlineError, SelectChip, StartButton, Switch, type PickerEntry } from './parts';
+import { agentPickerOptions, hostPickerOptions, placementPickerEntries, profilePickerOptions, repoPickerOptions, workspacePickerOption } from './picker-options';
 import { beginStart, useStartInFlight } from './in-flight';
 import { offerPhonePrompt, offerPromptOfFailedStart, watchAgentLaunch } from './undelivered';
 
@@ -89,6 +91,8 @@ export interface AgentPanelProps {
     readonly onOpenWorkspace: (hostKey: string, workspaceID: string) => void;
     readonly onOpenPane: (hostKey: string, workspaceID: string, paneID: string) => void;
     readonly onClose: () => void;
+    /** The page's light or dark, for the marks in the pickers (a group's colour, an avatar). */
+    readonly bucket?: ChromeBucket | undefined;
 }
 
 const NEW_VALUE = 'new';
@@ -148,6 +152,9 @@ export function AgentPanel(props: AgentPanelProps): ReactElement {
     const entries = useStore(store, selectSidebarEntries);
     const agentSetting = useStore(store, (state) => state.settings.value.general.newWorkspaceAgent);
     const configProfiles = useStore(store, (state) => state.settings.value.profiles);
+    // The host's home folder, so a repository's folder reads `~/code/api` in its picker.
+    const home = useStore(store, (state) => state.daemon.info?.home ?? '');
+    const bucket = props.bucket ?? 'dark';
     const options = useMemo(() => placementOptions(entries), [entries]);
     const workspaces = useMemo(() => {
         const byID = new Map(daemonState.workspaces.map((workspace) => [workspace.id, workspace]));
@@ -377,21 +384,30 @@ export function AgentPanel(props: AgentPanelProps): ReactElement {
     const existingName = existing?.name ?? '';
     const newLabel = repo === null ? 'a new workspace' : !worktree ? 'new workspace in its checkout' : updateMain ? 'new worktree from main' : 'new worktree from its checkout';
     const whereDisplay = where.kind === 'new' ? newLabel : where.workspaceID === sessionHere ? 'this workspace' : existingName;
-    const whereOptions: (PickerOption | PickerGroup)[] = [
-        { value: NEW_VALUE, label: repo === null ? 'A new workspace' : !worktree ? 'A new workspace in its checkout' : 'A new worktree from main' }
+    const whereOptions: PickerEntry[] = [
+        {
+            value: NEW_VALUE,
+            label: repo === null ? 'A new workspace' : !worktree ? 'A new workspace in its checkout' : 'A new worktree from main',
+            mark: <PhoneGlyph name="plus" size={20} weight={2} />,
+            ...(repo === null ? {} : { detail: `of ${repo.name}` })
+        }
     ];
-    if (sessionHere !== null) {
-        whereOptions.push({ value: `${EXISTING_PREFIX}${sessionHere}`, label: `This workspace (${workspaces.find((workspace) => workspace.id === sessionHere)?.name ?? ''})` });
+    const here = sessionHere === null ? undefined : workspaces.find((workspace) => workspace.id === sessionHere);
+    if (here !== undefined) {
+        whereOptions.push(workspacePickerOption(here, { value: `${EXISTING_PREFIX}${here.id}`, label: `This workspace (${here.name})`, group: groupOf(here.id)?.name ?? null, bucket }));
     }
     if (otherWorkspaces.length > 0) {
-        whereOptions.push({ label: 'An existing workspace', options: otherWorkspaces.map((workspace) => ({ value: `${EXISTING_PREFIX}${workspace.id}`, label: workspace.name })) });
+        whereOptions.push({
+            label: 'An existing workspace',
+            options: otherWorkspaces.map((workspace) => workspacePickerOption(workspace, { value: `${EXISTING_PREFIX}${workspace.id}`, group: groupOf(workspace.id)?.name ?? null, bucket }))
+        });
     }
     // An existing workspace's chips say what it has: its group, its repository, its profile.
     const existingRepo =
         existing === null ? null : (existing.repoAssociations.map((association) => repos.find((candidate) => candidate.id === association.repoID)).find((candidate) => candidate !== undefined) ?? null);
     const groupChip = existing === null ? placeWords : { label: 'group', display: groupOf(existing.id)?.name ?? 'none' };
     const repoChip = existing === null ? repo : existingRepo;
-    const profileOptions = (profiles.includes(profile) ? profiles : [...profiles, profile]).map((entry) => ({ value: entry, label: entry }));
+    const profileOptions = profilePickerOptions(profiles.includes(profile) ? profiles : [...profiles, profile], configProfiles, home);
     const running = progress?.steps.find((step) => step.status === 'running');
     const startLabel = busy ? (running === undefined ? 'Starting…' : `${WORKTREE_STEP_LABELS[running.id]}…`) : 'Start';
     const hint =
@@ -503,7 +519,7 @@ export function AgentPanel(props: AgentPanelProps): ReactElement {
                         display={host.name}
                         ariaLabel="Host"
                         value={host.key}
-                        options={hosts.map((candidate) => ({ value: candidate.key, label: candidate.name }))}
+                        options={hostPickerOptions(hosts)}
                         onChange={(value) => {
                             setHostKey(value);
                             setPlaceChoice(null);
@@ -519,7 +535,7 @@ export function AgentPanel(props: AgentPanelProps): ReactElement {
                         ariaLabel="Group"
                         value={placeKey}
                         disabled={where.kind === 'existing'}
-                        options={placementChoices(options)}
+                        options={placementPickerEntries(options, bucket)}
                         onChange={(value) => chooseGroup(parsePlacementValue(value))}
                     />
                     <SelectChip
@@ -529,7 +545,7 @@ export function AgentPanel(props: AgentPanelProps): ReactElement {
                         ariaLabel="Repository"
                         value={repo?.id ?? ''}
                         disabled={where.kind === 'existing'}
-                        options={[{ value: '', label: 'No repository' }, ...repos.map((candidate) => ({ value: candidate.id, label: candidate.name }))]}
+                        options={repoPickerOptions(repos, home, 'No repository')}
                         onChange={(value) => chooseRepo(value === '' ? null : value)}
                     />
                     <ButtonChip
@@ -550,10 +566,7 @@ export function AgentPanel(props: AgentPanelProps): ReactElement {
                         display={agentName}
                         ariaLabel="Agent"
                         value={agent}
-                        options={[
-                            { value: 'claude', label: AGENT_DISPLAY_NAMES.claude },
-                            { value: 'codex', label: AGENT_DISPLAY_NAMES.codex }
-                        ]}
+                        options={agentPickerOptions()}
                         onChange={(value) => setAgentChoice(value === 'codex' ? 'codex' : 'claude')}
                     />
                     {showProfile ? (

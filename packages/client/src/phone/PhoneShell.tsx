@@ -94,7 +94,7 @@ import { usePhoneFleet } from './fleet';
 import { originHostName, usePhoneHosts } from './hosts';
 import { PhoneInbox } from './inbox/PhoneInbox';
 import { useSoftKeyboardUp, useWindowKeyboard } from './keyboard';
-import { paneStatusKind } from './kit';
+import { PhonePickerHostContext, paneStatusKind, type PhonePickerHost } from './kit';
 import { ORIGIN_HOST_KEY, type PhoneHostModel, type PhoneWorkspaceSelection } from './model';
 import { openPhonePane, openPhonePluginView, type PhoneNewPaneKind } from './new-pane';
 import { phonePaneName } from './naming';
@@ -259,6 +259,13 @@ export function PhoneShell(props: PhoneShellProps): ReactElement {
      */
     const openSheet = useCallback((next: Sheet): void => view.openSheet(next), [view]);
     const closeSheet = view.closeSheet;
+    /*
+     * A chip's choices (New's host, group, repo… `kit/PickerSheet.tsx`) are a level of the stack
+     * too: a picker over the sheet that holds its chip, with its own history entry, so the system's
+     * Back closes the picker and leaves the sheet open. The chips reach the stack through this.
+     */
+    const { picker: openPicker, openPicker: showPicker, closePicker: hidePicker } = view;
+    const pickerHost = useMemo<PhonePickerHost>(() => ({ open: openPicker, openPicker: showPicker, closePicker: hidePicker }), [openPicker, showPicker, hidePicker]);
     /**
      * C9 - the session's content box, for the phone's ONE key bar (`terminal/PhoneKeyBar.tsx`).
      * The bar sits out of flow at this box's bottom edge and pads the box by its own height plus
@@ -1580,7 +1587,7 @@ export function PhoneShell(props: PhoneShellProps): ReactElement {
         </div>
     );
 
-    return (
+    const shell = (
         <div
             ref={shellRef}
             data-testid="phone-shell"
@@ -1592,6 +1599,8 @@ export function PhoneShell(props: PhoneShellProps): ReactElement {
             data-phone-root={view.root}
             // `view.sheet`, not the shell's own: a root's sheet (Workspaces' actions) is one too.
             data-phone-sheet={view.sheet ?? ''}
+            // A chip's choices open over that sheet (`nav.ts` `picker`): Back closes them first.
+            data-phone-picker={view.picker === null ? 'false' : 'true'}
             data-phone-host={remoteHost?.key ?? ORIGIN_HOST_KEY}
             className="relative flex min-h-0 flex-1 flex-col"
             // The phone's own light/dark rules (`style.ts`), for everything under it, sheets included.
@@ -1712,6 +1721,7 @@ export function PhoneShell(props: PhoneShellProps): ReactElement {
                     originStore={props.runtime.store}
                     storage={props.hostStorage}
                     formFactorWindow={props.formFactorWindow}
+                    bucket={props.bucket}
                     onOpenWorkspace={(hostKey, workspaceID) => onSelectWorkspace({ host: hostKey, workspaceID })}
                     onOpenPane={openPane}
                     onNewPane={newPane}
@@ -1800,4 +1810,6 @@ export function PhoneShell(props: PhoneShellProps): ReactElement {
             />
         </div>
     );
+
+    return <PhonePickerHostContext.Provider value={pickerHost}>{shell}</PhonePickerHostContext.Provider>;
 }

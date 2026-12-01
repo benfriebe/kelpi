@@ -28,6 +28,7 @@ import { flushSync } from 'react-dom';
 
 import type { StorageLike } from '../../app/config';
 import type { FormFactorWindow } from '../../chrome/form-factor';
+import type { ChromeBucket } from '../../chrome/theme';
 import { tokens } from '../../chrome/tokens';
 import type { KelpiStoreApi } from '../../state';
 import { Chip, Sheet } from '../kit';
@@ -54,6 +55,8 @@ export interface PhoneCreateSheetProps {
     /** Where the sheet's memory lives (the shell's host storage). */
     readonly storage?: StorageLike | null | undefined;
     readonly formFactorWindow?: FormFactorWindow | undefined;
+    /** The page's light or dark: the pickers' marks (a group's colour, a workspace's avatar). */
+    readonly bucket?: ChromeBucket | undefined;
     /** Show a workspace's session (a new worktree, a terminal elsewhere). */
     readonly onOpenWorkspace: (hostKey: string, workspaceID: string) => void;
     /** Show one pane's session (an agent's new tab). */
@@ -138,6 +141,7 @@ export function PhoneCreateSheet(props: PhoneCreateSheetProps): ReactElement {
                         originStore={props.originStore}
                         storage={props.storage}
                         promptRef={promptRef}
+                        bucket={props.bucket}
                         onOpenWorkspace={props.onOpenWorkspace}
                         onOpenPane={props.onOpenPane}
                         onClose={props.onClose}
@@ -148,6 +152,7 @@ export function PhoneCreateSheet(props: PhoneCreateSheetProps): ReactElement {
                         hosts={props.hosts}
                         selection={props.selection}
                         inSession={props.inSession}
+                        bucket={props.bucket}
                         onOpenWorkspace={props.onOpenWorkspace}
                         onNewPane={props.onNewPane}
                         onPluginView={props.onPluginView}
@@ -162,6 +167,7 @@ export function PhoneCreateSheet(props: PhoneCreateSheetProps): ReactElement {
                         inheritGroup={props.inheritGroup}
                         nameRef={nameRef}
                         storage={props.storage}
+                        bucket={props.bucket}
                         onCreated={(workspaceID) => props.onOpenWorkspace(workspaceHost.key, workspaceID)}
                         onClose={props.onClose}
                     />

@@ -28,6 +28,7 @@ import { useStore } from 'zustand';
 
 import type { StorageLike } from '../../app/config';
 import { parseRepos } from '../../app/inspector';
+import type { ChromeBucket } from '../../chrome/theme';
 import { tokens } from '../../chrome/tokens';
 import type { ChromeRepo, WorktreeCreateProgress } from '../../chrome/types';
 import { WORKTREE_STEP_LABELS, worktreeNameFromWorkspace, worktreePreview } from '../../chrome/worktree';
@@ -39,7 +40,6 @@ import {
     defaultProfile,
     livePlacement,
     parsePlacementValue,
-    placementChoices,
     placementDefaults,
     placementOptions,
     placementValue,
@@ -49,6 +49,7 @@ import {
 import { phoneStyle } from '../style';
 import { readNewMemory, rememberProfile } from './create-memory';
 import { Field, InlineError, SelectField, StartButton, Switch } from './parts';
+import { placementPickerEntries, profilePickerOptions, repoPickerOptions } from './picker-options';
 
 export interface WorkspacePanelProps {
     /** The host the workspace is created on. */
@@ -64,6 +65,8 @@ export interface WorkspacePanelProps {
     readonly storage?: StorageLike | null | undefined;
     readonly onCreated: (workspaceID: string) => void;
     readonly onClose: () => void;
+    /** The page's light or dark, for the group colours in the Location picker. */
+    readonly bucket?: ChromeBucket | undefined;
 }
 
 const EMPTY_REPOS: readonly ChromeRepo[] = [];
@@ -75,6 +78,8 @@ export function WorkspacePanel(props: WorkspacePanelProps): ReactElement {
     const [repos, setRepos] = useState<readonly ChromeRepo[]>(EMPTY_REPOS);
     const storage = props.storage === undefined ? undefined : props.storage;
     const configProfiles = useStore(host.runtime.store, (state) => state.settings.value.profiles);
+    // The host's home folder, so a repository's folder reads `~/code/api` in its picker.
+    const home = useStore(host.runtime.store, (state) => state.daemon.info?.home ?? '');
     const profiles = useMemo(() => profileChoices(configProfiles.map((entry) => entry.name)), [configProfiles]);
     // Read once per opening, like the Agent's memory.
     const [rememberedProfile] = useState(() => readNewMemory(storage).profiles[host.key]);
@@ -218,14 +223,14 @@ export function WorkspacePanel(props: WorkspacePanelProps): ReactElement {
                 ) : null}
                 <Field testID="phone-new-workspace-name" label="Name" value={name} placeholder="workspace name" inputRef={props.nameRef} enterKeyHint="go" onChange={setName} />
                 {options.groups.length > 0 || options.parents.length > 0 ? (
-                    <SelectField testID="phone-new-workspace-placement" label="Location" value={placementValue(live)} options={placementChoices(options)} onChange={setPlacement} />
+                    <SelectField testID="phone-new-workspace-placement" label="Location" value={placementValue(live)} options={placementPickerEntries(options, props.bucket ?? 'dark')} onChange={setPlacement} />
                 ) : null}
                 {profiles.length > 1 ? (
                     <SelectField
                         testID="phone-new-workspace-profile"
                         label="Profile"
                         value={profile}
-                        options={profiles.map((entry) => ({ value: entry, label: entry }))}
+                        options={profilePickerOptions(profiles, configProfiles, home)}
                         onChange={setProfileChoice}
                     />
                 ) : null}
@@ -234,7 +239,7 @@ export function WorkspacePanel(props: WorkspacePanelProps): ReactElement {
                         testID="phone-new-workspace-repo"
                         label="Repository"
                         value={repo === null ? '' : repo.id}
-                        options={[{ value: '', label: 'None' }, ...repos.map((candidate) => ({ value: candidate.id, label: candidate.name }))]}
+                        options={repoPickerOptions(repos, home, 'None')}
                         onChange={(value) => {
                             setRepoTouched(true);
                             setRepoID(value);

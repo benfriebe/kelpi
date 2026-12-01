@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { agentCreateFields } from '../../features/workspaces-actions';
@@ -87,10 +87,23 @@ const typePrompt = (text: string): void => {
     fireEvent.change(prompt(), { target: { value: text } });
 };
 const chip = (id: string): string => screen.getByTestId(`${id}-value`).textContent ?? '';
+/** The open picker's rows (`kit/PickerSheet.tsx`), in the order it lists them. */
+const pickerRows = (id: string): HTMLElement[] => within(screen.getByTestId(`${id}-picker`)).getAllByRole('option');
+/** The way a person picks: a tap on the chip (or field), then a tap on the row. */
 const choose = (id: string, value: string): void => {
-    fireEvent.change(screen.getByTestId(id), { target: { value } });
+    fireEvent.click(screen.getByTestId(id));
+    const row = pickerRows(id).find((option) => option.getAttribute('data-value') === value);
+    if (row === undefined) throw new Error(`${id}'s picker has no ${value}`);
+    fireEvent.click(row);
 };
-const optionLabels = (id: string): string[] => Array.from((screen.getByTestId(id) as HTMLSelectElement).options).map((option) => option.textContent ?? '');
+/** The picker's choices, read off its rows, and the picker closed again. */
+const optionLabels = (id: string): string[] => {
+    fireEvent.click(screen.getByTestId(id));
+    const labels = pickerRows(id).map((row) => row.getAttribute('data-label') ?? '');
+    fireEvent.click(screen.getByTestId(`${id}-picker-close`));
+    return labels;
+};
+const pickedValue = (id: string): string | null => screen.getByTestId(id).getAttribute('data-value');
 
 afterEach(() => {
     cleanup();
@@ -171,7 +184,7 @@ describe('New, Agent', () => {
     it('starts a plain new workspace when "No repository" is chosen', () => {
         const { host } = setup();
         typePrompt('Write release notes');
-        fireEvent.change(screen.getByTestId('phone-create-repo'), { target: { value: '' } });
+        choose('phone-create-repo', '');
         expect(screen.getByTestId('phone-create-where-chip').textContent).toBe('ina new workspace');
         fireEvent.click(screen.getByTestId('phone-create-start'));
         expect(host.sent('createWorkspace')).toEqual([{ name: 'write-release-notes', groupDefaults: false, focus: true, startAgent: 'claude', agentPrompt: 'Write release notes', sendPrompt: true }]);
@@ -208,7 +221,7 @@ describe('New, Agent', () => {
         host.answer('raw:workspace-tab-new', { ok: true, workspace_id: NOTES, pane_id: P_NEW });
         const { props } = setup({ intent: { kind: 'agent', workspace: { hostKey: 'origin', workspaceID: NOTES } }, selection: { host: 'origin', workspaceID: NOTES } }, { host });
         expect(screen.getByTestId('phone-create-where-chip').textContent).toBe('inthis workspace');
-        expect((screen.getByTestId('phone-create-repo') as HTMLSelectElement).disabled).toBe(true);
+        expect((screen.getByTestId('phone-create-repo') as HTMLButtonElement).disabled).toBe(true);
         typePrompt('Why does sync skip empty files?');
         fireEvent.click(screen.getByTestId('phone-create-start'));
         await waitFor(() => {
@@ -276,7 +289,7 @@ describe('New, Agent', () => {
         host.answer('raw:workspace-tab-new', { ok: true, pane_id: P_NEW });
         setup({}, { host });
         fireEvent.click(screen.getByTestId('phone-create-where-chip'));
-        fireEvent.change(screen.getByTestId('phone-create-where-place'), { target: { value: `workspace:${NOTES}` } });
+        choose('phone-create-where-place', `workspace:${NOTES}`);
         expect(screen.getByTestId('phone-create-where-chip').textContent).toBe('innotes');
         expect(screen.queryByTestId('phone-create-name')).toBeNull();
     });
@@ -444,12 +457,90 @@ describe('New, Agent, the group a worktree lands in (device round 3)', () => {
         setup({ intent: { kind: 'agent', workspace: { hostKey: 'origin', workspaceID: API } } });
         expect(chip('phone-create-place')).toBe('paddock');
         expect(chip('phone-create-repo')).toBe('paddock-api');
-        expect((screen.getByTestId('phone-create-place') as HTMLSelectElement).disabled).toBe(true);
-        expect((screen.getByTestId('phone-create-repo') as HTMLSelectElement).disabled).toBe(true);
+        expect((screen.getByTestId('phone-create-place') as HTMLButtonElement).disabled).toBe(true);
+        expect((screen.getByTestId('phone-create-repo') as HTMLButtonElement).disabled).toBe(true);
         cleanup();
         setup({ intent: { kind: 'agent', workspace: { hostKey: 'origin', workspaceID: NOTES } } });
         expect(chip('phone-create-place')).toBe('none');
         expect(chip('phone-create-repo')).toBe('none');
+    });
+});
+
+describe('New’s pickers: the app’s own sheet, not the system’s (device round 3)', () => {
+    it('leaves no native control on the sheet: every chip opens the kit’s picker, which says what each choice is', () => {
+        const host = studio({}, { profiles: ['claude2'] });
+        act(() => {
+            host.host.runtime.store.getState().setDaemonIdentity('phone', { version: '1', build: 'test', pid: 1, home: '/src' });
+        });
+        setup({}, { host });
+        expect(document.querySelector('select')).toBeNull();
+
+        // A host: its status, as a dot and the word Settings uses.
+        fireEvent.click(screen.getByTestId('phone-create-host'));
+        const hostRow = pickerRows('phone-create-host')[0] as HTMLElement;
+        expect(hostRow.textContent).toBe('Studioreachable');
+        expect(hostRow.querySelector('[data-status]')?.getAttribute('data-status')).toBe('connected');
+        fireEvent.click(screen.getByTestId('phone-create-host-picker-close'));
+
+        // A repository: its folder, from the host's home down; the one in use carries the ✓.
+        fireEvent.click(screen.getByTestId('phone-create-repo'));
+        expect(screen.getByTestId('phone-create-repo-picker').getAttribute('data-phone-sheet-detent')).toBe('fit');
+        expect(pickerRows('phone-create-repo').map((row) => row.textContent)).toEqual(['No repository', 'paddock-api~/paddock-api', 'other~/other']);
+        expect(pickerRows('phone-create-repo').find((row) => row.getAttribute('aria-selected') === 'true')?.getAttribute('data-value')).toBe(REPO);
+        fireEvent.click(screen.getByTestId('phone-create-repo-picker-close'));
+
+        // A group: its colour; No group, and a workspace at top level, a hollow ring.
+        fireEvent.click(screen.getByTestId('phone-create-place'));
+        const dots = pickerRows('phone-create-place').map((row) => row.querySelector('[data-group-dot]')?.getAttribute('data-group-dot') ?? null);
+        expect(dots[0]).toBe('none');
+        expect(dots.slice(1, 4).every((dot) => dot !== null && dot.startsWith('#'))).toBe(true);
+        expect(dots[4]).toBe('none');
+        expect(screen.getAllByTestId('phone-create-place-picker-section').map((header) => header.textContent)).toEqual(['In group', 'Nested under']);
+        fireEvent.click(screen.getByTestId('phone-create-place-picker-close'));
+
+        // A profile: the Claude config dir its line sets.
+        fireEvent.click(screen.getByTestId('phone-create-profile'));
+        expect(pickerRows('phone-create-profile').map((row) => row.textContent)).toEqual(['default', 'claude2~/.claude2']);
+        fireEvent.click(screen.getByTestId('phone-create-profile-picker-close'));
+
+        // An agent: the agent's glyph.
+        fireEvent.click(screen.getByTestId('phone-create-agent-kind'));
+        expect(pickerRows('phone-create-agent-kind').every((row) => row.querySelector('[data-glyph="agent"]') !== null)).toBe(true);
+    });
+
+    it('opens a picker over New without moving the caret into anything, and gives focus back to its chip', () => {
+        setup();
+        const chipButton = screen.getByTestId('phone-create-repo');
+        expect(chipButton.getAttribute('aria-haspopup')).toBe('dialog');
+        expect(chipButton.getAttribute('aria-label')).toBe('Repository: paddock-api');
+        fireEvent.click(chipButton);
+        expect(chipButton.getAttribute('aria-expanded')).toBe('true');
+        // Two sheets, the picker last (above New, with a scrim of its own).
+        expect(screen.getAllByRole('dialog').map((dialog) => dialog.getAttribute('aria-label'))).toEqual(['Start something new', 'Repository']);
+        expect(screen.getByTestId('phone-create-repo-picker-scrim')).toBeTruthy();
+        const active = document.activeElement;
+        expect(active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement).toBe(false);
+        choose('phone-create-repo', OTHER_REPO);
+        expect(document.activeElement).toBe(chipButton);
+        expect(chip('phone-create-repo')).toBe('other');
+    });
+
+    it('filters a long list (an existing workspace among many) without raising the keyboard', () => {
+        const host = studio();
+        for (let index = 0; index < 9; index += 1) {
+            host.daemon.dispatch({ type: 'create-workspace', id: `CCCCCCCC-0000-4000-8000-00000000000${String(index)}`, paneID: `EEEEEEEE-0000-4000-8000-00000000000${String(index)}`, name: `spare ${String(index)}`, color: 'blue', now: NOW });
+        }
+        host.sync();
+        setup({}, { host });
+        fireEvent.click(screen.getByTestId('phone-create-where-chip'));
+        fireEvent.click(screen.getByTestId('phone-create-where-place'));
+        const filter = screen.getByTestId('phone-create-where-place-picker-filter');
+        expect(document.activeElement).not.toBe(filter);
+        expect(screen.getAllByTestId('phone-create-where-place-picker-section').map((header) => header.textContent)).toEqual(['An existing workspace']);
+        fireEvent.change(filter, { target: { value: 'notes' } });
+        expect(pickerRows('phone-create-where-place').map((row) => row.getAttribute('data-label'))).toEqual(['notes']);
+        fireEvent.click(pickerRows('phone-create-where-place')[0] as HTMLElement);
+        expect(screen.getByTestId('phone-create-where-chip').textContent).toBe('innotes');
     });
 });
 
@@ -491,7 +582,7 @@ describe('New, Agent, the profile (device round 3)', () => {
         host.sync();
         setup({ intent: { kind: 'agent', workspace: { hostKey: 'origin', workspaceID: NOTES } } }, { host });
         expect(chip('phone-create-profile')).toBe('claude2');
-        expect((screen.getByTestId('phone-create-profile') as HTMLSelectElement).disabled).toBe(true);
+        expect((screen.getByTestId('phone-create-profile') as HTMLButtonElement).disabled).toBe(true);
     });
 });
 
@@ -507,7 +598,7 @@ describe('New, Terminal', () => {
 
     it('opens a terminal in a workspace chosen elsewhere, and shows it', () => {
         const { host, props } = setup({ intent: { kind: 'terminal' } });
-        fireEvent.change(screen.getByTestId('phone-create-terminal-workspace'), { target: { value: NOTES } });
+        choose('phone-create-terminal-workspace', NOTES);
         expect(screen.queryByTestId('phone-create-pane-scratchpad')).toBeNull();
         fireEvent.click(screen.getByTestId('phone-create-open-terminal'));
         expect(props.onOpenWorkspace).toHaveBeenCalledWith('origin', NOTES);
@@ -527,9 +618,9 @@ describe('New, Workspace', () => {
     it('is today’s flow: in the last workspace’s group, with its repository and a worktree, and no agent', async () => {
         const { host, props } = setup({ intent: { kind: 'workspace' } }, { host: studio({ newWorkspaceAgent: 'claude', newWorkspaceSendPrompt: true }) });
         await waitFor(() => {
-            expect((screen.getByTestId('phone-new-workspace-repo') as HTMLSelectElement).value).toBe(REPO);
+            expect(pickedValue('phone-new-workspace-repo')).toBe(REPO);
         });
-        expect((screen.getByTestId('phone-new-workspace-placement') as HTMLSelectElement).value).toBe(`group:${GROUP}`);
+        expect(pickedValue('phone-new-workspace-placement')).toBe(`group:${GROUP}`);
         expect((screen.getByTestId('phone-new-workspace-worktree') as HTMLInputElement).checked).toBe(true);
         fireEvent.change(screen.getByTestId('phone-new-workspace-name'), { target: { value: 'Fix Login' } });
         fireEvent.submit(screen.getByTestId('phone-new-workspace-form'));
@@ -544,7 +635,7 @@ describe('New, Workspace', () => {
     it('offers the host’s profiles, and remembers the one a create used for the next', async () => {
         const host = studio({}, { profiles: ['claude2'] });
         const { props, storage } = setup({ intent: { kind: 'workspace' } }, { host });
-        expect((screen.getByTestId('phone-new-workspace-profile') as HTMLSelectElement).value).toBe('default');
+        expect(pickedValue('phone-new-workspace-profile')).toBe('default');
         expect(optionLabels('phone-new-workspace-profile')).toEqual(['default', 'claude2']);
         choose('phone-new-workspace-profile', 'claude2');
         fireEvent.change(screen.getByTestId('phone-new-workspace-name'), { target: { value: 'Fix Login' } });
@@ -556,7 +647,7 @@ describe('New, Workspace', () => {
         expect(readNewMemory(storage).profiles).toEqual({ origin: 'claude2' });
         cleanup();
         setup({ intent: { kind: 'workspace' } }, { host: studio({}, { profiles: ['claude2'] }), storage: { [PHONE_NEW_KEY]: JSON.stringify(readNewMemory(storage)) } });
-        expect((screen.getByTestId('phone-new-workspace-profile') as HTMLSelectElement).value).toBe('claude2');
+        expect(pickedValue('phone-new-workspace-profile')).toBe('claude2');
     });
 
     it('has no Profile field on a host with no profiles of its own', () => {

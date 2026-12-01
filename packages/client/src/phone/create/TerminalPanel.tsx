@@ -13,9 +13,10 @@ import { useStore } from 'zustand';
 
 import { sidebarWorkspaceOrder } from '@kelpi/daemon/store';
 
+import type { ChromeBucket } from '../../chrome/theme';
 import { tokens } from '../../chrome/tokens';
 import { usePlugins } from '../../plugins/client';
-import type { KelpiRuntime } from '../../state';
+import { selectGroupForWorkspace, type KelpiRuntime } from '../../state';
 import { PhoneGlyph, type PhoneGlyphName } from '../glyphs';
 import { Chip } from '../kit';
 import type { PhoneHostModel, PhoneWorkspaceSelection } from '../model';
@@ -23,6 +24,7 @@ import { PHONE_NEW_PANE_OPTIONS, openPhonePane, type PhoneNewPaneKind } from '..
 import { phoneStyle } from '../style';
 import { defaultCreateHost, type PhoneCreateIntent } from './create-model';
 import { SelectChip, StartButton } from './parts';
+import { hostPickerOptions, workspacePickerOption } from './picker-options';
 
 export interface TerminalPanelProps {
     readonly intent: PhoneCreateIntent;
@@ -35,6 +37,8 @@ export interface TerminalPanelProps {
     readonly onPluginView: (pluginID: string, viewID: string) => void;
     readonly onProblem: (title: string, body: string) => void;
     readonly onClose: () => void;
+    /** The page's light or dark, for the workspaces' avatars in the picker. */
+    readonly bucket?: ChromeBucket | undefined;
 }
 
 const GLYPH: Readonly<Record<PhoneNewPaneKind, PhoneGlyphName>> = {
@@ -118,7 +122,7 @@ export function TerminalPanel(props: TerminalPanelProps): ReactElement {
                         display={host.name}
                         ariaLabel="Host"
                         value={host.key}
-                        options={hosts.map((candidate) => ({ value: candidate.key, label: candidate.name }))}
+                        options={hostPickerOptions(hosts)}
                         onChange={(value) => {
                             setHostKey(value);
                             setWorkspaceChoice(null);
@@ -131,7 +135,13 @@ export function TerminalPanel(props: TerminalPanelProps): ReactElement {
                         ariaLabel="Workspace"
                         value={workspace?.id ?? ''}
                         disabled={workspaces.length === 0}
-                        options={workspaces.map((candidate) => ({ value: candidate.id, label: candidate.name }))}
+                        options={workspaces.map((candidate) =>
+                            workspacePickerOption(candidate, {
+                                value: candidate.id,
+                                group: selectGroupForWorkspace(host.runtime.store.getState(), candidate.id)?.name ?? null,
+                                bucket: props.bucket ?? 'dark'
+                            })
+                        )}
                         onChange={setWorkspaceChoice}
                     />
                 </div>

@@ -380,6 +380,38 @@ function tap(testID: string): void {
     fireEvent.click(screen.getByTestId(testID));
 }
 
+/** A New sheet picker's value, as its chip or field carries it (`create/parts.tsx`). */
+function pickedValue(testID: string): string | null {
+    return screen.getByTestId(testID).getAttribute('data-value');
+}
+
+/** The open picker's rows (`kit/PickerSheet.tsx`). */
+function pickerRows(testID: string): HTMLElement[] {
+    return within(screen.getByTestId(`${testID}-picker`)).getAllByRole('option');
+}
+
+/** A picker's choices, read off its rows, and the picker closed again. */
+function pickerLabels(testID: string): string[] {
+    tap(testID);
+    const labels = pickerRows(testID).map((row) => row.getAttribute('data-label') ?? '');
+    tap(`${testID}-picker-close`);
+    return labels;
+}
+
+/**
+ * Pick the way a person does: a tap on the chip or field, then on the row. The picker is a history
+ * entry of its own, so this waits for the history to come back to the sheet's depth: a traversal
+ * left in flight would land on whatever the test does next.
+ */
+async function pick(testID: string, value: string): Promise<void> {
+    const depth = navHistoryDepth(window.history.state);
+    tap(testID);
+    const row = pickerRows(testID).find((option) => option.getAttribute('data-value') === value);
+    if (row === undefined) throw new Error(`${testID}'s picker has no ${value}`);
+    fireEvent.click(row);
+    await waitFor(() => expect(navHistoryDepth(window.history.state)).toBe(depth));
+}
+
 /** The tray's answer buttons (its foot's Keys, device round 1, is not an answer). */
 function trayAnswers(): HTMLElement[] {
     return within(screen.getByTestId('phone-tray'))
@@ -1009,9 +1041,9 @@ describe('New workspace', () => {
     }
 
     /** The registry reply resolves a promise, so the sheet re-renders a tick after it lands. */
-    async function answerRegistry(h: Harness): Promise<HTMLSelectElement> {
+    async function answerRegistry(h: Harness): Promise<HTMLElement> {
         h.answer('repo-registry', REGISTRY_REPLY);
-        return waitFor(() => screen.getByTestId('phone-new-workspace-repo') as HTMLSelectElement);
+        return waitFor(() => screen.getByTestId('phone-new-workspace-repo'));
     }
 
     it('creates by name on the origin, switches to it and closes', async () => {
@@ -1048,13 +1080,12 @@ describe('New workspace', () => {
     it('opens in the last workspace’s group, with the group’s repository and worktree switch, and the names following', async () => {
         const h = setup({ state: groupedState() });
         openSheet();
-        const placement = screen.getByTestId('phone-new-workspace-placement') as HTMLSelectElement;
-        expect(placement.value).toBe(`group:${G1}`);
-        expect([...placement.options].map((option) => option.textContent)).toEqual(['No group', 'Client', 'docs', 'dev (Client)']);
-        const repo = await answerRegistry(h);
+        expect(pickedValue('phone-new-workspace-placement')).toBe(`group:${G1}`);
+        expect(pickerLabels('phone-new-workspace-placement')).toEqual(['No group', 'Client', 'docs', 'dev (Client)']);
+        await answerRegistry(h);
         // The group's defaults land a render after the registry does; under load that is a while.
         await waitFor(() => {
-            expect(repo.value).toBe(R1);
+            expect(pickedValue('phone-new-workspace-repo')).toBe(R1);
         });
         expect((screen.getByTestId('phone-new-workspace-worktree') as HTMLInputElement).checked).toBe(true);
         expect((screen.getByTestId('phone-new-workspace-update-main') as HTMLInputElement).checked).toBe(true);
@@ -1080,11 +1111,11 @@ describe('New workspace', () => {
         const h = setup({ state: groupedState() });
         openSheet();
         await answerRegistry(h);
-        fireEvent.change(screen.getByTestId('phone-new-workspace-placement'), { target: { value: `parent:${W2}` } });
-        expect((screen.getByTestId('phone-new-workspace-repo') as HTMLSelectElement).value).toBe('');
+        await pick('phone-new-workspace-placement', `parent:${W2}`);
+        expect(pickedValue('phone-new-workspace-repo')).toBe('');
         expect(screen.queryByTestId('phone-new-workspace-worktree')).toBeNull();
-        fireEvent.change(screen.getByTestId('phone-new-workspace-placement'), { target: { value: `parent:${W1}` } });
-        expect((screen.getByTestId('phone-new-workspace-repo') as HTMLSelectElement).value).toBe(R1);
+        await pick('phone-new-workspace-placement', `parent:${W1}`);
+        expect(pickedValue('phone-new-workspace-repo')).toBe(R1);
         fireEvent.change(screen.getByTestId('phone-new-workspace-name'), { target: { value: 'child' } });
         submit();
         expect(created(h)).toMatchObject({ name: 'child', parent: W1, worktree: 'child' });
@@ -1095,8 +1126,8 @@ describe('New workspace', () => {
         const h = setup({ state: groupedState() });
         openSheet();
         await answerRegistry(h);
-        fireEvent.change(screen.getByTestId('phone-new-workspace-placement'), { target: { value: 'top' } });
-        fireEvent.change(screen.getByTestId('phone-new-workspace-repo'), { target: { value: R1 } });
+        await pick('phone-new-workspace-placement', 'top');
+        await pick('phone-new-workspace-repo', R1);
         expect((screen.getByTestId('phone-new-workspace-worktree') as HTMLInputElement).checked).toBe(false);
         expect(screen.queryByTestId('phone-new-workspace-worktree-fields')).toBeNull();
         fireEvent.change(screen.getByTestId('phone-new-workspace-name'), { target: { value: 'notes' } });
@@ -1121,8 +1152,7 @@ describe('New workspace', () => {
         });
         openSheet();
         expect(screen.getByTestId('phone-new-workspace-host').textContent).toBe('On studio');
-        const placement = screen.getByTestId('phone-new-workspace-placement') as HTMLSelectElement;
-        expect([...placement.options].map((option) => option.textContent)).toEqual(['No group', 'remote-ws']);
+        expect(pickerLabels('phone-new-workspace-placement')).toEqual(['No group', 'remote-ws']);
         fireEvent.change(screen.getByTestId('phone-new-workspace-name'), { target: { value: 'remote-api' } });
         submit();
         await waitFor(() => {
@@ -1251,6 +1281,84 @@ describe('Search and New', () => {
         setup({ landing: true });
         expect(focusedInTheTap('phone-new')).toBe('phone-create-prompt');
         expect(screen.getByTestId('phone-shell').getAttribute('data-phone-sheet')).toBe('new');
+    });
+
+    describe('New’s pickers: a sheet of the app’s own over New (device round 3)', () => {
+        const depth = (): number => navHistoryDepth(window.history.state);
+        const shellSays = (attribute: string): string | null => screen.getByTestId('phone-shell').getAttribute(attribute);
+        // A traversal a test before this block left behind lands on nobody, not on this block's shell.
+        beforeEach(async () => {
+            await new Promise((resolve) => setTimeout(resolve, 30));
+        });
+
+        it('is a history entry of its own: the back gesture closes the picker and leaves New open, and the next one closes New', async () => {
+            setup({ landing: true });
+            await waitFor(() => expect(depth()).toBe(0));
+            tap('phone-new');
+            await waitFor(() => expect(depth()).toBe(1));
+            const chip = screen.getByTestId('phone-create-agent-kind');
+            expect(chip.getAttribute('aria-haspopup')).toBe('dialog');
+            expect(chip.getAttribute('aria-expanded')).toBe('false');
+            tap('phone-create-agent-kind');
+            expect(screen.getByTestId('phone-create-agent-kind-picker')).toBeTruthy();
+            expect(chip.getAttribute('aria-expanded')).toBe('true');
+            expect(shellSays('data-phone-sheet')).toBe('new');
+            expect(shellSays('data-phone-picker')).toBe('true');
+            await waitFor(() => expect(depth()).toBe(2));
+
+            act(() => {
+                window.history.back();
+            });
+            await waitFor(() => expect(screen.queryByTestId('phone-create-agent-kind-picker')).toBeNull());
+            expect(screen.getByTestId('phone-create-sheet')).toBeTruthy();
+            expect(shellSays('data-phone-sheet')).toBe('new');
+            expect(shellSays('data-phone-picker')).toBe('false');
+            expect(depth()).toBe(1);
+
+            act(() => {
+                window.history.back();
+            });
+            await waitFor(() => expect(screen.queryByTestId('phone-create-sheet')).toBeNull());
+            expect(screenOf()).toBe('inbox');
+            await waitFor(() => expect(depth()).toBe(0));
+        });
+
+        it('picks on a row’s tap, closes only the picker and takes only its entry back, with focus on the chip', async () => {
+            setup({ landing: true });
+            await waitFor(() => expect(depth()).toBe(0));
+            tap('phone-new');
+            tap('phone-create-agent-kind');
+            await waitFor(() => expect(depth()).toBe(2));
+            const codex = pickerRows('phone-create-agent-kind').find((row) => row.getAttribute('data-value') === 'codex');
+            fireEvent.click(codex as HTMLElement);
+            expect(screen.queryByTestId('phone-create-agent-kind-picker')).toBeNull();
+            expect(screen.getByTestId('phone-create-agent-kind-value').textContent).toBe('Codex');
+            expect(document.activeElement).toBe(screen.getByTestId('phone-create-agent-kind'));
+            await waitFor(() => expect(depth()).toBe(1));
+            expect(screen.getByTestId('phone-create-sheet')).toBeTruthy();
+            // The prompt kept the draft and New kept its place: nothing else moved.
+            expect(shellSays('data-phone-sheet')).toBe('new');
+        });
+
+        it('closes on Escape and its scrim the same way, and Cancel on New afterwards closes New', async () => {
+            setup({ landing: true });
+            await waitFor(() => expect(depth()).toBe(0));
+            tap('phone-new');
+            tap('phone-create-agent-kind');
+            await waitFor(() => expect(depth()).toBe(2));
+            fireEvent.keyDown(screen.getByTestId('phone-create-agent-kind-picker-panel'), { key: 'Escape' });
+            expect(screen.queryByTestId('phone-create-agent-kind-picker')).toBeNull();
+            expect(screen.getByTestId('phone-create-sheet')).toBeTruthy();
+            await waitFor(() => expect(depth()).toBe(1));
+            tap('phone-create-agent-kind');
+            await waitFor(() => expect(depth()).toBe(2));
+            tap('phone-create-agent-kind-picker-scrim');
+            expect(screen.getByTestId('phone-create-sheet')).toBeTruthy();
+            await waitFor(() => expect(depth()).toBe(1));
+            tap('phone-create-cancel');
+            await waitFor(() => expect(depth()).toBe(0));
+            expect(screenOf()).toBe('inbox');
+        });
     });
 
     it('runs Search’s "New agent here" into New, on Agent, in this workspace', () => {

@@ -1,27 +1,24 @@
 /**
  * The New sheet's small parts, at the kit's sizes (DESIGN.md §5) and in its colours: a chip that
- * is a native picker, a switch that is a real checkbox, a labelled field, the Start button.
+ * opens a picker, a picker as a full-width field, a switch that is a real checkbox, a labelled
+ * field, the Start button.
  *
- * The pickers are native `<select>`s laid invisibly over a chip: on a phone that opens the
- * system's own wheel or list, at the system's own size, which no hand-built menu matches (the
- * rule A1's New workspace sheet already followed). The switch is a real checkbox under its track,
- * so it toggles from a tap, a label, a keyboard and a screen reader alike.
+ * The pickers open the kit's own picker sheet (`kit/PickerSheet.tsx`), stacked over New, never the
+ * system's: on Android a native `<select>` raised the system's own dialog, which looked nothing
+ * like the app and could say no more than one line per choice (device round 3, the owner: "can we
+ * build our own sheet instead of using the native ones"). The sheet's file says what it does
+ * instead. The switch is a real checkbox under its track, so it toggles from a tap, a label, a
+ * keyboard and a screen reader alike.
  */
 
-import type { ReactElement, ReactNode, Ref } from 'react';
+import { useRef, type ReactElement, type ReactNode, type Ref } from 'react';
 
 import { tokens } from '../../chrome/tokens';
+import { PhoneGlyph } from '../glyphs';
+import { PickerSheet, pickerOptions, usePickerState, type PickerEntry } from '../kit';
 import { phoneStyle } from '../style';
 
-export interface PickerOption {
-    readonly value: string;
-    readonly label: string;
-}
-
-export interface PickerGroup {
-    readonly label: string;
-    readonly options: readonly PickerOption[];
-}
+export type { PickerEntry, PickerGroup, PickerOption } from '../kit';
 
 export interface SelectChipProps {
     readonly testID: string;
@@ -29,10 +26,10 @@ export interface SelectChipProps {
     readonly label: string;
     /** What the chip says the choice is. */
     readonly display: string;
-    /** The picker's accessible name ("Host", "Repository"). */
+    /** What is being picked ("Host", "Repository"): the chip's accessible name and the picker's title. */
     readonly ariaLabel: string;
     readonly value: string;
-    readonly options: readonly (PickerOption | PickerGroup)[];
+    readonly options: readonly PickerEntry[];
     readonly onChange: (value: string) => void;
     readonly disabled?: boolean | undefined;
 }
@@ -45,45 +42,70 @@ export interface SelectChipProps {
 const CHIP_TARGET = 'relative flex h-[44px] max-w-full min-w-0 shrink-0 items-center';
 const CHIP_PILL = 'flex h-[36px] max-w-full min-w-0 items-center gap-[6px] overflow-hidden rounded-full border px-3 text-[13.5px] font-medium';
 
-/** A chip whose tap opens the system's picker. */
+/**
+ * The picker a chip or a field opens: its own stack entry (`usePickerState`), and a pick that
+ * closes it and reports a CHANGE, as a native select did (the current row again changes nothing).
+ */
+function usePicker(props: { readonly value: string; readonly onChange: (value: string) => void }): {
+    readonly open: boolean;
+    readonly show: () => void;
+    readonly hide: () => void;
+    readonly pick: (value: string) => void;
+} {
+    const picker = usePickerState();
+    return {
+        open: picker.open,
+        show: picker.show,
+        hide: picker.hide,
+        pick: (value) => {
+            picker.hide();
+            if (value !== props.value) props.onChange(value);
+        }
+    };
+}
+
+/** A chip whose tap opens the kit's picker sheet over New. */
 export function SelectChip(props: SelectChipProps): ReactElement {
+    const picker = usePicker(props);
+    const chipRef = useRef<HTMLButtonElement | null>(null);
+    const disabled = props.disabled === true;
     return (
-        <label data-testid={`${props.testID}-chip`} className={CHIP_TARGET} style={{ opacity: props.disabled === true ? 0.5 : 1 }}>
-            <span className={CHIP_PILL} style={{ background: phoneStyle.card, borderColor: phoneStyle.raisedBorder, color: tokens.textPrimary }}>
-                <span className="shrink-0" style={{ color: tokens.textSecondary }}>
-                    {props.label}
-                </span>
-                <span data-testid={`${props.testID}-value`} className="min-w-0 truncate">
-                    {props.display}
-                </span>
-            </span>
-            <select
+        <>
+            <button
+                ref={chipRef}
+                type="button"
                 data-testid={props.testID}
-                aria-label={props.ariaLabel}
-                value={props.value}
-                disabled={props.disabled ?? false}
-                // 16 px, so iOS does not zoom the page to the picker. It covers the whole target, not just the pill.
-                className="absolute inset-0 h-full w-full cursor-pointer appearance-none opacity-0"
-                style={{ fontSize: 16 }}
-                onChange={(event) => props.onChange(event.target.value)}
+                // The value picked, for a test or an audit to read as a select's `value` was.
+                data-value={props.value}
+                // The name says what it picks and what it is now: "Repository: paddock-api".
+                aria-label={`${props.ariaLabel}: ${props.display}`}
+                aria-haspopup="dialog"
+                aria-expanded={picker.open}
+                disabled={disabled}
+                className={CHIP_TARGET}
+                style={{ opacity: disabled ? 0.5 : 1, cursor: disabled ? 'default' : 'pointer' }}
+                onClick={picker.show}
             >
-                {props.options.map((entry) =>
-                    'options' in entry ? (
-                        <optgroup key={entry.label} label={entry.label}>
-                            {entry.options.map((option) => (
-                                <option key={option.value} value={option.value}>
-                                    {option.label}
-                                </option>
-                            ))}
-                        </optgroup>
-                    ) : (
-                        <option key={entry.value} value={entry.value}>
-                            {entry.label}
-                        </option>
-                    )
-                )}
-            </select>
-        </label>
+                <span data-testid={`${props.testID}-chip`} className={CHIP_PILL} style={{ background: phoneStyle.card, borderColor: phoneStyle.raisedBorder, color: tokens.textPrimary }}>
+                    <span className="shrink-0" style={{ color: tokens.textSecondary }}>
+                        {props.label}
+                    </span>
+                    <span data-testid={`${props.testID}-value`} className="min-w-0 truncate">
+                        {props.display}
+                    </span>
+                </span>
+            </button>
+            <PickerSheet
+                open={picker.open}
+                title={props.ariaLabel}
+                testID={`${props.testID}-picker`}
+                value={props.value}
+                options={props.options}
+                onPick={picker.pick}
+                onClose={picker.hide}
+                returnFocus={chipRef}
+            />
+        </>
     );
 }
 
@@ -184,43 +206,61 @@ export function Field(props: FieldProps): ReactElement {
     );
 }
 
-/** A labelled native picker as a full-width field (the Workspace kind's Location and Repository). */
+/**
+ * A labelled picker as a full-width field (the Workspace kind's Location, Profile and Repository):
+ * the current choice with its mark, a chevron, and the kit's picker sheet on a tap. The label is
+ * the picker's title.
+ */
 export function SelectField(props: {
     readonly testID: string;
     readonly label: string;
     readonly value: string;
-    readonly options: readonly (PickerOption | PickerGroup)[];
+    readonly options: readonly PickerEntry[];
     readonly onChange: (value: string) => void;
 }): ReactElement {
+    const picker = usePicker(props);
+    const fieldRef = useRef<HTMLButtonElement | null>(null);
+    const current = pickerOptions(props.options).find((option) => option.value === props.value);
     return (
-        <label className="flex min-w-0 flex-col gap-[6px]">
+        <div className="flex min-w-0 flex-col gap-[6px]">
             <span className="text-[12.5px] font-bold tracking-[0.06em] uppercase" style={{ color: tokens.textTertiary }}>
                 {props.label}
             </span>
-            <select
+            <button
+                ref={fieldRef}
+                type="button"
                 data-testid={props.testID}
-                className="h-[46px] min-w-0 rounded-[14px] border px-[12px] text-[16px] outline-none"
+                data-value={props.value}
+                aria-label={`${props.label}: ${current?.label ?? 'none'}`}
+                aria-haspopup="dialog"
+                aria-expanded={picker.open}
+                className="flex h-[46px] min-w-0 items-center gap-[10px] rounded-[14px] border pr-[10px] pl-[14px] text-left text-[16px]"
                 style={{ background: phoneStyle.card, borderColor: phoneStyle.raisedBorder, color: tokens.textPrimary }}
-                value={props.value}
-                onChange={(event) => props.onChange(event.target.value)}
+                onClick={picker.show}
             >
-                {props.options.map((entry) =>
-                    'options' in entry ? (
-                        <optgroup key={entry.label} label={entry.label}>
-                            {entry.options.map((option) => (
-                                <option key={option.value} value={option.value}>
-                                    {option.label}
-                                </option>
-                            ))}
-                        </optgroup>
-                    ) : (
-                        <option key={entry.value} value={entry.value}>
-                            {entry.label}
-                        </option>
-                    )
+                {current?.mark === undefined || current.mark === null ? null : (
+                    <span aria-hidden className="flex shrink-0 items-center justify-center" style={{ color: tokens.textSecondary }}>
+                        {current.mark}
+                    </span>
                 )}
-            </select>
-        </label>
+                <span data-testid={`${props.testID}-value`} className="min-w-0 flex-1 truncate">
+                    {current?.label ?? ''}
+                </span>
+                <span aria-hidden className="shrink-0" style={{ color: tokens.textTertiary }}>
+                    <PhoneGlyph name="chevron-down" size={18} weight={2} />
+                </span>
+            </button>
+            <PickerSheet
+                open={picker.open}
+                title={props.label}
+                testID={`${props.testID}-picker`}
+                value={props.value}
+                options={props.options}
+                onPick={picker.pick}
+                onClose={picker.hide}
+                returnFocus={fieldRef}
+            />
+        </div>
     );
 }
 

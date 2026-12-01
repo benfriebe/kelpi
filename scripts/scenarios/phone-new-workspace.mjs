@@ -16,9 +16,12 @@
  *   2. Create makes the worktree workspace in the group and the phone shows it
  *   3. the same name again is refused inline, and the sheet stays open
  *   4. Nested under a top-level workspace creates a child with no group and no repository
- *   5. Agent: the prompt has the caret as New opens; Start makes a worktree named after the prompt
- *      in the repository's group, off the fetched main, and starts the agent with the prompt sent
- *      (a stand-in agent, `scripts/fixtures/fake-codex.cjs`, never a real one)
+ *   5. Agent: the prompt has the caret as New opens; the Group chip names the repository's group
+ *      and every chip is a 44 pt target; the Profile chip lists the config's profile; the Where
+ *      editor opens on screen with no field taking the caret (device round 3: its keyboard covered
+ *      it); Start makes a worktree named after the prompt in that group, off the fetched main, and
+ *      starts the agent with the prompt sent, in a pane spawned under the chosen profile (a
+ *      stand-in agent, `scripts/fixtures/fake-codex.cjs`, never a real one)
  *   6. Search: its field has the caret as it opens, and Return opens the top result
  */
 
@@ -42,6 +45,12 @@ export const windowPlacement = 'offscreen';
 
 const GROUP = 'App Team';
 const PLACE_KEY = 'kelpi.phone.last-place';
+/** The New sheet's memory (`create/create-memory.ts`): the place and profile a start used. */
+const NEW_KEY = 'kelpi.phone.new';
+/** A profile the sandbox's config defines for this scenario, and the variable it sets in a pane. */
+const PROFILE = 'scenario-alt';
+const PROFILE_VAR = 'KELPI_SCENARIO_PROFILE';
+const PROFILE_VALUE = 'alt';
 const FIXTURE = 'scripts/fixtures/fake-codex.cjs';
 const PROMPT = 'Add a "rest days" field to each paddock';
 
@@ -167,10 +176,19 @@ export default async function ({ page, cli, sandbox, rec, d, sleep, repoRoot }) 
             '# Test fixture: the fake agent, with a state directory of its own for this launch.\n' +
             `dir=${sq(path.join(agentRoot, 'launch-'))}"$$"\n` +
             `echo "$dir" >> ${sq(launches)}\n` +
+            '# The profile the pane was spawned under: its name, and the variable the profile sets.\n' +
+            `printf '%s %s' "\${KELPI_PROFILE:-none}" "\${${PROFILE_VAR}:-unset}" > "$dir.profile"\n` +
             `KELPI_FAKE_AGENT_DIR="$dir" exec ${sq(process.execPath)} ${sq(path.join(repoRoot, FIXTURE))} "$@"\n`,
         { mode: 0o755 }
     );
     const launchDirs = () => fs.readFileSync(launches, 'utf8').split('\n').filter(Boolean);
+    const launchProfile = (dir) => {
+        try {
+            return fs.readFileSync(`${dir}.profile`, 'utf8');
+        } catch {
+            return null;
+        }
+    };
     const fakeState = (dir) => {
         try {
             return JSON.parse(fs.readFileSync(path.join(dir, 'state.json'), 'utf8'));
@@ -179,9 +197,13 @@ export default async function ({ page, cli, sandbox, rec, d, sleep, repoRoot }) 
         }
     };
     const originalConfig = fs.readFileSync(sandbox.configPath, 'utf8');
-    fs.writeFileSync(sandbox.configPath, `${originalConfig.replace(/\n?$/, '\n')}agent-claude-command = ${wrapper}\nagent-codex-command = ${wrapper}\n`);
+    fs.writeFileSync(
+        sandbox.configPath,
+        `${originalConfig.replace(/\n?$/, '\n')}agent-claude-command = ${wrapper}\nagent-codex-command = ${wrapper}\nprofile = ${PROFILE}:${PROFILE_VAR}=${PROFILE_VALUE}\n`
+    );
 
     const savedPlace = await page.eval(`localStorage.getItem('${PLACE_KEY}')`);
+    const savedNew = await page.eval(`localStorage.getItem('${NEW_KEY}')`);
     try {
         await page.eval(`localStorage.setItem('${PLACE_KEY}', JSON.stringify({ host: 'origin', workspaceID: '${dev.workspace_id}' }))`);
         await page.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
@@ -298,15 +320,23 @@ export default async function ({ page, cli, sandbox, rec, d, sleep, repoRoot }) 
                     await page.eval(`(() => {
                         const q = (id) => document.querySelector('[data-testid="' + id + '"]');
                         const start = q('phone-create-start')?.getBoundingClientRect();
+                        const editor = q('phone-create-where-editor')?.getBoundingClientRect();
+                        const active = document.activeElement;
                         return JSON.stringify({
                             open: q('phone-create-sheet') !== null,
+                            group: q('phone-create-place-value')?.textContent ?? null,
                             repo: q('phone-create-repo-value')?.textContent ?? null,
                             where: q('phone-create-where-chip')?.textContent ?? null,
                             agent: q('phone-create-agent-kind-value')?.textContent ?? null,
+                            profile: q('phone-create-profile-value')?.textContent ?? null,
+                            profiles: Array.from(q('phone-create-profile')?.options ?? []).map((o) => o.value),
                             send: q('phone-create-send')?.checked ?? null,
                             name: q('phone-create-name')?.value ?? null,
                             error: q('phone-create-error')?.innerText ?? null,
-                            startVisible: start !== undefined && start.height > 0 && start.bottom <= window.innerHeight
+                            startVisible: start !== undefined && start.height > 0 && start.bottom <= window.innerHeight,
+                            editorVisible: editor !== undefined && editor.height > 0 && editor.top >= 0 && editor.bottom <= window.innerHeight,
+                            typing: active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement ? active.getAttribute('data-testid') : null,
+                            chipHeights: Array.from(document.querySelectorAll('[data-testid="phone-create-chips"] > *')).map((c) => Math.round(c.getBoundingClientRect().height))
                         });
                     })()`)
                 )
@@ -314,14 +344,27 @@ export default async function ({ page, cli, sandbox, rec, d, sleep, repoRoot }) 
         const agentReady = await d.settle(async () => (await chips()).repo === 'app', { ceilingMs: 5_000, intervalMs: 150 });
         const agentChips = await chips();
         rec.check(
-            'the chips open on the group’s repository, a new worktree from main and Claude Code, Send the prompt now on, and Start on screen',
-            agentReady && agentChips.where === 'innew worktree from main' && agentChips.agent === 'Claude Code' && agentChips.send === true && agentChips.startVisible === true,
+            'the chips open on the group and its repository, a new worktree from main and Claude Code, Send the prompt now on, and Start on screen',
+            agentReady &&
+                agentChips.group === GROUP &&
+                agentChips.where === 'innew worktree from main' &&
+                agentChips.agent === 'Claude Code' &&
+                agentChips.send === true &&
+                agentChips.startVisible === true,
             JSON.stringify(agentChips)
         );
+        rec.check('every chip is a 44 pt thumb target', agentChips.chipHeights.length >= 5 && agentChips.chipHeights.every((height) => height >= 44), JSON.stringify(agentChips.chipHeights));
+        // The config's profile reaches the phone through the settings snapshot, `default` first.
+        const profiled = await d.settle(async () => (await chips()).profiles.includes(PROFILE), { ceilingMs: 10_000, intervalMs: 200 });
+        const profileChips = await chips();
+        rec.check('the Profile chip lists default, then the config’s profile', profiled && profileChips.profiles[0] === 'default', JSON.stringify(profileChips));
+        await choose('phone-create-profile', PROFILE);
         await page.tap(sel('phone-create-where-chip'));
         const named = await d.settle(async () => (await chips()).name === 'add-rest-days-field', { ceilingMs: 3_000, intervalMs: 100 });
-        rec.check('the Where chip shows the name the prompt gave the worktree and its branch', named, JSON.stringify(await chips()));
-        await page.eval(`document.activeElement?.blur()`);
+        const editing = await chips();
+        rec.check('the Where chip shows the name the prompt gave the worktree and its branch', named, JSON.stringify(editing));
+        // Device round 3: the editor is opened to be read, so the keyboard must not come up over it.
+        rec.check('the Where editor opens on screen with no field taking the caret (no keyboard)', editing.typing === null && editing.editorVisible === true, JSON.stringify(editing));
         await sleep(200);
         await rec.shot(page, 'phone-new-agent');
         const launchesBefore = launchDirs().length;
@@ -356,6 +399,8 @@ export default async function ({ page, cli, sandbox, rec, d, sleep, repoRoot }) 
             launched && JSON.stringify(launchState?.argv) === JSON.stringify([`${PROMPT} `]) && launchState?.pastes === 0,
             JSON.stringify(launchState)
         );
+        const spawnedUnder = launched ? launchProfile(launchDirs()[launchesBefore] ?? '') : null;
+        rec.check('the agent’s pane was spawned under the profile the chip chose', spawnedUnder === `${PROFILE} ${PROFILE_VALUE}`, String(spawnedUnder));
         await sleep(400);
         await rec.shot(page, 'phone-new-agent-started');
 
@@ -389,6 +434,7 @@ export default async function ({ page, cli, sandbox, rec, d, sleep, repoRoot }) 
         await page.eval(savedPlace === null ? `localStorage.removeItem('${PLACE_KEY}')` : `localStorage.setItem('${PLACE_KEY}', ${JSON.stringify(savedPlace)})`);
         // The bottom bar's choice is the phone's too: the next phone scenario opens on the Inbox.
         await page.eval(`localStorage.removeItem('kelpi.phone.root')`);
+        await page.eval(savedNew === null ? `localStorage.removeItem('${NEW_KEY}')` : `localStorage.setItem('${NEW_KEY}', ${JSON.stringify(savedNew)})`);
         for (const id of created.reverse()) await cli.run(['workspace', 'delete', id, '--force']);
     }
 }

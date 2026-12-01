@@ -316,6 +316,30 @@ Notifications section (`settings/PhoneNotificationsSection.tsx`) turns push on a
   the phone's bottom chrome: the bottom bar, the snackbar, and in a session the toolbar, the dock
   and the key bar, each of which carries `data-toast-floor` (`chrome/toast-floor.ts`). A desktop
   window keeps every toast in its corner.
+- **What a push says.** An agent's push names the workspace and says what the agent wants,
+  because a locked phone has nothing else to go on: the desktop banner's "Claude Code" over
+  "Claude needs your permission to use Bash" names neither. The host words it
+  (`daemon/src/push/words.ts`, agent-lifecycle.md §7.8); the worker shows `title` and `body` as
+  they come, and the payload's shape is unchanged.
+  - **Title:** the workspace's name ("deploy"), or "parent › child" for a nested one while that
+    fits in 40 characters, else the child's name alone. A workspace deleted before the push is
+    built keeps the event's own title.
+  - **Body:** for a permission prompt, what it asks: "Claude wants to run ./scripts/deploy.sh
+    staging-113443", "Claude wants to edit src/app.ts", "Claude asks: Which runner?". That needs
+    Claude's PermissionRequest hook (`kelpi event permission-request`); with only the
+    Notification hook the host knows Claude's own words, and the body is those ("Claude needs
+    your permission to use Bash"). A command is put on one line and cut at 160 characters, a
+    path at 80 from its start. A finished turn is "Claude is waiting for input", an error
+    "Claude stopped with an error: …", any other agent notification its own body, with the
+    banner's title in front when the body does not already name it ("Codex: Approval requested:
+    Bash").
+  - **Unchanged:** a program's own OSC notification and a csv save failure are pushed as before,
+    with their own title and body: no agent stands behind them, and a csv notice's title is its
+    message ("Couldn't save data.csv"). The desktop banners keep the event's words, and the
+    `kelpi-<paneID>` tag still makes a newer push for a pane replace the older one.
+  - **On a lock screen** a command shows to whoever holds the phone, unless the phone hides
+    notification content while locked (Android's "Hide sensitive content", iOS's "Show
+    Previews: When Unlocked").
 - **A tap opens the pane.** The service worker writes the target down in cache storage
   (`kelpi-push-open`, taken by the shell on load and on coming back on screen, for at most a
   minute), then focuses an open window and posts the target to it, or opens a fresh one on

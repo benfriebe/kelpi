@@ -398,7 +398,11 @@ The one agent hook verb with a reply (#388, wire-protocol.md §6.1.1), in
 2a. #483: open the prompt in the pane's turn memory, keyed `agentPromptKey(agent_id, tool_name,
    tool_input)` (agent-lifecycle.md §5.11), before the provider is asked. A delivered `allow` or
    `deny` closes it again after the reply (no prompt is shown); an abstain, or a decision the CLI
-   was no longer there for, leaves it open for the tool's `resume` to answer.
+   was no longer there for, leaves it open for the tool's `resume` to answer. Beside it, what the
+   prompt asks in one bounded sentence ("Claude wants to run npm test", `push/words.ts`
+   `promptAsk`), for the phone push of the `permission_prompt` notification that follows
+   (agent-lifecycle.md §7.8); it goes when the prompt closes, and the tool input itself is not
+   kept.
 3. Build the `decide` args from the request (`toolName`, `toolInput`, and `mcpServer`, `cwd`,
    `permissionMode` when present) and the pane (`paneID`, `workspaceID`, `agent` = the pane's
    agent kind, default `claude`). `sessionID` is the line's own `session_id` when it carried

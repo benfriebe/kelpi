@@ -757,7 +757,9 @@ starts every pane empty. It is forgotten when its pane is in no workspace any mo
 (`:2158`). The machine takes it in its context and returns the next one, so every rule below
 is in `packages/core/src/agent/machine.ts`; the hook handlers and the WS status verbs both apply
 events through `dispatchAgentEvent`, which previews, dispatches the same transition with the
-same memory, and stores the result.
+same memory, and stores the result. Beside the memory, and outside the machine, `AgentTurns`
+also keeps what the pane's latest permission request asks, as one sentence, for as long as that
+prompt is open: the phone push's body (§7.8).
 
 **The prompt identity.** A subagent's or teammate's hooks carry the parent's `session_id` (plus
 an `agent_id`), and so do the main agent's parallel tool calls, so a session cannot say which
@@ -1501,6 +1503,32 @@ A phone whose page is closed, in the background or locked has no socket to hear 
   the `kelpi-<paneID>` dedupe key (the phone replaces per pane, as §7.5 does) and `host` is the
   phone's own key for this host, echoed from its registration. A long body is cut to fit one
   4 KB record; the routing never is.
+- **What an agent's push says** (`push/words.ts`). The `title` and `body` of a §7.1 to §7.3
+  notification are the push's own; the broadcast, and so every window's banner, keeps the
+  event's. The hook handler hands them over beside the broadcast (`BroadcastOptions.push` in
+  `seams.ts`: the pane's agent kind, and what an open permission prompt asks), and `broadcast`
+  builds the words once, so the 30 s second look below re-sends the same ones.
+  - `title`: the workspace's name, looked up by id when the push is built; "parent › child"
+    for a nested workspace while that fits in 40 characters (`PUSH_TITLE_MAX`), else the
+    child's name alone, because the child's name says which workspace is asking. A workspace
+    already gone keeps the event's title.
+  - `body` of a `permission_prompt` notification: what the prompt asks, when Claude's
+    PermissionRequest reached the daemon for it and it is still open (§5.11).
+    `permission-request` turns the tool and its input into a sentence (`promptAsk`: "Claude
+    wants to run <command>", "wants to edit <path>", "asks: <question>", "wants to use <tool>"
+    for any other tool), a command on one line and cut at 160 characters, a path relative to
+    the request's `cwd` and cut from its start at 80. Only that sentence is kept, beside the
+    open prompt in the turn memory (`AgentTurns.asked`), and it goes when the prompt closes.
+    The latest request wins, and only a `permission_prompt` notification uses it: a pane with
+    no `resume` hook keeps an answered prompt open until the turn ends, and a later
+    notification of another type must not be described as that prompt. With no request heard,
+    the body is Claude's own text.
+  - `body` otherwise: a finished turn's is "<Agent> is waiting for input", an error's "<Agent>
+    stopped with an error: <message>" ("Agent Error: <message>" when the agent is unknown), any
+    other agent notification's its own, with the event's title in front when the body does not
+    name it (Codex's "Approval requested: Bash" becomes "Codex: Approval requested: Bash").
+  - A notification without those facts (§7.4's OSC, a csv save failure) is pushed with its own
+    title and body.
 - **Who is skipped.** A phone whose connection to this daemon is open, has said its page is on
   screen (`push-presence`, or `push-subscribe`'s `visible`) and has sent anything in the last
   45 s. The silence rule is for iOS, which keeps a suspended web app's TCP connection open with

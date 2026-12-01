@@ -44,7 +44,7 @@ export type PhonePlacement =
 
 export const TOP_PLACEMENT: PhonePlacement = { kind: 'top' };
 
-/** One `<select>` value per placement, so the picker is a single native control. */
+/** One value per placement, so a placement is one choice in one picker (`kit/PickerSheet.tsx`). */
 export function placementValue(placement: PhonePlacement): string {
     if (placement.kind === 'group') return `group:${placement.groupID}`;
     if (placement.kind === 'parent') return `parent:${placement.workspaceID}`;
@@ -126,7 +126,7 @@ export function livePlacement(placement: PhonePlacement, options: PhonePlacement
     return placement;
 }
 
-/** One entry of a placement picker: an option, or a titled run of them (a native `<optgroup>`). */
+/** One entry of a placement picker: an option, or a titled run of them (a section of the picker). */
 export type PlacementChoice =
     | { readonly value: string; readonly label: string }
     | { readonly label: string; readonly options: readonly { readonly value: string; readonly label: string }[] };

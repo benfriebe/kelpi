@@ -50,7 +50,7 @@ prototype's Reply screen has it; Back's label, the pane's actions and Rename tak
 ## Navigation
 
 The phone has one road (`nav.ts`): two roots, a stack of screens pushed over the root, and at most
-one sheet, always on top.
+one sheet, always on top, with at most one picker over that sheet.
 
 - **Roots.** Inbox and Workspaces, chosen on the bottom bar. Switching roots is not a push and
   leaves nothing in the history. The root is remembered (`kelpi.phone.root`).
@@ -69,6 +69,10 @@ one sheet, always on top.
 - **Sheets.** One at a time. A sheet opened from a sheet takes its place (the pane's actions to
   Rename, the switcher to a tab's actions), and a sheet that opens a screen gives its place to
   that screen.
+- **Pickers.** A chip's choices (New's host, group, repo, where, agent and profile;
+  [the kit's picker](#pickers)) are a sheet stacked over the sheet that holds the chip, and an
+  entry of their own (`picker`, named after the chip), so Back closes the picker and leaves the
+  sheet open. One at a time, closed only by its own chip, and gone with the sheet under it.
 
 ### History
 
@@ -115,6 +119,7 @@ where it is.
 | Part | What it is |
 | --- | --- |
 | `Sheet` | A bottom sheet with a grabber, `fit`, `medium` and `large` detents, drag down to dismiss (or a flick), drag up to grow, and a Close control. Modal presence, focus trap and Escape as every phone sheet |
+| `PickerSheet` | A chip's choices as a `Sheet` stacked over the one that holds the chip, with its own history entry (`usePickerState`); a ✓ on the current value, a second line and a mark per row, section headers, and a filter on a long list. [Pickers](#pickers) says why the phone draws its own |
 | `Card` | A rounded surface (radius 18 to 20); `needsYou` outlines it in amber; `group` holds rows |
 | `Row` | A 58 pt list row, tappable end to end, with an optional long press (and right-click) |
 | `SectionLabel` | 13/700 uppercase, with a count; `needsYou` in amber |
@@ -122,6 +127,37 @@ where it is.
 | `Avatar` | A workspace's colour and icon or letter, rounded or round |
 | `Chip` | A 38 pt pill, an action or a filter |
 | `IconButton` | An icon with a label, never under 44 pt |
+
+### Pickers
+
+The phone draws its own pickers (`kit/PickerSheet.tsx`). Every picker used to be a native
+`<select>`, and on Android a tap on one opened the system's own picker dialog: a list in the
+system's type and colours, centred over its own scrim, that looked nothing like the app and was the
+only system dialog the phone UI raised. It could also say one line per choice and no more, so a
+repository was a bare name, a group a bare word, and "an existing workspace" an unfilterable list of
+every workspace on the host. The owner asked for a sheet of the app's own on the device (round 3,
+2026-12-01). The earlier reason for native (no hand-built menu matches the system's size) was about
+a desktop dropdown; on a phone the system's picker is a dialog anyway, so a sheet costs no reach.
+
+- **Stacked.** It is a sheet at the `fit` detent (up to large, the list scrolling inside), titled
+  with what is picked, with a scrim of its own over the sheet beneath. It is a level of the stack
+  ([above](#navigation)), so the system's Back closes the picker alone; the shell hands the stack
+  in through `PhonePickerHostContext`, and says `data-phone-picker="true"` while one is open.
+- **Rows** are 52 pt: the label, an optional second line in smaller, dimmer text, and an optional
+  mark before them. New's say what each choice is, from what New already holds
+  (`create/picker-options.tsx`, no daemon call): a host's status, a group's colour (a ring for No
+  group), a repository's folder from the host's home down, a workspace's avatar and group, the
+  agent's glyph, the Claude config dir a profile line sets. A ✓ marks the current value, which has
+  focus and sits mid-list when the picker opens. Option groups are small section headers. A
+  disabled choice is dimmed and does nothing.
+- **A tap picks** and closes the picker, back to the sheet, with focus on the chip again.
+- **A long list** (more than eight) gets a filter field pinned under the list, where Search's and
+  the switcher's are. It is never focused on its own: no keyboard comes up unless the person asks
+  for one. Return in it picks the first match.
+- **Accessibility.** A listbox of options with `aria-selected` on the current one; the arrow keys,
+  Home and End move between the choices that can be picked. The chip says `aria-haspopup` and
+  `aria-expanded`, and its accessible name says what it picks and what it is now ("Repository:
+  paddock-api").
 
 ## Attention
 
@@ -513,10 +549,12 @@ Search's does; changing kind does the same inside that tap.
 ### Agent (#454)
 
 A large prompt field, then chips: **on** (host), **group**, **repo**, **in** (where), **agent**
-and **profile**, the switch "Send the prompt now" (on by default), and Start. The pickers are
-native `<select>`s laid over the chips, so a tap opens the system's own picker. Each chip is a
-44 pt target round a 36 pt pill, and the row wraps, so at 393 pt it is three rows with no gap
-between them but the targets' own (`create/parts.tsx`). Their defaults (`create/create-model.ts`):
+and **profile**, the switch "Send the prompt now" (on by default), and Start. A chip's tap opens
+[the kit's picker](#pickers) over New, never the system's dialog: its rows say each host's
+status, each group's colour, each repository's folder and each profile's config dir, and a tap on
+one picks it and returns to New. Each chip is a 44 pt target round a 36 pt pill, and the row
+wraps, so at 393 pt it is three rows with no gap between them but the targets' own
+(`create/parts.tsx`). Their defaults (`create/create-model.ts`):
 
 - **Host:** the workspace the sheet was opened for, else the session's, else the host the last
   start went to, else the workspace the phone was last in, else the origin.
@@ -538,9 +576,10 @@ between them but the targets' own (`create/parts.tsx`). Their defaults (`create/
 - **Where:** a **new worktree from main** (with no repository: a new workspace; in a group whose
   worktree switch is off: a **new workspace in its checkout**, as that group's desktop sheet would
   make it), **this workspace** (offered in a session), or **an existing workspace** of that host.
-  Tapping the chip opens its editor: the place, and for a new one its name, "Create a git
-  worktree" (with a repository), its branch and "Start from the latest main", with the folder git
-  will make. **The editor opens with the keyboard down:** no field takes the caret, a prompt that
+  Tapping the chip opens its editor: the place (a picker whose existing workspaces wear their
+  avatar and group, with a filter once there are more than eight choices), and for a new one its
+  name, "Create a git worktree" (with a repository), its branch and "Start from the latest main",
+  with the folder git will make. **The editor opens with the keyboard down:** no field takes the caret, a prompt that
   had it gives it up, and the editor scrolls into view. The keyboard it used to raise for the name
   covered the very editor and chips the person had tapped to see (device round 3); the name and
   branch take the caret when tapped.
@@ -639,7 +678,9 @@ group of the workspace the phone was last in, the group's repository and worktre
 prefill, the worktree and branch following the name. It starts no agent and does not apply
 `new-workspace-agent`. Its **Profile** field is the Agent's profile rule as a full-width picker
 under Location (the desktop sheet's order), shown when the host defines a profile beyond
-`default`; a create remembers its choice for the next on that host.
+`default`; a create remembers its choice for the next on that host. Its three pickers (Location,
+Profile, Repository) are full-width fields (`SelectField`) that open the same picker sheet, so
+none of New's kinds raises a system dialog.
 
 ## New agent panes
 
@@ -1208,7 +1249,8 @@ touch `PhoneShell.tsx`:
 | The terminal's settings | `settings/PhoneTerminalSection.tsx` | `macFontSize`, `originName`; reads and writes `terminal/phone-font-size.ts` and `terminal/phone-key-bar-mode.ts` |
 | The grouped list | `workspaces/PhoneWorkspaceList.tsx` | `fleet`, `attention`, `bucket`, `now`, `folds` (`useGroupFolds`), `onOpenWorkspace`, optional `onRetryHost`, `onNewWorkspace`, `onActions`, `hostHeaders` (`always` or `several`), `current`, `surface` (the test-id prefix). The Workspaces root and the switcher both draw it |
 | How a pane is typed into | `session/typing-mode.ts`, `terminal/phone-typing.ts` | `usePhoneTypingMode(key)` (`compose` or `raw`, per host and pane), `PHONE_TYPING_ATTR` on the content box, `phoneComposeOnly(element)` and `phoneRawTyping(element)` for the terminal |
-| Everyone | `kit/`, `nav.ts`, `view.ts` | The kit above; the stack's moves (`navWithSheet`, `navWithSession`, …) and `PhoneView`'s verbs (`openSheet`, `closeSheet`, `openSession`, `openSettings`, `showLayout`, `back`, `selectRoot`) |
+| Everyone | `kit/`, `nav.ts`, `view.ts` | The kit above; the stack's moves (`navWithSheet`, `navWithPicker`, `navWithSession`, …) and `PhoneView`'s verbs (`openSheet`, `closeSheet`, `openPicker`, `closePicker`, `openSession`, `openSettings`, `showLayout`, `back`, `selectRoot`) |
+| A picker | `kit/PickerSheet.tsx`, `create/parts.tsx` | `SelectChip` (a chip) and `SelectField` (a full-width field) take `value`, `options` and `onChange` as a `<select>` did; an option may add a `detail` (the second line), a `mark` and `disabled`, and a `PickerGroup` is a section. A new picker anywhere under the shell is a history entry by using either, or `usePickerState` with `PickerSheet` directly |
 
 ## Testing
 
@@ -1219,7 +1261,11 @@ touch `PhoneShell.tsx`:
   action, the keyboard) and `create/*.test.ts(x)` with `new-pane.test.ts` and
   `new-workspace.test.ts` (the agent's create input against the desktop's builder, the worktree's
   name, both delivery paths, the error paths); their hosts are `create/testing.ts`'s, a client
-  store holding a state built by the daemon's own reducer. The roots have their own:
+  store holding a state built by the daemon's own reducer. They pick the way a person does, a tap
+  on the chip and one on the row. The picker itself is `kit/PickerSheet.test.tsx` (the current
+  value, a pick, disabled rows, Escape, the filter, focus back on the chip, and Back closing only
+  the picker over a real stack and a fake history), and the shell file drives Back over New's
+  pickers through the window's history. The roots have their own:
   `inbox/PhoneInbox.test.tsx` runs the real attention pipeline over `testing-hosts.ts` hosts with a
   fake connection (the agents' events) and fake `pane-capture` and `pane-send-key` (each card kind,
   the answer path, swipe and Undo), and `workspaces/PhoneWorkspaces.test.tsx` covers hosts, an
@@ -1242,7 +1288,9 @@ touch `PhoneShell.tsx`:
   `phoneRevealWorkspace` in `scripts/ui-audit/lib/workbench.mjs` take a scenario back to a root and
   bring a workspace's row on screen. The `phone-new-workspace` scenario drives New's Workspace and
   Agent kinds against real git (a worktree off a freshly fetched main, an agent started in it with
-  its prompt, a fake agent standing in for a real one) and Search's field.
+  its prompt, a fake agent standing in for a real one) and Search's field; its pickers are tapped
+  open and picked from by touch, and the system's Back is checked to close the Location picker and
+  leave New.
 - By hand: `node scripts/dev-hmr.mjs --state /tmp/kelpi-hmr` and open the printed URL with
   `&form=phone`. Use a short state path: the daemon's Unix socket lives under it, and macOS caps
   socket paths at 104 bytes.

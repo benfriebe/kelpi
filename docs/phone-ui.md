@@ -13,7 +13,7 @@ UI rebuild's `DESIGN.md` (kelpi-docs, `mobile-ui-rebuild/`); this page says what
 | Inbox (root) | The first screen ([below](#the-inbox)). Host chips when there is more than one host. Needs you: a card per permission, question or error on every host, longest wait first, answered on the card where it can be. Finished: an agent's last message and "Reply to Claude"; swipe left marks it seen, with Undo. Working: a row per running agent or command, with its task and how long. "All clear" (and, with nothing going on, the recently active workspaces) when nothing needs the person; "Can't reach …" with Retry all when no host in view answers | `inbox/` |
 | Workspaces (root) | Every host stacked ([below](#workspaces)): its dot and workspace count, or "offline since 14:02" with Retry and its rows dimmed as they were. Its sidebar entries in the daemon's order: groups as blocks that fold on the phone, with what their workspaces are doing summed; a row per workspace (avatar, name, branch · size · agent, a status word or, idle, how long ago). A long press opens its actions. Its header button opens Settings | `workspaces/` |
 | Bottom bar | On the roots only: Inbox (badged with its Needs you count, in the needs-you amber) and Workspaces as one capsule, then Search, then New (the accent, trailing) | `PhoneBottomBar.tsx` |
-| Session (pushed) | One pane: the 48 pt header (the pane's glyph and name in words, its status in words and colour, the Terminal and Text toggle, ⋯), the content (the live terminal, with the wide-pane banner when it is sized for another window, or the Text view), the dock (the composer, and the prompt tray over it while a prompt waits; in raw mode the key bar with Done instead, [below](#one-way-to-type)), and the 52 pt toolbar (Back, the switcher pill showing "group › workspace", which a sideways swipe flips to the previous or next workspace, Next) | `PhoneShell.tsx`, `session/` |
+| Session (pushed) | One pane: the 48 pt header (the pane's glyph and name in words, its status in words and colour, the Terminal and Text toggle, ⋯), the content (the live terminal, with the wide-pane banner when it is sized for another window, or the Text view), the dock (the composer, and the prompt tray over it while a prompt waits; in raw mode the key bar with Done instead, [below](#one-way-to-type)), and the 52 pt toolbar (Back, the switcher pill showing the group on a small line above the workspace, which a sideways swipe flips to the previous or next workspace, Next) | `PhoneShell.tsx`, `session/` |
 | Layout grid | The session's workspace as its `PaneGrid`, from the switcher's Show layout, with Done to go back to one pane (DESIGN.md D2) | `PhoneShell.tsx`, `session/PhoneSessionHeader.tsx` |
 | Settings (pushed) | Hosts (a dot and a status line per host, Retry where it applies, a tap for the host's sheet; Scan a Mac's code, Paste a link), Notifications (push on or off, "When an agent finishes", each host's registration, Send a test), Terminal on this phone (the phone's text size, the key bar's Auto, Always or Never), More (All settings, Appearance, About). See [Settings](#settings) | `settings/` |
 | A host (sheet) | From a host's row in Settings: its status, address (Copy, without the token), kind, push state and Kelpi version; Remove (a second tap) for a host this phone added | `settings/PhoneHostDetailSheet.tsx` |
@@ -850,10 +850,14 @@ for agents and shells; the terminal takes keys only when you ask (`session/typin
 Device round 1, the owner's "Swipe pill + grouped list": quickly switching between workspaces, and
 understanding their groups, is what the pill and its sheet are for.
 
-- **The pill** (`session/PhoneSessionToolbar.tsx`): a mark in the group's colour, "group ›" dimmed,
-  then the workspace's name in bold; a workspace in no group shows its name alone. The group gives
-  way first when the name is long. At least 44 pt tall, inside the toolbar's 12 px sides, above
-  `PHONE_BOTTOM_GUTTER`. The pane dots are gone: panes are the sheet's chip row.
+- **The pill** (`session/PhoneSessionToolbar.tsx`): two lines (device round 3). The group is the
+  small one on top (11.5 px, semibold, dimmed) with a mark in its colour; the workspace's name is
+  under it in bold, as before. Each line truncates on its own, so a long workspace name no longer
+  cuts the group to "pad…" (round 1's one line, "paddock › web: map page", did). A workspace in no
+  group shows its name alone, centred. The two lines fit the pill's 44 pt with 5 px to spare above
+  and below, so neither the pill's target nor the toolbar's 52 pt changed. Its label still reads the
+  path ("paddock › web: map page. Switch workspace; …"). The pill sits inside the toolbar's 12 px
+  sides, above `PHONE_BOTTOM_GUTTER`. The pane dots are gone: panes are the sheet's chip row.
 - **A sideways swipe on the pill** (at least 40 px, mostly horizontal, decided on release so a tap
   stays a tap) flips to the next (left) or previous (right) workspace on the same host in sidebar
   order (`sidebarWorkspaceOrder`: groups and nested children flattened as the desktop shows them),

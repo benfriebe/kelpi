@@ -2,12 +2,15 @@
  * The session's toolbar (DESIGN.md §3.4, prototype `Approve` and `Running`), 52 pt at the bottom
  * where the thumb is:
  *
- *   [ < ]  [ ■ paddock › web: map page  ^ ]  [ Next 2 > ]
+ *   [ < ]  [ ■ paddock          ^ ]  [ Next 2 > ]
+ *          [ web: map page        ]
  *
  *   Back     one step back: to the root the session was opened from
- *   pill     where the session is (device round 1, the owner's "Swipe pill + grouped list"): a mark
- *            in the group's colour, "group ›" dimmed, then the workspace's name in bold; a
- *            workspace in no group shows its name alone. A tap opens the switcher sheet; a sideways
+ *   pill     where the session is (device round 1, the owner's "Swipe pill + grouped list"): two
+ *            lines (device round 3), the group small and dimmed above with a mark in its colour,
+ *            and the workspace's name in bold under it; a workspace in no group shows its name
+ *            alone, centred. Each line truncates on its own (see {@link PILL_GROUP_LINE_PX}). A
+ *            tap opens the switcher sheet; a sideways
  *            swipe ON THE PILL flips to the previous or next workspace on this host, in sidebar
  *            order, with "paddock › web: map page, 3 of 7, working" over the toolbar while the
  *            finger moves and for a second after. Never on the canvas (a terminal's touch is its
@@ -31,6 +34,23 @@ import { phoneStyle } from '../style';
 
 /** The toolbar's height (DESIGN.md §3.4). */
 export const PHONE_SESSION_TOOLBAR_PX = 52;
+/**
+ * The pill's two lines (device round 3), which share its 44 px with no growth in the toolbar.
+ *
+ * Round 1 put "group › workspace" on ONE line, and a long workspace name pushed the group down to
+ * its first three letters ("pad… web: map page"), on the one control whose job is to say where
+ * the session sits among the groups (the owner: "quickly switching between workspaces, and
+ * understanding the groupings of them"). So the group has a line of its own: 11.5 px text on a 14
+ * px line above the name's 14.5 px bold on an 18 px line. The two are 32 px inside the pill's 42
+ * (44 less its border), which leaves 5 px above and below, so neither the pill's target nor the
+ * toolbar's 52 px moves. A workspace in no group has the name alone on {@link PILL_NAME_ALONE_PX},
+ * centred, exactly as round 1 drew it.
+ */
+export const PILL_GROUP_LINE_PX = 14;
+/** The workspace name's line under a group: see {@link PILL_GROUP_LINE_PX}. */
+export const PILL_NAME_LINE_PX = 18;
+/** The workspace name's line with no group above it, round 1's single line. */
+const PILL_NAME_ALONE_PX = 20;
 /** How far a finger travels sideways on the pill before it is a swipe to another workspace. */
 export const PILL_SWIPE_MIN_PX = 40;
 /** Sideways travel that makes the gesture a swipe in progress (the overlay comes, the pill slides). */
@@ -289,9 +309,18 @@ export function PhoneSessionToolbar(props: PhoneSessionToolbarProps): ReactEleme
                     props.onSwitcher();
                 }}
             >
+                {/*
+                 * The contents, which slide with the finger and bump at an end: the button's FIRST
+                 * child, so the target itself never moves. A column of two lines, each its own
+                 * block that truncates on its own, so a long name costs the group nothing and a
+                 * long group costs the name nothing (see `PILL_GROUP_LINE_PX`). With no group the
+                 * name is the column's one line, centred by the column.
+                 */}
                 <span
                     key={bump?.at ?? 0}
-                    className="flex min-w-0 flex-1 items-center gap-[7px]"
+                    data-testid="phone-switcher-pill-lines"
+                    data-lines={props.group === null ? 1 : 2}
+                    className="flex min-w-0 flex-1 flex-col justify-center text-left"
                     style={{
                         transform: slide === 0 ? undefined : `translateX(${String(slide)}px)`,
                         transition: slide === 0 && !reduced ? 'transform 160ms ease-out' : undefined,
@@ -299,22 +328,21 @@ export function PhoneSessionToolbar(props: PhoneSessionToolbarProps): ReactEleme
                     }}
                 >
                     {props.group === null ? null : (
-                        <>
-                            <span aria-hidden data-testid="phone-switcher-pill-color" className="h-[10px] w-[10px] shrink-0 rounded-[3px]" style={{ background: props.group.color }} />
-                            {/*
-                             * The group gives way first, all the way, before the workspace's name
-                             * loses a pixel: only the group shrinks, and the name is capped at the
-                             * pill's width (less the colour mark) so a name too long for it alone
-                             * truncates rather than overflowing.
-                             */}
-                            <span data-testid="phone-switcher-pill-group" className="min-w-0 truncate text-[13px]" style={{ color: tokens.textSecondary, flex: '0 1 auto' }}>
-                                {`${props.group.name} ›`}
+                        <span className="flex min-w-0 items-center gap-[5px]" style={{ height: PILL_GROUP_LINE_PX }}>
+                            {/* The group's colour, as the sheet's group headers draw it, sized to this smaller line. */}
+                            <span aria-hidden data-testid="phone-switcher-pill-color" className="h-[8px] w-[8px] shrink-0 rounded-[2.5px]" style={{ background: props.group.color }} />
+                            <span
+                                data-testid="phone-switcher-pill-group"
+                                className="min-w-0 truncate text-[11.5px] font-semibold"
+                                style={{ color: tokens.textSecondary, lineHeight: `${String(PILL_GROUP_LINE_PX)}px` }}
+                            >
+                                {props.group.name}
                             </span>
-                        </>
+                        </span>
                     )}
                     <span
-                        className="truncate text-left text-[14.5px] font-bold"
-                        style={{ flex: '0 0 auto', maxWidth: props.group === null ? '100%' : 'calc(100% - 17px)' }}
+                        className="block min-w-0 truncate text-[14.5px] font-bold"
+                        style={{ lineHeight: `${String(props.group === null ? PILL_NAME_ALONE_PX : PILL_NAME_LINE_PX)}px` }}
                         data-testid="phone-switcher-pill-title"
                     >
                         {props.workspaceLabel}

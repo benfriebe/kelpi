@@ -580,7 +580,7 @@ describe('the session: one pane at a time', () => {
         setup({ state });
         const order = sidebarWorkspaceOrder(state as never);
         const pill = (): HTMLElement => screen.getByTestId('phone-switcher-pill');
-        expect(screen.getByTestId('phone-switcher-pill-group').textContent).toBe('Client ›');
+        expect(screen.getByTestId('phone-switcher-pill-group').textContent).toBe('Client');
         expect(screen.getByTestId('phone-switcher-pill-title').textContent).toBe('dev');
         expect(screen.getByTestId('phone-switcher-pill-color')).toBeTruthy();
         // Left is the next workspace in sidebar order, right the previous.

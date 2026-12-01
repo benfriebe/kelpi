@@ -17,7 +17,10 @@
  * this component, the parent of the kit's sheet, so it runs after the sheet's own focus), because
  * iOS raises the keyboard only for a focus inside the user's gesture. The chips and Start sit
  * right above the keyboard: the sheet's footer is a spacer as tall as the part of the keyboard
- * that covers the panel (`keyboard-room.ts`).
+ * that covers the panel (`keyboard-room.ts`). Those two openings are the only focus this sheet
+ * moves on its own: a chip inside a kind opens a picker or an editor to be read, and never puts the
+ * caret in a field (device round 3: the Where editor's name field used to take it, and the
+ * keyboard it raised covered the editor and the chips the person had tapped to see).
  */
 
 import { useLayoutEffect, useRef, useState, type ReactElement } from 'react';

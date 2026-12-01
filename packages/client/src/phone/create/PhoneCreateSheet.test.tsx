@@ -136,7 +136,6 @@ describe('New, Agent', () => {
         typePrompt('Fix the login');
         fireEvent.click(screen.getByTestId('phone-create-where-chip'));
         const name = screen.getByTestId('phone-create-name') as HTMLInputElement;
-        expect(document.activeElement).toBe(name);
         expect(name.value).toBe('fix-login');
         fireEvent.change(name, { target: { value: 'ben-login' } });
         expect((screen.getByTestId('phone-create-branch') as HTMLInputElement).value).toBe('ben-login');
@@ -269,6 +268,35 @@ describe('New, Agent', () => {
         fireEvent.change(screen.getByTestId('phone-create-where-place'), { target: { value: `workspace:${NOTES}` } });
         expect(screen.getByTestId('phone-create-where-chip').textContent).toBe('innotes');
         expect(screen.queryByTestId('phone-create-name')).toBeNull();
+    });
+
+    it('opens the Where editor with the keyboard down: no field takes the caret, the prompt gives it up, and the editor scrolls into view', () => {
+        // jsdom has no scrolling; the editor's call is what is checked.
+        const scrolled: Element[] = [];
+        const original = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollIntoView');
+        Object.defineProperty(Element.prototype, 'scrollIntoView', {
+            configurable: true,
+            value(this: Element) {
+                scrolled.push(this);
+            }
+        });
+        try {
+            setup();
+            typePrompt('Fix the login');
+            expect(document.activeElement).toBe(prompt());
+            fireEvent.click(screen.getByTestId('phone-create-where-chip'));
+            const editor = screen.getByTestId('phone-create-where-editor');
+            expect(screen.getByTestId('phone-create-where-chip').getAttribute('aria-expanded')).toBe('true');
+            expect(document.activeElement).toBe(document.body);
+            expect(scrolled).toEqual([editor]);
+            // Its fields take the caret only when tapped, and closing it leaves the focus alone.
+            fireEvent.click(screen.getByTestId('phone-create-where-chip'));
+            expect(screen.queryByTestId('phone-create-where-editor')).toBeNull();
+            expect(document.activeElement).toBe(document.body);
+        } finally {
+            if (original === undefined) delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView;
+            else Object.defineProperty(Element.prototype, 'scrollIntoView', original);
+        }
     });
 
     it('puts the chips and Start on the keyboard’s top edge', () => {

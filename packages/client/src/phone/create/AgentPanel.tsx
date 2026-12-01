@@ -17,10 +17,14 @@
  * comes back as the draft and as a toast whose tap copies it. The Where chip opens the place's
  * own editor: the workspace's name and branch (the slug, until typed over) and "from the latest
  * main".
+ *
+ * **Device round 3** (the owner, on an Android phone): the Where chip's editor no longer puts the
+ * caret in the name. The keyboard it raised covered the editor and the chips the person had
+ * tapped to see. The editor opens scrolled into view, the keyboard down, and its fields take the
+ * caret only when tapped.
  */
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactElement, type RefObject } from 'react';
-import { flushSync } from 'react-dom';
 import { useStore } from 'zustand';
 
 import { sidebarWorkspaceOrder } from '@kelpi/daemon/store';
@@ -83,6 +87,15 @@ function useAutoHeight(ref: RefObject<HTMLTextAreaElement | null>, value: string
         field.style.height = 'auto';
         if (field.scrollHeight > 0) field.style.height = `${String(field.scrollHeight)}px`;
     }, [ref, value]);
+}
+
+/**
+ * Give up the caret if a text field has it, so a phone's keyboard goes down. A tap on a button
+ * does not always take the focus itself (iOS leaves it in the field), so the field is told.
+ */
+function dropTextFocus(): void {
+    const active = document.activeElement;
+    if (active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement) active.blur();
 }
 
 export function AgentPanel(props: AgentPanelProps): ReactElement {
@@ -154,6 +167,7 @@ export function AgentPanel(props: AgentPanelProps): ReactElement {
         return chosen.kind === 'existing' && !workspaces.some((workspace) => workspace.id === chosen.workspaceID) ? { kind: 'new' } : chosen;
     })();
     const [editingWhere, setEditingWhere] = useState(false);
+    const editorRef = useRef<HTMLDivElement | null>(null);
 
     // ── agent, prompt, send ──
     const [agentChoice, setAgentChoice] = useState<PhoneAgentKind | null>(null);
@@ -178,7 +192,6 @@ export function AgentPanel(props: AgentPanelProps): ReactElement {
     const [error, setError] = useState<string | null>(null);
     const [progress, setProgress] = useState<WorktreeCreateProgress | null>(null);
     const submitting = useRef(false);
-    const nameRef = useRef<HTMLInputElement | null>(null);
 
     // A refusal answers the start that was asked for: any change to it makes the words stale.
     useEffect(() => {
@@ -192,6 +205,12 @@ export function AgentPanel(props: AgentPanelProps): ReactElement {
         prefetched.current.add(`${host.key}/${repo.id}`);
         void host.runtime.commands.prefetchRepo(repo.id).catch(() => undefined);
     }, [where.kind, repo, updateMain, host]);
+
+    // The editor opens to be read: scrolled into view, with no field taking the caret (above).
+    useLayoutEffect(() => {
+        const editor = editorRef.current;
+        if (editingWhere && editor !== null && typeof editor.scrollIntoView === 'function') editor.scrollIntoView({ block: 'nearest' });
+    }, [editingWhere]);
 
     const promptBlank = prompt.trim().length === 0;
     const nameUsable = where.kind !== 'new' || repo === null ? name.trim().length > 0 : preview?.valid === true;
@@ -340,7 +359,13 @@ export function AgentPanel(props: AgentPanelProps): ReactElement {
                     {hint}
                 </p>
                 {editingWhere ? (
-                    <div data-testid="phone-create-where-editor" className="mb-3 flex shrink-0 flex-col gap-3 rounded-[18px] border p-[14px]" style={{ background: phoneStyle.card, borderColor: phoneStyle.cardBorder }}>
+                    <div
+                        ref={editorRef}
+                        data-testid="phone-create-where-editor"
+                        // The bottom margin keeps the editor's last line off the footer's border when scrolled into view.
+                        className="mb-3 flex shrink-0 scroll-mb-3 flex-col gap-3 rounded-[18px] border p-[14px]"
+                        style={{ background: phoneStyle.card, borderColor: phoneStyle.cardBorder }}
+                    >
                         <div className="flex">
                             <SelectChip
                                 testID="phone-create-where-place"
@@ -358,7 +383,6 @@ export function AgentPanel(props: AgentPanelProps): ReactElement {
                                     testID="phone-create-name"
                                     label={repo === null ? 'Workspace' : 'Workspace and worktree'}
                                     value={name}
-                                    inputRef={nameRef}
                                     // Cleared, it follows the prompt again.
                                     onChange={(value) => setNameTyped(value === '' ? null : value)}
                                 />
@@ -426,10 +450,9 @@ export function AgentPanel(props: AgentPanelProps): ReactElement {
                         expanded={editingWhere}
                         onClick={() => {
                             const opening = !editingWhere;
-                            // The name is what the chip is tapped to change: its field takes the caret
-                            // inside the tap, so the keyboard comes up for it.
-                            flushSync(() => setEditingWhere(opening));
-                            if (opening && where.kind === 'new') nameRef.current?.focus();
+                            // Opened to be read, never to type: the keyboard would cover the editor and these chips.
+                            if (opening) dropTextFocus();
+                            setEditingWhere(opening);
                         }}
                     />
                     <SelectChip

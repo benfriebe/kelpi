@@ -89,6 +89,27 @@
  *     first, the DISTANCE between the fingers or their MIDPOINT, so the pan of a mirrored grid
  *     (terminal-surface.md §5.1, #178) keeps working and a pinch changes this phone's text size.
  *
+ * ## The touch that stops a fling
+ *
+ * The owner, on a real Android phone in raw typing mode with the keyboard put away (2026-12-01):
+ * *"after any time you scroll it brings back the keyboard"*. MEASURED over CDP touch on a sandbox:
+ * a slow drag, a flick and a flick started on the last one's tail moved no caret; the touch a
+ * person puts down to STOP a flick did. It landed on a moving tail, `start` stopped the tail and
+ * began a new press, the finger lifted without moving, and that was a TAP: handed to the engine,
+ * whose own `touchend` focuses its textarea, which on a phone is the keyboard.
+ *
+ * So a contact that lands while the tail is still moving is a CATCH, which is what a platform scroll
+ * view makes it (Android's `RecyclerView` and `ScrollView`, iOS's `UIScrollView`: the touch that
+ * stops a fling never reaches the child under it). It stops the tail, and then:
+ *
+ *   - it is CONSUMED from its first event, in both modes, so the engine sees none of it;
+ *   - lifted without moving, it is nothing else: not a tap (no keyboard, no link offer, no click
+ *     reported to an application), not the first half of a double tap;
+ *   - held still, it is not a long press: a person holding the text they stopped on is reading it;
+ *   - dragged past the slop, it is a drag like any other, and scrolls.
+ *
+ * A contact after the tail has come to rest is an ordinary contact again.
+ *
  * ## The numbers, and where they come from
  *
  * Everything below is a constant with a reason, because a gesture threshold with no reason is a
@@ -238,7 +259,8 @@ export interface TouchScrollHost {
     onLongPress?(point: TouchPointLike): void;
     /**
      * A tap, in both modes, at its ORIGIN: a contact that never passed the slop and lifted before
-     * it became a long press. Called after {@link reportClick}, and it decides nothing about the
+     * it became a long press, and did not land on a moving tail (the touch that stops a fling is
+     * no tap: see the header). Called after {@link reportClick}, and it decides nothing about the
      * event: a tap is still the engine's (or the application's) whatever this does with it. The
      * pane asks the daemon whether a link is under it (`TerminalPane`'s link offer).
      */
@@ -355,6 +377,11 @@ export function createTouchScroll(host: TouchScrollHost, options: TouchScrollOpt
      * two taps and not a double tap.
      */
     let lastTap: { at: number; x: number; y: number } | null = null;
+    /**
+     * This contact landed while the momentum tail was still moving, so it is the touch that STOPS
+     * a fling (see the header, "The touch that stops a fling"). Set in `start`, read in `end`.
+     */
+    let caught = false;
 
     const clearPressTimer = (): void => {
         cancelPress?.();
@@ -373,6 +400,7 @@ export function createTouchScroll(host: TouchScrollHost, options: TouchScrollOpt
         gesture = 'none';
         pressed = false;
         reporting = false;
+        caught = false;
         residual = 0;
         samples = [];
         lastTap = null;
@@ -470,11 +498,14 @@ export function createTouchScroll(host: TouchScrollHost, options: TouchScrollOpt
             // was in flight stops, and nothing takes its place.
             const point = only(event.touches);
             if (point === null) lastTap = null;
+            // Read BEFORE the tail is stopped: a contact that lands on a moving tail is a catch.
+            const catching = point !== null && gesture === 'momentum';
             stopMomentum();
             clearPressTimer();
             residual = 0;
             samples = [];
             pressed = false;
+            caught = false;
             // #123: latched HERE, before anything else can read it, and held until `abandon`.
             reporting = host.reportsMouse?.() === true;
             if (point === null) {
@@ -497,6 +528,14 @@ export function createTouchScroll(host: TouchScrollHost, options: TouchScrollOpt
             lastX = point.clientX;
             lastY = point.clientY;
             sample(now(), point.clientY);
+            if (catching) {
+                // The touch that stops a fling (see the header): the scroller's from its first
+                // event, as a platform scroll view's is. It may still become a drag, which scrolls
+                // as any drag does; it never becomes a tap, a double tap's half or a long press.
+                caught = true;
+                lastTap = null;
+                return true;
+            }
             // In both modes: a long press is C3's word selection even over an application that
             // reports the mouse, which is told nothing about it (see the header).
             if (host.onLongPress !== undefined) {
@@ -542,8 +581,9 @@ export function createTouchScroll(host: TouchScrollHost, options: TouchScrollOpt
                     lastY = point.clientY;
                     sample(time, point.clientY);
                     // Inside the slop this is still a press, and still nobody's news - but while
-                    // an application is reporting, the contact is already consumed (see `start`).
-                    return reporting;
+                    // an application is reporting, or when it is the touch that stopped a fling,
+                    // the contact is already consumed (see `start`).
+                    return reporting || caught;
                 }
                 gesture = 'scroll';
                 clearPressTimer();
@@ -568,11 +608,21 @@ export function createTouchScroll(host: TouchScrollHost, options: TouchScrollOpt
             // such an end has no origin to report a click at.
             const wasPress = gesture === 'press';
             const wasPressed = pressed;
+            const wasCaught = caught;
+            caught = false;
             if (!wasScrolling) {
                 const wasReporting = reporting;
                 gesture = 'none';
                 pressed = false;
                 reporting = false;
+                // The touch that stopped a fling and lifted without moving: it stopped the fling,
+                // and that is all it did. Consumed, so the engine never focuses its textarea (the
+                // owner's "after any time you scroll it brings back the keyboard"), and nobody is
+                // told about it: no click to an application, no link offer, no double tap.
+                if (wasCaught && wasPress) {
+                    lastTap = null;
+                    return true;
+                }
                 // A long press is ours in both modes, because the word it selected must not be
                 // cleared by the tap that made it - and an application is told nothing about it.
                 if (wasPressed) {

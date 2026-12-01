@@ -13,12 +13,13 @@
  */
 
 import { act, cleanup, render } from '@testing-library/react';
-import { useRef, type ReactElement } from 'react';
+import { useEffect, useRef, useState, type ReactElement } from 'react';
+import { flushSync } from 'react-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { onClipboardOffer, resetClipboardOffersForTests, type ClipboardOffer } from '../state/clipboard';
 import { PhoneKeyBar } from './PhoneKeyBar';
-import { PINCH_ATTRIBUTE, TerminalPane } from './TerminalPane';
+import { ENGINE_AUTOFOCUS_WINDOW_MS, PINCH_ATTRIBUTE, TerminalPane } from './TerminalPane';
 import {
     createFakePhoneWindow,
     createFakePtyApi,
@@ -28,7 +29,7 @@ import {
     type FakeRenderer
 } from './testing';
 import { PHONE_TERMINAL_FONT_SIZE_KEY, resetPhoneTerminalFontSizeForTests, writePhoneTerminalFontSize } from './phone-font-size';
-import { PHONE_TYPING_ATTR } from './phone-typing';
+import { PHONE_TYPING_ATTR, PHONE_TYPING_REQUEST_EVENT, type PhoneTypingRequestDetail } from './phone-typing';
 import { TERMINAL_SCROLL_ATTRIBUTE } from './touch-scroll';
 
 /** The cell every phone test in this directory uses: 10x20 CSS px. */
@@ -68,6 +69,8 @@ interface Harness {
     /** A stand-in for the engine's own canvas: below the host, where both engines put theirs. */
     readonly engine: HTMLElement;
     readonly engineEvents: string[];
+    /** Every typing mode the pane asked the shell stand-in for (`phone-typing.ts`), in order. */
+    readonly typingRequests: string[];
     renderer(): FakeRenderer;
 }
 
@@ -85,6 +88,7 @@ async function mountPane({
     typing?: 'compose' | 'raw';
     autoFocusOnOpen?: boolean;
 } = {}): Promise<Harness> {
+    const typingRequests: string[] = [];
     const win = createFakePhoneWindow({ ...PANE, coarse });
     const renderers = createFakeRendererFactory({ cell: CELL, ...(autoFocusOnOpen === undefined ? {} : { autoFocusOnOpen }) });
     const pty = createFakePtyApi();
@@ -95,8 +99,30 @@ async function mountPane({
      */
     function Row(): ReactElement {
         const row = useRef<HTMLDivElement | null>(null);
+        const [mode, setMode] = useState(typing);
+        /*
+         * A stand-in for `PhoneShell`'s answer to a pane's typing request: the mode is committed
+         * synchronously and, for raw, the caret goes to the engine inside the same event, as the
+         * shell's `enterRawMode` does; Done (compose) lets it go.
+         */
+        useEffect(() => {
+            const box = row.current;
+            if (box === null || typing === undefined) return;
+            const onRequest = (event: Event): void => {
+                const wanted = (event as CustomEvent<PhoneTypingRequestDetail>).detail.mode;
+                typingRequests.push(wanted);
+                event.preventDefault();
+                flushSync(() => setMode(wanted));
+                const area = box.querySelector('[data-terminal-host] textarea');
+                if (!(area instanceof HTMLElement)) return;
+                if (wanted === 'raw') area.focus();
+                else area.blur();
+            };
+            box.addEventListener(PHONE_TYPING_REQUEST_EVENT, onRequest);
+            return () => box.removeEventListener(PHONE_TYPING_REQUEST_EVENT, onRequest);
+        }, []);
         return (
-            <div ref={row} className="relative flex min-h-0 flex-1" {...(typing === undefined ? {} : { [PHONE_TYPING_ATTR]: typing })}>
+            <div ref={row} className="relative flex min-h-0 flex-1" {...(mode === undefined ? {} : { [PHONE_TYPING_ATTR]: mode })}>
                 <TerminalPane
                     paneID="pane-touch"
                     ptyApi={pty}
@@ -122,7 +148,7 @@ async function mountPane({
         engine.addEventListener(type, () => engineEvents.push(type));
     }
     host.appendChild(engine);
-    return { win, pty, row, root, host, engine, engineEvents, renderer: () => renderers.last() };
+    return { win, pty, row, root, host, engine, engineEvents, typingRequests, renderer: () => renderers.last() };
 }
 
 /**
@@ -195,6 +221,11 @@ describe('a phone pane scrolls its scrollback under a finger', () => {
         // two that decide the gesture are the ones taken away.
         expect(h.engineEvents).toEqual(['touchstart']);
 
+        // That drag took no time at all, so it was a flick, and a contact on its moving tail would
+        // only stop it (`touch-scroll.ts`, "The touch that stops a fling"). Let the tail end.
+        await act(async () => {
+            await vi.advanceTimersByTimeAsync(2000);
+        });
         // A TAP is a different gesture and belongs to the engine, because its `touchend` focus is
         // the only way a phone gets its keyboard back.
         const tapStart = touch(h.engine, 'touchstart', [finger(400)]);
@@ -757,63 +788,274 @@ describe('AND NOT ON DESKTOP: no pinch, and no phone text size', () => {
     });
 });
 
-describe('device round 1: a phone session that types through its composer', () => {
-    it('keeps a plain tap off the engine in compose mode, so it never takes the caret or raises the keyboard', async () => {
-        const h = await mountPane({ typing: 'compose' });
-        const tapStart = touch(h.engine, 'touchstart', [finger(400)]);
-        const tapEnd = touch(h.engine, 'touchend', [finger(400)]);
-        expect(tapStart.defaultPrevented).toBe(false);
-        // The engine's own `touchend` is what focuses its textarea: it never sees the tap.
-        expect(tapEnd.defaultPrevented).toBe(true);
-        expect(h.engineEvents).toEqual(['touchstart']);
-        expect(h.host.contains(document.activeElement)).toBe(false);
-
-        // A drag still scrolls, exactly as before.
-        touch(h.engine, 'touchstart', [finger(400)]);
-        touch(h.engine, 'touchmove', [finger(460)]);
-        touch(h.engine, 'touchend', [finger(460)]);
-        expect(h.renderer().scrolls).toEqual([-3]);
+/**
+ * Device round 1 ("Composer only, Keys toggle") and the owner's two answers of 2026-12-01: in the
+ * text box mode a tap on the terminal should "Switch to raw keys", and in raw mode "after any time
+ * you scroll it brings back the keyboard" was the bug. A tap is how a person asks to type, in both
+ * modes; a scroll, its tail, the touch that stops it, a long press, a double tap, the pinch and a
+ * click to a TUI that asked for the mouse never are (`phone-typing.ts`).
+ */
+describe('device round 1: what a touch does in a phone session that types through its composer', () => {
+    afterEach(() => {
+        delete document.documentElement.dataset['keyboardViewport'];
     });
 
-    it('still offers a tapped link in compose mode', async () => {
-        const asked: string[] = [];
-        const h = await mountPane({
-            typing: 'compose',
-            probeLinkURL: (paneID, row, col) => {
-                asked.push(`${paneID}:${String(row)}:${String(col)}`);
-                return Promise.resolve(null);
-            }
-        });
-        touch(h.engine, 'touchstart', [finger(400)]);
-        touch(h.engine, 'touchend', [finger(400)]);
-        expect(asked.length).toBe(1);
-    });
-
-    it('leaves a tap to the engine in raw mode, and takes the caret again for one that kept it with the keyboard down', async () => {
-        const h = await mountPane({ typing: 'raw' });
-        const tapEnd = (): Event => {
-            touch(h.engine, 'touchstart', [finger(400)]);
-            return touch(h.engine, 'touchend', [finger(400)]);
-        };
-        expect(tapEnd().defaultPrevented).toBe(false);
-        expect(h.engineEvents).toEqual(['touchstart', 'touchend']);
-
-        // The textarea kept the caret with no keyboard (Android's back): the tap lets it go and
-        // takes it again, which is what raises a keyboard.
+    /** C7's reading, as `main.tsx` publishes it on a phone: `none` is "no keyboard on screen". */
+    const keyboard = (mode: 'none' | 'resizes-visual'): void => {
+        document.documentElement.dataset['keyboardViewport'] = mode;
+    };
+    /** The engine's hidden textarea, which the fake renderer does not draw unless it grabs. */
+    const textarea = (h: Harness): HTMLTextAreaElement => {
         const area = document.createElement('textarea');
         area.setAttribute('aria-label', 'Terminal input');
-        h.host.appendChild(area);
-        act(() => area.focus());
+        h.host.insertBefore(area, h.host.firstChild);
+        return area;
+    };
+    /** Every caret move on the textarea: what raises (`focus`) or drops (`blur`) a keyboard. */
+    const caretMoves = (area: HTMLElement): string[] => {
         const moves: string[] = [];
         area.addEventListener('blur', () => moves.push('blur'));
         area.addEventListener('focus', () => moves.push('focus'));
-        // Later than a double tap's window, so this is a tap of its own.
-        act(() => {
-            vi.advanceTimersByTime(400);
+        return moves;
+    };
+    const wait = async (ms: number): Promise<void> => {
+        await act(async () => {
+            await vi.advanceTimersByTimeAsync(ms);
         });
-        tapEnd();
-        expect(moves).toEqual(['blur', 'focus']);
-        expect(document.activeElement).toBe(area);
+    };
+    const tap = (h: Harness, y = 400, x = 120): Event => {
+        touch(h.engine, 'touchstart', [finger(y, x)]);
+        return touch(h.engine, 'touchend', [finger(y, x)]);
+    };
+    /** A flick: 2 px/ms down the glass, released moving, so the tail is running when it returns. */
+    const flick = async (h: Harness): Promise<void> => {
+        touch(h.engine, 'touchstart', [finger(300)]);
+        for (let step = 1; step <= 5; step += 1) {
+            await wait(10);
+            touch(h.engine, 'touchmove', [finger(300 + step * 20)]);
+        }
+        await wait(10);
+        touch(h.engine, 'touchend', [finger(400)]);
+    };
+    type Point = { clientX: number; clientY: number };
+    /** A two-finger frame, as a browser reports one. */
+    const twoFingers = (h: Harness, type: 'touchstart' | 'touchmove' | 'touchend', touches: Point[], changed: Point[]): Event => {
+        const event = new Event(type, { bubbles: true, cancelable: true });
+        Object.defineProperty(event, 'touches', { value: touches });
+        Object.defineProperty(event, 'changedTouches', { value: changed });
+        act(() => {
+            h.engine.dispatchEvent(event);
+        });
+        return event;
+    };
+    /** Every gesture that is not a tap, each one well apart from the others; their final `touchend`s. */
+    const everythingButATap = async (h: Harness): Promise<Event[]> => {
+        const ends: Event[] = [];
+        // A slow drag.
+        touch(h.engine, 'touchstart', [finger(300)]);
+        touch(h.engine, 'touchmove', [finger(360)]);
+        await wait(200);
+        touch(h.engine, 'touchmove', [finger(360)]);
+        ends.push(touch(h.engine, 'touchend', [finger(360)]));
+        await wait(400);
+        // A flick left to run, then THE OWNER'S GESTURE: a flick and the touch that stops it.
+        await flick(h);
+        await wait(2000);
+        await flick(h);
+        touch(h.engine, 'touchstart', [finger(250)]);
+        await wait(60);
+        ends.push(touch(h.engine, 'touchend', [finger(250)]));
+        await wait(400);
+        // A long press.
+        touch(h.engine, 'touchstart', [finger(400)]);
+        await wait(600);
+        ends.push(touch(h.engine, 'touchend', [finger(400)]));
+        await wait(400);
+        // A pinch that ends where it started, so it commits no size.
+        const pair = (half: number): Point[] => [finger(400, 195 - half), finger(400, 195 + half)];
+        twoFingers(h, 'touchstart', pair(50).slice(0, 1), pair(50).slice(0, 1));
+        twoFingers(h, 'touchstart', pair(50), pair(50).slice(1));
+        twoFingers(h, 'touchmove', pair(80), pair(80));
+        twoFingers(h, 'touchmove', pair(50), pair(50));
+        twoFingers(h, 'touchend', pair(50).slice(0, 1), pair(50).slice(1));
+        ends.push(twoFingers(h, 'touchend', [], pair(50).slice(0, 1)));
+        await wait(800);
+        return ends;
+    };
+
+    describe('in compose mode (the text box)', () => {
+        it('a plain tap switches the pane to raw keys and takes the caret inside the tap, as ⌨ does', async () => {
+            const h = await mountPane({ typing: 'compose' });
+            const area = textarea(h);
+            const moves = caretMoves(area);
+            const end = tap(h);
+            // Never the engine's: its own focus would take the caret without the mode.
+            expect(end.defaultPrevented).toBe(true);
+            expect(h.engineEvents).toEqual(['touchstart']);
+            // The shell was asked, and its focus landed INSIDE the tap's `touchend`: on a phone
+            // that is the only focus that raises a keyboard.
+            expect(h.typingRequests).toEqual(['raw']);
+            expect(h.row.getAttribute(PHONE_TYPING_ATTR)).toBe('raw');
+            expect(moves).toEqual(['focus']);
+            expect(document.activeElement).toBe(area);
+        });
+
+        it('a textarea still holding the caret is let go first, so the focus the tap makes is a real one', async () => {
+            const h = await mountPane({ typing: 'compose' });
+            // Past the window in which compose mode undoes an engine's own grab as it opens, so
+            // the caret stays where it is put (a pane brought back to compose by "Reply to Claude").
+            await wait(ENGINE_AUTOFOCUS_WINDOW_MS + 50);
+            const area = textarea(h);
+            act(() => area.focus());
+            expect(document.activeElement).toBe(area);
+            const moves = caretMoves(area);
+            tap(h);
+            expect(moves).toEqual(['blur', 'focus']);
+            expect(document.activeElement).toBe(area);
+        });
+
+        it('a drag, a flick, the touch that stops one, a long press and a pinch switch nothing and take no caret', async () => {
+            const h = await mountPane({ typing: 'compose' });
+            const area = textarea(h);
+            const moves = caretMoves(area);
+            const ends = await everythingButATap(h);
+            expect(ends.every((end) => end.defaultPrevented)).toBe(true);
+            expect(h.typingRequests).toEqual([]);
+            expect(h.row.getAttribute(PHONE_TYPING_ATTR)).toBe('compose');
+            expect(moves).toEqual([]);
+            expect(h.host.contains(document.activeElement)).toBe(false);
+            // …and the drag and the flicks did scroll.
+            expect(h.renderer().scrollOffset()).toBeGreaterThan(0);
+        });
+
+        it('a double tap selects the word and ends where it started: compose, the caret away', async () => {
+            const h = await mountPane({ typing: 'compose' });
+            h.renderer().wordAtPoint = 'grazingDays';
+            const area = textarea(h);
+            const offers: ClipboardOffer[] = [];
+            const off = onClipboardOffer((offer) => offers.push(offer));
+            tap(h);
+            await wait(120);
+            const second = tap(h, 404, 124);
+            expect(second.defaultPrevented).toBe(true);
+            // The first tap asked to type, as any tap does when it lifts; the second, which is the
+            // selection, put that back.
+            expect(h.typingRequests).toEqual(['raw', 'compose']);
+            expect(h.row.getAttribute(PHONE_TYPING_ATTR)).toBe('compose');
+            expect(document.activeElement).not.toBe(area);
+            expect(offers).toEqual([{ paneID: 'pane-touch', text: 'grazingDays', bytes: 11 }]);
+            off();
+        });
+
+        it('over a TUI that asked for the mouse, a tap is the application s click and switches nothing', async () => {
+            const h = await mountPane({ typing: 'compose' });
+            const area = textarea(h);
+            act(() => {
+                h.pty.last().modes({ mouseTracking: 'drag', mouseFormat: 'sgr' });
+            });
+            const end = tap(h, 61, 45);
+            expect(end.defaultPrevented).toBe(true);
+            expect(h.pty.last().directInput).toEqual(['\x1b[<0;5;4M', '\x1b[<0;5;4m']);
+            expect(h.typingRequests).toEqual([]);
+            expect(h.row.getAttribute(PHONE_TYPING_ATTR)).toBe('compose');
+            expect(document.activeElement).not.toBe(area);
+        });
+
+        it('an end the gesture machine never saw begin is no tap, and switches nothing', async () => {
+            const h = await mountPane({ typing: 'compose' });
+            textarea(h);
+            // A lift with no touchstart of its own: a contact from before the listeners were bound
+            // (an engine rebuilt mid-gesture), or an end after a touchcancel.
+            touch(h.engine, 'touchend', [finger(400)]);
+            touch(h.engine, 'touchstart', [finger(400)]);
+            touch(h.engine, 'touchcancel', [finger(400)]);
+            touch(h.engine, 'touchend', [finger(400)]);
+            expect(h.typingRequests).toEqual([]);
+            expect(h.host.contains(document.activeElement)).toBe(false);
+        });
+
+        it('still offers a tapped link', async () => {
+            const asked: string[] = [];
+            const h = await mountPane({
+                typing: 'compose',
+                probeLinkURL: (paneID, row, col) => {
+                    asked.push(`${paneID}:${String(row)}:${String(col)}`);
+                    return Promise.resolve(null);
+                }
+            });
+            tap(h);
+            expect(asked.length).toBe(1);
+        });
+    });
+
+    describe('in raw mode', () => {
+        it('THE OWNER S REPORT: with the keyboard put away by Android s back, no scroll gesture moves the caret', async () => {
+            const h = await mountPane({ typing: 'raw' });
+            const area = textarea(h);
+            act(() => area.focus());
+            keyboard('none');
+            const moves = caretMoves(area);
+            const ends = await everythingButATap(h);
+            // Consumed, so the engine's own `touchend` focus never ran either.
+            expect(ends.every((end) => end.defaultPrevented)).toBe(true);
+            expect(moves).toEqual([]);
+            expect(document.activeElement).toBe(area);
+            expect(h.row.getAttribute(PHONE_TYPING_ATTR)).toBe('raw');
+            expect(h.renderer().scrollOffset()).toBeGreaterThan(0);
+        });
+
+        it('…and with it put away by the bar s Hide (the caret let go) the same gestures leave it down', async () => {
+            const h = await mountPane({ typing: 'raw' });
+            const area = textarea(h);
+            keyboard('none');
+            const moves = caretMoves(area);
+            const ends = await everythingButATap(h);
+            expect(ends.every((end) => end.defaultPrevented)).toBe(true);
+            expect(moves).toEqual([]);
+            expect(h.host.contains(document.activeElement)).toBe(false);
+        });
+
+        it('a plain tap brings a keyboard put away back: a textarea that kept the caret is let go and taken again inside the tap', async () => {
+            const h = await mountPane({ typing: 'raw' });
+            const area = textarea(h);
+            act(() => area.focus());
+            keyboard('none');
+            const moves = caretMoves(area);
+            const end = tap(h);
+            // The engine has the tap too; its own focus is a no-op on a caret already there.
+            expect(end.defaultPrevented).toBe(false);
+            expect(moves).toEqual(['blur', 'focus']);
+            expect(document.activeElement).toBe(area);
+            expect(h.typingRequests).toEqual([]);
+        });
+
+        it('with the keyboard up, a tap types where it always did: the engine s, and no caret moves', async () => {
+            const h = await mountPane({ typing: 'raw' });
+            const area = textarea(h);
+            act(() => area.focus());
+            keyboard('resizes-visual');
+            const moves = caretMoves(area);
+            const end = tap(h);
+            expect(end.defaultPrevented).toBe(false);
+            expect(h.engineEvents).toEqual(['touchstart', 'touchend']);
+            expect(moves).toEqual([]);
+            expect(document.activeElement).toBe(area);
+        });
+
+        it('a double tap with the keyboard put away selects the word and leaves the keyboard down', async () => {
+            const h = await mountPane({ typing: 'raw' });
+            h.renderer().wordAtPoint = 'grazingDays';
+            const area = textarea(h);
+            act(() => area.focus());
+            keyboard('none');
+            tap(h);
+            await wait(120);
+            const second = tap(h, 404, 124);
+            expect(second.defaultPrevented).toBe(true);
+            expect(h.renderer().wordPresses).toEqual([{ clientX: 120, clientY: 400 }]);
+            expect(document.activeElement).not.toBe(area);
+            expect(h.row.getAttribute(PHONE_TYPING_ATTR)).toBe('raw');
+        });
     });
 
     it('undoes the engine’s own grab as it opens in compose mode, and keeps it in raw mode', async () => {

@@ -52,7 +52,7 @@ import { dispatchPaste } from './KeyBar';
 import { onDisplayScaleChange } from './display-scale';
 import { loadTerminalFonts, onTerminalFontsReady, resolveCellHeightAdjust, terminalFontsReady } from './fonts';
 import { createTerminalIngest } from './ingest';
-import { phoneComposeOnly, phoneRawTyping } from './phone-typing';
+import { phoneComposeOnly, phoneRawTyping, requestPhoneTyping } from './phone-typing';
 import {
     PHONE_KEYBOARD_SETTLE_MS,
     PHONE_TEXT_INPUT_ATTRIBUTES,
@@ -105,6 +105,7 @@ import {
     writePhoneTerminalFontSize
 } from './phone-font-size';
 import {
+    DOUBLE_TAP_MS,
     classifyTwoFinger,
     clearTouchScrollOffset,
     createTouchScroll,
@@ -651,8 +652,8 @@ function TerminalPaneImpl(props: TerminalPaneProps): ReactElement {
      * The phone UI rebuild's integration: on a phone, must this engine's own grab be undone? It
      * took the caret from a chrome field (`app/pane-focus.ts` `engineGrabTookChrome`), or (device
      * round 1) the pane is drawn in a session that types through its composer
-     * (`phone-typing.ts`), where the terminal never holds the caret until ⌨ asks for it. Always
-     * false on a desktop, whose claims are unchanged.
+     * (`phone-typing.ts`), where the terminal never holds the caret until ⌨ or a tap asks for it.
+     * Always false on a desktop, whose claims are unchanged.
      */
     const phoneGrabTookChrome = useCallback(
         (): boolean => !mayClaimPaneCaret(latest.current.formFactorWindow) && (engineGrabTookChrome() || phoneComposeOnly(rootRef.current)),
@@ -698,7 +699,8 @@ function TerminalPaneImpl(props: TerminalPaneProps): ReactElement {
      * (`vendor/ghostty-web-patched/source/lib/terminal.ts:866-870`) while the caret sits in the
      * hidden textarea inside it, so the keyboard would stay up. The way back is the engine's own:
      * its canvas has a `touchend` listener that focuses the textarea (`terminal.ts:490-493`), so
-     * tapping the terminal raises the keyboard again with nothing here involved.
+     * tapping the terminal raises the keyboard again with nothing here involved. (In a phone
+     * session the pane's touch handler answers the tap instead: `phone-typing.ts`.)
      */
     const hideKeyboard = useCallback((): void => releasePaneCaret(hostRef.current), []);
     /**
@@ -2230,6 +2232,27 @@ function TerminalPaneImpl(props: TerminalPaneProps): ReactElement {
             offerSelection(paneID, text);
         };
 
+        /*
+         * The last plain tap that asked to type in a phone session: it switched a compose pane to
+         * raw (`compose` puts that back) or raised a keyboard that was down in raw mode (`release`
+         * puts it down again). A double tap is the only gesture that can follow it and want it
+         * undone, and its first half is a tap like any other when it lifts (`phone-typing.ts`).
+         */
+        let tapRaised: { readonly at: number; readonly undo: 'compose' | 'release' } | null = null;
+        /**
+         * Set by the machine's `onTap` inside `scroller.end`: THIS `touchend` lifted a plain tap.
+         * Read instead of `end`'s "not consumed", which also answers an end the machine never saw
+         * begin (a contact from before a rebind, an end after a cancel), and that is no tap.
+         */
+        let tapped = false;
+        const undoTapRaise = (): void => {
+            const raised = tapRaised;
+            tapRaised = null;
+            if (raised === null || Date.now() - raised.at > DOUBLE_TAP_MS) return;
+            if (raised.undo === 'compose' && root !== null && requestPhoneTyping(root, 'compose')) return;
+            releasePaneCaret(host);
+        };
+
         const scroller = createTouchScroll({
             scrollLines: (delta) => rendererRef.current?.scrollLines(delta),
             scrollOffset: () => rendererRef.current?.scrollOffset() ?? 0,
@@ -2274,8 +2297,12 @@ function TerminalPaneImpl(props: TerminalPaneProps): ReactElement {
             },
             onLongPress: selectWord,
             // B3: a double tap is the same word and the same pill, and never a paste (see
-            // `touch-scroll.ts`'s header for why the first tap is still a tap).
-            onDoubleTap: selectWord,
+            // `touch-scroll.ts`'s header for why the first tap is still a tap). On a phone session
+            // that first tap asked to type, so the second puts that back before it selects.
+            onDoubleTap: (point) => {
+                undoTapRaise();
+                selectWord(point);
+            },
             /*
              * A tap on a link offers it: the owner, 2026-10-18, "you also can't click a link to
              * open it". The question is the plain-click menu's (`probe-terminal-target`, no side
@@ -2285,6 +2312,7 @@ function TerminalPaneImpl(props: TerminalPaneProps): ReactElement {
              * click cannot change what it reads. A tap that lands on no link offers nothing.
              */
             onTap: (point) => {
+                tapped = true;
                 const { probeLinkURL, linkCommands } = latest.current;
                 const probe = probeLinkURL ?? (linkCommands === undefined ? undefined : probeLinkURLVia(linkCommands));
                 if (probe === undefined) return;
@@ -2480,22 +2508,37 @@ function TerminalPaneImpl(props: TerminalPaneProps): ReactElement {
                 consume(event);
                 return;
             }
+            // Everything that is not a plain tap (a scroll, its tail, the touch that stops a fling,
+            // a long press, a double tap's word, a click to a TUI that asked for the mouse) was
+            // answered and consumed here, so nothing below runs for it (`phone-typing.ts`).
+            tapped = false;
             if (scroller.end(event)) consume(event);
-            // Device round 1: in a session that types through its composer, a plain tap is the
-            // gesture machine's alone (a scroll stop, a link offer, a click to a TUI that asked for
-            // the mouse, all already answered above). The engine's own `touchend` would focus its
-            // textarea and raise the keyboard, so it never sees the tap (`phone-typing.ts`).
-            else if (phoneComposeOnly(root)) consume(event);
-            // …and in RAW mode a tap must raise the keyboard even when the textarea kept the caret
+            // In a session that types through its composer, a plain tap is the way into raw
+            // typing, exactly as the composer's ⌨ is (the owner, 2026-12-01: "Switch to raw
+            // keys"). The engine's own `touchend` never sees it: that focus would take the caret
+            // without the mode. The shell commits raw mode and puts the caret on the engine INSIDE
+            // this handler, which is what raises the keyboard; a textarea still holding a caret
+            // is let go first, because a focus on the element that has it raises nothing.
+            else if (phoneComposeOnly(root)) {
+                consume(event);
+                if (!tapped) return;
+                const input = engineKeyTarget(host);
+                if (input !== null && document.activeElement === input) input.blur();
+                if (root !== null && requestPhoneTyping(root, 'raw')) tapRaised = { at: Date.now(), undo: 'compose' };
+            }
+            // …and in RAW mode a tap raises the keyboard even when the textarea kept the caret
             // with the keyboard put away (Android's back; an engine that grabbed it as it opened):
-            // a focus on an element that already has it raises nothing, so it is let go and taken
-            // again inside the tap, as the key bar's Show does.
-            else if (phoneRawTyping(root)) {
+            // it is let go and taken again inside the tap, as the key bar's Show does. After the
+            // bar's Hide the caret is elsewhere and the engine's own `touchend` focus does it.
+            else if (phoneRawTyping(root) && tapped) {
                 const input = engineKeyTarget(host);
                 const mode = readKeyboardViewportMode(document);
-                if (input !== null && document.activeElement === input && (mode === null || mode === 'none')) {
-                    input.blur();
-                    input.focus({ preventScroll: true });
+                if (mode === null || mode === 'none') {
+                    if (input !== null && document.activeElement === input) {
+                        input.blur();
+                        input.focus({ preventScroll: true });
+                    }
+                    tapRaised = { at: Date.now(), undo: 'release' };
                 }
             }
         };
@@ -2574,7 +2617,9 @@ function TerminalPaneImpl(props: TerminalPaneProps): ReactElement {
     //     the path it has today and the engine's own `touchend` raises the keyboard - the person
     //     asked for it. That also answers Android's back gesture, which leaves the caret in the
     //     textarea with the keyboard gone (C8's shape): the mode reads `none`, so nothing here
-    //     fires and a tap cannot summon a keyboard the person put away.
+    //     fires. (Whether a TAP then brings that keyboard back is the touch handler's rule, and in
+    //     a phone session it does: a tap is how a person asks to type, `phone-typing.ts`. A
+    //     scroll, its tail and the touch that stops it never do.)
     //
     // WHEN IN THE GESTURE, and why it is the start rather than the end: the defect IS the browser's
     // focus move, and that happens at the start. Waiting for a tap to be a tap would leave the
@@ -2610,7 +2655,8 @@ function TerminalPaneImpl(props: TerminalPaneProps): ReactElement {
             }
             const target = event.target;
             if (!(target instanceof Node) || !host.contains(target)) return;
-            // Device round 1: a pane typed into through its composer takes no caret from a tap.
+            // Device round 1: a pane typed into through its composer takes no caret here; its tap
+            // asks the shell for raw mode at the gesture's END instead (`phone-typing.ts`).
             if (phoneComposeOnly(root)) return;
             const active = document.activeElement;
             // FROM another pane's surface, and from nothing else.

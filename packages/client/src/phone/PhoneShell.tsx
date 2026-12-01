@@ -113,7 +113,14 @@ import { sendPushTests, turnPushOff, unregisterPushHost, useHostsDocumentVisibil
 import type { QrCamera } from './qr-camera';
 import { PhoneDock } from './session/PhoneDock';
 import { PhoneKeyboardSpacer } from './session/PhoneKeyboardSpacer';
-import { PHONE_TYPING_ATTR, typingModeKey, usePhoneTypingMode, writeTypingMode } from './session/typing-mode';
+import {
+    PHONE_TYPING_ATTR,
+    PHONE_TYPING_REQUEST_EVENT,
+    typingModeKey,
+    usePhoneTypingMode,
+    writeTypingMode,
+    type PhoneTypingRequestDetail
+} from './session/typing-mode';
 import { PhoneSessionAltView } from './session/PhoneSessionAltView';
 import { PhoneLayoutHeader, PhoneSessionHeader } from './session/PhoneSessionHeader';
 import { PhoneSessionToolbar, type PhoneFlipTarget, type PhoneWorkspaceFlip } from './session/PhoneSessionToolbar';
@@ -1269,9 +1276,38 @@ export function PhoneShell(props: PhoneShellProps): ReactElement {
         setTypingMode('compose');
     }, [keysPaneID, setTypingMode]);
     /*
-     * Raw mode with the keyboard put away (Android's back) stays raw: the key bar stays, so a menu
-     * can still be answered with arrows and Enter, and a tap on the terminal raises the keyboard
-     * again (`TerminalPane` lets go of a caret the textarea kept and takes it back in the tap).
+     * The terminal's own way in (the owner, 2026-12-01, asked what a tap should do in the text box
+     * mode: "Switch to raw keys"). A plain tap on the terminal raises `PHONE_TYPING_REQUEST_EVENT`
+     * on itself (`terminal/phone-typing.ts`), and it is answered here exactly as ⌨ and Done are.
+     * The event is dispatched synchronously from the tap's `touchend`, so `enterRawMode`'s focus
+     * lands inside the gesture, which is what raises the keyboard. Scrolls, flings and the touch
+     * that stops one, long presses, double taps, the pinch and a click to a TUI that asked for the
+     * mouse never raise it. Read through refs: the listener is bound once per content box.
+     */
+    const typingRequests = useRef({ composerOnScreen, enterRawMode, exitRawMode });
+    useLayoutEffect(() => {
+        typingRequests.current = { composerOnScreen, enterRawMode, exitRawMode };
+    });
+    useEffect(() => {
+        const content = contentRef.current;
+        if (content === null) return;
+        const onRequest = (event: Event): void => {
+            const latest = typingRequests.current;
+            if (!latest.composerOnScreen || !(event instanceof CustomEvent)) return;
+            const mode = (event.detail as PhoneTypingRequestDetail | null)?.mode;
+            if (mode !== 'raw' && mode !== 'compose') return;
+            event.preventDefault();
+            if (mode === 'raw') latest.enterRawMode();
+            else latest.exitRawMode();
+        };
+        content.addEventListener(PHONE_TYPING_REQUEST_EVENT, onRequest);
+        return () => content.removeEventListener(PHONE_TYPING_REQUEST_EVENT, onRequest);
+    }, [inSession]);
+    /*
+     * Raw mode with the keyboard put away (Android's back, or the bar's Hide) stays raw: the key bar
+     * stays, so a menu can still be answered with arrows and Enter, and a tap on the terminal raises
+     * the keyboard again (`TerminalPane` lets go of a caret the textarea kept and takes it back in
+     * the tap). A scroll never does: the touch that stops a fling is no tap (`touch-scroll.ts`).
      */
 
     /*

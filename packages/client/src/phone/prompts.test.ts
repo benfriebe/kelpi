@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { cardChoices, parsePrompt } from './prompts';
+import { cardChoices, parsePrompt, yesNoChoices, yesNoPrimary } from './prompts';
 
 describe('parsePrompt', () => {
     it('reads Claude Code’s edit prompt as a numbered menu answered by its digits', () => {
@@ -108,19 +108,70 @@ describe('parsePrompt', () => {
         expect(cardChoices(prompt?.choices ?? []).map((choice) => choice.label)).toEqual(['Yes', 'No']);
     });
 
-    it('reads a [y/N] question as Yes and No, each submitted with Enter', () => {
+    it('reads a [y/N] question as Yes and No, each submitted with Enter, with No as its default', () => {
         const prompt = parsePrompt('Running tests\nRun `pnpm test --filter guest`? [y/N] ');
         expect(prompt).toEqual({
             question: 'Run `pnpm test --filter guest`?',
             choices: [
                 { label: 'Yes', hint: 'y', keys: 'y', submit: true },
-                { label: 'No', hint: 'n', keys: 'n', submit: true }
+                { label: 'No', hint: 'n', keys: 'n', submit: true, isDefault: true }
             ]
         });
+    });
+
+    it('records the capital letter as the default: [Y/n] is Yes, and one case on both says nothing', () => {
+        const defaults = (screen: string): readonly string[] =>
+            (parsePrompt(screen)?.choices ?? []).filter((choice) => choice.isDefault === true).map((choice) => choice.label);
+        expect(defaults('Continue? [Y/n]')).toEqual(['Yes']);
+        expect(defaults('Overwrite README.md? (y/N):')).toEqual(['No']);
+        expect(defaults('Proceed? (y/n)')).toEqual([]);
+        expect(defaults('Proceed? [Y/N]')).toEqual([]);
+        // A menu has no default to record.
+        expect(defaults(['Do you want to proceed?', '❯ 1. Yes', '  2. No'].join('\n'))).toEqual([]);
+    });
+
+    it('makes the default the primary of a Yes and No pair, and neither when the prompt marks none', () => {
+        const primary = (screen: string): string | null | undefined => {
+            const pair = yesNoChoices(parsePrompt(screen)?.choices ?? []);
+            return pair === null ? undefined : (yesNoPrimary(pair)?.label ?? null);
+        };
+        expect(primary('Apply? [y/N]')).toBe('No');
+        expect(primary('Apply? [Y/n]')).toBe('Yes');
+        expect(primary('Apply? (y/n)')).toBeNull();
+        expect(primary('Apply? [Y/N]')).toBeNull();
+        expect(primary(['Do you want to proceed?', '❯ 1. Yes', '  2. No'].join('\n'))).toBeUndefined();
     });
 
     it('falls back to the last lines, with no choices, for anything else', () => {
         expect(parsePrompt('Done. Anything else?\n\n> \n')).toEqual({ question: 'Done. Anything else?\n>', choices: [] });
         expect(parsePrompt('\n\n')).toBeNull();
+    });
+});
+
+describe('a screen with no prompt on it', () => {
+    /** Claude Code 2.1.333 after a turn, as a pane captured it on the owner's Mac (device round 3). */
+    const CLAUDE_DONE = [
+        '❯ In two sentences, what does this repo do? Read the files only and do not run anything.',
+        '  Read 6 files · 3 failed',
+        '⏺ It is a tiny JavaScript demo app used to try out Kelpi on a phone, and its only code is a price',
+        '  formatter in src/price.js with two functions.',
+        '',
+        '  Both have a bug: formatPrice uses toFixed(1), and applyDiscount returns the discount.',
+        '✻ Crunched for 11s · done 10:44 AM',
+        '────────────────────────────────────────────────────────────',
+        '❯ ',
+        '────────────────────────────────────────────────────────────',
+        '  ⏵⏵ auto mode on (shift+tab to cycle) · ← 2 agents'
+    ].join('\n');
+
+    it('reads Claude Code’s last message, rejoined where the pane wrapped it, and never its input box, footer or turn summary', () => {
+        expect(parsePrompt(CLAUDE_DONE)).toEqual({
+            question: ['It is a tiny JavaScript demo app used to try out Kelpi on a phone, and its only code is a price formatter in src/price.js with two functions.', 'Both have a bug: formatPrice uses toFixed(1), and applyDiscount returns the discount.'].join('\n'),
+            choices: []
+        });
+    });
+
+    it('keeps the last two lines of any other screen, a shell’s included', () => {
+        expect(parsePrompt(['$ npm test', '', 'ok 12 tests passed', 'ben@werk ~/api $'].join('\n'))).toEqual({ question: 'ok 12 tests passed\nben@werk ~/api $', choices: [] });
     });
 });

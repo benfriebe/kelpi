@@ -843,7 +843,8 @@ This branch is lane-only. It changes eight harness files and no product file:
 `plugin-settings-presenter` and `plugin-remote` scenarios. Plugin API version stays **1** and wire
 protocol generation stays **2**. The product fix for #235 shipped separately in
 [#238](https://github.com/benfriebe/kelpi/pull/238) and is already in the `b4a966a` this branch sits
-on; what is left here is the shared `phoneToLanding` retry with its recorder note and bounded rounds,
+on; what is left here is the shared `phoneToLanding` retry (renamed `phoneToRoot` when the phone
+rebuild replaced the landing page with two roots) with its recorder note and bounded rounds,
 the cleanup ordering in four scenarios, two private helper copies replaced by the shared one, and
 the analysis of the three inert workbench-slot warnings below. Private sandboxes only, never the
 user's daemon; the vendored engine bundle was verified first (`pnpm vitest run vendor-engine`, 20

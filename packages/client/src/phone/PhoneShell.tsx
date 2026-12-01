@@ -1,7 +1,5 @@
 /**
- * The phone shell (B1/B2/B3/B4/B6/B7 of docs/MOBILE-PLAN.md, plus the owner's requests of
- * 2026-09-08: a switch between one pane and the full layout, more than one host, a landing page
- * to pick a host, and every pane type on screen).
+ * The phone shell: the rebuild's navigation (DESIGN.md §2, §3), assembled.
  *
  * **Every phone rule in this program is an owner-directed divergence from the shipped Swift app**
  * (there is no Swift phone UI; `chrome/form-factor.ts` says so once for all of it).
@@ -10,33 +8,29 @@
  * and footer when the form factor is `phone`, and it renders it inside the same root with the
  * same store, the same `act` verbs, the same `renderPane` and the same overlays. Nothing here
  * reaches into App's internals: everything arrives as props, collected into one object at the
- * one place App builds it. The desktop branch is untouched and byte-identical.
+ * one place App builds it. The desktop branch is untouched.
  *
- * ## Three top-level states, one value (`phone/view.ts` `screen`)
+ * ## Two roots, a pushed session, sheets over anything (`nav.ts`)
  *
- *   `landing`  Home (`PhoneHome`): what needs the person on every host, a pager of hosts, and the
- *              workspaces on the host it is on. Where the phone starts when nothing is
- *              remembered, and where picking a host in the location bar goes. Not a sheet, so it
- *              registers no modal presence.
- *   `pane`     one pane filling the content box (`phone/view.ts` says why the focused one)
- *   `layout`   the workspace's `PaneGrid`, at phone size
+ *   Inbox       what needs the person on every host, and what is working (`inbox/PhoneInbox.tsx`)
+ *   Workspaces  every host's workspaces, stacked (`workspaces/PhoneWorkspaces.tsx`)
+ *   Session     pushed over a root: ONE pane, the daemon's focused one (`view.ts` says why), with
+ *               a header, a dock and a toolbar (`session/`); "Show layout" draws the workspace's
+ *               grid in its place until Done
+ *   Settings    pushed from Workspaces or a pane's ⋯ (`settings/PhoneSettings.tsx`)
+ *   sheets      the switcher (`switcher/PhoneSwitcherSheet.tsx`), the pane's actions, Search
+ *               (`search/`), New (`create/`), Add host, a tab's actions, Services, Rename, and
+ *               Settings' own two (a host, About), which Settings draws
  *
- * The last two draw the SAME pane, so B8 (issue #120) gives it one mounted body between them: the
- * shown pane's terminal is rendered into a DOM node the shell moves from the full box to the
- * grid's cell and back, rather than being destroyed and rebuilt on every tap of the toggle. The
- * `slot` block below carries the measurement and the reason.
+ * The roots carry the bottom bar (`PhoneBottomBar.tsx`). Every pushed screen and every sheet is
+ * one browser history entry (`nav-history.ts`), so Android's back and the iOS edge swipe go back
+ * one step. The stack lives in `view.ts`, owned by assembly, because the visible-pane report has to
+ * know whether a session is on screen.
  *
- * What is on screen in the last two (`PhonePaneChrome.tsx`, `PhoneLocationBar.tsx`):
- *
- *   header   the pane's name and status · view toggle · ⋯ for the pane's actions
- *   strip    previous / next pane · the attention pill when anything waits on any host
- *   bar      `host › workspace › pane`, each segment opening the picker at its level
- *   sheets   the picker (`PhonePicker.tsx`), Needs you, Jump to…, the pane's actions, the
- *            add-host form, the rename prompt, the New workspace form
- *
- * Home keeps the bar (the host segment and Jump to…) and drops the header and the strip. While
- * the software keyboard is up the strip and the bar step aside (`keyboard.ts`): the terminal and
- * its key bar are what the person is using then.
+ * This file is the ASSEMBLY: it owns the hosts, the attention model, the verbs and the one mounted
+ * pane body, and hands each screen what it draws. The screens' insides are their own files, which
+ * is where the next tasks work (B1 the roots, B2 the dock and the view slot, B4 Search and New, B5
+ * Settings); docs/phone-ui.md lists the seams.
  *
  * Hosts: the origin (this page's daemon), the origin's configured `remote-daemon` peers (already
  * dialled by assembly, §1.7), and the phone's own list (`phone/hosts.ts`), each with its own
@@ -44,80 +38,98 @@
  *
  * ## Every pane type passes through (B7)
  *
- * The origin's panes are drawn by assembly's own `renderPane`, in BOTH modes, so a markdown
+ * The origin's panes are drawn by assembly's own `renderPane`, in BOTH views, so a markdown
  * preview, a diff, a scratchpad and a markdown pane hosting `$EDITOR` are the very components the
  * Mac draws, unchanged - the shell filters nothing by type on the way in. Exactly one type is
  * answered here instead: a `web` pane becomes `PhoneWebCard` (MOBILE-PLAN.md §9, "web panes stay
  * a card on the phone"), because the page is a native view the Electron shell composites over the
  * document and there is no such shell behind a phone browser; that file carries the full reason.
- * The wrapper is what the grid gets too, so the two modes agree.
+ * The wrapper is what the grid gets too, so the two views agree.
  *
- * The key bar (C9) is a TERMINAL's bar and belongs to the content box: `terminal/pane-registry.ts`
- * is the pane-type test (a handle exists only for a live terminal renderer), so a web card or a
- * content pane on screen leaves the bar off and gives its 45 px back to the pane.
+ * The key bar (C9) is a TERMINAL's bar and belongs to the session's content box:
+ * `terminal/pane-registry.ts` is the pane-type test (a handle exists only for a live terminal
+ * renderer), so a web card or a content pane on screen leaves the bar off and gives its 45 px back
+ * to the pane.
  */
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactElement, type ReactNode } from 'react';
-import { createPortal } from 'react-dom';
+import { createPortal, flushSync } from 'react-dom';
 import { useStore } from 'zustand';
 
-import { layoutPaneOrder, sidebarWorkspaceOrder, type WorkspaceState } from '@kelpi/daemon/store';
+import { groupIDForWorkspace, layoutPaneOrder, sidebarWorkspaceOrder, type WorkspaceState } from '@kelpi/daemon/store';
+import type { RunningServiceEntry, RunningStopResult } from '@kelpi/protocol';
 
 import type { DaemonTarget, StorageLike } from '../app/config';
 import { ConnectionSplash } from '../app/ConnectionScreen';
 import { useRemoteDaemons, type RemoteDaemonRuntime, type RemoteRuntimeFactory } from '../app/remote-daemons';
 import { defaultFormFactorWindow, type FormFactorWindow } from '../chrome/form-factor';
 import { ChromeIcon } from '../chrome/icons';
+import { idleDays, liveNumbers, runningByWorkspace, runningFor, scanClock } from '../chrome/running';
 import type { ChromeBucket } from '../chrome/theme';
 import { tokens } from '../chrome/tokens';
-import { PaneGrid, homeAbbreviated, paneDisplayTitle, type PaneGridProps, type RenderPane } from '../grid';
+import { AGENT_DISPLAY_NAMES } from '../chrome/types';
+import { onScreenPanes, workspaceTabViews, type WorkspaceTabView } from '../chrome/workspace-tabs';
+import { isOkReply, replyError, type CommandReply } from '../connection/commands';
+import { createWorkspaceTabActions, tabCloseOwner, type TabCloseOwner } from '../features/workspace-tabs-actions';
+import { PaneGrid, type PaneGridProps, type RenderPane } from '../grid';
 import { pushDevice as defaultPushDevice, readPushOpenHash, readPushOpenMessage, takePushOpenRecord, type PushDevice, type PushOpenTarget } from '../pwa/push';
+import type { SettingsTabID } from '../settings';
 import { selectGroupForWorkspace, type KelpiRuntime, type KelpiState } from '../state';
 import {
+    DEFAULT_FONT_SIZE,
     PhoneKeyBar,
     mirrorClipPhrase,
     mirroredPaneClip,
+    paneHandle,
     subscribeTerminalPanes,
     terminalPanesVersion,
+    usePhoneKeyBarMode,
+    type PhoneKeyBarShow,
     type TerminalRendererFactory
 } from '../terminal';
-import { noteWaiting, phoneAttention, workspaceKey, type PhoneAttentionItem } from './attention';
+import { noteWaiting, usePhoneAttention, waitingSince, type PhoneAttentionItem } from './attention';
+import { usePhoneAppBadge } from './badge';
+import { PhoneCreateSheet, defaultAgentKind, type PhoneCreateIntent } from './create';
 import { usePhoneFleet } from './fleet';
-import { usePhoneHosts } from './hosts';
-import { originHostName } from './hosts';
-import { useWindowKeyboard } from './keyboard';
+import { originHostName, usePhoneHosts } from './hosts';
+import { PhoneInbox } from './inbox/PhoneInbox';
+import { useSoftKeyboardUp, useWindowKeyboard } from './keyboard';
+import { PhonePickerHostContext, paneStatusKind, type PhonePickerHost } from './kit';
 import { ORIGIN_HOST_KEY, type PhoneHostModel, type PhoneWorkspaceSelection } from './model';
 import { openPhonePane, openPhonePluginView, type PhoneNewPaneKind } from './new-pane';
-import { forgetPrompts } from './prompt-capture';
-import { sendPushTests, turnPushOff, unregisterPushHost, useHostsDocumentVisibility, usePushDeviceState, usePushHosts } from './push-hosts';
-import { PhoneHome } from './PhoneHome';
+import { phonePaneName } from './naming';
+import { paneTypeGlyph } from './parts';
+import { PhoneBottomBar } from './PhoneBottomBar';
 import { PhoneHostSheet } from './PhoneHostSheet';
-import { PhoneJumpSheet } from './PhoneJumpSheet';
-import { PhoneLocationBar, type PhonePickerLevel } from './PhoneLocationBar';
 import { PhoneMenuSheet, type PhoneMenuItem } from './PhoneMenuSheet';
-import { PhoneNeedsYouSheet } from './PhoneNeedsYouSheet';
-import { PhoneNewWorkspaceSheet } from './PhoneNewWorkspaceSheet';
-import { PhoneNotificationsSheet } from './PhoneNotificationsSheet';
-import { PhonePaneHeader, PhonePaneStrip } from './PhonePaneChrome';
-import { PhoneTabChips } from './PhoneTabChips';
-import { onScreenPanes, workspaceTabViews, type WorkspaceTabView } from '../chrome/workspace-tabs';
-import { isOkReply, replyError, type CommandReply } from '../connection/commands';
-import type { RunningServiceEntry, RunningStopResult } from '@kelpi/protocol';
-import { createWorkspaceTabActions, tabCloseOwner, type TabCloseOwner } from '../features/workspace-tabs-actions';
-import { idleDays, liveNumbers, runningByWorkspace, runningFor, scanClock } from '../chrome/running';
-import { PhonePicker } from './PhonePicker';
-import { PhoneServicesSheet } from './PhoneServicesSheet';
 import { PhonePromptSheet } from './PhonePromptSheet';
+import { useWaitingPrompt } from './PhoneReplies';
 import { PhoneRemoteWorkspace, remoteShownPane } from './PhoneRemoteWorkspace';
+import { PhoneServicesSheet } from './PhoneServicesSheet';
 import { PhoneWebCard, phoneWebCardTab } from './PhoneWebCard';
-import { TOP_PLACEMENT, type PhonePlacement } from './new-workspace';
-import { paneTypeGlyph, phonePaneTitle } from './parts';
-import { phoneThemeVars } from './style';
+import { forgetPrompts } from './prompt-capture';
+import { PhoneSearchSheet, useRememberRecentPlace, type PhoneSearchAction, type PhoneSearchPlace } from './search';
+import { sendPushTests, turnPushOff, unregisterPushHost, useHostsDocumentVisibility, usePushDeviceState, usePushHosts } from './push-hosts';
 import type { QrCamera } from './qr-camera';
-import { useSheetHistory, type SheetHistoryLike } from './sheet-history';
-import { PHONE_SAFE_AREA, PhoneButton } from './ui';
+import { PhoneDock } from './session/PhoneDock';
+import { PhoneKeyboardSpacer } from './session/PhoneKeyboardSpacer';
+import { PHONE_TYPING_ATTR, typingModeKey, usePhoneTypingMode, writeTypingMode } from './session/typing-mode';
+import { PhoneSessionAltView } from './session/PhoneSessionAltView';
+import { PhoneLayoutHeader, PhoneSessionHeader } from './session/PhoneSessionHeader';
+import { PhoneSessionToolbar, type PhoneFlipTarget, type PhoneWorkspaceFlip } from './session/PhoneSessionToolbar';
+import { PhoneMirrorScroll, PhoneSizeBanner, usePaneMirror } from './session/PhoneSizeBanner';
+import { copyPaneOutput, copyToast } from './session/copy-output';
+import type { PhoneTextViewOpening } from './session/PhoneTextView';
+import { sessionOffersText } from './session/session-view';
+import { useNoteHostsSeen } from './settings/host-status';
+import { PHONE_SETTINGS_SHEETS, PhoneSettings } from './settings/PhoneSettings';
+import { phoneStyle, phoneThemeVars } from './style';
+import { PhoneSwitcherSheet } from './switcher/PhoneSwitcherSheet';
+import { PHONE_BOTTOM_GUTTER, PHONE_SAFE_AREA, PhoneButton } from './ui';
 import type { PhoneView } from './view';
-import { readStoredHomeHost, writeStoredHomeHost } from './place';
+import { kindWord, sinceWords, workspaceLastActive } from './workspaces/describe';
+import { groupColor, workspaceRowKind } from './workspaces/PhoneWorkspaceList';
+import { PhoneWorkspaces } from './workspaces/PhoneWorkspaces';
 
 /** The origin's verbs the shell needs, bound by assembly to its `act`. */
 export interface PhoneShellActions {
@@ -126,9 +138,8 @@ export interface PhoneShellActions {
     closePane(paneID: string): void;
     renamePane(paneID: string, name: string): void;
     createPane(): void;
-    toggleSyncInput(): void;
-    openPalette(): void;
-    openSettings(): void;
+    /** The desktop Settings, as the phone sheet; at a tab when one is named (Appearance). */
+    openSettings(tab?: SettingsTabID): void;
     /**
      * workspace-feature.md §12: the tab verbs go out over the connection of whichever host is on
      * screen (`createWorkspaceTabActions`); assembly supplies only what is the window's own: how a
@@ -136,6 +147,16 @@ export interface PhoneShellActions {
      */
     runTabCommand(label: string, command: Promise<CommandReply>): boolean;
     confirmTabClose(workspace: WorkspaceState, tabIDs: readonly string[], close: () => boolean, owner?: TabCloseOwner): boolean;
+}
+
+/**
+ * How a pane is opened from a list (`openItem`, docs/phone-ui.md "Extension points"):
+ * `autoFocusComposer` focuses the session's composer as it opens, for an Inbox card's "Reply to
+ * Claude"; `fromPush` lands it from a notification, with the Inbox beneath.
+ */
+export interface PhoneOpenPaneOptions {
+    readonly fromPush?: boolean;
+    readonly autoFocusComposer?: boolean;
 }
 
 /** The desktop grid's props that are NOT the workspace itself: assembly's bindings pass through. */
@@ -175,34 +196,50 @@ export interface PhoneShellProps {
     readonly hostStorage?: StorageLike | null | undefined;
     readonly remoteRuntimeFactory?: RemoteRuntimeFactory | undefined;
     readonly location?: { readonly hostname: string } | null | undefined;
-    /** The history the sheets own an entry in (`sheet-history.ts`); a test hands in a fake. */
-    readonly sheetHistory?: SheetHistoryLike | null | undefined;
     /** The camera Add host scans a pairing code with (`qr-camera.ts`); a test hands in a fake. */
     readonly qrCamera?: QrCamera | undefined;
     /** This phone's push (`pwa/push.ts`); a test hands in a fake browser behind one. */
     readonly pushDevice?: PushDevice | undefined;
 }
 
-/** `host-scan` is the Add host sheet opened straight onto its camera; `picker` is at `pickerLevel`. */
+/**
+ * The shell's sheets, by the name each has in the stack (`nav.ts` holds them as strings).
+ * `host-scan` is the Add host sheet opened straight onto its camera.
+ */
 type Sheet =
-    | 'none'
-    | 'picker'
-    | 'needs'
-    | 'jump'
+    | 'switcher'
     | 'menu'
+    | 'search'
+    | 'new'
     | 'host'
     | 'host-scan'
     | 'rename'
-    | 'new-workspace'
-    | 'notifications'
     | 'tab'
     | 'rename-tab'
     | 'move-tab'
-    | 'services';
+    | 'services'
+    | (typeof PHONE_SETTINGS_SHEETS)[number];
 
+const SHEETS: ReadonlySet<string> = new Set<Sheet>([
+    'switcher',
+    'menu',
+    'search',
+    'new',
+    'host',
+    'host-scan',
+    'rename',
+    'tab',
+    'rename-tab',
+    'move-tab',
+    'services',
+    ...PHONE_SETTINGS_SHEETS
+]);
 
 const ZERO_RECT = { x: 0, y: 0, width: 0, height: 0 } as const;
 const EMPTY_IDS: readonly string[] = [];
+/** The pane actions' Copy last output says what it did here: one toast, replaced by the next copy. */
+const PHONE_COPY_TOAST = 'phone-copy-output';
+const PHONE_COPY_TOAST_MS = 3000;
 
 function defaultLocation(): { readonly hostname: string } | null {
     const loc = (globalThis as { location?: { hostname: string } }).location;
@@ -211,36 +248,36 @@ function defaultLocation(): { readonly hostname: string } | null {
 
 export function PhoneShell(props: PhoneShellProps): ReactElement {
     const { view, actions } = props;
-    const [sheet, setSheet] = useState<Sheet>('none');
-    const [pickerLevel, setPickerLevel] = useState<PhonePickerLevel>('panes');
+    const sheet: Sheet | null = view.sheet !== null && SHEETS.has(view.sheet) ? (view.sheet as Sheet) : null;
+    const inSession = view.inSession;
     /*
-     * The sheets own one history entry between them (`sheet-history.ts`): opening pushes it, the
-     * phone's back gesture pops it and closes whatever is open, and a Close/scrim/row tap pops
-     * it too. There is deliberately NO edge swipe to open the drawer: on the owner's phone the
-     * edge is the system's back gesture (device round, 2026-09-08), and a gesture that races the
-     * OS for the same edge loses on the days it matters. The button is the drawer's opener.
+     * Opening a sheet pushes its history entry and closing it takes that entry back
+     * (`nav-history.ts`); a sheet opened from another sheet takes its place in the same entry.
+     * There is deliberately NO edge swipe to open anything: on the owner's phone the edge is the
+     * system's back gesture (device round, 2026-09-08), and a gesture that races the OS for the
+     * same edge loses on the days it matters.
      */
-    const history = useSheetHistory(() => setSheet('none'), props.sheetHistory);
-    useEffect(() => {
-        history.sync(sheet !== 'none');
-    }, [history, sheet]);
-    const closeSheet = useCallback(() => history.close(), [history]);
+    const openSheet = useCallback((next: Sheet): void => view.openSheet(next), [view]);
+    const closeSheet = view.closeSheet;
+    /*
+     * A chip's choices (New's host, group, repo… `kit/PickerSheet.tsx`) are a level of the stack
+     * too: a picker over the sheet that holds its chip, with its own history entry, so the system's
+     * Back closes the picker and leaves the sheet open. The chips reach the stack through this.
+     */
+    const { picker: openPicker, openPicker: showPicker, closePicker: hidePicker } = view;
+    const pickerHost = useMemo<PhonePickerHost>(() => ({ open: openPicker, openPicker: showPicker, closePicker: hidePicker }), [openPicker, showPicker, hidePicker]);
     /**
-     * C9 - the content box, for the phone's ONE key bar (`terminal/PhoneKeyBar.tsx`). The bar
-     * sits out of flow at this box's bottom edge and pads the box by its own height plus the
-     * software keyboard's inset, so whatever is on screen - one pane or the whole grid, the
-     * origin's or a remote host's - shrinks above it. The desktop mounts the same component on
-     * its content row; on a phone that row is not on screen, so it is mounted here instead.
+     * C9 - the session's content box, for the phone's ONE key bar (`terminal/PhoneKeyBar.tsx`).
+     * The bar sits out of flow at this box's bottom edge and pads the box by its own height plus
+     * the software keyboard's inset, so whatever is on screen - one pane or the whole grid, the
+     * origin's or a remote host's - shrinks above it.
      */
     const contentRef = useRef<HTMLDivElement | null>(null);
 
     // ── hosts ───────────────────────────────────────────────────────────────────────
 
     const phoneHosts = usePhoneHosts(props.hostStorage);
-    const phoneEntries = useMemo(
-        () => phoneHosts.hosts.map((entry) => ({ name: entry.id, url: entry.url })),
-        [phoneHosts.hosts]
-    );
+    const phoneEntries = useMemo(() => phoneHosts.hosts.map((entry) => ({ name: entry.id, url: entry.url })), [phoneHosts.hosts]);
     const phoneRuntimes = useRemoteDaemons(phoneEntries, props.remoteRuntimeFactory);
 
     const builtHosts = useMemo<readonly PhoneHostModel[]>(() => {
@@ -280,6 +317,15 @@ export function PhoneShell(props: PhoneShellProps): ReactElement {
         });
     if (!sameHosts) lastHosts.current = builtHosts;
     const hosts = lastHosts.current;
+    /** Each host's URL, for Settings' host sheet (which shows and copies it without the token). */
+    const hostURLs = useMemo(() => {
+        const urls = new Map<string, string>();
+        const origin = (globalThis as { location?: { origin?: string } }).location?.origin;
+        if (origin !== undefined && origin !== 'null') urls.set(ORIGIN_HOST_KEY, origin);
+        for (const held of props.configuredDaemons) urls.set(`configured:${held.name}`, held.url);
+        for (const entry of phoneHosts.hosts) urls.set(`phone:${entry.id}`, entry.url);
+        return urls;
+    }, [props.configuredDaemons, phoneHosts.hosts]);
 
     /** This phone's push (`pwa/push.ts`, §7.8 below); a desktop never mounts any of it. */
     const push = props.pushDevice ?? defaultPushDevice();
@@ -300,35 +346,30 @@ export function PhoneShell(props: PhoneShellProps): ReactElement {
     const remoteHost = view.remote === null ? null : (hosts.find((host) => host.key === view.remote?.host) ?? null);
 
     /*
-     * Every host read as one value, and what waits on each (`fleet.ts`, `attention.ts`). Home, the
-     * picker, the Needs-you sheet and the pill all read these, so they agree on every count.
+     * Every host read as one value, and what waits on each (`fleet.ts`, `attention.ts`). The Inbox,
+     * the bottom bar's badge, Next and the switcher all read these, so they agree on every count.
      */
     const fleet = usePhoneFleet(hosts);
-    const attention = useMemo(() => phoneAttention(fleet), [fleet]);
+    // B1: the kinds of wait come from the agents' events and the panes' screens too (`attention.ts`).
+    const attention = usePhoneAttention(fleet);
+    /*
+     * B2 - the session's own waiting pane, kept read even in a MUTED workspace (which attention
+     * leaves out): the dock must know whether a menu is up before it lets the composer send.
+     * Written during render, below, and read by the effect after it.
+     */
+    const dockPromptKey = useRef<string | null>(null);
     useEffect(() => {
         noteWaiting(attention.waiting, Date.now());
         // A prompt is read once per wait (`prompt-capture.ts`); a pane that stopped waiting
         // drops its reading, so its next wait reads the screen afresh.
-        forgetPrompts(new Set(attention.waiting.map((item) => item.key)));
+        const live = new Set(attention.waiting.map((item) => item.key));
+        if (dockPromptKey.current !== null) live.add(dockPromptKey.current);
+        forgetPrompts(live);
     }, [attention]);
-    const waitingHosts = attention.waitingByHost.size;
-
-    /*
-     * The host Home's pager is on. Client-local like everything about the screen: it starts on the
-     * host whose workspace was last on screen, a swipe moves it, and picking a host in the bar
-     * moves it and goes Home. It names a host in the lists, so a host that goes away takes it back
-     * to the origin.
-     */
-    const [homeHostKeyState, setHomeHostKeyState] = useState<string>(() => view.remote?.host ?? readStoredHomeHost(props.hostStorage) ?? ORIGIN_HOST_KEY);
-    const setHomeHostKey = useCallback(
-        (hostKey: string): void => {
-            setHomeHostKeyState(hostKey);
-            writeStoredHomeHost(hostKey, props.hostStorage);
-        },
-        [props.hostStorage]
-    );
-    const homeHost = hosts.find((host) => host.key === homeHostKeyState) ?? hosts[0] ?? null;
-    const homeHostKey = homeHost?.key ?? ORIGIN_HOST_KEY;
+    // B5: the Home Screen badge follows the same count, and Settings' "offline since" needs each
+    // host's last connected moment noted from the start (`badge.ts`, `settings/host-status.ts`).
+    usePhoneAppBadge(fleet, attention);
+    useNoteHostsSeen(fleet, props.hostStorage);
 
     /*
      * The host keys this phone KNOWS about, read straight from the lists rather than from the
@@ -356,29 +397,23 @@ export function PhoneShell(props: PhoneShellProps): ReactElement {
         if (view.remote !== null && !knownHostKeys.has(view.remote.host)) view.selectRemote(null);
     }, [view, knownHostKeys]);
 
-    // ── the workspace on screen ─────────────────────────────────────────────────────
+    // ── the workspace a session shows ───────────────────────────────────────────────
 
     const activeStore = (remoteHost ?? hosts[0] ?? { runtime: props.runtime }).runtime.store;
     const remoteWorkspaceID = view.remote?.workspaceID ?? null;
     const remoteWorkspace = useStore(activeStore, (state) =>
-        remoteHost === null || remoteWorkspaceID === null
-            ? null
-            : (state.daemon.state.workspaces.find((entry) => entry.id === remoteWorkspaceID) ?? null)
+        remoteHost === null || remoteWorkspaceID === null ? null : (state.daemon.state.workspaces.find((entry) => entry.id === remoteWorkspaceID) ?? null)
     );
     const remoteEcho = useStore(activeStore, (state) => state.ui.focusEcho);
 
     const workspace = view.remote !== null ? remoteWorkspace : props.workspace;
-    const shownPaneID =
-        remoteHost === null
-            ? view.shownPaneID
-            : remoteWorkspace === null
-              ? null
-              : remoteShownPane(remoteWorkspace, remoteEcho);
+    const shownPaneID = remoteHost === null ? view.shownPaneID : remoteWorkspace === null ? null : remoteShownPane(remoteWorkspace, remoteEcho);
     const panes = workspace?.panes ?? [];
     const shownPane = shownPaneID === null ? null : (panes.find((pane) => pane.id === shownPaneID) ?? null);
     /*
-     * The host on screen. While a remembered remote host is still being dialled there is none: the
-     * origin's workspace is NOT what is on screen then ("Connecting…" is), so nothing acts on it.
+     * The host a session is on. While a remembered remote host is still being dialled there is
+     * none: the origin's workspace is NOT what is on screen then ("Connecting…" is), so nothing
+     * acts on it.
      */
     const dialling = view.remote !== null && remoteHost === null;
     const onScreenHost = dialling ? null : (remoteHost ?? hosts[0] ?? null);
@@ -420,8 +455,8 @@ export function PhoneShell(props: PhoneShellProps): ReactElement {
 
     /*
      * workspace-feature.md §12: the tabs of the workspace on screen, driven over its own host's
-     * connection (the origin's or a paired daemon's), so the chips, the tab sheet and the ⋯ menu's
-     * New tab act on exactly the tabs drawn. Read through refs: the actions outlive a render.
+     * connection (the origin's or a paired daemon's), so the switcher, the tab sheet and the ⋯
+     * menu's New tab act on exactly the tabs drawn. Read through refs: the actions outlive a render.
      */
     const tabWorkspaceRef = useRef(workspace);
     tabWorkspaceRef.current = workspace;
@@ -444,10 +479,13 @@ export function PhoneShell(props: PhoneShellProps): ReactElement {
     /** The tab the tab sheet (and its rename and move sheets) is about, while one is open. */
     const [sheetTabID, setSheetTabID] = useState<string | null>(null);
     const sheetTab = sheetTabID === null ? null : (tabViews.find((tab) => tab.id === sheetTabID) ?? null);
-    const onTabMenu = useCallback((tab: WorkspaceTabView): void => {
-        setSheetTabID(tab.id);
-        setSheet('tab');
-    }, []);
+    const onTabMenu = useCallback(
+        (tab: WorkspaceTabView): void => {
+            setSheetTabID(tab.id);
+            openSheet('tab');
+        },
+        [openSheet]
+    );
     /** Move to workspace: the on-screen host's other workspaces, in its sidebar's order. */
     const hostState = useStore(activeStore, (state) => state.daemon.state);
     const tabMoveTargets = useMemo(
@@ -460,13 +498,17 @@ export function PhoneShell(props: PhoneShellProps): ReactElement {
                       .filter((candidate): candidate is WorkspaceState => candidate !== undefined),
         [hostState, workspace]
     );
+    const groupName = workspace === null || onScreenHost === null ? null : (selectGroupForWorkspace(onScreenHost.runtime.store.getState(), workspace.id)?.name ?? null);
 
+    /**
+     * Show a workspace's session, on any host. A push notification's pane lands with the Inbox
+     * beneath it (`nav.ts` `navFromPush`); everything else pushes the session over the root it is
+     * on, or replaces what a session shows.
+     */
     const onSelectWorkspace = useCallback(
-        (next: PhoneWorkspaceSelection): void => {
-            // B7: picking a workspace is what leaves the landing page, and it is the only thing
-            // that does. The place is remembered from the selection this leaves behind
-            // (`phone/view.ts`), so there is nothing to write here.
-            view.openWorkspace();
+        (next: PhoneWorkspaceSelection, options: { readonly fromPush?: boolean } = {}): void => {
+            if (options.fromPush === true) view.openFromPush();
+            else view.openSession();
             if (next.host === ORIGIN_HOST_KEY) {
                 view.selectRemote(null);
                 actions.activateWorkspace(next.workspaceID);
@@ -478,21 +520,25 @@ export function PhoneShell(props: PhoneShellProps): ReactElement {
     );
 
     /*
-     * New workspace is made on the host on screen, beside the workspace the person is looking at,
-     * with that host's groups, workspaces and repositories to choose from (`new-workspace.ts`).
-     * The picker opens on that workspace's group under §SET-011, as the desktop's sheet does.
+     * New (`create/`): one sheet for an agent, a terminal and a workspace, opened with an intent
+     * that says which kind and, for an agent, which workspace (the switcher's + Agent, Search's
+     * "New agent in …") or, for a workspace, which host (an empty host's own button). It is
+     * opened inside the tap (`flushSync`), so its field can take the caret and iOS raises the
+     * keyboard.
      */
-    const createHost = (view.atLanding ? homeHost : onScreenHost) ?? { key: ORIGIN_HOST_KEY, name: '', kind: 'origin' as const, runtime: props.runtime, removable: false };
-    let newWorkspacePlacement: PhonePlacement = TOP_PLACEMENT;
-    // From Home nothing on screen names a group, so a new workspace goes to the top level there.
-    if (sheet === 'new-workspace' && !view.atLanding && props.state.settings.value.general.inheritGroupOnNewWorkspace && selection?.host === createHost.key) {
-        const group = selectGroupForWorkspace(createHost.runtime.store.getState(), selection.workspaceID);
-        if (group !== null) newWorkspacePlacement = { kind: 'group', groupID: group.id };
-    }
+    const [createIntent, setCreateIntent] = useState<PhoneCreateIntent>({ kind: 'agent' });
+    const openCreate = useCallback(
+        (intent: PhoneCreateIntent): void => {
+            flushSync(() => {
+                setCreateIntent(intent);
+                openSheet('new');
+            });
+        },
+        [openSheet]
+    );
+    const openNewWorkspace = useCallback((hostKey: string | null): void => openCreate({ kind: 'workspace', hostKey }), [openCreate]);
 
-    // ── the overflow menu ───────────────────────────────────────────────────────────
-
-    const atLanding = view.atLanding;
+    // ── size control, services, the pane's actions ──────────────────────────────────
 
     /*
      * #178 - the hidden-cell count, on the row rather than in a tooltip.
@@ -510,18 +556,14 @@ export function PhoneShell(props: PhoneShellProps): ReactElement {
      * object every render would defeat that memo's dependency list.
      */
     const sizeOwnedElsewhere =
-        props.state.daemon.sizeControlOwnerID !== null &&
-        props.state.daemon.clientID !== null &&
-        props.state.daemon.sizeControlOwnerID !== props.state.daemon.clientID;
+        props.state.daemon.sizeControlOwnerID !== null && props.state.daemon.clientID !== null && props.state.daemon.sizeControlOwnerID !== props.state.daemon.clientID;
     const subscribeClip = useCallback(
-        (onChange: () => void): (() => void) =>
-            sizeOwnedElsewhere ? subscribeTerminalPanes(onChange) : () => undefined,
+        (onChange: () => void): (() => void) => (sizeOwnedElsewhere ? subscribeTerminalPanes(onChange) : () => undefined),
         [sizeOwnedElsewhere]
     );
     useSyncExternalStore(subscribeClip, terminalPanesVersion, terminalPanesVersion);
     const clip = sizeOwnedElsewhere ? mirroredPaneClip() : null;
-    const takeSizeControlLabel =
-        clip === null ? 'Take size control' : `Take size control (${mirrorClipPhrase(clip)} hidden)`;
+    const takeSizeControlLabel = clip === null ? 'Take size control' : `Take size control (${mirrorClipPhrase(clip)} hidden)`;
 
     // docs/running-services.md §7 (phase 5): the workspace on screen's services, for the sheet.
     const runningList = props.state.daemon.runningServices;
@@ -531,7 +573,7 @@ export function PhoneShell(props: PhoneShellProps): ReactElement {
         [runningList, workspace]
     );
     // Its services are on this Mac's daemon: a remote host's workspace has its own.
-    const servicesHere = workspace !== null && !atLanding && remoteHost === null;
+    const servicesHere = workspace !== null && inSession && remoteHost === null;
     const commands = props.runtime.commands;
     const stopService = useCallback(
         async (service: RunningServiceEntry, force: boolean): Promise<readonly RunningStopResult[]> => {
@@ -549,30 +591,110 @@ export function PhoneShell(props: PhoneShellProps): ReactElement {
         [commands]
     );
 
+    /** A phone action the daemon refused, as the same toast the desktop's commands raise. */
+    const reportProblem = useCallback(
+        (title: string, body: string): void => {
+            props.runtime.store.getState().pushToast({ id: `phone-${String(Date.now())}`, kind: 'info', title, body, paneID: null, workspaceID: null, createdAt: Date.now() });
+        },
+        [props.runtime]
+    );
+
+    /** A new pane in the session's workspace; from a root, the session it lands in is pushed. */
+    const newPane = useCallback(
+        (kind: PhoneNewPaneKind): void => {
+            closeSheet();
+            if (onScreenHost === null || workspace === null) return;
+            view.openSession();
+            void openPhonePane(
+                { runtime: onScreenHost.runtime, workspaceID: workspace.id, anchorPaneID: shownPaneID, repoPath: shownPane?.workingDirectory ?? null },
+                kind
+            ).then((problem) => {
+                if (problem !== null) reportProblem('Could not open the pane', problem);
+            });
+        },
+        [closeSheet, onScreenHost, workspace, shownPaneID, shownPane?.workingDirectory, reportProblem, view]
+    );
+    const newPluginPane = useCallback(
+        (pluginID: string, viewID: string): void => {
+            closeSheet();
+            if (onScreenHost === null || workspace === null) return;
+            view.openSession();
+            void openPhonePluginView({ runtime: onScreenHost.runtime, workspaceID: workspace.id, anchorPaneID: shownPaneID, repoPath: null }, pluginID, viewID).then((problem) => {
+                if (problem !== null) reportProblem('Could not open the view', problem);
+            });
+        },
+        [closeSheet, onScreenHost, workspace, shownPaneID, reportProblem, view]
+    );
+
+    /*
+     * Device round 3 - reading the pane: Find…, Copy last output and Select text, the pane's first
+     * actions. The header's Terminal/Text toggle is gone (`session/session-view.ts` says why), and
+     * the Text view is a temporary mode these open: a `text` entry over the session (`nav.ts`), so
+     * one history entry that Back and the view's Done take away. Each open mounts a fresh view for
+     * its errand (`textOpening.seq` is its key), inside the tap (`flushSync`), so Find…'s field
+     * takes the caret where iOS allows it to raise the keyboard. Copy last output reads and copies
+     * without opening anything, and says what it did in a toast.
+     */
+    const textPaneKey = inSession && onScreenHost !== null && sessionOffersText(shownPane) && shownPane !== null ? `${onScreenHost.key}/${shownPane.id}` : null;
+    const [textOpening, setTextOpening] = useState<{ readonly kind: PhoneTextViewOpening; readonly seq: number }>({ kind: 'select', seq: 0 });
+    const openTextView = useCallback(
+        (kind: PhoneTextViewOpening): void => {
+            if (textPaneKey === null) return;
+            flushSync(() => {
+                setTextOpening((current) => ({ kind, seq: current.seq + 1 }));
+                view.openText(textPaneKey);
+            });
+        },
+        [textPaneKey, view]
+    );
+    // Not cleared when the shell unmounts: the toast is the store's and outlives the phone (a
+    // window that becomes a desktop), so its dismissal must too, or it would stay for good.
+    const copyToastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+    const copyRuntime = onScreenHost?.runtime ?? null;
+    const copyPaneID = shownPane?.id ?? null;
+    const copyLastOutput = useCallback((): void => {
+        if (copyRuntime === null || copyPaneID === null) return;
+        // Inside the tap: the clipboard write starts before the pane is read (`copy-output.ts`).
+        void copyPaneOutput(copyRuntime, copyPaneID).then((outcome) => {
+            const words = copyToast(outcome);
+            const store = props.runtime.store.getState();
+            store.pushToast({ id: PHONE_COPY_TOAST, kind: 'info', title: words.title, body: words.body, paneID: null, workspaceID: null, createdAt: Date.now() });
+            if (copyToastTimer.current !== null) clearTimeout(copyToastTimer.current);
+            copyToastTimer.current = setTimeout(() => props.runtime.store.getState().dismissToast(PHONE_COPY_TOAST), PHONE_COPY_TOAST_MS);
+        });
+    }, [copyRuntime, copyPaneID, props.runtime]);
+
+    /*
+     * The pane's actions: the verbs that make sense with a thumb and one pane on screen. Sync input
+     * and the command palette are the desktop's and stay there (the palette is still a keyboard
+     * chord away, which is how a hardware keyboard on a tablet reaches it).
+     */
     const menuItems = useMemo<readonly PhoneMenuItem[]>(() => {
         const items: PhoneMenuItem[] = [];
-        // The landing page has no workspace and no pane, so it offers only what the whole app
-        // has: the palette and Settings.
-        if (workspace !== null && !atLanding) {
+        if (textPaneKey !== null) {
+            items.push({ id: 'find', label: 'Find…', glyph: 'search', detail: "Search this pane's output", onSelect: () => openTextView('find') });
+            items.push({ id: 'copy-output', label: 'Copy last output', glyph: 'clipboard', detail: 'What the last command printed, or the screen', onSelect: copyLastOutput });
+            items.push({ id: 'select-text', label: 'Select text', glyph: 'text-cursor', detail: 'The pane as plain text, to select and copy', onSelect: () => openTextView('select') });
+        }
+        if (workspace !== null && inSession) {
+            if (shownPane !== null) items.push({ id: 'rename-pane', label: 'Rename', glyph: 'pencil', opensSheet: true, onSelect: () => openSheet('rename') });
             items.push({ id: 'new-pane', label: 'New terminal', glyph: 'plus', detail: 'A terminal beside this pane', onSelect: verbs.createPane });
-            // §12: a tab of the workspace's own; the chips (and their +) appear once there are two.
             items.push({ id: 'new-tab', label: 'New tab', glyph: 'layout', detail: `Another tab in ${workspace.name}`, onSelect: () => tabActions.newTab() });
-            if (shownPane !== null) {
-                items.push({ id: 'rename-pane', label: 'Rename', glyph: 'pencil', opensSheet: true, onSelect: () => setSheet('rename') });
-            }
-            if (remoteHost === null) {
-                const on = workspace.isSyncInputActive;
+            // docs/running-services.md §7 (phase 5): what this workspace runs, on this Mac's daemon.
+            if (servicesHere) {
+                const count = workspaceServices?.length ?? 0;
                 items.push({
-                    id: 'sync-input',
-                    label: 'Sync input',
-                    glyph: 'sync',
-                    detail: `Type into every pane in ${workspace.name}`,
-                    value: on ? 'On' : 'Off',
-                    onSelect: actions.toggleSyncInput
+                    id: 'services',
+                    label: 'Services',
+                    glyph: 'plug',
+                    detail: workspaceServices === null ? 'Checking what runs' : count === 0 ? 'Nothing running' : `Dev servers and containers in ${workspace.name}`,
+                    value: count === 0 ? undefined : String(count),
+                    opensSheet: true,
+                    onSelect: () => openSheet('services')
                 });
             }
             /*
-             * #166 - the phone's route to size control, and the only one it has.
+             * #166 - the phone's route to size control.
              *
              * PTY geometry follows exactly ONE client (terminal-surface.md §5.1). A phone claims it
              * on its first `attach-pane`, so it is normally the owner and this row never appears;
@@ -580,17 +702,13 @@ export function PhoneShell(props: PhoneShellProps): ReactElement {
              * (`terminal/TerminalPane.tsx`) - the owner's screen, clipped at the phone's edge,
              * because a viewer narrower than the owner cannot show every column and re-wrapping the
              * owner's rows is the defect #166 closed. Clipped is honest and recoverable; clipped
-             * with no way back is not, and the desktop's way back is a top-bar chip the phone shell
-             * replaces. So the verb lives here too, under the same rule as the chip: shown only to a
-             * client that knows another one owns sizing (`features/chrome-source.ts`).
+             * with no way back is not. So the verb lives here, under the same rule as the desktop's
+             * chip: shown only to a client that knows another one owns sizing.
              */
-            const owner = props.state.daemon.sizeControlOwnerID;
-            const client = props.state.daemon.clientID;
-            if (owner !== null && client !== null && owner !== client) {
+            if (sizeOwnedElsewhere) {
                 items.push({
                     id: 'take-size-control',
-                    // #178: with the count when there is one, which is what the desktop chip's
-                    // tooltip says and a phone cannot be shown.
+                    // #178: with the count when there is one.
                     label: takeSizeControlLabel,
                     glyph: 'resize',
                     detail: 'Fit the terminal to this phone',
@@ -599,28 +717,12 @@ export function PhoneShell(props: PhoneShellProps): ReactElement {
                 });
             }
         }
-        // docs/running-services.md §7 (phase 5): what this workspace runs, on this Mac's daemon.
-        if (servicesHere && workspace !== null) {
-            const count = workspaceServices?.length ?? 0;
-            items.push({
-                id: 'services',
-                label: 'Services',
-                glyph: 'plug',
-                detail: workspaceServices === null ? 'Checking what runs' : count === 0 ? 'Nothing running' : `Dev servers and containers in ${workspace.name}`,
-                value: count === 0 ? undefined : String(count),
-                opensSheet: true,
-                onSelect: () => setSheet('services')
-            });
-        }
-        items.push({ id: 'palette', label: 'Command palette', glyph: 'palette', onSelect: actions.openPalette });
-        items.push({ id: 'settings', label: 'Settings', glyph: 'gear', onSelect: actions.openSettings });
-        if (shownPane !== null && !atLanding) {
-            items.push({ id: 'close-pane', label: 'Close pane', danger: true, onSelect: () => verbs.closePane(shownPane.id) });
-        }
+        items.push({ id: 'settings', label: 'Settings', glyph: 'gear', detail: 'Hosts, notifications, all settings', onSelect: view.openSettings });
+        if (shownPane !== null && inSession) items.push({ id: 'close-pane', label: 'Close pane', danger: true, onSelect: () => verbs.closePane(shownPane.id) });
         return items;
-    }, [workspace, shownPane, remoteHost, verbs, actions, tabActions, atLanding, props.state.daemon.sizeControlOwnerID, props.state.daemon.clientID, props.runtime, takeSizeControlLabel, workspaceServices, servicesHere]);
+    }, [workspace, shownPane, verbs, tabActions, inSession, sizeOwnedElsewhere, props.runtime, takeSizeControlLabel, workspaceServices, servicesHere, openSheet, view.openSettings, textPaneKey, openTextView, copyLastOutput]);
 
-    // ── render ──────────────────────────────────────────────────────────────────────
+    // ── the one mounted pane body (B8) ──────────────────────────────────────────────
 
     /**
      * B7 - the origin's panes, with the ONE type this client cannot draw answered here.
@@ -630,8 +732,8 @@ export function PhoneShell(props: PhoneShellProps): ReactElement {
      * components the Mac draws. A `web` pane becomes `PhoneWebCard` instead: `PhoneWebCard.tsx`
      * carries the reason (the page is a native view the Electron shell composites over this
      * document, and there is no such shell behind a phone browser), and MOBILE-PLAN.md §9 is the
-     * rule. Wrapping rather than branching at the two call sites is what keeps `pane` mode and the
-     * grid in `layout` mode agreeing about what a web pane looks like.
+     * rule. Wrapping rather than branching at the two call sites is what keeps one pane and the
+     * grid agreeing about what a web pane looks like.
      */
     const originWorkspace = props.workspace;
     const originPaneTypes = useMemo(() => {
@@ -649,50 +751,41 @@ export function PhoneShell(props: PhoneShellProps): ReactElement {
     );
 
     /**
-     * B8 - the shown pane's body is mounted ONCE and MOVED between the two views (issue #120).
+     * B8 - the shown pane's body is mounted ONCE and MOVED between one pane and the grid (#120).
      *
      * Owner, real Android phone, device round 10: "there is still garbage landing into the console
      * when swapping between single and multi pane view." Measured in the harness on the base
-     * commit, with a split workspace and a ruler on screen
-     * (`docs/audit/b8/`, step `phone-view-toggle`):
+     * commit, with a split workspace and a ruler on screen (`docs/audit/b8/`):
      *
      *     pane mode    box 390x754   data-terminal-rows 50   data-terminal-resizes 3   live
      *     +75 ms       box     -     data-terminal-rows  0   data-terminal-resizes 0   LOADING, 0 canvases
      *     layout mode  box 194x730   data-terminal-rows 48   data-terminal-resizes 2   live
      *
      * The resize count going DOWN is the whole story: it counts resizes since the pane MOUNTED, so
-     * it can only fall if the pane unmounted. `pane` mode renders the shown pane's body in a box of
-     * the shell's own and `layout` mode renders it in a `PaneGrid` cell, which are different
-     * positions in the React tree, so one tap of the toggle destroyed the pane's engine and built
-     * another: `detach-pane`, then `attach-pane` at the other view's grid, then a fresh WASM
-     * terminal, a fresh server-side snapshot and a fresh replay - twice per round trip. In between
-     * the pane is blank for ~75 ms and NOTHING is attached to the PTY, so a query the application
-     * asks in that window (DA, DSR, a kitty flags read - the things a prompt asks every time it
-     * repaints, and SIGWINCH is what makes it repaint) is answered by nobody and its reply never
-     * arrives.
+     * it can only fall if the pane unmounted. One pane renders the shown pane's body in a box of
+     * the shell's own and the grid renders it in a `PaneGrid` cell, which are different positions
+     * in the React tree, so one switch destroyed the pane's engine and built another: `detach-pane`,
+     * then `attach-pane` at the other view's grid, then a fresh WASM terminal, a fresh server-side
+     * snapshot and a fresh replay. In between the pane is blank for ~75 ms and NOTHING is attached
+     * to the PTY, so a query the application asks in that window (DA, DSR, a kitty flags read) is
+     * answered by nobody and its reply never arrives.
      *
      * `grid/PaneGrid.tsx` already holds exactly the invariant this broke - "Pane identity is
-     * sacred ... React never unmounts, remounts, or even reorders the node, and the terminal canvas
-     * inside it keeps its scrollback and its PTY" - and the phone's second view was the one place
-     * in the app that did not. So the fix is to give the shown pane ONE position for both views.
+     * sacred" - so the fix is to give the shown pane ONE position for both views. It cannot be a
+     * React position: the session's box and the grid's cell have different ancestors. What CAN
+     * stay the same is a DOM node. `slot` below is created once per shell, the body is rendered
+     * into it through a portal that never changes container, and the two views each render an
+     * empty host that the node is appended into. Moving a DOM node is not an unmount: the engine's
+     * canvas keeps its bitmap and its listeners, the registry keeps its handle (so C9's key bar
+     * keeps its target), and the PTY stream is never detached.
      *
-     * It cannot be a React position: `pane` mode's box and the grid's cell have different
-     * ancestors, and React reconciles by position, so no arrangement of components keeps the
-     * subtree alive across the swap. What CAN stay the same is a DOM node. `slot` below is created
-     * once per shell, the body is rendered into it through a portal that never changes container,
-     * and the two views each render an empty host that the node is appended into. Moving a DOM node
-     * is not an unmount: React knows nothing about `slot`'s parent, the engine's canvas keeps its
-     * bitmap and its listeners, the registry keeps its handle (so C9's key bar keeps its target),
-     * and the PTY stream is never detached. The toggle becomes what it always should have been -
-     * one debounced `resize-pane` on a live stream, the same message a desktop divider drag sends.
-     *
-     * **This is an owner-directed divergence from the shipped Swift app** like every phone rule
-     * here: there is no Swift phone UI and no second view to move a surface between.
+     * The rebuild keeps this exactly: "Show layout" and Done move the node, and a sheet, the
+     * Settings screen or a non-terminal view over the session leave it where it is.
      */
     const [slot] = useState<HTMLDivElement | null>(() => {
         if (typeof document === 'undefined') return null;
         const node = document.createElement('div');
-        // The host it lands in is `absolute inset-0` (`pane` mode) or the grid's `relative` body,
+        // The host it lands in is `absolute inset-0` (one pane) or the grid's `relative` body,
         // so filling the host is all this has to do. `TerminalPane`'s root is `h-full w-full`.
         node.className = 'absolute inset-0';
         return node;
@@ -702,10 +795,8 @@ export function PhoneShell(props: PhoneShellProps): ReactElement {
      *
      * A ref callback rather than an effect, because React detaches the outgoing host's ref and
      * attaches the incoming one's inside the SAME commit's layout phase - before the browser lays
-     * anything out and long before it paints. `slot` is out of the document for that instant and
-     * for nothing else. Nothing is removed on the null call: the outgoing host has already been
-     * taken out of the document by the mutation phase, and removing `slot` from it would only cost
-     * a second detach.
+     * anything out and long before it paints. Nothing is removed on the null call: the outgoing
+     * host has already been taken out of the document by the mutation phase.
      */
     const mountPaneSlot = useCallback(
         (node: HTMLDivElement | null): void => {
@@ -718,25 +809,21 @@ export function PhoneShell(props: PhoneShellProps): ReactElement {
     /**
      * The pane whose body rides the slot, and it changes hands as SELDOM as possible.
      *
-     * Null on the landing page and on a remote host, where the origin has nothing on screen -
-     * exactly the cases whose branches below draw no pane of the origin's at all, so the portal
-     * renders nothing and the body unmounts as it does today.
+     * Null on a root and on a remote host, where the origin has nothing on screen - exactly the
+     * cases whose branches below draw no pane of the origin's at all, so the portal renders nothing
+     * and the body unmounts.
      *
-     * Otherwise `pane` mode has one answer and only one: the pane it shows, because that is the
-     * only pane on screen. `layout` mode has a cell for EVERY pane, so the slot keeps the pane it
-     * already holds - and it has to, or a focus move in the layout would take that pane out of the
-     * slot and put another one in, remounting TWO engines to spare the toggle one. (Measured: with
-     * the slot following focus, `phone-key-bar-split`'s round-9 caret hand-off went through a
-     * rebuilt engine and its focus trail grew a `focusout` that handed the caret to nothing.) It
+     * Otherwise one pane has one answer: the pane it shows. The grid has a cell for EVERY pane, so
+     * the slot keeps the pane it already holds - or a focus move in the grid would take that pane
+     * out of the slot and put another one in, remounting TWO engines to spare the switch one. It
      * falls back to the shown pane when the pane it holds has been closed.
      *
      * The ref is read and written during render on purpose: this is "which pane does the slot hold
      * now", derived from the props of this very render, and a state update would apply it one
-     * commit late - which is one commit with the wrong pane in the slot. It is idempotent, so a
-     * double render (StrictMode) or a discarded one leaves the same answer.
+     * commit late. It is idempotent, so a double render (StrictMode) leaves the same answer.
      */
     const slotRef = useRef<string | null>(null);
-    const slotEligible = remoteHost === null && !atLanding && props.workspace !== null;
+    const slotEligible = remoteHost === null && inSession && props.workspace !== null;
     const heldStillOpen = slotRef.current !== null && panes.some((pane) => pane.id === slotRef.current);
     const slotPaneID = !slotEligible ? null : view.mode === 'layout' && heldStillOpen ? slotRef.current : (shownPane?.id ?? null);
     slotRef.current = slotPaneID;
@@ -744,8 +831,7 @@ export function PhoneShell(props: PhoneShellProps): ReactElement {
 
     /** What the grid draws for a pane: the slot's empty host for the shown one, the body for the rest. */
     const renderPane = useCallback<RenderPane>(
-        (paneID, frame, focused, renderState) =>
-            paneID === slotPaneID ? paneSlot : paneBody(paneID, frame, focused, renderState),
+        (paneID, frame, focused, renderState) => (paneID === slotPaneID ? paneSlot : paneBody(paneID, frame, focused, renderState)),
         // `paneSlot` is one element with a stable ref callback; it is rebuilt on every render like
         // the rest of the tree and carries no state of its own.
         // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -754,34 +840,41 @@ export function PhoneShell(props: PhoneShellProps): ReactElement {
 
     /**
      * The pane the key bar aims at: the shown pane, or the grid's focused one on the origin, and
-     * NOTHING on the landing page, where no pane is on screen at all.
+     * NOTHING on a root, where no pane is on screen at all.
      */
-    const keyBarPaneID = atLanding ? null : view.mode === 'pane' || remoteHost !== null ? shownPaneID : props.focusedPaneID;
+    const keyBarPaneID = !inSession ? null : view.mode === 'pane' || remoteHost !== null ? shownPaneID : props.focusedPaneID;
     const keyBarPane = keyBarPaneID === null ? null : (panes.find((pane) => pane.id === keyBarPaneID) ?? null);
     /*
      * C9's `reserve` holds the bar's 45 px across a pane switch so the incoming terminal attaches
      * at the grid it will keep (owner device round 9: "garbage symbols flash into a pane when
-     * swapping"; measured 53 rows then 50). It is asked of a pane with a TERMINAL, which is
-     * `shell` OR a content pane hosting `$EDITOR` (CONT-081: `externalEditorCommand`, not the pane
-     * type, decides whether there is a surface to draw) - the same test `App.tsx`'s
-     * `terminalCandidates` uses to decide what to mount. A web card or a preview reserves nothing,
-     * and the bar is off for them anyway because the registry has no handle.
+     * swapping"). It is asked of a pane with a TERMINAL, which is `shell` OR a content pane hosting
+     * `$EDITOR` (CONT-081) - the same test `App.tsx`'s `terminalCandidates` uses.
      */
     const keyBarReserve = keyBarPane !== null && (keyBarPane.type === 'shell' || keyBarPane.externalEditorCommand !== null);
 
     /** The home directory paths are abbreviated against: the host on screen's own. */
     const screenHome = onScreenHost === null ? props.homeDirectory : onScreenHost.runtime.store.getState().daemon.state.homeDirectory;
-    const paneTitle = shownPane === null ? null : phonePaneTitle(shownPane, screenHome);
+    /*
+     * What the pane is called, by `naming.ts` (DESIGN.md §2.4, "Words, not paths"), as the Inbox,
+     * Workspaces, the switcher and Search call it: its name, and for an agent the task it set as its
+     * terminal title. The header says both ("Claude · Fix the flaky tests"); everything that only
+     * needs the name (Back's label, the pane's actions, Rename) takes the name.
+     */
+    const shownName = shownPane === null ? null : phonePaneName(shownPane, screenHome);
+    const paneTitle = shownName?.name ?? null;
+    const paneHeading = shownName === null ? null : shownName.task === null ? shownName.name : `${shownName.name} · ${shownName.task}`;
     const workspaceLabel = workspace?.name ?? (props.ready ? 'No workspace' : 'Kelpi');
-    // `keyboard.ts`: a keyboard that shrinks the WINDOW takes the strip and the bar with it, unless
-    // a sheet is up (the sheet is what the keyboard is for, and the layout under it holds still).
+    // `keyboard.ts`: a keyboard that shrinks the WINDOW takes the toolbar with it, unless a sheet is
+    // up (the sheet is what the keyboard is for, and the layout under it holds still).
     const windowKeyboard = useWindowKeyboard(props.formFactorWindow ?? defaultFormFactorWindow(), true);
-    const keyboardUp = windowKeyboard && sheet === 'none';
+    const keyboardUp = windowKeyboard && sheet === null;
+    // Device round 1: any software keyboard, the window's (Android) or an inset over it (iOS).
+    const softKeyboard = useSoftKeyboardUp(props.formFactorWindow ?? defaultFormFactorWindow(), windowKeyboard);
 
     /*
-     * How much of the window is under the content row (the strip, the bar and the home-indicator
-     * inset), for the key bar to leave out of the keyboard's padding (`PhoneKeyBar`'s `belowPx`).
-     * Measured after layout, and only written when it changes.
+     * How much of the window is under the content box (the dock, the toolbar and the home
+     * indicator's inset), for the key bar to leave out of the keyboard's padding (`PhoneKeyBar`'s
+     * `belowPx`). Measured after layout, and only written when it changes.
      */
     const shellRef = useRef<HTMLDivElement | null>(null);
     const [belowPx, setBelowPx] = useState(0);
@@ -795,27 +888,35 @@ export function PhoneShell(props: PhoneShellProps): ReactElement {
 
     // ── moving around ───────────────────────────────────────────────────────────────
 
-    const openPicker = useCallback((level: PhonePickerLevel): void => {
-        setPickerLevel(level);
-        setSheet('picker');
-    }, []);
+    /*
+     * B2 - the pane whose composer takes the focus as its session opens (`PhoneDock`'s
+     * `autoFocusComposer`): the Inbox card's "Reply to Claude" opens the session this way. Keyed by
+     * host and pane, because the session shows the daemon's focused pane and the focus arrives a
+     * moment after the open; spent by the dock once it has offered the focus, and forgotten on any
+     * other open and on the way back to a root.
+     */
+    const [composerFocusFor, setComposerFocusFor] = useState<string | null>(null);
 
     /** Open a workspace on any host and show one of its panes there. */
     const openPane = useCallback(
-        (hostKey: string, workspaceID: string, paneID: string): void => {
+        (hostKey: string, workspaceID: string, paneID: string, options: PhoneOpenPaneOptions = {}): void => {
             const host = hosts.find((entry) => entry.key === hostKey);
             if (host === undefined) return;
-            onSelectWorkspace({ host: hostKey, workspaceID });
+            setComposerFocusFor(options.autoFocusComposer === true ? `${hostKey}/${paneID}` : null);
+            // "Reply to Claude" asks for the composer: a pane left in raw mode comes back to it.
+            if (options.autoFocusComposer === true) writeTypingMode(typingModeKey(hostKey, paneID), 'compose');
+            onSelectWorkspace({ host: hostKey, workspaceID }, options);
             host.runtime.focusPane(workspaceID, paneID);
         },
         [hosts, onSelectWorkspace]
     );
-    const openWaiting = useCallback(
-        (item: PhoneAttentionItem): void => {
-            closeSheet();
-            openPane(item.hostKey, item.workspaceID, item.paneID);
-        },
-        [closeSheet, openPane]
+    /**
+     * An Inbox item's pane. `{ autoFocusComposer: true }` (the Finished card's "Reply to Claude", a
+     * "No, tell Claude…") opens the session with its composer focused, through `openPane` above.
+     */
+    const openItem = useCallback(
+        (item: PhoneAttentionItem, options?: PhoneOpenPaneOptions): void => openPane(item.hostKey, item.workspaceID, item.paneID, options),
+        [openPane]
     );
 
     // ── push (agent-lifecycle.md §7.8) ──────────────────────────────────────────────
@@ -842,14 +943,13 @@ export function PhoneShell(props: PhoneShellProps): ReactElement {
      * taken off the address), the message the worker posts to a window already open, or the tap
      * the worker wrote down, taken on load and on coming back on screen (on iOS a cold start gets
      * neither of the others). It waits for its host to be dialled and its workspace to arrive,
-     * which on a cold start is a while.
+     * which on a cold start is a while, then lands on the pane's session with the Inbox beneath it.
      */
     const [pendingOpen, setPendingOpen] = useState<PushOpenTarget | null>(() => readPushOpenHash(globalThis.location?.hash ?? ''));
     useEffect(() => {
         const loc = globalThis.location;
         if (loc === undefined || readPushOpenHash(loc.hash) === null) return;
         try {
-            // `window.history`: `history` in here is the sheets' own (`useSheetHistory`).
             window.history.replaceState(window.history.state, '', `${loc.pathname}${loc.search}`);
         } catch {
             // The fragment stays; it is read only on this mount.
@@ -905,8 +1005,7 @@ export function PhoneShell(props: PhoneShellProps): ReactElement {
         const tryOpen = (): boolean => {
             if (!hostStore.getState().daemon.state.workspaces.some((entry) => entry.id === target.workspaceID)) return false;
             setPendingOpen(null);
-            closeSheet();
-            openPane(target.host, target.workspaceID, target.paneID);
+            openPane(target.host, target.workspaceID, target.paneID, { fromPush: true });
             return true;
         };
         if (tryOpen()) return;
@@ -914,13 +1013,13 @@ export function PhoneShell(props: PhoneShellProps): ReactElement {
             if (tryOpen()) unsubscribe();
         });
         return unsubscribe;
-    }, [pendingOpen, props.ready, hosts, knownHostKeys, openPane, closeSheet]);
+    }, [pendingOpen, props.ready, hosts, knownHostKeys, openPane]);
 
     /*
      * The pane on screen acknowledges its notification (§7.5 removal, as `bridge.ts` `focusPane`
      * does for the in-page ones): the banner a push left in the notification centre goes.
      */
-    const pushShownHost = atLanding ? null : (onScreenHost?.key ?? null);
+    const pushShownHost = inSession ? (onScreenHost?.key ?? null) : null;
     useEffect(() => {
         if (pushShownHost === null || shownPaneID === null || pushState.availability !== 'available') return;
         const close = (): void => {
@@ -932,16 +1031,6 @@ export function PhoneShell(props: PhoneShellProps): ReactElement {
         return () => document.removeEventListener('visibilitychange', close);
     }, [push, pushShownHost, shownPaneID, pushState.availability]);
 
-    /** Home on a host: the picker's host rows, and nothing else, go here. */
-    const goHome = useCallback(
-        (hostKey: string): void => {
-            setHomeHostKey(hostKey);
-            view.showLanding();
-            closeSheet();
-        },
-        [view, closeSheet]
-    );
-
     const retryHost = useCallback(
         (hostKey: string): void => {
             hosts.find((host) => host.key === hostKey)?.runtime.connect();
@@ -949,107 +1038,315 @@ export function PhoneShell(props: PhoneShellProps): ReactElement {
         [hosts]
     );
 
+    /** The panes of the tab on screen, in layout order (the layout header's count). */
     const paneOrder = useMemo(() => (workspace === null ? [] : layoutPaneOrder(workspace)), [workspace]);
-    const paneIndex = shownPaneID === null ? -1 : paneOrder.indexOf(shownPaneID);
-    const stepPane = useCallback(
-        (delta: 1 | -1): void => {
-            if (paneOrder.length < 2) return;
-            const next = paneOrder[(Math.max(paneIndex, 0) + delta + paneOrder.length) % paneOrder.length];
-            if (next !== undefined) verbs.focusPane(next);
-        },
-        [paneOrder, paneIndex, verbs]
-    );
 
-    /** A phone action the daemon refused, as the same toast the desktop's commands raise. */
-    const reportProblem = useCallback(
-        (title: string, body: string): void => {
-            props.runtime.store.getState().pushToast({ id: `phone-${String(Date.now())}`, kind: 'info', title, body, paneID: null, workspaceID: null, createdAt: Date.now() });
-        },
-        [props.runtime]
-    );
+    /*
+     * Search and New: ONE callback each, from the bottom bar, the switcher's field and anywhere
+     * else that offers them. Both open inside the tap (`flushSync`): the sheet's field is focused
+     * in that commit, and iOS raises the keyboard only for a focus inside the user's gesture.
+     */
+    const openSearch = useCallback((): void => flushSync(() => openSheet('search')), [openSheet]);
+    const openNew = useCallback((): void => openCreate({ kind: 'agent' }), [openCreate]);
 
-    const newPane = useCallback(
-        (kind: PhoneNewPaneKind): void => {
-            closeSheet();
-            if (onScreenHost === null || workspace === null) return;
-            void openPhonePane(
-                { runtime: onScreenHost.runtime, workspaceID: workspace.id, anchorPaneID: shownPaneID, repoPath: shownPane?.workingDirectory ?? null },
-                kind
-            ).then((problem) => {
-                if (problem !== null) reportProblem('Could not open the pane', problem);
-            });
-        },
-        [closeSheet, onScreenHost, workspace, shownPaneID, shownPane?.workingDirectory, reportProblem]
-    );
-    const newPluginPane = useCallback(
-        (pluginID: string, viewID: string): void => {
-            closeSheet();
-            if (onScreenHost === null || workspace === null) return;
-            void openPhonePluginView({ runtime: onScreenHost.runtime, workspaceID: workspace.id, anchorPaneID: shownPaneID, repoPath: null }, pluginID, viewID).then((problem) => {
-                if (problem !== null) reportProblem('Could not open the view', problem);
-            });
-        },
-        [closeSheet, onScreenHost, workspace, shownPaneID, reportProblem]
-    );
-
-    const shownWaiting = shownPane !== null && shownPane.status === 'waitingForInput' && workspace !== null && !workspace.muted;
-    const paneStatus =
-        shownPane === null
-            ? null
-            : shownWaiting
-              ? { text: 'waiting', waitingKey: `${onScreenHost?.key ?? ORIGIN_HOST_KEY}/${shownPane.id}` }
-              : shownPane.status === 'running'
-                ? { text: 'running', waitingKey: null }
-                : null;
-    const paneSubtitle =
-        shownPane === null
-            ? null
-            : [
-                  shownPane.workingDirectory === null || shownPane.workingDirectory.length === 0 ? null : homeAbbreviated(shownPane.workingDirectory, screenHome),
-                  shownPane.backgroundTaskCount > 0
-                      ? `${String(shownPane.backgroundTaskCount)} background task${shownPane.backgroundTaskCount === 1 ? '' : 's'}`
-                      : null
-              ]
-                  .filter((part) => part !== null && part !== paneTitle)
-                  .join(' · ') || null;
-
-    const replyTarget = useMemo(
+    /*
+     * What Search's rows do (`search/`). A place on another tab of its workspace asks its host to
+     * show that tab first; an action is one of the phone's own verbs. The session on screen is
+     * remembered as a recent place as it is shown (`search/recents.ts`).
+     */
+    const searchSession = useMemo(
         () =>
-            shownWaiting && shownPane !== null && onScreenHost !== null
-                ? { key: `${onScreenHost.key}/${shownPane.id}`, runtime: onScreenHost.runtime, paneID: shownPane.id }
-                : null,
-        [shownWaiting, shownPane?.id, onScreenHost]
+            !inSession || workspace === null || onScreenHost === null
+                ? null
+                : { hostKey: onScreenHost.key, workspaceID: workspace.id, workspaceName: workspace.name, paneID: shownPane?.id ?? null, paneTitle },
+        [inSession, workspace, onScreenHost, shownPane?.id, paneTitle]
+    );
+    useRememberRecentPlace(
+        searchSession === null
+            ? null
+            : { host: searchSession.hostKey, workspaceID: searchSession.workspaceID, paneID: searchSession.paneID, workspaceName: searchSession.workspaceName, paneTitle: searchSession.paneTitle },
+        props.hostStorage
+    );
+    const searchAgentName = AGENT_DISPLAY_NAMES[defaultAgentKind(props.state.settings.value.general.newWorkspaceAgent)];
+    const openSearchPlace = useCallback(
+        (target: PhoneSearchPlace): void => {
+            const host = hosts.find((entry) => entry.key === target.hostKey);
+            if (host === undefined) return;
+            closeSheet();
+            if (target.tabID !== null) {
+                void host.runtime.commands.raw({ command: 'workspace-tab-select', workspace_id: target.workspaceID, tab_id: target.tabID }).catch(() => undefined);
+            }
+            if (target.paneID === null) onSelectWorkspace({ host: target.hostKey, workspaceID: target.workspaceID });
+            else openPane(target.hostKey, target.workspaceID, target.paneID);
+        },
+        [hosts, closeSheet, onSelectWorkspace, openPane]
+    );
+    const openSearchHost = useCallback(
+        (hostKey: string): void => {
+            const reading = fleet.find((entry) => entry.host.key === hostKey);
+            if (reading !== undefined && reading.connection !== 'connected') retryHost(hostKey);
+            view.selectRoot('workspaces');
+        },
+        [fleet, retryHost, view]
+    );
+    const runSearchAction = useCallback(
+        (action: PhoneSearchAction): void => {
+            switch (action.action) {
+                case 'new-agent-here':
+                case 'new-agent-in':
+                    openCreate({ kind: 'agent', workspace: action.workspace === undefined ? null : { hostKey: action.workspace.hostKey, workspaceID: action.workspace.workspaceID } });
+                    return;
+                case 'new-agent':
+                    openCreate({ kind: 'agent' });
+                    return;
+                case 'new-terminal':
+                    if (inSession && workspace !== null) newPane('terminal');
+                    else openCreate({ kind: 'terminal' });
+                    return;
+                case 'new-workspace':
+                    openNewWorkspace(null);
+                    return;
+                case 'show-layout':
+                    view.showLayout();
+                    return;
+                case 'rename-pane':
+                    openSheet('rename');
+                    return;
+                case 'close-pane':
+                    // The pane the row named, which may no longer be the one on screen.
+                    closeSheet();
+                    if (action.paneID !== undefined) verbs.closePane(action.paneID);
+                    return;
+                case 'settings':
+                    view.openSettings();
+                    return;
+                case 'add-host':
+                    openSheet('host');
+                    return;
+                case 'notifications':
+                    // B5 folded the Notifications sheet into Settings.
+                    view.openSettings();
+                    return;
+            }
+        },
+        [openCreate, inSession, workspace, newPane, openNewWorkspace, view, openSheet, closeSheet, shownPane, verbs]
     );
 
-    // The pill counts what waits ELSEWHERE: the pane on screen is left out, and so is its host when
-    // that pane is the only thing waiting there.
-    const shownHostKey = onScreenHost?.key ?? ORIGIN_HOST_KEY;
-    const pillHosts = shownWaiting && (attention.waitingByHost.get(shownHostKey) ?? 0) === 1 ? waitingHosts - 1 : waitingHosts;
+    // ── the session's pane: its status, its prompt, what Next goes to ───────────────
 
-    const barHost = atLanding ? homeHost : onScreenHost;
-    const barReading = fleet.find((reading) => reading.host.key === barHost?.key);
-    const workspaceWaiting =
-        workspace !== null && (attention.waitingByWorkspace.get(workspaceKey(onScreenHost?.key ?? ORIGIN_HOST_KEY, workspace.id)) ?? 0) > 0;
+    const sessionHostKey = onScreenHost?.key ?? ORIGIN_HOST_KEY;
+    const shownWaiting = shownPane !== null && shownPane.status === 'waitingForInput' && workspace !== null && !workspace.muted;
+    const shownKey = shownWaiting && shownPane !== null ? `${sessionHostKey}/${shownPane.id}` : null;
+    /*
+     * B2 - the prompt is read for the shown pane whenever it waits, muted or not. Muting quiets
+     * the Inbox, Next and the badge (they read `shownKey`), but a muted agent's permission menu is
+     * still a menu, and the dock needs to know it is there before it lets the composer send.
+     */
+    const dockKey = shownPane !== null && shownPane.status === 'waitingForInput' && workspace !== null && inSession ? `${sessionHostKey}/${shownPane.id}` : null;
+    dockPromptKey.current = dockKey;
+    const replyTarget = useMemo(
+        () => (dockKey !== null && shownPane !== null && onScreenHost !== null ? { key: dockKey, runtime: onScreenHost.runtime, paneID: shownPane.id } : null),
+        [dockKey, shownPane?.id, onScreenHost]
+    );
+    // Read once per wait and shared by the header (which names the wait from it) and the dock.
+    const prompt = useWaitingPrompt(replyTarget);
+    // The Inbox's kind for this wait when it has one (an error, a permission the agent's event
+    // named), so the header and the card never disagree; the screen's reading otherwise.
+    const shownItem = shownKey === null ? undefined : attention.waiting.find((item) => item.key === shownKey && item.resolved);
+    const statusKind = shownItem?.kind ?? (shownPane === null ? 'idle' : paneStatusKind(shownPane, prompt, workspace?.muted ?? false));
 
-    let content: ReactNode;
-    if (atLanding) {
-        content = (
-            <PhoneHome
-                fleet={fleet}
-                attention={attention}
-                bucket={props.bucket}
-                homeHostKey={homeHostKey}
-                onHomeHost={setHomeHostKey}
-                onOpenWaiting={openWaiting}
-                onSeeAll={() => setSheet('needs')}
-                onWorkspace={(hostKey, workspaceID) => onSelectWorkspace({ host: hostKey, workspaceID })}
-                onGroup={() => openPicker('workspaces')}
-                onNewWorkspace={() => setSheet('new-workspace')}
-                onAddHost={() => setSheet('host-scan')}
-                onRetryHost={retryHost}
-                onMenu={() => setSheet('menu')}
-            />
-        );
+    /*
+     * Device round 3 - the Text view is on while the stack holds it for the pane on screen. It names
+     * the pane it reads, so showing any other pane (the switcher, a pill flip, a pane closed under
+     * it, the desktop moving focus) is the terminal at once, and the entry is let go so Back does not
+     * land on a view that is gone. A pane that is missing for a moment (a snapshot on a reconnect)
+     * keeps it.
+     */
+    const shownPaneKey = shownPane === null ? null : `${sessionHostKey}/${shownPane.id}`;
+    const textOn = view.mode === 'pane' && view.textPane !== null && view.textPane === shownPaneKey;
+    const sessionViewMode = textOn ? 'text' : 'terminal';
+    const textPane = view.textPane;
+    const closeText = view.closeText;
+    useEffect(() => {
+        if (textPane !== null && shownPaneKey !== null && textPane !== shownPaneKey) closeText();
+    }, [textPane, shownPaneKey, closeText]);
+
+    /*
+     * B2 - a field in the session's chrome has the keyboard: the composer (`PhoneDock`), or the
+     * Text view's Find. While it does, the toolbar steps aside, the terminal's key bar goes (its keys
+     * would type into a pane the person is not typing into), and `PhoneKeyboardSpacer` takes the
+     * keyboard's height under the dock so the field rides the keyboard. The key bar's own keyboard
+     * rule (`PhoneKeyBar`: pad the content row by the part of the keyboard above the chrome) is
+     * for the TERMINAL's keyboard, and it is not mounted to fight this one.
+     *
+     * Device round 1: the toolbar steps aside (and the spacer comes) only while a software keyboard
+     * is actually UP (`chromeKeyboard`), and a field whose keyboard went away is let go. Android's
+     * back puts the keyboard away and leaves the field focused; the toolbar stayed hidden behind a
+     * focus nobody could see, with the accessory keys and the field alone on screen. Now the field
+     * is blurred as its keyboard goes, the session is back to its normal layout, and the next back
+     * is an ordinary back (the sheet, then the session).
+     */
+    const [composerFocused, setComposerFocused] = useState(false);
+    const [viewInputFocused, setViewInputFocused] = useState(false);
+    const chromeInputFocused = inSession && view.mode === 'pane' && (composerFocused || viewInputFocused);
+    const chromeKeyboard = chromeInputFocused && softKeyboard;
+    const sessionRef = useRef<HTMLDivElement | null>(null);
+    // Whether a keyboard has been up during this field's focus: only its going away lets the field go
+    // (a field focused with no keyboard yet, or a hardware keyboard's, is left alone).
+    const chromeKeyboardSeen = useRef(false);
+    useEffect(() => {
+        if (!chromeInputFocused) {
+            chromeKeyboardSeen.current = false;
+            return;
+        }
+        if (softKeyboard) {
+            chromeKeyboardSeen.current = true;
+            return;
+        }
+        if (!chromeKeyboardSeen.current) return;
+        chromeKeyboardSeen.current = false;
+        const active = document.activeElement;
+        if (active instanceof HTMLElement && sessionRef.current?.contains(active) === true) active.blur();
+        // A field that is gone or inert loses its focus without a blur; say so either way.
+        setComposerFocused(false);
+        setViewInputFocused(false);
+    }, [chromeInputFocused, softKeyboard]);
+    useEffect(() => {
+        if (!inSession) setComposerFocusFor(null);
+    }, [inSession]);
+    const composerAutoFocusDone = useCallback((): void => setComposerFocusFor(null), []);
+
+    /*
+     * B2 - the wide-pane banner (DESIGN.md 4.3): the shown pane mirroring another client's grid
+     * with cells cut off, on its own host's size control. Terminal view only: Text reflows.
+     */
+    const terminalView = inSession && view.mode === 'pane' && !textOn && shownPane !== null;
+    const mirror = usePaneMirror(onScreenHost?.runtime ?? props.runtime, shownPane?.id ?? null, terminalView);
+
+    /*
+     * Device round 1, "Composer only, Keys toggle" (`session/typing-mode.ts`). Every terminal pane
+     * in the one-pane session is typed into through its composer (COMPOSE): a tap on the terminal
+     * only scrolls, selects, or clicks in a TUI, and never raises the keyboard (the content box's
+     * `data-phone-typing`, read by `TerminalPane`). The composer's ⌨ (or the tray's Keys) is RAW
+     * mode: the composer goes, the key bar comes with Done, and the caret goes to the engine inside
+     * the tap. Remembered per pane on this phone. The Text view is always compose (it has no
+     * terminal to type into); the layout grid has no composer and no mode.
+     */
+    const composerOnScreen = inSession && view.mode === 'pane' && shownPane !== null && shownPane.type === 'shell' && onScreenHost !== null;
+    const [typingMode, setTypingMode] = usePhoneTypingMode(composerOnScreen ? shownPaneKey : null);
+    const rawMode = composerOnScreen && typingMode === 'raw' && !textOn;
+    const typingAttr = composerOnScreen ? (rawMode ? 'raw' : 'compose') : undefined;
+
+    /*
+     * When the key bar is drawn (Settings ▸ Terminal on this phone, stored on the phone). With the
+     * composer on screen: Auto draws it in raw mode only; Always also in compose mode, above the
+     * composer, with the keyboard down (a composer with the keyboard unmounts it, B2); Never never.
+     * With no composer (the layout grid, a content pane hosting `$EDITOR`) Auto and Always draw it,
+     * today's rule. Raw mode's bar ends with Done after Enter, its keyboard toggle (Hide, Show)
+     * kept at the middle's end; compose mode's has no toggle, since ⌨ is the way into raw typing.
+     */
+    const keyBarMode = usePhoneKeyBarMode();
+    const keyBarShow: PhoneKeyBarShow = keyBarMode === 'never' ? 'never' : !composerOnScreen || rawMode || keyBarMode === 'always' ? 'always' : 'never';
+    /*
+     * Into raw mode, from the composer's ⌨ or the tray's Keys: the Terminal view comes back first
+     * when the Text view is on (a hidden terminal cannot take the caret), the mode is committed in
+     * the same tap (so the engine's opening rule reads `raw`), and the caret goes to the engine, so
+     * iOS raises the keyboard inside the gesture.
+     */
+    const keysPaneID = shownPane?.id ?? null;
+    const enterRawMode = useCallback((): void => {
+        if (keysPaneID === null) return;
+        flushSync(() => {
+            if (textOn) closeText();
+            setTypingMode('raw');
+            setComposerFocused(false);
+        });
+        paneHandle(keysPaneID)?.showKeyboard();
+    }, [keysPaneID, textOn, closeText, setTypingMode]);
+    /** Done: the engine lets go (the keyboard goes down with it) and the composer is back. */
+    const exitRawMode = useCallback((): void => {
+        if (keysPaneID !== null) paneHandle(keysPaneID)?.hideKeyboard();
+        setTypingMode('compose');
+    }, [keysPaneID, setTypingMode]);
+    /*
+     * Raw mode with the keyboard put away (Android's back) stays raw: the key bar stays, so a menu
+     * can still be answered with arrows and Enter, and a tap on the terminal raises the keyboard
+     * again (`TerminalPane` lets go of a caret the textarea kept and takes it back in the tap).
+     */
+
+    /*
+     * Next: straight to the next waiting pane, oldest wait first, from wherever this one sits in
+     * that order (so a run of Nexts walks the whole list rather than bouncing between the two
+     * oldest). Its count is everything else that waits.
+     */
+    const ordered = useMemo(
+        () =>
+            attention.waiting
+                .map((item, at) => ({ item, at, since: waitingSince(item.key) ?? Number.POSITIVE_INFINITY }))
+                .sort((a, b) => a.since - b.since || a.at - b.at)
+                .map((entry) => entry.item),
+        [attention.waiting]
+    );
+    const nextCount = ordered.filter((item) => item.key !== shownKey).length;
+    const goNext = useCallback((): void => {
+        const at = ordered.findIndex((item) => item.key === shownKey);
+        const next = at < 0 ? ordered[0] : ordered[(at + 1) % ordered.length];
+        if (next === undefined || next.key === shownKey) {
+            view.selectRoot('inbox');
+            return;
+        }
+        openPane(next.hostKey, next.workspaceID, next.paneID);
+    }, [ordered, shownKey, view, openPane]);
+
+    /*
+     * Device round 1: the pill's swipe flips between this host's workspaces in sidebar order
+     * (`sidebarWorkspaceOrder`: groups and nested children flattened as the desktop sidebar shows
+     * them), and opens the one it reaches exactly as its row in the list would. The toolbar shows
+     * where it lands ("paddock › web: map page", "3 of 7", what it is doing) as the finger moves.
+     */
+    const flip = useMemo<PhoneWorkspaceFlip | null>(() => {
+        if (workspace === null || onScreenHost === null) return null;
+        const order = sidebarWorkspaceOrder(hostState);
+        const at = order.indexOf(workspace.id);
+        if (at < 0) return null;
+        const reachable = fleet.find((entry) => entry.host.key === onScreenHost.key)?.connection === 'connected';
+        const target = (index: number): PhoneFlipTarget | null => {
+            const id = order[index];
+            const candidate = id === undefined ? undefined : hostState.workspaces.find((entry) => entry.id === id);
+            if (candidate === undefined) return null;
+            const groupID = groupIDForWorkspace(hostState, candidate.id);
+            const kind = workspaceRowKind(attention, onScreenHost.key, candidate, reachable);
+            const lastActive = kind === 'idle' ? workspaceLastActive(candidate) : null;
+            return {
+                workspaceID: candidate.id,
+                name: candidate.name,
+                group: groupID === null ? null : (hostState.groups.find((group) => group.id === groupID)?.name ?? null),
+                position: index + 1,
+                kind,
+                word: kind === 'idle' ? (lastActive === null ? 'idle' : sinceWords(lastActive, Date.now())) : kindWord(kind)
+            };
+        };
+        return { position: at + 1, count: order.length, previous: target(at - 1), next: target(at + 1) };
+    }, [workspace, onScreenHost, hostState, fleet, attention]);
+    const flipTo = useCallback(
+        (workspaceID: string): void => {
+            if (onScreenHost !== null) onSelectWorkspace({ host: onScreenHost.key, workspaceID });
+        },
+        [onScreenHost, onSelectWorkspace]
+    );
+    /** The pill's group: its name and colour, or none for a workspace in no group. */
+    const pillGroup = useMemo(() => {
+        if (workspace === null) return null;
+        const groupID = groupIDForWorkspace(hostState, workspace.id);
+        const group = groupID === null ? undefined : hostState.groups.find((entry) => entry.id === groupID);
+        return group === undefined ? null : { name: group.name, color: groupColor(group, props.bucket) };
+    }, [workspace, hostState, props.bucket]);
+
+    // ── render ──────────────────────────────────────────────────────────────────────
+
+    let content: ReactNode = null;
+    if (!inSession) {
+        content = null;
     } else if (view.remote !== null && remoteHost === null) {
         // The remembered host is real but its runtime is one effect away (see `knownHostKeys`).
         content = (
@@ -1058,22 +1355,14 @@ export function PhoneShell(props: PhoneShellProps): ReactElement {
             </div>
         );
     } else if (remoteHost !== null && remoteWorkspaceID !== null) {
-        content = (
-            <PhoneRemoteWorkspace
-                hostName={remoteHost.name}
-                runtime={remoteHost.runtime}
-                workspaceID={remoteWorkspaceID}
-                mode={view.mode}
-                createRenderer={props.createRenderer}
-            />
-        );
+        content = <PhoneRemoteWorkspace hostName={remoteHost.name} runtime={remoteHost.runtime} workspaceID={remoteWorkspaceID} mode={view.mode} createRenderer={props.createRenderer} />;
     } else if (props.workspace === null) {
         content = props.ready ? (
             <div className="flex h-full flex-col items-center justify-center gap-3 px-6 text-center" data-testid="phone-no-workspace">
                 <span className="text-[15px]" style={{ color: tokens.textSecondary }}>
                     No workspace selected
                 </span>
-                <PhoneButton testID="phone-no-workspace-create" onClick={() => setSheet('new-workspace')}>
+                <PhoneButton testID="phone-no-workspace-create" onClick={() => openNewWorkspace(null)}>
                     <ChromeIcon name="plus" size={12} />
                     New workspace
                 </PhoneButton>
@@ -1121,61 +1410,68 @@ export function PhoneShell(props: PhoneShellProps): ReactElement {
         );
     }
 
-    return (
-        <div
-            ref={shellRef}
-            data-testid="phone-shell"
-            data-phone-mode={view.mode}
-            // B7's third top-level state, read as one value by the audit: `landing`, `pane` or
-            // `layout`. `data-phone-mode` keeps meaning the VIEW mode, which survives a trip to
-            // the landing page, so the two attributes answer different questions.
-            data-phone-screen={view.screen}
-            data-phone-host={remoteHost?.key ?? ORIGIN_HOST_KEY}
-            className="flex min-h-0 flex-1 flex-col"
-            // The phone's own light/dark rules (`style.ts`), for everything under it, sheets included.
-            style={{ ...phoneThemeVars(props.bucket), paddingLeft: PHONE_SAFE_AREA.left, paddingRight: PHONE_SAFE_AREA.right, paddingBottom: PHONE_SAFE_AREA.bottom }}
-        >
-            {atLanding ? null : (
-                <PhonePaneHeader
-                    title={paneTitle ?? workspaceLabel}
-                    status={paneStatus}
-                    subtitle={paneSubtitle}
-                    layout={view.mode === 'layout'}
-                    onToggleLayout={view.toggleMode}
+    /*
+     * B2's slot: a non-terminal view (Text) drawn OVER the content box, with the terminal kept
+     * mounted and attached under it, hidden rather than removed. It covers the key bar's strip too
+     * (z-20 over the bar's z-10) rather than unmounting the bar: the bar's 45 px stay in the row,
+     * so opening the text never changes the terminal's box, and a PTY the phone sizes is never
+     * resized (and its agent never redrawn) by a look at the text. A fresh view per errand (`key`),
+     * so Find… always opens on Find and Select text never does; Done is the stack's way back.
+     */
+    const altView =
+        !textOn || shownPane === null || onScreenHost === null || workspace === null ? null : (
+            <div className="absolute inset-0 z-20">
+                <PhoneSessionAltView
+                    key={textOpening.seq}
+                    mode="text"
+                    pane={shownPane}
+                    runtime={onScreenHost.runtime}
+                    hostKey={onScreenHost.key}
+                    workspaceID={workspace.id}
+                    onInputFocusChange={setViewInputFocused}
+                    opening={textOpening.kind}
+                    onDone={closeText}
+                />
+            </div>
+        );
+
+    const backTo = view.root === 'inbox' ? 'Inbox' : 'Workspaces';
+    const session = !inSession ? null : (
+        <div ref={sessionRef} data-testid="phone-session" data-chrome-keyboard={chromeKeyboard ? 'true' : undefined} data-session-view={sessionViewMode} className="flex min-h-0 flex-1 flex-col">
+            {view.mode === 'layout' ? (
+                <PhoneLayoutHeader title={workspaceLabel} paneCount={paneOrder.length} onDone={view.hideLayout} />
+            ) : (
+                <PhoneSessionHeader
+                    glyph={shownPane === null ? 'layout' : paneTypeGlyph(shownPane)}
+                    title={paneHeading ?? workspaceLabel}
+                    status={statusKind}
+                    waitingKey={shownKey}
+                    startedAt={shownPane?.status === 'running' ? shownPane.agentStartedAt : null}
                     menuOpen={sheet === 'menu'}
-                    onMenu={() => setSheet('menu')}
-                    onHome={() => goHome(onScreenHost?.key ?? ORIGIN_HOST_KEY)}
+                    onMenu={() => openSheet('menu')}
                 />
             )}
-
-            {/* Out of the way while the keyboard is up, as the strip and the bar are. */}
-            {atLanding || workspace === null || keyboardUp ? null : (
-                <PhoneTabChips
-                    tabs={tabViews}
-                    onSelect={(tabID) => {
-                        tabActions.selectTab(tabID);
-                    }}
-                    onNewTab={() => {
-                        tabActions.newTab();
-                    }}
-                    onTabMenu={onTabMenu}
-                />
-            )}
-
-            <div ref={contentRef} data-testid="phone-content" className="relative min-h-0 flex-1">
-                {content}
+            <div ref={contentRef} data-testid="phone-content" {...{ [PHONE_TYPING_ATTR]: typingAttr }} className="relative flex min-h-0 flex-1 flex-col">
+                {/* B2 - "Sized for another window", in flow above the terminal (DESIGN.md 4.3). */}
+                {terminalView && onScreenHost !== null && shownPaneKey !== null ? (
+                    <PhoneSizeBanner paneKey={shownPaneKey} runtime={onScreenHost.runtime} mirror={mirror} />
+                ) : null}
+                <div className="relative min-h-0 w-full flex-1" data-testid="phone-session-content" style={altView === null ? undefined : { visibility: 'hidden' }}>
+                    {content}
+                    {terminalView && shownPaneKey !== null ? <PhoneMirrorScroll mirror={mirror} paneKey={shownPaneKey} /> : null}
+                </div>
+                {altView}
                 {/*
                  * B8 (#120) - the shown pane's body, mounted ONCE for both views.
                  *
                  * Its React position is this one line in every mode, and its DOM container is the
-                 * `slot` node above, which never changes identity - so the toggle moves the node
-                 * and unmounts nothing.
+                 * `slot` node above, which never changes identity - so "Show layout" and Done move
+                 * the node and unmount nothing.
                  *
-                 * The render state is the one the view it is standing in would have passed: in
-                 * `pane` mode this pane is the only thing on screen, so it is focused and visible
-                 * by construction; in `layout` mode it is one cell among many, so it holds the
-                 * ring only when it is the focused pane and it is hidden when the daemon has
-                 * zoomed a sibling - which is exactly what `PaneGrid` tells the panes it draws.
+                 * The render state is the one the view it is standing in would have passed: as one
+                 * pane it is the only thing on screen, so it is focused and visible by construction;
+                 * in the grid it is one cell among many, so it holds the ring only when it is the
+                 * focused pane and it is hidden when the daemon has zoomed a sibling.
                  */}
                 {slot === null || slotPaneID === null
                     ? null
@@ -1187,90 +1483,207 @@ export function PhoneShell(props: PhoneShellProps): ReactElement {
                           }),
                           slot
                       )}
-                {props.ready ? null : <ConnectionSplash runtime={props.runtime} state={props.state} target={props.target} />}
-                {props.palette}
-                {/* Last in the box, so it paints over the pane and under the palette's scrim. The
-                    bar aims at the pane that holds the caret's claim: the shown pane in `pane`
-                    mode, the focused one in the grid, on whichever host is on screen. */}
-                <PhoneKeyBar
-                    paneID={keyBarPaneID}
-                    contentRow={contentRef}
-                    reserve={keyBarReserve}
-                    formFactorWindow={props.formFactorWindow}
-                    belowPx={belowPx}
-                />
+                {/* Last in the box, so it paints over the pane. The bar aims at the pane that holds
+                    the caret's claim: the shown pane, or the focused one in the grid, on whichever
+                    host is on screen. Not while a field in the chrome has the keyboard (B2). */}
+                {chromeInputFocused ? null : (
+                    <PhoneKeyBar
+                        paneID={keyBarPaneID}
+                        contentRow={contentRef}
+                        reserve={keyBarReserve}
+                        formFactorWindow={props.formFactorWindow}
+                        belowPx={belowPx}
+                        // B3's middle by the pane's kind: Claude's, Codex's or the shell's keys.
+                        agentKind={keyBarPane?.agentKind ?? null}
+                        show={keyBarShow}
+                        onDone={rawMode ? exitRawMode : undefined}
+                        keyboardToggle={!composerOnScreen || rawMode}
+                    />
+                )}
             </div>
-
-            {/* Under a keyboard that shrinks the window, the strip and the bar step aside (`keyboard.ts`). */}
-            {keyboardUp || atLanding ? null : (
-                <PhonePaneStrip
-                    paneCount={paneOrder.length}
-                    paneIndex={paneIndex}
-                    onStep={stepPane}
-                    waiting={attention.waiting.length - (shownWaiting ? 1 : 0)}
-                    waitingHosts={pillHosts}
-                    onAttention={() => setSheet('needs')}
-                    replyTarget={replyTarget}
+            {view.mode === 'pane' ? (
+                <PhoneDock
+                    pane={shownPane}
+                    hostKey={onScreenHost?.key ?? null}
+                    runtime={onScreenHost?.runtime ?? null}
+                    status={statusKind}
+                    waitingKey={dockKey}
+                    prompt={prompt}
+                    keyboardUp={keyboardUp}
+                    softKeyboard={softKeyboard}
+                    viewMode={sessionViewMode}
+                    workspaceName={workspace?.name ?? null}
+                    home={onScreenHost?.runtime.store.getState().daemon.info?.home ?? screenHome}
+                    autoFocusComposer={composerFocusFor !== null && composerFocusFor === shownPaneKey}
+                    onAutoFocusComposerDone={composerAutoFocusDone}
+                    onComposerFocusChange={setComposerFocused}
+                    onKeys={enterRawMode}
+                    raw={rawMode}
                 />
-            )}
-            {keyboardUp && !atLanding ? null : (
-                <PhoneLocationBar
-                    hostName={barHost?.name ?? 'Kelpi'}
-                    hostStatus={barReading?.connection ?? 'connecting'}
-                    home={atLanding}
-                    workspace={workspace}
+            ) : null}
+            {/* Under a keyboard that shrinks the window (the terminal's in raw mode included), or
+                while a field in the chrome has a keyboard that is actually up, the toolbar steps
+                aside (`keyboard.ts`, B2, device round 1). A keyboard over an unchanged window (iOS)
+                covers it, and the key bar rides that keyboard (`belowPx`). */}
+            {keyboardUp || chromeKeyboard ? null : (
+                <PhoneSessionToolbar
+                    // ‹ goes back one step, as the gesture does: from the Text view, to the terminal.
+                    backTo={textOn ? 'the terminal' : backTo}
+                    onBack={view.back}
                     workspaceLabel={workspaceLabel}
-                    workspaceWaiting={workspaceWaiting}
-                    pane={shownPane === null || paneTitle === null ? null : { title: paneTitle, glyph: paneTypeGlyph(shownPane), paneID: shownPane.id }}
-                    bucket={props.bucket}
-                    open={sheet === 'picker' ? pickerLevel : null}
-                    raised={sheet === 'picker'}
-                    onPick={(level) => {
-                        if (sheet === 'picker' && pickerLevel === level) closeSheet();
-                        else openPicker(level);
+                    group={pillGroup}
+                    paneID={shownPaneID}
+                    switcherOpen={sheet === 'switcher'}
+                    // With no workspace there is nothing to switch between, so no sheet to open.
+                    onSwitcher={() => {
+                        if (workspace !== null) openSheet('switcher');
                     }}
-                    onJump={() => setSheet('jump')}
+                    flip={flip}
+                    onFlip={flipTo}
+                    nextCount={nextCount}
+                    onNext={goNext}
                 />
             )}
+            {/* The home indicator's inset, in the toolbar's own colour; the keyboard's height while
+                a field in the chrome has it (B2). */}
+            {chromeKeyboard ? (
+                <PhoneKeyboardSpacer formFactorWindow={props.formFactorWindow} />
+            ) : (
+                <div aria-hidden className="shrink-0" style={{ height: keyboardUp ? PHONE_SAFE_AREA.bottom : PHONE_BOTTOM_GUTTER, background: keyboardUp ? 'transparent' : phoneStyle.sunken }} />
+            )}
+        </div>
+    );
 
-            {barHost === null ? null : (
-                <PhonePicker
-                    open={sheet === 'picker'}
-                    level={pickerLevel}
-                    onLevel={setPickerLevel}
+    const root = inSession ? null : (
+        <div data-testid="phone-root" data-phone-root={view.root} className="relative min-h-0 flex-1">
+            {view.root === 'inbox' ? (
+                <PhoneInbox
                     fleet={fleet}
                     attention={attention}
                     bucket={props.bucket}
-                    host={barHost}
-                    workspace={atLanding ? null : workspace}
-                    shownPaneID={shownPaneID}
-                    homeDirectory={screenHome}
-                    onHost={goHome}
-                    onRemoveHost={removeHost}
+                    onOpenItem={openItem}
+                    onOpenWorkspace={(hostKey, workspaceID) => onSelectWorkspace({ host: hostKey, workspaceID })}
                     onRetryHost={retryHost}
-                    onScanHost={() => setSheet('host-scan')}
-                    onPasteHost={() => setSheet('host')}
-                    onNotifications={() => setSheet('notifications')}
-                    notificationsOn={pushState.wanted && pushState.registration !== null}
-                    onSettings={() => {
-                        closeSheet();
-                        actions.openSettings();
-                    }}
-                    onWorkspace={(workspaceID) => {
-                        onSelectWorkspace({ host: barHost.key, workspaceID });
-                        closeSheet();
-                    }}
-                    onNewWorkspace={() => setSheet('new-workspace')}
-                    onPane={(paneID) => {
-                        verbs.focusPane(paneID);
-                        closeSheet();
-                    }}
-                    onNewPane={newPane}
-                    onPluginView={newPluginPane}
-                    onClose={closeSheet}
+                    storage={props.hostStorage}
+                />
+            ) : (
+                <PhoneWorkspaces
+                    fleet={fleet}
+                    attention={attention}
+                    bucket={props.bucket}
+                    onOpenWorkspace={(hostKey, workspaceID) => onSelectWorkspace({ host: hostKey, workspaceID })}
+                    onSettings={view.openSettings}
+                    onRetryHost={retryHost}
+                    onNewWorkspace={(hostKey) => openNewWorkspace(hostKey)}
+                    onNewAgent={(hostKey, workspaceID) => openCreate({ kind: 'agent', workspace: { hostKey, workspaceID } })}
+                    sheet={view.sheet}
+                    onOpenSheet={view.openSheet}
+                    onCloseSheet={closeSheet}
+                    storage={props.hostStorage}
                 />
             )}
-            <PhoneNeedsYouSheet open={sheet === 'needs'} fleet={fleet} attention={attention} onOpen={openWaiting} onClose={closeSheet} />
+            {/* The badge counts what NEEDS the person (Needs you), not every wait: a finished turn is not a summons. */}
+            <PhoneBottomBar root={view.root} onRoot={view.selectRoot} waiting={attention.needsYou.length} onSearch={openSearch} onNew={openNew} />
+        </div>
+    );
+
+    const shell = (
+        <div
+            ref={shellRef}
+            data-testid="phone-shell"
+            // What is on screen, as one value each, for the audit and the tests: the screen under
+            // any sheet (`inbox`, `workspaces`, `session`, `settings`), how a session draws its
+            // workspace (`pane` or `layout`), the root beneath, and the open sheet.
+            data-phone-screen={view.screen}
+            data-phone-mode={view.mode}
+            data-phone-root={view.root}
+            // `view.sheet`, not the shell's own: a root's sheet (Workspaces' actions) is one too.
+            data-phone-sheet={view.sheet ?? ''}
+            // A chip's choices open over that sheet (`nav.ts` `picker`): Back closes them first.
+            data-phone-picker={view.picker === null ? 'false' : 'true'}
+            data-phone-host={remoteHost?.key ?? ORIGIN_HOST_KEY}
+            className="relative flex min-h-0 flex-1 flex-col"
+            // The phone's own light/dark rules (`style.ts`), for everything under it, sheets included.
+            style={{ ...phoneThemeVars(props.bucket), paddingLeft: PHONE_SAFE_AREA.left, paddingRight: PHONE_SAFE_AREA.right }}
+        >
+            {session}
+            {root}
+            {props.ready ? null : <ConnectionSplash runtime={props.runtime} state={props.state} target={props.target} />}
+
+            {view.screen === 'settings' ? (
+                <div className="fixed inset-0 z-30 flex flex-col" style={{ paddingLeft: PHONE_SAFE_AREA.left, paddingRight: PHONE_SAFE_AREA.right }}>
+                    <PhoneSettings
+                        fleet={fleet}
+                        attention={attention}
+                        backLabel={inSession ? (paneTitle ?? workspaceLabel) : backTo}
+                        onBack={view.back}
+                        onRetryHost={retryHost}
+                        onRemoveHost={removeHost}
+                        onScanHost={() => openSheet('host-scan')}
+                        onPasteHost={() => openSheet('host')}
+                        hostURLs={hostURLs}
+                        push={{
+                            state: pushState,
+                            statuses: pushStatuses,
+                            onEnable: () => void push.enable(),
+                            onDisable: () => void turnPushOff(hosts, push),
+                            onTest: () => sendPushTests(hosts, pushStatuses)
+                        }}
+                        sheet={sheet}
+                        onOpenSheet={openSheet}
+                        onCloseSheet={closeSheet}
+                        onAllSettings={() => actions.openSettings()}
+                        onAppearance={() => actions.openSettings('appearance')}
+                        macFontSize={props.state.settings.value.appearance.fontSize ?? DEFAULT_FONT_SIZE}
+                        storage={props.hostStorage}
+                    />
+                </div>
+            ) : null}
+
+            {props.palette}
+
+            {workspace === null || onScreenHost === null || !inSession ? null : (
+                <PhoneSwitcherSheet
+                    open={sheet === 'switcher'}
+                    onClose={closeSheet}
+                    fleet={fleet}
+                    attention={attention}
+                    bucket={props.bucket}
+                    host={onScreenHost}
+                    workspace={workspace}
+                    groupName={groupName}
+                    tabs={tabViews}
+                    shownPaneID={shownPaneID}
+                    homeDirectory={screenHome}
+                    services={servicesHere ? (workspaceServices?.length ?? 0) : null}
+                    storage={props.hostStorage}
+                    onPane={(paneID, tabID) => {
+                        closeSheet();
+                        if (tabID !== null) tabActions.selectTab(tabID);
+                        verbs.focusPane(paneID);
+                    }}
+                    onTab={(tabID) => {
+                        closeSheet();
+                        tabActions.selectTab(tabID);
+                    }}
+                    onTabMenu={onTabMenu}
+                    onWorkspace={(hostKey, workspaceID) => {
+                        closeSheet();
+                        onSelectWorkspace({ host: hostKey, workspaceID });
+                    }}
+                    onRecent={(place) => openSearchPlace({ kind: 'place', hostKey: place.host, workspaceID: place.workspaceID, paneID: place.paneID, tabID: null })}
+                    onRetryHost={retryHost}
+                    onNewAgent={() => openCreate({ kind: 'agent', workspace: { hostKey: onScreenHost.key, workspaceID: workspace.id } })}
+                    onNewTerminal={() => newPane('terminal')}
+                    onNewTab={() => {
+                        closeSheet();
+                        tabActions.newTab();
+                    }}
+                    onServices={() => openSheet('services')}
+                    onShowLayout={view.showLayout}
+                    onSearch={openSearch}
+                />
+            )}
             {workspace === null || !servicesHere ? null : (
                 <PhoneServicesSheet
                     open={sheet === 'services'}
@@ -1283,31 +1696,47 @@ export function PhoneShell(props: PhoneShellProps): ReactElement {
                     onClose={closeSheet}
                 />
             )}
-            <PhoneJumpSheet
-                open={sheet === 'jump'}
-                fleet={fleet}
-                bucket={props.bucket}
-                onWorkspace={(hostKey, workspaceID) => {
-                    closeSheet();
-                    onSelectWorkspace({ host: hostKey, workspaceID });
-                }}
-                onPane={(hostKey, workspaceID, paneID) => {
-                    closeSheet();
-                    openPane(hostKey, workspaceID, paneID);
-                }}
-                onClose={closeSheet}
-            />
+            {sheet === 'search' ? (
+                <PhoneSearchSheet
+                    fleet={fleet}
+                    attention={attention}
+                    bucket={props.bucket}
+                    session={searchSession}
+                    agentName={searchAgentName}
+                    storage={props.hostStorage}
+                    formFactorWindow={props.formFactorWindow}
+                    onPlace={openSearchPlace}
+                    onHost={openSearchHost}
+                    onAction={runSearchAction}
+                    onClose={closeSheet}
+                />
+            ) : null}
+            {sheet === 'new' ? (
+                <PhoneCreateSheet
+                    intent={createIntent}
+                    hosts={hosts}
+                    selection={selection}
+                    inSession={inSession}
+                    inheritGroup={props.state.settings.value.general.inheritGroupOnNewWorkspace}
+                    originStore={props.runtime.store}
+                    storage={props.hostStorage}
+                    formFactorWindow={props.formFactorWindow}
+                    bucket={props.bucket}
+                    onOpenWorkspace={(hostKey, workspaceID) => onSelectWorkspace({ host: hostKey, workspaceID })}
+                    onOpenPane={openPane}
+                    onNewPane={newPane}
+                    onPluginView={newPluginPane}
+                    onProblem={reportProblem}
+                    onClose={closeSheet}
+                />
+            ) : null}
             <PhoneMenuSheet
                 open={sheet === 'menu'}
-                title={atLanding ? 'Kelpi' : (paneTitle ?? workspaceLabel)}
-                subtitle={atLanding ? undefined : [workspace?.name, onScreenHost?.name].filter((part) => part !== undefined).join(' · ')}
-                glyph={atLanding || shownPane === null ? 'gear' : paneTypeGlyph(shownPane)}
+                title={paneTitle ?? workspaceLabel}
+                subtitle={[workspace?.name, onScreenHost?.name].filter((part) => part !== undefined).join(' · ')}
+                glyph={shownPane === null ? 'gear' : paneTypeGlyph(shownPane)}
                 items={menuItems}
-                note={
-                    !atLanding && remoteHost === null && shownPane !== null
-                        ? 'Panes on this host share focus with its desktop: showing one here moves the focus ring there too.'
-                        : undefined
-                }
+                note={remoteHost === null && shownPane !== null ? 'Panes on this host share focus with its desktop: showing one here moves the focus ring there too.' : undefined}
                 onClose={closeSheet}
             />
             <PhoneHostSheet
@@ -1320,32 +1749,14 @@ export function PhoneShell(props: PhoneShellProps): ReactElement {
                 }}
                 onClose={closeSheet}
             />
-            <PhoneNotificationsSheet
-                open={sheet === 'notifications'}
-                state={pushState}
-                hosts={hosts}
-                statuses={pushStatuses}
-                onEnable={() => void push.enable()}
-                onDisable={() => void turnPushOff(hosts, push)}
-                onTest={() => sendPushTests(hosts, pushStatuses)}
-                onClose={closeSheet}
-            />
-            {sheet === 'new-workspace' ? (
-                <PhoneNewWorkspaceSheet
-                    host={createHost}
-                    showHostName={hosts.length > 1}
-                    defaultPlacement={newWorkspacePlacement}
-                    onCreated={(workspaceID) => onSelectWorkspace({ host: createHost.key, workspaceID })}
-                    onClose={closeSheet}
-                />
-            ) : null}
             {/*
-              * workspace-feature.md §12: a chip's long press. The rows are the desktop tab menu's,
-              * minus the ones that arrange panes (a phone shows one pane at a time); Close asks first
-              * when the tab holds agents (the shared close-tab gate).
+              * workspace-feature.md §12: a tab heading's long press (or its ⋯) in the switcher. The
+              * rows are the desktop tab menu's, minus the ones that arrange panes (a phone shows one
+              * pane at a time); Close asks first when the tab holds agents (the close-tab gate).
               */}
             <PhoneMenuSheet
                 open={sheet === 'tab' && sheetTab !== null}
+                testID="phone-tab-menu"
                 title={sheetTab?.title ?? 'Tab'}
                 subtitle={[workspace?.name, onScreenHost?.name].filter((part) => part !== undefined).join(' · ')}
                 glyph="layout"
@@ -1353,40 +1764,22 @@ export function PhoneShell(props: PhoneShellProps): ReactElement {
                     sheetTab === null
                         ? []
                         : [
-                              { id: 'rename-tab', label: 'Rename tab', glyph: 'pencil', opensSheet: true, onSelect: () => setSheet('rename-tab') },
-                              {
-                                  id: 'duplicate-tab',
-                                  label: 'Duplicate tab',
-                                  glyph: 'clipboard',
-                                  detail: 'A copy of its panes, right after it',
-                                  onSelect: () => tabActions.duplicateTab(sheetTab.id)
-                              },
-                              {
-                                  id: 'move-tab',
-                                  label: 'Move to workspace',
-                                  glyph: 'folder',
-                                  opensSheet: true,
-                                  disabled: tabMoveTargets.length === 0,
-                                  onSelect: () => setSheet('move-tab')
-                              },
-                              {
-                                  id: 'close-tab',
-                                  label: 'Close tab',
-                                  danger: true,
-                                  disabled: tabViews.length <= 1,
-                                  onSelect: () => tabActions.closeTab(sheetTab.id)
-                              }
+                              { id: 'rename-tab', label: 'Rename tab', glyph: 'pencil', opensSheet: true, onSelect: () => openSheet('rename-tab') },
+                              { id: 'duplicate-tab', label: 'Duplicate tab', glyph: 'clipboard', detail: 'A copy of its panes, right after it', onSelect: () => tabActions.duplicateTab(sheetTab.id) },
+                              { id: 'move-tab', label: 'Move to workspace', glyph: 'folder', opensSheet: true, disabled: tabMoveTargets.length === 0, onSelect: () => openSheet('move-tab') },
+                              { id: 'close-tab', label: 'Close tab', danger: true, disabled: tabViews.length <= 1, onSelect: () => tabActions.closeTab(sheetTab.id) }
                           ]
                 }
                 onClose={closeSheet}
             />
             <PhoneMenuSheet
                 open={sheet === 'move-tab' && sheetTab !== null}
+                testID="phone-move-tab"
                 title={`Move ${sheetTab?.title ?? 'tab'} to`}
                 subtitle={onScreenHost?.name}
                 glyph="folder"
                 items={tabMoveTargets.map((target) => ({
-                    id: `move-tab-to-${target.id}`,
+                    id: target.id,
                     label: target.name,
                     glyph: 'folder' as const,
                     onSelect: () => {
@@ -1417,4 +1810,6 @@ export function PhoneShell(props: PhoneShellProps): ReactElement {
             />
         </div>
     );
+
+    return <PhonePickerHostContext.Provider value={pickerHost}>{shell}</PhonePickerHostContext.Provider>;
 }

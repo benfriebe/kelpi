@@ -10,10 +10,16 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+    DOUBLE_TAP_MS,
+    DOUBLE_TAP_SLOP_PX,
     LONG_PRESS_MS,
     MOMENTUM_MIN_VELOCITY,
+    PAN_SLOP_PX,
+    PINCH_SLOP_PX,
     TOUCH_SLOP_PX,
+    classifyTwoFinger,
     createTouchScroll,
+    twoFingerSample,
     type TouchEventLike,
     type TouchPointLike
 } from './touch-scroll';
@@ -181,7 +187,7 @@ describe('the touch gesture: a drag scrolls the scrollback', () => {
         expect(h.deltas).toEqual([]);
     });
 
-    it('a second finger ends the gesture: pinch does nothing', () => {
+    it('a second finger ends the gesture: two fingers are the pane s, not this machine s', () => {
         const h = harness();
         h.scroller.start(one(at(400)));
         h.scroller.move(one(at(460)));
@@ -576,5 +582,116 @@ describe('#123 - a contact this machine never recognised reports nothing', () =>
         h.scroller.cancel();
         expect(h.scroller.end(one(at(400), { down: false }))).toBe(false);
         expect(h.clicks).toEqual([]);
+    });
+});
+
+/**
+ * B3: a double tap selects a word and never pastes. The machine's half is recognising it: the
+ * second tap of two, close in time and place, is handed to `onDoubleTap` at the FIRST tap's point
+ * and consumed, in both mouse modes, with no click and no tap reported for it.
+ */
+describe('B3: the double tap', () => {
+    function doubleTapHarness({ reporting = false } = {}) {
+        let time = 0;
+        const clicks: TouchPointLike[] = [];
+        const taps: TouchPointLike[] = [];
+        const doubles: TouchPointLike[] = [];
+        const scroller = createTouchScroll(
+            {
+                scrollLines: () => undefined,
+                scrollOffset: () => 0,
+                cellHeight: () => CELL,
+                reportsMouse: () => reporting,
+                reportClick: (point) => clicks.push(point),
+                onTap: (point) => taps.push(point),
+                onDoubleTap: (point) => doubles.push(point),
+                onLongPress: () => undefined
+            },
+            { now: () => time, frame: () => () => undefined, timer: () => () => undefined }
+        );
+        const tapAt = (point: TouchPointLike): boolean => {
+            scroller.start(one(point));
+            time += 60;
+            return scroller.end(one(point, { down: false }));
+        };
+        return { scroller, clicks, taps, doubles, tapAt, wait: (ms: number) => void (time += ms) };
+    }
+
+    it('selects at the first tap, consumes the second, and reports neither a tap nor a click for it', () => {
+        const h = doubleTapHarness();
+        expect(h.tapAt(at(300, 100))).toBe(false);
+        h.wait(120);
+        expect(h.tapAt(at(306, 104))).toBe(true);
+        expect(h.doubles).toEqual([at(300, 100)]);
+        expect(h.taps).toEqual([at(300, 100)]);
+    });
+
+    it('is consumed and unreported over an application that reports the mouse too', () => {
+        const h = doubleTapHarness({ reporting: true });
+        h.tapAt(at(300));
+        h.wait(100);
+        expect(h.tapAt(at(300))).toBe(true);
+        // The first tap was a click when it happened; the second is not one.
+        expect(h.clicks).toEqual([at(300)]);
+        expect(h.doubles).toEqual([at(300)]);
+    });
+
+    it('is two taps when they are too slow, too far apart, or a drag came between', () => {
+        const slow = doubleTapHarness();
+        slow.tapAt(at(300));
+        slow.wait(DOUBLE_TAP_MS);
+        slow.tapAt(at(300));
+        expect(slow.doubles).toEqual([]);
+
+        const far = doubleTapHarness();
+        far.tapAt(at(300));
+        far.wait(50);
+        far.tapAt(at(300 + DOUBLE_TAP_SLOP_PX + 1));
+        expect(far.doubles).toEqual([]);
+
+        const dragged = doubleTapHarness();
+        dragged.tapAt(at(300));
+        dragged.scroller.start(one(at(300)));
+        dragged.scroller.move(one(at(300 + TOUCH_SLOP_PX + 20)));
+        dragged.scroller.end(one(at(300 + TOUCH_SLOP_PX + 20), { down: false }));
+        dragged.tapAt(at(300));
+        expect(dragged.doubles).toEqual([]);
+    });
+
+    it('a third tap starts over: a double tap is two taps, not every other one', () => {
+        const h = doubleTapHarness();
+        h.tapAt(at(300));
+        h.wait(50);
+        h.tapAt(at(300));
+        h.wait(50);
+        expect(h.tapAt(at(300))).toBe(false);
+        expect(h.doubles).toHaveLength(1);
+    });
+});
+
+describe('B3: two fingers, a pinch or a pan', () => {
+    const start = twoFingerSample(at(400, 100), at(400, 200));
+
+    it('measures the distance between the fingers and their midpoint', () => {
+        expect(start).toEqual({ distance: 100, x: 150, y: 400 });
+    });
+
+    it('is a pinch once the distance changes by the pinch slop, whether or not a pan is possible', () => {
+        const spread = twoFingerSample(at(400, 100 - PINCH_SLOP_PX / 2), at(400, 200 + PINCH_SLOP_PX / 2));
+        expect(classifyTwoFinger(start, spread, false)).toBe('pinch');
+        expect(classifyTwoFinger(start, spread, true)).toBe('pinch');
+        const squeeze = twoFingerSample(at(400, 120), at(400, 180));
+        expect(classifyTwoFinger(start, squeeze, true)).toBe('pinch');
+    });
+
+    it('is a pan when both fingers move together, only where there is something to pan', () => {
+        const moved = twoFingerSample(at(400 - PAN_SLOP_PX, 100), at(400 - PAN_SLOP_PX, 200));
+        expect(classifyTwoFinger(start, moved, true)).toBe('pan');
+        expect(classifyTwoFinger(start, moved, false)).toBe('undecided');
+    });
+
+    it('is undecided while neither has moved far enough', () => {
+        const wobble = twoFingerSample(at(405, 98), at(396, 206));
+        expect(classifyTwoFinger(start, wobble, true)).toBe('undecided');
     });
 });

@@ -82,6 +82,40 @@
  * the measured inset is zero and only the bar's own height is taken: the arithmetic path below is
  * for the browsers that ignore the meta (iOS, and Chrome's own `resizes-visual` default).
  *
+ * ## B3: which keys, and when there is no bar at all
+ *
+ * The phone UI rebuild gave the bar a middle chosen by the pane's kind (`KeyBar.tsx`'s header).
+ * The kind is the pane's `agentKind`, which this component does not have: the bar finds its
+ * terminal through the registry, and the registry knows engines, not agents. So the SHELL passes
+ * it ({@link PhoneKeyBarProps.agentKind}), and a shell that passes nothing gets the shell set,
+ * which is the safe default for a pane nobody has said anything about.
+ *
+ * And the bar steps aside while a HARDWARE keyboard is in use (`terminal/hardware-keyboard.ts`
+ * says how that is detected): the person has Esc, Ctrl and the arrows under their fingers, and the
+ * row the bar takes goes back to the terminal. The row's room goes with it, exactly as it does for
+ * a web pane, and comes back when a software keyboard does.
+ *
+ * ## When the bar is drawn at all (the integration's `show`)
+ *
+ * The shell says when the bar is wanted ({@link PhoneKeyBarProps.show}), from the person's Auto,
+ * Always or Never (`phone-key-bar-mode.ts`) and whether its composer is on screen:
+ *
+ *   - `always` (the default, and every caller before the integration): the rules above;
+ *   - `caret`: only for raw typing, which is the terminal holding the caret (the engine's
+ *     textarea, a renderer's frame, or a key of the bar itself, since Android may move focus to a
+ *     key it was told not to take) WITH a software keyboard up. The keyboard is part of it because
+ *     the engine takes the caret on its own when it opens (`TerminalPane`'s §N35 grab, which a
+ *     phone keeps for the shown pane) and a phone raises no keyboard for that: a caret alone would
+ *     put the bar on every session the moment it opened. A tap on the terminal or the composer's
+ *     Keys key raises the keyboard with the caret; the keyboard's dismissal (Android's back
+ *     included, which leaves the caret where it was), the bar's Hide, or a tap on the composer
+ *     takes the bar away;
+ *   - `never`: no bar.
+ *
+ * A bar that is not wanted is exactly a bar a hardware keyboard put away: no element, and no room
+ * in the row, while the software keyboard's inset is still applied, because that is a fact about
+ * the window rather than about the bar.
+ *
  * ## And nothing at all on a desktop
  *
  * Off the phone form factor this component renders NOTHING - no element, no listener, no
@@ -102,7 +136,10 @@ import {
 } from 'react';
 
 import { defaultFormFactorWindow, useFormFactor, type FormFactorWindow } from '../chrome/form-factor';
-import { KEY_BAR_HEIGHT_PX, KeyBar, type StickyModifiers } from './KeyBar';
+import { readKeyboardViewportMode, watchKeyboardViewportMode } from '../chrome/keyboard-viewport';
+import { TOAST_FLOOR_ATTR } from '../chrome/toast-floor';
+import { watchHardwareKeyboard } from './hardware-keyboard';
+import { KEY_BAR_HEIGHT_PX, KeyBar, keyBarSetFor, type StickyModifiers } from './KeyBar';
 import { PHONE_KEYBOARD_SETTLE_MS, keyboardBoxInset, watchSoftKeyboardMotion } from './keyboard-inset';
 import { paneHandle, subscribeTerminalPanes, terminalPanesVersion, type TerminalPaneHandle } from './pane-registry';
 import type { TerminalKeyInit } from './renderer';
@@ -129,6 +166,28 @@ export const PHONE_KEYBOARD_INSET_ATTR = 'data-phone-keyboard-inset';
 
 /** The bar's own box inside the content area, for the audit's selectors. */
 export const PHONE_KEY_BAR_SLOT_ATTR = 'data-phone-key-bar-slot';
+
+/**
+ * B3: written on the content row while a hardware keyboard has put the bar away, so the audit and a
+ * person reading the DOM can tell "no bar because a keyboard is attached" from "no bar because no
+ * terminal is focused".
+ */
+export const PHONE_HARDWARE_KEYBOARD_ATTR = 'data-phone-hardware-keyboard';
+
+/** How often the `caret` rule reads the caret again, for a renderer in a frame (see the effect). */
+const CARET_RECHECK_MS = 500;
+
+/**
+ * The `caret` rule's keyboard: C7's published viewport mode where it is bound (`none` is no
+ * keyboard), else the inset this bar measured (a window `main.tsx` never bound, such as a test's).
+ */
+export function softKeyboardUp(mode: 'none' | 'resizes-content' | 'resizes-visual' | null, measuredInset: number): boolean {
+    if (mode !== null) return mode !== 'none';
+    return measuredInset > 0;
+}
+
+/** When the window's bar is drawn (see the header): the shell decides, from the person's setting. */
+export type PhoneKeyBarShow = 'always' | 'caret' | 'never';
 
 export interface PhoneKeyBarProps {
     /**
@@ -188,6 +247,28 @@ export interface PhoneKeyBarProps {
      * the desktop's row) keeps the keyboard's whole inset.
      */
     readonly belowPx?: number | undefined;
+    /**
+     * B3: the focused pane's agent kind (`claude`, `codex`, or null for no agent), which picks the
+     * bar's middle keys (`KeyBar.tsx` `keyBarSetFor`). The SHELL passes it, from the pane's
+     * `agentKind` in its store, because this component finds its terminal through the registry and
+     * the registry knows nothing about agents. Omitted is the shell set.
+     */
+    readonly agentKind?: string | null | undefined;
+    /**
+     * B3 test seams for the hardware-keyboard rule (`terminal/hardware-keyboard.ts`): jsdom's key
+     * events are never trusted, so a test says which ones count. The defaults read the event.
+     */
+    readonly isPhysicalKey?: ((event: KeyboardEvent) => boolean) | undefined;
+    readonly isSoftKey?: ((event: KeyboardEvent) => boolean) | undefined;
+    /**
+     * When the bar is drawn: `always` (the default), `caret` (only while the terminal or the bar
+     * holds the caret) or `never`. See the header.
+     */
+    readonly show?: PhoneKeyBarShow | undefined;
+    /** Device round 1: the raw mode's Done key (`KeyBar`'s `onDone`), from the phone shell. */
+    readonly onDone?: (() => void) | undefined;
+    /** Device round 1: whether the middle ends with the keyboard toggle (`KeyBar`'s `keyboardToggle`). */
+    readonly keyboardToggle?: boolean | undefined;
 }
 
 export function PhoneKeyBar({
@@ -197,11 +278,42 @@ export function PhoneKeyBar({
     keyboardSettleMs,
     measure,
     reserve,
-    belowPx
+    belowPx,
+    agentKind,
+    isPhysicalKey,
+    isSoftKey,
+    show,
+    onDone,
+    keyboardToggle
 }: PhoneKeyBarProps): ReactElement | null {
     const win = formFactorWindow ?? defaultFormFactorWindow();
     const phone = useFormFactor(win) === 'phone';
     const settleMs = keyboardSettleMs ?? PHONE_KEYBOARD_SETTLE_MS;
+    const showMode: PhoneKeyBarShow = show ?? 'always';
+
+    /*
+     * B3: a hardware keyboard in use puts the bar away (see the header). Watched only on a phone,
+     * like everything else here; a desktop binds nothing.
+     */
+    const [hardwareKeyboard, setHardwareKeyboard] = useState(false);
+    /** Read by `writeRowBox`, which is built once. */
+    const hardwareKeyboardRef = useRef(false);
+    hardwareKeyboardRef.current = hardwareKeyboard;
+    const physicalRef = useRef(isPhysicalKey);
+    physicalRef.current = isPhysicalKey;
+    const softRef = useRef(isSoftKey);
+    softRef.current = isSoftKey;
+    useEffect(() => {
+        if (!phone || typeof document === 'undefined') return;
+        const watch = watchHardwareKeyboard(document, setHardwareKeyboard, {
+            ...(physicalRef.current === undefined ? {} : { isPhysical: (event: KeyboardEvent) => physicalRef.current?.(event) === true }),
+            ...(softRef.current === undefined ? {} : { isSoft: (event: KeyboardEvent) => softRef.current?.(event) === true })
+        });
+        return () => {
+            watch.dispose();
+            setHardwareKeyboard(false);
+        };
+    }, [phone]);
 
     /*
      * The registry, re-read whenever it changes - and subscribed to ONLY on a phone.
@@ -230,6 +342,73 @@ export function PhoneKeyBar({
         return handle !== null && handle.focusedOnScreen() ? handle : null;
     }, [phone, paneID, version]);
 
+    /*
+     * The integration's `caret` rule: is the caret in the terminal, or on the bar itself? Read from
+     * the document on every focus move, and once whenever the target or the rule changes. A focus
+     * that LEAVES is read a task later, so the focus that follows it (the bar's key on Android, the
+     * engine's own backup focus) decides, and the bar does not blink in between.
+     */
+    const slotRef = useRef<HTMLDivElement | null>(null);
+    const [caretHeld, setCaretHeld] = useState(false);
+    /** The keyboard's inset as last applied to the row (set below), for the `caret` rule's fallback. */
+    const [keyboardInsetForRule, setKeyboardInsetForRule] = useState(0);
+    useEffect(() => {
+        if (!phone || showMode !== 'caret' || typeof document === 'undefined') {
+            setCaretHeld(false);
+            return;
+        }
+        const read = (): void => {
+            const active = document.activeElement;
+            const root = target?.root() ?? null;
+            const inside = active instanceof Node && ((root?.contains(active) ?? false) || (slotRef.current?.contains(active) ?? false));
+            setCaretHeld(inside);
+        };
+        read();
+        let later: ReturnType<typeof setTimeout> | null = null;
+        const onFocusOut = (): void => {
+            if (later !== null) clearTimeout(later);
+            later = setTimeout(() => {
+                later = null;
+                read();
+            }, 0);
+        };
+        document.addEventListener('focusin', read, true);
+        document.addEventListener('focusout', onFocusOut, true);
+        /*
+         * A renderer in a frame (a plugin's terminal) takes the caret INSIDE its own document: this
+         * document raises no focusin for that, only the window's blur, and its `activeElement`
+         * becomes the frame, which is inside the pane's root. So the window's blur and focus are
+         * read too, the blur a task later like any focus that leaves.
+         */
+        const view = document.defaultView;
+        view?.addEventListener('blur', onFocusOut);
+        view?.addEventListener('focus', onFocusOut);
+        // …and a window that has never had the system's focus raises neither, so the answer is
+        // also read on a slow clock. One `activeElement` read; an unchanged answer renders nothing.
+        const clock = setInterval(read, CARET_RECHECK_MS);
+        return () => {
+            clearInterval(clock);
+            if (later !== null) clearTimeout(later);
+            document.removeEventListener('focusin', read, true);
+            document.removeEventListener('focusout', onFocusOut, true);
+            view?.removeEventListener('blur', onFocusOut);
+            view?.removeEventListener('focus', onFocusOut);
+        };
+    }, [phone, showMode, target]);
+    /*
+     * …and a software keyboard up: C7's published mode where `main.tsx` binds it (`none`, or how
+     * the keyboard moves the viewport), else this bar's own measured inset (a test's window).
+     */
+    const [viewportMode, setViewportMode] = useState(() => (typeof document === 'undefined' ? null : readKeyboardViewportMode(document)));
+    useEffect(() => {
+        if (!phone || showMode !== 'caret' || typeof document === 'undefined') return;
+        const read = (): void => setViewportMode(readKeyboardViewportMode(document));
+        read();
+        return watchKeyboardViewportMode(document, read);
+    }, [phone, showMode]);
+    /** The shell wants a bar now: always, never, or for raw typing (the caret and a keyboard). */
+    const wanted = showMode === 'always' || (showMode === 'caret' && caretHeld && softKeyboardUp(viewportMode, keyboardInsetForRule));
+
     /** What the row's KEYBOARD inset currently is, so a frame that changes nothing writes nothing. */
     const insetRef = useRef(0);
     /** …and the same number in state, because the bar's own `bottom` rides it. */
@@ -238,7 +417,9 @@ export function PhoneKeyBar({
     // The room is held for a reserved pane before its handle lands; see `reserve`.
     const reserved = reserve === true && paneID !== null;
     const barShownRef = useRef(false);
-    barShownRef.current = target !== null || reserved;
+    // B3: and never while a hardware keyboard has put the bar away; the integration: nor while the
+    // shell does not want one (`show`).
+    barShownRef.current = wanted && !hardwareKeyboard && (target !== null || reserved);
     /**
      * The pane every callback below acts on, read at CALL time.
      *
@@ -269,7 +450,7 @@ export function PhoneKeyBar({
      * The style write is imperative and the STATE write beside it is what moves the bar's own
      * `bottom`. Both happen in the task the viewport event arrived in; the state write costs this
      * component (and only this component) a render per frame of a keyboard animation, which is a
-     * 45 px strip of buttons re-rendering, not the pane grid.
+     * 50 px strip of buttons re-rendering, not the pane grid.
      */
     /**
      * The row's padding and the attributes that report it: the bar's height when there is a bar,
@@ -285,6 +466,8 @@ export function PhoneKeyBar({
         const bar = barShownRef.current ? KEY_BAR_HEIGHT_PX : 0;
         row.style.paddingBottom = `${String(bar + insetRef.current)}px`;
         row.setAttribute(PHONE_KEYBOARD_INSET_ATTR, String(insetRef.current));
+        if (hardwareKeyboardRef.current) row.setAttribute(PHONE_HARDWARE_KEYBOARD_ATTR, '');
+        else row.removeAttribute(PHONE_HARDWARE_KEYBOARD_ATTR);
     }, [contentRow]);
 
     const applyKeyboardInset = useCallback(
@@ -300,17 +483,18 @@ export function PhoneKeyBar({
             insetRef.current = next;
             writeRowBox();
             setKeyboardInset(next);
+            setKeyboardInsetForRule(next);
         },
         [contentRow, writeRowBox]
     );
 
-    // The bar appearing or going takes its 45 px with it: the row makes room for a bar that is
+    // The bar appearing or going takes its height with it: the row makes room for a bar that is
     // there and gives it back for one that is not, which is what a web pane taking the focus on a
-    // phone looks like from here.
+    // phone looks like from here, and what a hardware keyboard looks like since B3.
     useEffect(() => {
         if (!phone) return;
         writeRowBox();
-    }, [phone, target, reserved, writeRowBox]);
+    }, [phone, target, reserved, hardwareKeyboard, wanted, writeRowBox]);
 
     useEffect(() => {
         const row = contentRow.current;
@@ -348,6 +532,7 @@ export function PhoneKeyBar({
             row.style.removeProperty('padding-bottom');
             row.removeAttribute(PHONE_CONTENT_AREA_ATTR);
             row.removeAttribute(PHONE_KEYBOARD_INSET_ATTR);
+            row.removeAttribute(PHONE_HARDWARE_KEYBOARD_ATTR);
         };
     }, [phone, win, settleMs, applyKeyboardInset, writeRowBox, contentRow]);
 
@@ -371,11 +556,14 @@ export function PhoneKeyBar({
 
     // AND NOT ON DESKTOP: no element, no attributes, no bar. The content row is exactly the row
     // the app rendered before this component existed.
-    if (!phone || paneID === null || (target === null && !reserved)) return null;
+    if (!phone || paneID === null || !wanted || hardwareKeyboard || (target === null && !reserved)) return null;
 
     return (
         <div
+            ref={slotRef}
             {...{ [PHONE_KEY_BAR_SLOT_ATTR]: '' }}
+            // The phone's toast stack sits above the bar (`chrome/toast-floor.ts`).
+            {...{ [TOAST_FLOOR_ATTR]: '' }}
             /*
              * Out of flow at the bottom of the content row, spanning it edge to edge, with the row
              * padded by exactly this element's height so nothing is drawn over a terminal (see the
@@ -389,12 +577,15 @@ export function PhoneKeyBar({
         >
             <KeyBar
                 paneID={paneID}
+                keySet={keyBarSetFor(agentKind)}
                 sendKey={sendKey}
                 captureRoot={captureRoot}
                 setInputModifiers={setInputModifiers}
                 hideKeyboard={hideKeyboard}
                 showKeyboard={showKeyboard}
                 pasteText={pasteText}
+                onDone={onDone}
+                keyboardToggle={keyboardToggle}
             />
         </div>
     );

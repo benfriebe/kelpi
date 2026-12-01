@@ -393,6 +393,21 @@ export function openEngineFocusWindow(host: HTMLElement | null): () => void {
     };
 }
 
+/**
+ * The phone UI rebuild's integration: did an engine's own grab take the caret from a CHROME field?
+ *
+ * The arbiter's owner is the caret in use before the grab: an editable that is not a pane's
+ * surface is chrome (the phone's composer, its Find). On a desktop the pane claims the caret it is
+ * entitled to, and this is not asked. On a phone nothing claims it programmatically (C5), and the
+ * engine's grab is kept for the shown pane only because a tap would have put the caret there; when
+ * a chrome field had it (the Inbox's "Reply to Claude" focuses the composer as the session opens,
+ * a moment before the engine finishes loading), the grab is a theft, and it is undone.
+ */
+export function engineGrabTookChrome(): boolean {
+    const owner = engineFocusWindowOwner();
+    return owner !== null && isEditable(owner) && !isPaneSurfaceCaret(owner);
+}
+
 /** Who the arbiter says should hold the caret right now — `null` when that is nobody. */
 export function engineFocusWindowOwner(): Element | null {
     const owner = engineFocusWindow.owner;

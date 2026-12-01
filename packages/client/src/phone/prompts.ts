@@ -17,7 +17,10 @@
  *     Agents' replies use `●` and `>` and never draw a selection mark, and a menu that is not the
  *     last thing on screen has already been answered. A choice is answered with its hotkey: the
  *     letter in a trailing `(y)` when EVERY choice prints a different one, else its number;
- *   - a `[y/N]` QUESTION as the last line: `y` or `n`, then Enter.
+ *   - a `[y/N]` QUESTION as the last line: `y` or `n`, then Enter. The capital letter is the
+ *     answer a bare Enter gives (`[y/N]` defaults to No, `[Y/n]` to Yes), and that choice is marked
+ *     `isDefault` so the tray and the Inbox can make it the primary button. A prompt whose letters
+ *     are one case marks none, and neither answer is primary.
  *
  * The question carries everything between the menu and the box's top edge (or a rule), blank
  * lines dropped, so a card asking "Do you want to proceed?" also shows WHAT would proceed.
@@ -32,6 +35,11 @@ export interface PhonePromptChoice {
     readonly keys: string;
     /** Whether Enter follows the key (a line prompt) or not (a menu acts on the key). */
     readonly submit: boolean;
+    /**
+     * The answer the prompt itself gives to a bare Enter: the capital letter of a `[y/N]` or
+     * `[Y/n]`. Absent for a menu, and for a line prompt whose letters are both one case.
+     */
+    readonly isDefault?: boolean;
 }
 
 export interface PhonePrompt {
@@ -52,7 +60,12 @@ const YES_NO = /^(.*?)\s*[[(]\s*([yY])\s*\/\s*([nN])\s*[\])]\s*[:?]?\s*$/;
 /** A line under a menu that only says which keys do what ("Esc to cancel", "↑↓ to select"). */
 const KEY_HINT_LINE = /\b(esc|enter|tab|cancel|select|navigate|confirm)\b/i;
 const MAX_CHOICES = 9;
-const MAX_QUESTION_LINES = 8;
+/**
+ * Enough for a multi-line command with its header ("Bash command") still in the question: the
+ * session's tray titles and shows the command from it. A card shows only the question's last few
+ * lines however many are kept, and the scan stops at the box's top edge anyway.
+ */
+const MAX_QUESTION_LINES = 16;
 
 function clean(line: string): string {
     return line.replace(LEFT_BORDER, '$1').replace(RIGHT_BORDER, '').trimEnd();
@@ -127,17 +140,98 @@ function yesNo(lines: readonly string[]): PhonePrompt | null {
     const match = YES_NO.exec(last.trim());
     if (match === null) return null;
     const question = (match[1] ?? '').trim();
+    // The capital letter is the default, the answer a bare Enter gives; both one case says nothing.
+    const yesUpper = match[2] === 'Y';
+    const noUpper = match[3] === 'N';
+    const yesDefault = yesUpper && !noUpper;
+    const noDefault = noUpper && !yesUpper;
     return {
         question: question.length > 0 ? question : last.trim(),
         choices: [
-            { label: 'Yes', hint: 'y', keys: 'y', submit: true },
-            { label: 'No', hint: 'n', keys: 'n', submit: true }
+            { label: 'Yes', hint: 'y', keys: 'y', submit: true, ...(yesDefault ? { isDefault: true } : {}) },
+            { label: 'No', hint: 'n', keys: 'n', submit: true, ...(noDefault ? { isDefault: true } : {}) }
         ]
     };
 }
 
-/** The last few non-empty lines, for a prompt this file does not recognise. */
-function tail(lines: readonly string[]): string {
+/**
+ * A line prompt's Yes and No (`yesNo` above), or null for anything else: the pair the tray and the
+ * Inbox's question row offer as No, then Yes.
+ */
+export function yesNoChoices(choices: readonly PhonePromptChoice[]): { readonly yes: PhonePromptChoice; readonly no: PhonePromptChoice } | null {
+    if (choices.length !== 2 || !choices.every((choice) => choice.submit)) return null;
+    const yes = choices.find((choice) => choice.keys === 'y');
+    const no = choices.find((choice) => choice.keys === 'n');
+    return yes === undefined || no === undefined ? null : { yes, no };
+}
+
+/**
+ * Which of a line prompt's two answers is the primary button: the prompt's own default when it
+ * marks one (`[y/N]` is No, `[Y/n]` is Yes), else neither. A prompt that marks no default gets two
+ * answers of the same weight, so a tap is always a choice and never the one the phone suggested.
+ */
+export function yesNoPrimary(pair: { readonly yes: PhonePromptChoice; readonly no: PhonePromptChoice }): PhonePromptChoice | null {
+    if (pair.no.isDefault === true) return pair.no;
+    if (pair.yes.isDefault === true) return pair.yes;
+    return null;
+}
+
+/** How far up from the bottom an agent's input box may start: a prompt line or two, rules, a footer. */
+const INPUT_BOX_SCAN = 12;
+/** How many lines a box's prompt may take between its rules. */
+const INPUT_BOX_LINES = 4;
+/** A bullet that starts a Claude Code message (`⏺ Found it: …`). */
+const MESSAGE_BULLET = /^⏺\s+/;
+/** Claude Code's turn summary under its last message ("✻ Crunched for 11s · done 10:44 AM"). */
+const TURN_SUMMARY = /^✻\s/;
+
+/**
+ * The screen without the agent's furniture at its foot. Claude Code ends its screen with an input
+ * box (its `❯` prompt line between two rules), a footer under it ("⏸ manual mode on · ? for
+ * shortcuts · ← 2 agents" from 2.1.333) and, above the box, a turn summary. None of it is what the
+ * agent said, and the footer was what a Finished card showed as its last words (device round 3).
+ */
+function withoutAgentChrome(lines: readonly string[]): string[] {
+    let end = lines.length;
+    for (let lower = lines.length - 1; lower >= Math.max(0, lines.length - INPUT_BOX_SCAN); lower -= 1) {
+        if (!isRule(lines[lower] ?? '')) continue;
+        let upper = lower - 1;
+        while (upper >= 0 && lower - upper <= INPUT_BOX_LINES && !isRule(lines[upper] ?? '')) upper -= 1;
+        if (upper >= 0 && upper < lower - 1 && isRule(lines[upper] ?? '') && /^\s*[❯›>]/.test(lines[upper + 1] ?? '')) {
+            end = upper;
+            break;
+        }
+    }
+    const kept = lines.slice(0, end);
+    while (kept.length > 0 && ((kept[kept.length - 1] ?? '').trim().length === 0 || TURN_SUMMARY.test((kept[kept.length - 1] ?? '').trim()))) kept.pop();
+    return kept;
+}
+
+/**
+ * The last few non-empty lines, for a prompt this file does not recognise. When the screen ends
+ * in a Claude Code message (`⏺ …`), that whole message instead, its lines rejoined where the pane
+ * wrapped them and its paragraphs kept apart, so a card shows the agent's last words and not the
+ * last two rows of them.
+ */
+function tail(screenLines: readonly string[]): string {
+    const lines = withoutAgentChrome(screenLines);
+    let start = lines.length - 1;
+    while (start >= 0 && !MESSAGE_BULLET.test((lines[start] ?? '').trim())) start -= 1;
+    if (start >= 0 && MESSAGE_BULLET.test((lines[start] ?? '').trim())) {
+        const paragraphs: string[][] = [[]];
+        for (const line of lines.slice(start)) {
+            const text = line.trim().replace(MESSAGE_BULLET, '');
+            if (text.length === 0) {
+                if ((paragraphs[paragraphs.length - 1] ?? []).length > 0) paragraphs.push([]);
+                continue;
+            }
+            paragraphs[paragraphs.length - 1]?.push(text);
+        }
+        return paragraphs
+            .filter((paragraph) => paragraph.length > 0)
+            .map((paragraph) => paragraph.join(' '))
+            .join('\n');
+    }
     return lines
         .filter((line) => line.trim().length > 0 && !isRule(line))
         .slice(-2)

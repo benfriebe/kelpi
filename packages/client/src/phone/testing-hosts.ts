@@ -10,6 +10,12 @@ export interface FakePane {
     readonly status?: 'idle' | 'running' | 'waitingForInput';
     readonly agentKind?: 'claude' | 'codex' | null;
     readonly title?: string;
+    readonly label?: string | null;
+    readonly gitBranch?: string | null;
+    /** Epoch ms, as the daemon keeps it. */
+    readonly agentStartedAt?: number | null;
+    /** Epoch SECONDS, as the daemon keeps it. */
+    readonly lastActivityAt?: number;
 }
 
 export interface FakeWorkspace {
@@ -17,6 +23,14 @@ export interface FakeWorkspace {
     readonly name: string;
     readonly muted?: boolean;
     readonly panes: readonly FakePane[];
+}
+
+/** A sidebar group over some of the host's workspaces, in the order given. */
+export interface FakeGroup {
+    readonly id: string;
+    readonly name: string;
+    readonly workspaceIDs: readonly string[];
+    readonly isCollapsed?: boolean;
 }
 
 function workspaceRecord(workspace: FakeWorkspace): Record<string, unknown> {
@@ -40,31 +54,41 @@ function workspaceRecord(workspace: FakeWorkspace): Record<string, unknown> {
         panes: workspace.panes.map((pane) => ({
             id: pane.id,
             type: 'shell',
-            label: null,
+            label: pane.label ?? null,
             title: pane.title ?? 'zsh',
             workingDirectory: '/home/me',
-            gitBranch: null,
+            gitBranch: pane.gitBranch ?? null,
             status: pane.status ?? 'idle',
             agentSessionID: null,
             agentKind: pane.agentKind ?? null,
             agentProfileName: null,
-            agentStartedAt: null,
-            backgroundTaskCount: 0
+            agentStartedAt: pane.agentStartedAt ?? null,
+            backgroundTaskCount: 0,
+            ...(pane.lastActivityAt === undefined ? {} : { lastActivityAt: pane.lastActivityAt })
         })),
         layout: workspace.panes[0] === undefined ? null : { kind: 'leaf', paneID: workspace.panes[0].id }
     };
 }
 
-/** A host whose mirror holds these workspaces, connected unless told otherwise. */
-export function fakeHost(key: string, workspaces: readonly FakeWorkspace[], connected = true): PhoneHostModel & { setWorkspaces(next: readonly FakeWorkspace[]): void } {
+/** A host whose mirror holds these workspaces (and groups over them), connected unless told otherwise. */
+export function fakeHost(
+    key: string,
+    workspaces: readonly FakeWorkspace[],
+    connected = true,
+    groups: readonly FakeGroup[] = []
+): PhoneHostModel & { setWorkspaces(next: readonly FakeWorkspace[]): void } {
     const store = createKelpiStore();
     let seq = 0;
+    const grouped = new Set(groups.flatMap((group) => group.workspaceIDs));
     const apply = (next: readonly FakeWorkspace[]): void => {
         seq += 1;
         store.getState().applySnapshot(seq, {
             workspaces: next.map(workspaceRecord),
-            groups: [],
-            topLevelOrder: next.map((workspace) => ({ kind: 'workspace', id: workspace.id })),
+            groups: groups.map((group) => ({ id: group.id, name: group.name, color: null, isCollapsed: group.isCollapsed ?? false, childOrder: group.workspaceIDs, createdAt: 0, icon: null, repoID: null, createWorktree: false })),
+            topLevelOrder: [
+                ...groups.map((group) => ({ kind: 'group', id: group.id })),
+                ...next.filter((workspace) => !grouped.has(workspace.id)).map((workspace) => ({ kind: 'workspace', id: workspace.id }))
+            ],
             lastActiveWorkspaceID: next[0]?.id ?? null,
             repos: [],
             labelPresets: []

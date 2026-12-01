@@ -278,13 +278,19 @@ describe('the phone layout and a desktop selection left behind (§12)', () => {
         );
         expect(tabCommands(h.remoteCommands())).toEqual([]);
 
-        // ...and its tab chips, once the local workspace is open, go the same way.
+        // ...and the switcher's tabs, once the local workspace is open, go the same way.
         act(() => {
-            fireEvent.click(screen.getByTestId(`phone-home-workspace-${W1}`));
+            fireEvent.click(screen.getByTestId('phone-root-workspaces'));
         });
-        const chip = await screen.findByTestId(`phone-tab-chip-${LOCAL_T2}`);
         act(() => {
-            fireEvent.click(chip);
+            fireEvent.click(screen.getByTestId(`phone-workspace-row-${W1}`));
+        });
+        act(() => {
+            fireEvent.click(screen.getByTestId('phone-switcher-pill'));
+        });
+        const tab = await screen.findByTestId(`phone-switcher-tab-${LOCAL_T2}`);
+        act(() => {
+            fireEvent.click(tab);
         });
         await waitFor(() =>
             expect(tabCommands(h.localCommands()).filter((command) => command['tab_id'] === LOCAL_T2)).toHaveLength(2)

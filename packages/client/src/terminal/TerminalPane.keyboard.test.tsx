@@ -99,7 +99,7 @@ function measureAreaFor(win: FakePhoneWindow) {
     };
 }
 
-/** The row's bottom padding: the bar's 45 px plus the keyboard, or nothing on a desktop. */
+/** The row's bottom padding: the bar's height plus the keyboard, or nothing on a desktop. */
 function rowPadding(row: HTMLElement | null): number {
     const padding = row === null ? 0 : Number.parseFloat(row.style.paddingBottom || '0');
     return Number.isFinite(padding) ? padding : 0;

@@ -1265,35 +1265,34 @@ const PHONE_VIEWPORT = { width: 390, height: 844, deviceScaleFactor: 3 };
  * a coarse pointer, deliberately, so that a narrow desktop window stays a desktop.
  */
 /**
- * Where a phone step's shell OPENS (B7).
+ * Where a phone step's shell OPENS.
  *
- * The phone shell has three top-level states, and the first one is a LANDING page listing the
- * hosts: a phone with nothing remembered has never been anywhere, so that is where it starts
+ * The phone shell has two roots (Inbox, Workspaces) and a SESSION pushed over them: a phone with
+ * nothing remembered has never been anywhere, so it starts on its Inbox
  * (`packages/client/src/phone/place.ts`). Every phone step but `phone-landing` is about a pane, so
- * the seed here says "the person was on the origin", written BEFORE the viewport flips because the
- * shell reads it on the desktop-to-phone edge. The workspace id is read out of the sidebar's own
+ * the seed here says "the person was in a session on the origin", written BEFORE the viewport
+ * flips because the shell reads it on the desktop-to-phone edge. The workspace id is read out of the sidebar's own
  * active row; an empty one still means "the origin", and the client fills the real id in as soon
- * as it has a workspace. `phone-key-bar-split` already sets `kelpi.phone.view-mode` by hand for
- * the same class of reason; this is the one every step needs, so it lives in the shared helper.
+ * as it has a workspace. This is the one seed every step needs, so it lives in the shared helper.
  *
  * `place: null` removes the key instead, which is a phone that has never been opened.
  */
 const PHONE_PLACE_KEY = 'kelpi.phone.last-place';
 
 /**
- * The phone's OWN host list, and which host its Home is on.
+ * The phone's OWN host list, and the root it was last on.
  *
  * `kelpi.phone.hosts` is a paired device's list of daemons, each with its pairing URL; the shell
- * dials every entry. A step that wants a SECOND host in the picker seeds one here, because the lane
- * only ever has the origin - there is one daemon under an audit run - and "the host on screen, and
- * another one out of reach" cannot be measured against a list of one. `kelpi.phone.home-host` is
- * the host Home's pager was last on (`packages/client/src/phone/place.ts`).
+ * dials every entry. A step that wants a SECOND host in the switcher seeds one here, because the
+ * lane only ever has the origin - there is one daemon under an audit run - and "the host on screen,
+ * and another one out of reach" cannot be measured against a list of one. `kelpi.phone.root` is
+ * the root the bottom bar last chose (`packages/client/src/phone/place.ts`).
  *
  * Both are cleared by `clearPhoneEmulation`, with the place, so nothing a phone step seeds leaks
  * into the next step - phone or desktop.
  */
 const PHONE_HOSTS_KEY = 'kelpi.phone.hosts';
-const PHONE_HOME_HOST_KEY = 'kelpi.phone.home-host';
+const PHONE_ROOT_KEY = 'kelpi.phone.root';
 
 async function seedPhoneHosts(page, hosts) {
     await page.eval(
@@ -1301,7 +1300,7 @@ async function seedPhoneHosts(page, hosts) {
             try {
                 if (${hosts === null ? 'true' : 'false'}) {
                     localStorage.removeItem(${JSON.stringify(PHONE_HOSTS_KEY)});
-                    localStorage.removeItem(${JSON.stringify(PHONE_HOME_HOST_KEY)});
+                    localStorage.removeItem(${JSON.stringify(PHONE_ROOT_KEY)});
                     return 'cleared';
                 }
                 localStorage.setItem(${JSON.stringify(PHONE_HOSTS_KEY)}, ${JSON.stringify(JSON.stringify(hosts ?? []))});
@@ -1371,6 +1370,30 @@ async function tapPhoneTarget(page, recorder, selector, label) {
     return true;
 }
 
+/**
+ * The session's layout grid (the rebuild's DESIGN.md D2): "Show layout" in the switcher the pill
+ * opens, and Done to go back to one pane. The phone used to do both with one header toggle; the
+ * steps that drove it go through this instead, so the grid is reached the way a person reaches it.
+ */
+async function phoneShowLayout(page, show) {
+    if (!show) {
+        await page.tap('[data-testid="phone-layout-done"]');
+        return;
+    }
+    await page.tap('[data-testid="phone-switcher-pill"]');
+    // Device round 1: the switcher keeps its actions behind its + chip, after the pane chips.
+    await page.waitFor(`document.querySelector('[data-testid="phone-switcher-more"]') !== null`, {
+        timeoutMs: 8000,
+        label: "the switcher's +"
+    });
+    await page.tap('[data-testid="phone-switcher-more"]');
+    await page.waitFor(`document.querySelector('[data-testid="phone-switcher-show-layout"]') !== null`, {
+        timeoutMs: 8000,
+        label: "the switcher's Show layout"
+    });
+    await page.tap('[data-testid="phone-switcher-show-layout"]');
+}
+
 async function seedPhonePlace(page, place) {
     await page.eval(
         `(() => {
@@ -1385,13 +1408,73 @@ async function seedPhonePlace(page, place) {
     );
 }
 
-async function emulatePhone(page, { place = 'origin' } = {}) {
+/**
+ * The phone's key bar choice (Settings ▸ Terminal on this phone, `terminal/phone-key-bar-mode.ts`).
+ * Auto, the default, draws the bar only while the terminal holds the caret, so a step that drives
+ * the bar with the caret AWAY (the keyboard key's Show, a key tapped with the keyboard down) asks
+ * for Always, which is the rule those steps were written against. The `storage` event is raised by
+ * hand because a write in this window raises none here, and the shell reads it through that.
+ */
+const PHONE_KEY_BAR_KEY = 'kelpi.phone.key-bar';
+
+async function seedPhoneKeyBar(page, mode) {
+    await page.eval(
+        `(() => {
+            try {
+                if (${mode === null ? 'true' : 'false'}) localStorage.removeItem(${JSON.stringify(PHONE_KEY_BAR_KEY)});
+                else localStorage.setItem(${JSON.stringify(PHONE_KEY_BAR_KEY)}, ${JSON.stringify(String(mode))});
+                window.dispatchEvent(new StorageEvent('storage', { key: ${JSON.stringify(PHONE_KEY_BAR_KEY)} }));
+                return 'ok';
+            } catch (error) { return 'blocked: ' + String(error); }
+        })()`
+    );
+}
+
+async function emulatePhone(page, { place = 'origin', keyBar = null } = {}) {
     await seedPhonePlace(page, place === null ? null : 'origin');
+    await seedPhoneKeyBar(page, keyBar);
     await page.send('Emulation.setDeviceMetricsOverride', { ...PHONE_VIEWPORT, mobile: true });
     await page.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 });
     // The client answers on a resize event, and the layout, the engine and the PTY all move with
     // it; let them settle before anything is read.
     await sleep(400);
+}
+
+/**
+ * Device round 1, "Composer only, Keys toggle": in the one-pane phone session every terminal pane
+ * is typed into through its composer (`data-phone-typing="compose"` on the content box), and a tap
+ * on the terminal no longer takes the caret or raises a keyboard. Raw typing (the key bar, keys
+ * straight into the terminal) is the composer's leading ⌨, which commits RAW mode and hands the
+ * caret to the engine's textarea inside the same tap. A step that types into the terminal, or
+ * raises a keyboard for it, gets there this way, as a person does. The layout grid has no composer
+ * and no mode, and is left as it was.
+ */
+const PHONE_TYPING_MODE_KEY = 'kelpi.phone.typing-mode';
+
+async function phoneRawMode(page, { label = 'raw mode after the composer’s ⌨' } = {}) {
+    await page.waitFor(`document.querySelector('[data-testid="phone-composer-keys"]') !== null`, {
+        timeoutMs: 10_000,
+        label: 'the composer’s ⌨ (Type into the terminal)'
+    });
+    await page.tap('[data-testid="phone-composer-keys"]');
+    await page.waitFor(`document.querySelector('[data-testid="phone-content"][data-phone-typing="raw"]') !== null`, {
+        timeoutMs: 5000,
+        label
+    });
+}
+
+/** Raw mode's Done, after Enter on the key bar: back to the composer. */
+async function phoneComposeMode(page) {
+    await page.tap('[data-terminal-key="done"]');
+    await page.waitFor(`document.querySelector('[data-testid="phone-content"][data-phone-typing="compose"]') !== null`, {
+        timeoutMs: 5000,
+        label: 'compose mode after the key bar’s Done'
+    });
+}
+
+/** The typing mode the shell has marked on the session's content box, or `(none)` off a session. */
+async function readPhoneTyping(page) {
+    return String(await page.eval(`document.querySelector('[data-testid="phone-content"]')?.getAttribute('data-phone-typing') ?? '(none)'`));
 }
 
 /** Put the window back exactly as it was. Every phone step owes this in a `finally`. */
@@ -1402,6 +1485,10 @@ async function clearPhoneEmulation(page) {
     // writes its own. B9's host list and section expansion go the same way, for the same reason.
     await seedPhonePlace(page, null).catch(() => {});
     await seedPhoneHosts(page, null).catch(() => {});
+    await seedPhoneKeyBar(page, null).catch(() => {});
+    // Device round 1: a pane a step left in raw mode is remembered on the phone; the next phone
+    // step starts every pane in compose mode, as a phone that never pressed ⌨ does.
+    await page.eval(`(() => { try { localStorage.removeItem(${JSON.stringify(PHONE_TYPING_MODE_KEY)}); return 'ok'; } catch (error) { return String(error); } })()`).catch(() => {});
     await sleep(400);
 }
 
@@ -1452,6 +1539,34 @@ async function readPhoneFrame(page) {
  * only, because a scrollbar can legitimately differ by a few px between reads; a shadow left on
  * the instance shows up as a large mismatch, which is what this is looking for.
  */
+/**
+ * Hand the next step a renderer with no input state left over from a synthetic two-finger gesture.
+ *
+ * Found integrating the phone UI rebuild: after `phone-touch-scroll`'s pinch (two touch points
+ * through CDP `Input.dispatchTouchEvent`), a later step's taps still raised pointerdown,
+ * touchstart, pointerup and touchend, none of them prevented, but Chromium synthesized no click,
+ * so `phone-landing`'s switcher row never answered once a content pane's frame was on screen.
+ * It is the harness's input, not the app: with the app consuming nothing, the same pinch left the
+ * same state; the same text-size change made without the gesture left none; CDP's own touch state
+ * was already clean (a touchCancel is refused, "Must send a TouchStart first"); and neither a
+ * cancel nor turning touch emulation off and on cleared it. Reloading the page does, so the step
+ * that makes the gesture reloads before it hands the window on, and waits for the app to be back
+ * on its daemon with a terminal drawn.
+ */
+async function resetRendererInputAfterPinch(page) {
+    await page.send('Page.reload', {});
+    await sleep(1000);
+    await page.waitFor(`document.querySelector('[data-testid="kelpi-app"]')?.getAttribute('data-connection') === 'connected'`, {
+        timeoutMs: 30_000,
+        label: 'the window back on its daemon after the input-reset reload'
+    });
+    await page.waitFor(`document.querySelector('[data-terminal-host] canvas') !== null`, {
+        timeoutMs: 30_000,
+        label: 'a terminal drawn again after the input-reset reload'
+    });
+    await sleep(800);
+}
+
 async function checkPhoneHandback(page, recorder, handedIn) {
     const after = await readPhoneFrame(page);
     recorder.note(`handed in ${JSON.stringify(handedIn)}; handing back ${JSON.stringify(after)}`);
@@ -30201,7 +30316,7 @@ function buildFlows(ctx) {
         {
             id: 'phone-keyboard-inset',
             expect:
-                'Under a 390x844 phone viewport, faking a 300 px software keyboard through the live `visualViewport` takes the 300 px, less the pane strip and location bar the keyboard covers first, off the CONTENT AREA - the box the pane grid and the window\'s one key bar share (C9) - so every terminal pane gets shorter, the rows each one tells the daemon are the rows its own box can paint, and each costs the daemon exactly ONE resize message however many viewport events the animation fires; the area\'s box follows every frame of that animation in the frame it arrives, the panes ride it, and the daemon hears nothing until it stops; removing the fake restores the rows in exactly one more. At rest the area is padded by the key bar and by nothing else. The app never scrolls for any of it: the served page asks for `interactive-widget=resizes-content`, the pane root starts where it started on every frame, the document has no overflow for a browser to scroll, and the client names the mode it is in (`resizes-visual` for the visual-viewport fake, `resizes-content` when the window shrinks with it, and neither the area nor a pane then takes a padding of its own).',
+                'Under a 390x844 phone viewport, in raw mode (the composer\'s ⌨, device round 1: the keyboard is the terminal\'s), faking a 300 px software keyboard through the live `visualViewport` takes the 300 px, less the pane strip and location bar the keyboard covers first, off the CONTENT AREA - the box the pane grid and the window\'s one key bar share (C9) - so every terminal pane gets shorter, the rows each one tells the daemon are the rows its own box can paint, and each costs the daemon exactly ONE resize message however many viewport events the animation fires; the area\'s box follows every frame of that animation in the frame it arrives, the panes ride it, and the daemon hears nothing until it stops; removing the fake restores the rows in exactly one more. At rest the area is padded by the key bar and by nothing else. The app never scrolls for any of it: the served page asks for `interactive-widget=resizes-content`, the pane root starts where it started on every frame, the document has no overflow for a browser to scroll, and the client names the mode it is in (`resizes-visual` for the visual-viewport fake, `resizes-content` when the window shrinks with it, and neither the area nor a pane then takes a padding of its own).',
             async run(recorder) {
                 // `reattach-after-relaunch` replaces the CDP session, and this step is after it.
                 const view = runtime.page ?? page;
@@ -30267,7 +30382,19 @@ function buildFlows(ctx) {
                     );
 
                 try {
-                    await emulatePhone(view);
+                    // Always: this step reads the key bar with no software keyboard up, which Auto (the
+                    // default) leaves off with the composer on screen; phone-key-bar checks Auto itself.
+                    await emulatePhone(view, { keyBar: 'always' });
+                    // Device round 1: the keyboard this step fakes is the TERMINAL's, and on a phone
+                    // that keyboard comes with raw mode (the composer's ⌨, which hands the engine the
+                    // caret), never with a tap on the terminal. So the session is put in raw mode
+                    // before anything is measured, and the dock it takes away is not in the numbers.
+                    await view.waitFor(`document.querySelector('[data-terminal-key-bar]') !== null`, {
+                        timeoutMs: 20_000,
+                        label: 'the key bar to mount under the phone viewport'
+                    });
+                    await phoneRawMode(view);
+                    await sleep(500);
                     const signal = JSON.parse(
                         String(
                             await view.eval(
@@ -30886,7 +31013,7 @@ function buildFlows(ctx) {
         {
             id: 'phone-key-bar',
             expect:
-                'Under a 390x844 phone viewport the window grows exactly ONE key bar, at the bottom of the content area rather than inside a pane (C9): 15 keys, each at least 44x44 CSS px, spanning the area, with the area padded by the bar\'s height so the terminal SHRINKS by the bar instead of being covered by it. Tapping Ctrl latches it (aria-pressed) without taking the caret off the engine textarea, and the next key typed reaches the PTY as an interrupt - a running `cat` dies and the shell is back at a prompt. The two shapes an Android soft keyboard actually sends work too: a keydown with `key` Enter and an EMPTY `code` runs the command in front of it, and a letter delivered by `Input.insertText` after a keyCode 229 placeholder keydown spends a latched Ctrl and arrives as the interrupt rather than as a letter. The keyboard-viewport detector is probed before anything is tapped (none, resizes-visual under a fake keyboard, none again), so a label failure below can never be confused with a baseline inherited from the step before. The keyboard key names the KEYBOARD and not the caret: it opens on Show with the caret on the engine textarea and nothing taking viewport space, turns into Hide the moment a keyboard faked at the visual viewport does take space, stays Hide across the tap that drops the caret (a tap is a request; the label is what is on screen) and reads Show again when that keyboard goes, including when it goes with the caret STILL in the textarea, which is Android\'s back gesture. The bar works with the keyboard down throughout: Esc and an arrow tapped with the caret off the engine still reach the PTY without the caret coming back, and tapping Show returns it. With the emulation cleared the bar is gone and the desktop pane is exactly what it was.',
+                'Under a 390x844 phone viewport the window grows exactly ONE key bar, at the bottom of the content area rather than inside a pane (C9), in B3\'s three zones: Esc and Ctrl fixed on the left, the four arrows and Enter fixed on the right, and the shell set (it is a shell pane) scrolling between them, every key a target at least 44 CSS px tall and 28 wide with the fixed seven (and raw mode\'s Done after Enter) inside the bar\'s box and at least two and a half keys of the middle on screen beside them (device round 3), spanning the area, with the area padded by the bar\'s height so the terminal SHRINKS by the bar instead of being covered by it. The session opens in compose mode (device round 1): the composer on screen, the engine holding no caret, and under Auto, the default, no bar with or without a keyboard; the composer\'s ⌨ is raw mode, which takes the composer away, brings the bar with a Done key after Enter and puts the caret on the engine inside the tap; Done is compose again (no bar, the composer back, the caret off the engine); ⌨ once more, and the rest of the step runs in raw mode under Always, the rule it drives the bar by. Tapping Ctrl latches it (aria-pressed) without taking the caret off the engine textarea, and the next key typed reaches the PTY as an interrupt - a running `cat` dies and the shell is back at a prompt. The two shapes an Android soft keyboard actually sends work too: a keydown with `key` Enter and an EMPTY `code` runs the command in front of it, and a letter delivered by `Input.insertText` after a keyCode 229 placeholder keydown spends a latched Ctrl and arrives as the interrupt rather than as a letter. The keyboard-viewport detector is probed before anything is tapped (none, resizes-visual under a fake keyboard, none again), so a label failure below can never be confused with a baseline inherited from the step before. The keyboard key names the KEYBOARD and not the caret: it opens on Show with the caret on the engine textarea and nothing taking viewport space, turns into Hide the moment a keyboard faked at the visual viewport does take space, stays Hide across the tap that drops the caret (a tap is a request; the label is what is on screen) and reads Show again when that keyboard goes, including when it goes with the caret STILL in the textarea, which is Android\'s back gesture. The bar works with the keyboard down throughout: Esc and an arrow tapped with the caret off the engine still reach the PTY without the caret coming back, and tapping Show returns it. B3\'s key gestures reach the PTY through the real touch recognizer: a swipe up on ↑ is Page Up, holding Ctrl opens the Ctrl panel and choosing its F5 sends F5 and closes it, and holding ← repeats it. With the emulation cleared the bar is gone and the desktop pane is exactly what it was.',
             needsEyes: true,
             async run(recorder) {
                 // `reattach-after-relaunch` replaces the CDP session, and this step is after it.
@@ -30966,10 +31093,77 @@ function buildFlows(ctx) {
 
                 try {
                     await emulatePhone(view);
+                    await view.waitFor(`document.querySelector('${body} [data-terminal-host] textarea') !== null`, {
+                        timeoutMs: 20_000,
+                        label: 'the terminal under the phone viewport'
+                    });
+
+                    /*
+                     * ── AUTO, THE DEFAULT, AND THE TWO WAYS TO TYPE (device round 1) ───────
+                     *
+                     * The one-pane session types through its composer (COMPOSE mode): the engine's
+                     * own grab as it opens is undone, so nothing holds the caret in the terminal,
+                     * and Auto draws no bar, keyboard or not. The composer's ⌨ is RAW mode: the
+                     * composer goes, the bar comes with Done after Enter, and the caret is on the
+                     * engine's textarea from inside the tap. Done is compose again: the bar goes,
+                     * the composer is back and the engine has let go. ⌨ once more, and the rest of
+                     * the step drives the bar in raw mode, where its keyboard toggle lives.
+                     */
+                    /** What the session is showing for typing, in one read. */
+                    const readTyping = async () =>
+                        JSON.parse(
+                            String(
+                                await view.eval(
+                                    `JSON.stringify({
+                                        typing: document.querySelector('[data-testid="phone-content"]')?.getAttribute('data-phone-typing') ?? '(none)',
+                                        bar: document.querySelector('${bar}') !== null,
+                                        done: document.querySelector('[data-terminal-key="done"]') !== null,
+                                        toggle: document.querySelector('${keyboardKey}') !== null,
+                                        composer: document.querySelector('[data-testid="phone-composer"]') !== null,
+                                        inHost: document.querySelector('${body} [data-terminal-host]')?.contains(document.activeElement) ?? false
+                                    })`
+                                )
+                            )
+                        );
+                    await sleep(700);
+                    const composing = await readTyping();
+                    recorder.check(
+                        'the session opens in compose mode: the composer on screen, no bar under Auto, and the engine holding no caret (its own grab is undone)',
+                        composing.typing === 'compose' && composing.composer && !composing.bar && !composing.inHost,
+                        JSON.stringify(composing)
+                    );
+                    await fakeKeyboard(true);
+                    await sleep(400);
+                    const composingUp = await readTyping();
+                    recorder.check('under Auto a keyboard in compose mode draws no bar either (it is the composer’s keyboard, not the terminal’s)', !composingUp.bar, JSON.stringify(composingUp));
+                    await fakeKeyboard(false);
+                    await phoneRawMode(view);
+                    await view.waitFor(`document.querySelector('${bar}') !== null`, { timeoutMs: 5000, label: 'Auto: the bar in raw mode' });
+                    const raw = await readTyping();
+                    recorder.check(
+                        '⌨ is raw mode: the composer goes, the bar comes with Done, and the engine has the caret from inside the tap',
+                        raw.typing === 'raw' && !raw.composer && raw.bar && raw.done && raw.inHost,
+                        JSON.stringify(raw)
+                    );
+                    await phoneComposeMode(view);
+                    await view.waitFor(`document.querySelector('${bar}') === null`, { timeoutMs: 5000, label: 'Auto: the bar to go with Done' });
+                    const back = await readTyping();
+                    recorder.check(
+                        'Done is compose mode again: the bar goes, the composer is back and the engine lets go of the caret',
+                        back.typing === 'compose' && back.composer && !back.bar && !back.inHost,
+                        JSON.stringify(back)
+                    );
+                    await phoneRawMode(view);
+                    await view.waitFor(`document.querySelector('${bar}') !== null`, { timeoutMs: 5000, label: 'Auto: the bar back in raw mode' });
+                    recorder.check('⌨ again brings it back, so raw typing always has its keys', true, 'raw mode, the bar on screen');
+                    // The rest of this step drives the bar with the caret and the keyboard away,
+                    // which is Always's rule.
+                    await seedPhoneKeyBar(view, 'always');
                     await view.waitFor(`document.querySelector('${bar}') !== null`, {
                         timeoutMs: 20_000,
                         label: 'the key bar to mount under the phone viewport'
                     });
+                    await sleep(300);
 
                     /*
                      * ── THE KEY'S OPENING FACE (owner device round 6, 2026-09-07) ──────────
@@ -31049,10 +31243,19 @@ function buildFlows(ctx) {
                                     const h = host.getBoundingClientRect();
                                     const keys = Array.from(bar.querySelectorAll('[data-terminal-key]')).map((el) => {
                                         const r = el.getBoundingClientRect();
-                                        return { id: el.getAttribute('data-terminal-key'), w: Math.round(r.width), h: Math.round(r.height) };
+                                        return { id: el.getAttribute('data-terminal-key'), x: Math.round(r.left), w: Math.round(r.width), h: Math.round(r.height) };
                                     });
                                     const a = area === null ? null : area.getBoundingClientRect();
+                                    // Device round 3: how much of the middle is on screen, in keys,
+                                    // each key counted by the share of its width inside the middle's box.
+                                    const middle = bar.querySelector('[data-terminal-key-middle]');
+                                    const m = middle === null ? null : middle.getBoundingClientRect();
+                                    const middleKeys = m === null ? 0 : Array.from(middle.querySelectorAll('[data-terminal-key]')).reduce((sum, el) => {
+                                        const r = el.getBoundingClientRect();
+                                        return sum + Math.max(0, Math.min(r.right, m.right) - Math.max(r.left, m.left)) / r.width;
+                                    }, 0);
                                     return JSON.stringify({
+                                        middle: m === null ? null : { w: Math.round(m.width), keys: Math.round(middleKeys * 100) / 100 },
                                         pane: { w: Math.round(pane.getBoundingClientRect().width) },
                                         bar: { top: Math.round(b.top), left: Math.round(b.left), w: Math.round(b.width), h: Math.round(b.height) },
                                         area: a === null ? null : { left: Math.round(a.left), w: Math.round(a.width), bottom: Math.round(a.bottom), padding: Math.round(Number.parseFloat(getComputedStyle(area).paddingBottom || '0')) },
@@ -31066,12 +31269,58 @@ function buildFlows(ctx) {
                         )
                     );
                     recorder.note(`key bar layout: ${JSON.stringify(layout)}`);
-                    recorder.check('the bar carries the fifteen keys C1 names', layout.keys.length === 15, `${String(layout.keys.length)} keys`);
-                    const small = layout.keys.filter((key) => key.w < 44 || key.h < 44);
+                    /*
+                     * B3: the three zones. The bar used to be fifteen keys on one scroller; it is
+                     * now Esc and Ctrl fixed on the left, the four arrows and Enter fixed on the
+                     * right, and a middle that scrolls, chosen by the pane's kind. This is a shell
+                     * pane, so the middle is the shell set, which ends with Paste and the keyboard
+                     * toggle. In raw mode (device round 1) Done follows Enter, the one key that
+                     * leaves the bar for the composer.
+                     */
+                    const ids = layout.keys.map((key) => key.id).join(' ');
+                    const expectedIds = [
+                        'esc', 'ctrl',
+                        'tab', 'alt', 'pipe', 'slash', 'minus', 'tilde', 'backtick', 'ctrl-r', 'ctrl-d', 'ctrl-z', 'ctrl-l',
+                        'home', 'end', 'pgup', 'pgdn', 'paste', 'hide-keyboard',
+                        'left', 'down', 'up', 'right', 'enter', 'done'
+                    ].join(' ');
+                    recorder.check('the bar carries B3\'s three zones, with the shell set in the middle, and raw mode\'s Done after Enter', ids === expectedIds, ids);
+                    /*
+                     * Device round 3's sizes (`KEY_CAP_WIDTH_PX`): keys are DRAWN 40 px tall, 28 px
+                     * wide for an arrow, the narrowest, and each key's button is the bar's full
+                     * height, so the target a thumb has is at least 44 px tall whatever the drawn
+                     * key is.
+                     */
+                    const small = layout.keys.filter((key) => key.w < 28 || key.h < 44);
                     recorder.check(
-                        'every key is at least 44x44 CSS px',
+                        'every key is a target at least 44 CSS px tall and 28 wide',
                         small.length === 0,
                         small.length === 0 ? `${String(layout.keys.length)} keys, smallest ${String(Math.min(...layout.keys.map((k) => k.w)))}x${String(Math.min(...layout.keys.map((k) => k.h)))}` : `under: ${small.map((k) => `${k.id} ${String(k.w)}x${String(k.h)}`).join(', ')}`
+                    );
+                    /*
+                     * …and the fixed seven are ON SCREEN without any scroll: the old bar broke the
+                     * arrow cluster across its scroll edge (audit finding 7), and Esc is the agent
+                     * interrupt. Each one's box is inside the bar's.
+                     */
+                    const outside = layout.keys.filter(
+                        (key) => ['esc', 'ctrl', 'left', 'down', 'up', 'right', 'enter', 'done'].includes(key.id) && (key.x < layout.bar.left || key.x + key.w > layout.bar.left + layout.bar.w + 1)
+                    );
+                    /*
+                     * …and what all that is for (device round 3, "more room for the key bar's
+                     * scrolling middle"): in raw mode, with Done on the bar, round 1 left the
+                     * middle one agent key at 393 pt. With the ends at their narrowest (36, 28 and
+                     * 34, Done a check) this 390 px phone's shell set shows two and a half keys or
+                     * more; Claude Code's, whose first key is the wide ⇧Tab, measured 2.6 at 393.
+                     */
+                    recorder.check(
+                        'in raw mode, with Done on the bar, the middle shows at least two and a half keys',
+                        layout.middle !== null && layout.middle.keys >= 2.5,
+                        JSON.stringify(layout.middle)
+                    );
+                    recorder.check(
+                        'Esc, Ctrl, the four arrows, Enter and raw mode\'s Done are all inside the bar, unscrolled',
+                        outside.length === 0,
+                        outside.length === 0 ? 'all eight inside' : `outside: ${outside.map((k) => `${k.id} at x ${String(k.x)}`).join(', ')}`
                     );
                     recorder.check(
                         'the terminal ends where the bar begins: the content area is padded by the bar, not covered by it',
@@ -31106,10 +31355,9 @@ function buildFlows(ctx) {
                     await sleep(200);
 
                     /*
-                     * Scroll Ctrl to the bar's leading edge before the tap. Fifteen 44px keys are
-                     * 700px of bar in a 390px window, so the bar scrolls; `inline: 'start'` puts
-                     * the key inside the pane's clip whatever the grid has left the pane's width
-                     * at, and the hit test below is what says the finger really lands on it.
+                     * Ctrl is FIXED since B3 (the left end never scrolls), so this scroll is a
+                     * no-op kept as belt and braces; the hit test below is what says the finger
+                     * really lands on it.
                      */
                     await view.eval(
                         `(() => {
@@ -31487,6 +31735,49 @@ function buildFlows(ctx) {
                     // The pane's rows come back with the viewport, before the PTY work below.
                     await sleep(600);
 
+                    /*
+                     * ── B3: THE GESTURES ON THE KEYS ───────────────────────────────────────
+                     *
+                     * The phone UI rebuild put gestures on the keys: a swipe up sends a key's
+                     * alternate (PgUp off ↑), holding Ctrl opens the Ctrl panel (F5 is in it),
+                     * and holding an arrow repeats it. jsdom decides what each gesture IS
+                     * (`KeyBar.gestures.test.tsx`); this is the real touch recognizer handing
+                     * the bar real pointer events, with `cat` still echoing what reaches the
+                     * PTY: PgUp is `^[[5~`, F5 is `^[[15~` and each Left is `^[[D`.
+                     */
+                    const upBox = await view.box(`[data-terminal-key="up"]`);
+                    await view.swipe({ x: upBox.cx, y: upBox.cy }, { x: upBox.cx, y: upBox.cy - 32 }, { steps: 8, durationMs: 120 });
+                    await sleep(250);
+                    await view.longPress(`[data-terminal-key="ctrl"]`, { ms: 800 });
+                    await sleep(250);
+                    const panelOpened = await view.eval(`document.querySelector('[data-terminal-key-panel]') !== null`);
+                    recorder.check('holding Ctrl opens the Ctrl panel', panelOpened === true, `panel on screen=${String(panelOpened)}`);
+                    if (panelOpened === true) await recorder.shot(view, 'ctrl-panel');
+                    await view.tap(`[data-terminal-panel-key="f5"]`).catch(() => undefined);
+                    await sleep(250);
+                    const panelClosed = await view.eval(`document.querySelector('[data-terminal-key-panel]') === null`);
+                    recorder.check('choosing a key in the panel closes it', panelClosed === true, `panel gone=${String(panelClosed)}`);
+                    await view.longPress(`[data-terminal-key="left"]`, { ms: 760 });
+                    await sleep(500);
+                    const gestured = await cli.ok(['pane', 'capture', '--target', paneID]);
+                    recorder.block('kelpi pane capture (a swipe up on ↑, F5 from the panel, ← held)', gestured.slice(-400));
+                    recorder.check(
+                        'a swipe up on ↑ sends Page Up',
+                        gestured.includes('^[[5~'),
+                        gestured.includes('^[[5~') ? 'the tty echoed ^[[5~' : 'no ^[[5~ in the capture'
+                    );
+                    recorder.check(
+                        'F5 from the Ctrl panel reaches the PTY',
+                        gestured.includes('^[[15~'),
+                        gestured.includes('^[[15~') ? 'the tty echoed ^[[15~' : 'no ^[[15~ in the capture'
+                    );
+                    const lefts = gestured.split('^[[D').length - 1;
+                    recorder.check(
+                        'holding ← repeats it (400 ms, then every 80 ms)',
+                        lefts >= 3,
+                        `${String(lefts)} ^[[D echoed for a ${String(760)} ms hold`
+                    );
+
                     // Leave the pane at a prompt: Ctrl from the bar, `c` from the keyboard, which
                     // also re-proves the latch survives the toggle.
                     await view.eval(
@@ -31574,7 +31865,7 @@ function buildFlows(ctx) {
         {
             id: 'phone-paste',
             expect:
-                'Under a phone viewport, tapping the key bar\'s Paste puts the clipboard into the terminal through the engine\'s own paste path: with DEC 2004 set the PTY receives `ESC [ 200 ~ <text> ESC [ 201 ~`, and with it cleared the same tap sends the text bare. When the browser refuses a clipboard read inside the tap, a focused paste field appears above the bar instead and pastes whatever lands in it.',
+                'Under a phone viewport, in raw mode (the composer\'s ⌨, device round 1), tapping the key bar\'s Paste puts the clipboard into the terminal through the engine\'s own paste path: with DEC 2004 set the PTY receives `ESC [ 200 ~ <text> ESC [ 201 ~`, and with it cleared the same tap sends the text bare. When the browser refuses a clipboard read inside the tap, a focused paste field appears above the bar instead and pastes whatever lands in it.',
             needsEyes: true,
             async run(recorder) {
                 const view = runtime.page ?? page;
@@ -31650,7 +31941,13 @@ function buildFlows(ctx) {
 
                 let took = '(not reached)';
                 try {
-                    await emulatePhone(view);
+                    // Always: this step reads the key bar with no software keyboard up, which Auto (the
+                    // default) leaves off with the composer on screen; phone-key-bar checks Auto itself.
+                    await emulatePhone(view, { keyBar: 'always' });
+                    // Device round 1: the session opens in compose mode, where nothing holds the
+                    // terminal's caret; the commands below are typed into the terminal, so the step
+                    // enters raw mode the way a person does, through the composer's ⌨.
+                    await phoneRawMode(view);
                     await view.waitFor(`document.querySelector('[data-terminal-key="paste"]') !== null`, {
                         timeoutMs: 20_000,
                         label: 'the key bar to mount under the phone viewport'
@@ -31844,7 +32141,7 @@ function buildFlows(ctx) {
         {
             id: 'phone-touch-scroll',
             expect:
-                'Under a 390x844 phone viewport a one-finger drag on the terminal scrolls its SCROLLBACK: the pane publishes how far above the live bottom it is (`data-terminal-scroll`), a drag down goes back through history by about one line per cell of travel, and a flick of the same distance lands deeper than a slow drag of it because the tail keeps going after the finger is up. Dragging the other way returns the viewport to the bottom. The host computes `touch-action: none` and `user-select: none`, so the page never pans and no platform selection UI appears over the canvas. Nothing any of it does reaches the PTY: with mouse reporting off the capture shows no report bytes and the shell is still at a prompt. A long press selects the word under the finger and offers it on the Copy pill; tapping the pill takes the offer, and a tap on the terminal drops the highlight. With the emulation cleared the pane carries no scroll attribute at all and the host is back to its default `touch-action`.',
+                'Under a 390x844 phone viewport a one-finger drag on the terminal scrolls its SCROLLBACK: the pane publishes how far above the live bottom it is (`data-terminal-scroll`), a drag down goes back through history by about one line per cell of travel, and a flick of the same distance lands deeper than a slow drag of it because the tail keeps going after the finger is up. Dragging the other way returns the viewport to the bottom. The host computes `touch-action: none` and `user-select: none`, so the page never pans and no platform selection UI appears over the canvas. Nothing any of it does reaches the PTY: with mouse reporting off the capture shows no report bytes and the shell is still at a prompt. A long press selects the word under the finger and offers it on the Copy pill; tapping the pill takes the offer, and a tap on the terminal drops the highlight. A double tap selects and offers a word the same way and pastes nothing (B3). In compose mode, the one-pane session\'s default (device round 1), a plain tap on the terminal does not focus the engine\'s textarea, so it raises no keyboard; the step types its last command after entering raw mode through the composer\'s ⌨. Spreading two fingers previews a bigger text size as a scale, commits it on release to this phone\'s localStorage only, and the pane re-measures to a bigger cell and fewer rows; dropping the stored size puts the grid back. With the emulation cleared the pane carries no scroll attribute at all and the host is back to its default `touch-action`.',
             needsEyes: true,
             async run(recorder) {
                 // `reattach-after-relaunch` replaces the CDP session, and this step is after it.
@@ -31930,7 +32227,9 @@ function buildFlows(ctx) {
                 const handedIn = await readPhoneFrame(view);
 
                 try {
-                    await emulatePhone(view);
+                    // Always: this step reads the key bar with no software keyboard up, which Auto (the
+                    // default) leaves off with the composer on screen; phone-key-bar checks Auto itself.
+                    await emulatePhone(view, { keyBar: 'always' });
                     await view.waitFor(`document.querySelector('[data-terminal-key-bar]') !== null`, {
                         timeoutMs: 20_000,
                         label: 'the key bar to mount under the phone viewport'
@@ -32087,6 +32386,9 @@ function buildFlows(ctx) {
                     // arrive carrying a selection an earlier step made (`phone-paste` hands one
                     // over), and "the press selected something" would then be true before the press
                     // happened. A tap drops it, which is the rule the press half depends on.
+                    // Device round 1: nothing holds the caret before the tap, so what the tap does
+                    // with it (below) is the tap's alone.
+                    await view.eval(`(() => { document.activeElement?.blur?.(); return true; })()`);
                     await view.tap({ x: pressX, y: pressY });
                     await sleep(300);
                     const beforePress = await readPane();
@@ -32094,6 +32396,28 @@ function buildFlows(ctx) {
                         'a tap drops whatever selection the pane was carrying, so the press below starts from nothing',
                         beforePress.selection === '0',
                         `data-terminal-selection=${String(beforePress.selection)} before the press`
+                    );
+                    /*
+                     * DEVICE ROUND 1, "Composer only, Keys toggle": the one-pane session types
+                     * through its composer, so a plain tap on the terminal scrolls, selects or
+                     * clicks, and never takes the caret (the engine's own `touchend` focus is what
+                     * raised the keyboard, and it never sees the tap).
+                     */
+                    const tapCaret = JSON.parse(
+                        String(
+                            await view.eval(
+                                `JSON.stringify({
+                                    typing: document.querySelector('[data-testid="phone-content"]')?.getAttribute('data-phone-typing') ?? '(none)',
+                                    inHost: document.querySelector('${hostSelector}')?.contains(document.activeElement) ?? false,
+                                    active: (document.activeElement?.tagName ?? '(none)').toLowerCase()
+                                })`
+                            )
+                        )
+                    );
+                    recorder.check(
+                        'in compose mode a plain tap on the terminal does not focus the engine, so it raises no keyboard (device round 1)',
+                        tapCaret.typing === 'compose' && tapCaret.inHost === false,
+                        `data-phone-typing=${String(tapCaret.typing)}, activeElement=${String(tapCaret.active)}, inside the host=${String(tapCaret.inHost)}`
                     );
                     await view.longPress({ x: pressX, y: pressY });
                     await sleep(500);
@@ -32135,8 +32459,111 @@ function buildFlows(ctx) {
                         `${String(cleared.pills)} pills, data-terminal-selection=${String(cleared.selection)}`
                     );
 
+                    /*
+                     * ── B3: THE DOUBLE TAP ─────────────────────────────────────────────────
+                     *
+                     * A double tap selects the word under it and offers it, like the long press,
+                     * and NEVER pastes (the default the research found people hating). Two taps on
+                     * the same word, as fast as CDP can raise them; the tap above was 300 ms ago,
+                     * which is outside the double-tap window, so this pair is the only double.
+                     */
+                    await sleep(400);
+                    await view.tap({ x: pressX, y: pressY });
+                    await view.tap({ x: pressX, y: pressY });
+                    await sleep(400);
+                    const doubled = await readPane();
+                    const doubleSelected = Number.parseInt(String(doubled.selection ?? 'NaN'), 10);
+                    recorder.check(
+                        'a double tap selects the word under it and offers it on the Copy pill',
+                        Number.isFinite(doubleSelected) && doubleSelected > 0 && doubled.pills === 1,
+                        `data-terminal-selection=${String(doubled.selection)}, ${String(doubled.pills)} pill(s)`
+                    );
+                    await recorder.shot(view, 'double-tap-copy-pill');
+                    await view.tap(`[data-terminal-copy-pill] button`).catch(() => undefined);
+                    await sleep(400);
+                    await view.tap({ x: pressX, y: pressY });
+                    await sleep(400);
+
+                    /*
+                     * ── B3: THE PINCH ──────────────────────────────────────────────────────
+                     *
+                     * Two fingers that spread change THIS PHONE's text size: a live scale while
+                     * they move, then a whole size committed to `localStorage` (never to the
+                     * daemon), the engine re-measured at it, and the grid reflowed because this
+                     * pane sizes its PTY. The store is reset at the end with the `storage` event
+                     * a second window would raise, so the lane is handed on at the daemon's size.
+                     */
+                    const SIZE_KEY = 'kelpi.phone.terminal-font-size';
+                    const readGrid = async () =>
+                        JSON.parse(
+                            String(
+                                await view.eval(
+                                    `JSON.stringify((() => {
+                                        const pane = document.querySelector('${body} [data-pane-id]');
+                                        const host = document.querySelector('${hostSelector}');
+                                        return {
+                                            rows: pane?.getAttribute('data-terminal-rows') ?? null,
+                                            cell: pane?.getAttribute('data-terminal-cell') ?? null,
+                                            pinch: pane?.getAttribute('data-terminal-pinch') ?? null,
+                                            transform: host?.style.transform ?? '',
+                                            stored: localStorage.getItem('${SIZE_KEY}')
+                                        };
+                                    })())`
+                                )
+                            )
+                        );
+                    const gridBefore = await readGrid();
+                    const cy = Math.round(box.top + box.height / 2);
+                    const cx = Math.round(box.left + box.width / 2);
+                    await view.touch('touchStart', [{ x: cx - 50, y: cy }]);
+                    await view.touch('touchStart', [{ x: cx - 50, y: cy }, { x: cx + 50, y: cy }]);
+                    for (const half of [60, 70, 80]) {
+                        await view.touch('touchMove', [{ x: cx - half, y: cy }, { x: cx + half, y: cy }]);
+                        await sleep(30);
+                    }
+                    const mid = await readGrid();
+                    recorder.check(
+                        'while the fingers spread, the pane previews the size with a scale and says which size it is',
+                        mid.pinch !== null && String(mid.transform).startsWith('scale('),
+                        `data-terminal-pinch=${String(mid.pinch)} transform=${String(mid.transform)}`
+                    );
+                    await recorder.shot(view, 'pinch-preview');
+                    await view.touch('touchEnd', []);
+                    await sleep(900);
+                    const gridAfter = await readGrid();
+                    recorder.note(`the pinch: before ${JSON.stringify(gridBefore)}, during ${JSON.stringify(mid)}, after ${JSON.stringify(gridAfter)}`);
+                    const cellHeightOf = (cell) => Number.parseFloat(String(cell ?? '0x0').split('x')[1] ?? '0');
+                    recorder.check(
+                        'on release the size is committed to this phone only, the cell grows and the grid has fewer rows',
+                        gridAfter.stored !== null &&
+                            gridAfter.stored === mid.pinch &&
+                            cellHeightOf(gridAfter.cell) > cellHeightOf(gridBefore.cell) &&
+                            Number(gridAfter.rows) < Number(gridBefore.rows) &&
+                            gridAfter.transform === '' &&
+                            gridAfter.pinch === null,
+                        `stored ${String(gridAfter.stored)}; cell ${String(gridBefore.cell)} -> ${String(gridAfter.cell)}; ` +
+                            `rows ${String(gridBefore.rows)} -> ${String(gridAfter.rows)}; transform '${String(gridAfter.transform)}'`
+                    );
+                    await view.eval(
+                        `(() => {
+                            localStorage.removeItem('${SIZE_KEY}');
+                            window.dispatchEvent(new StorageEvent('storage', { key: '${SIZE_KEY}' }));
+                            return true;
+                        })()`
+                    );
+                    await sleep(900);
+                    const gridReset = await readGrid();
+                    recorder.check(
+                        'and with the phone size dropped the pane is back at the daemon size and its old grid',
+                        gridReset.stored === null && gridReset.cell === gridBefore.cell && gridReset.rows === gridBefore.rows,
+                        `cell ${String(gridReset.cell)}, rows ${String(gridReset.rows)} (were ${String(gridBefore.cell)}, ${String(gridBefore.rows)})`
+                    );
+
                     // The shell is still a shell: only a prompt evaluates the arithmetic, and its
-                    // output is also what snaps the viewport back to the live bottom.
+                    // output is also what snaps the viewport back to the live bottom. A tap no longer
+                    // gives the terminal the caret (device round 1), so the command is typed in raw
+                    // mode, through the composer's ⌨.
+                    await phoneRawMode(view);
                     await runInTerminal(view, `printf 'TS-%s\\n' $((6*7))`, { settleMs: 900 });
                     const afterAll = await cli.ok(['pane', 'capture', '--target', paneID]);
                     recorder.block('kelpi pane capture (after the gestures and the press)', afterAll.slice(-300));
@@ -32191,6 +32618,8 @@ function buildFlows(ctx) {
                         afterClear.marginLeft === '0px' && afterClear.leftGap === 0,
                         `canvas margin-left=${String(afterClear.marginLeft)}, ${String(afterClear.leftGap)} px from the host's left edge`
                     );
+                    // The pinch above was synthetic two-finger input; see `resetRendererInputAfterPinch`.
+                    await resetRendererInputAfterPinch(view);
                     // …and the window itself, which is what the step after this one inherits.
                     await checkPhoneHandback(view, recorder, handedIn);
                 }
@@ -32247,7 +32676,7 @@ function buildFlows(ctx) {
         {
             id: 'phone-touch-mouse-reporting',
             expect:
-                'Under a 390x844 phone viewport, over an application that has asked for the mouse (`?1049h ?1000h ?1002h ?1006h`, which is what Claude Code asks for), a one-finger drag reaches the application as WHEEL reports at the finger - SGR button 64 dragging down the glass, 65 dragging up, one per line of travel - and as no press and no release, so a drag that ends over the bottom rows does not arrive there as a click on whatever the TUI draws at the bottom. A flick reports while its momentum is moving and stops reporting when it comes to rest. A TAP is the one gesture reported as a click: a press and a release at the point, no wheel. A long press is C3’s even here: it selects the word under the finger and raises the Copy pill, and the application is sent nothing for it - no press, no release (the owner, 2026-10-18: with Claude Code reporting the mouse, the long press was the only way to copy out of a pane, and it had been handed to the application). The pane scrolls no scrollback of its own in any of it (`data-terminal-scroll` stays 0). With the same fixture asking for NO modes, the same gestures put not one byte on the wire, which is the spike’s rule and C3’s behaviour unchanged. With the fixture gone the pane reports `data-terminal-mouse=none` again and is back at a prompt.',
+                'Under a 390x844 phone viewport, over an application that has asked for the mouse (`?1049h ?1000h ?1002h ?1006h`, which is what Claude Code asks for), a one-finger drag reaches the application as WHEEL reports at the finger - SGR button 64 dragging down the glass, 65 dragging up, one per line of travel - and as no press and no release, so a drag that ends over the bottom rows does not arrive there as a click on whatever the TUI draws at the bottom. A flick reports while its momentum is moving and stops reporting when it comes to rest. A TAP is the one gesture reported as a click: a press and a release at the point, no wheel. A long press is C3’s even here: it selects the word under the finger and raises the Copy pill, and the application is sent nothing for it - no press, no release (the owner, 2026-10-18: with Claude Code reporting the mouse, the long press was the only way to copy out of a pane, and it had been handed to the application). The pane scrolls no scrollback of its own in any of it (`data-terminal-scroll` stays 0). All of that runs in compose mode, the session\'s default (device round 1), and in raw mode, after the composer\'s ⌨, a tap is still exactly one click. With the same fixture asking for NO modes, the same gestures put not one byte on the wire, which is the spike’s rule and C3’s behaviour unchanged. With the fixture gone the pane reports `data-terminal-mouse=none` again and is back at a prompt.',
             needsEyes: true,
             async run(recorder) {
                 // `reattach-after-relaunch` replaces the CDP session, and this step is after it.
@@ -32394,7 +32823,9 @@ function buildFlows(ctx) {
                         ready ? 'PROBE-READY in the trail' : 'no PROBE-READY - the fixture never started'
                     );
 
-                    await emulatePhone(view);
+                    // Always: this step reads the key bar with no software keyboard up, which Auto (the
+                    // default) leaves off with the composer on screen; phone-key-bar checks Auto itself.
+                    await emulatePhone(view, { keyBar: 'always' });
                     await view.waitFor(`document.querySelector('[data-terminal-key-bar]') !== null`, {
                         timeoutMs: 20_000,
                         label: 'the key bar to mount under the phone viewport'
@@ -32408,6 +32839,15 @@ function buildFlows(ctx) {
                         start.mouse === 'drag',
                         `data-terminal-mouse=${String(start.mouse)} (1002 = motion while a button is down, which is what 1000+1002 folds to)`
                     );
+                    /*
+                     * Device round 1: the gestures below run in COMPOSE mode, the mode an agent's
+                     * session opens in (the composer is where you type, and a tap on the terminal
+                     * never takes the caret). That is the mode the owner's Claude Code pane is in,
+                     * so it is the one the click rule has to hold in; raw mode's tap is checked
+                     * after them.
+                     */
+                    const typingAtStart = await readPhoneTyping(view);
+                    recorder.check('the session drives these gestures in compose mode, its default (device round 1)', typingAtStart === 'compose', `data-phone-typing=${typingAtStart}`);
                     const [, cellHeight] = String(start.cell ?? '0x0')
                         .split('x')
                         .map((part) => Number.parseFloat(part));
@@ -32550,13 +32990,33 @@ function buildFlows(ctx) {
                         `data-terminal-scroll=${String(after.scroll)} (C3 must not move a viewport an application is painting)`
                     );
 
+                    // ── RAW mode (device round 1): the composer's ⌨, and a tap is still one click ──
+                    // Raw mode hands the terminal the caret, and a tap there goes to the engine;
+                    // over an application that asked for the mouse it is still exactly the click.
+                    if ((await readPane()).pills > 0) await view.tap(`[data-terminal-copy-pill] button`).catch(() => undefined);
+                    await phoneRawMode(view);
+                    await sleep(700);
+                    since();
+                    const rawBox = (await readPane()).box ?? box;
+                    await view.tap({ x, y: Math.round(rawBox.top + rawBox.height / 2) });
+                    await sleep(700);
+                    const rawTap = summarize(since());
+                    recorder.block('a tap in raw mode, over the same application', rawTap.bytes || '(nothing)');
+                    recorder.check(
+                        'in raw mode a tap is still exactly one click: one press and one release, no wheel',
+                        rawTap.press === 1 && rawTap.release === 1 && rawTap.wheel === 0,
+                        `${String(rawTap.press)} presses, ${String(rawTap.release)} releases, ${String(rawTap.wheel)} wheel reports`
+                    );
+
                     // ── THE CONTROL: the same fixture asking for NOTHING ────────────────
                     // Same alternate screen, same gestures, no mouse reporting. This is what
                     // makes every "no bytes" above a measurement rather than a dead fixture.
                     await clearPhoneEmulation(view);
                     await stopProbe();
                     const controlReady = await startProbe('control', "--modes ''");
-                    await emulatePhone(view);
+                    // Always: this step reads the key bar with no software keyboard up, which Auto (the
+                    // default) leaves off with the composer on screen; phone-key-bar checks Auto itself.
+                    await emulatePhone(view, { keyBar: 'always' });
                     await sleep(600);
                     const control = await readPane();
                     recorder.check(
@@ -32642,7 +33102,7 @@ function buildFlows(ctx) {
         {
             id: 'phone-caret-owner',
             expect:
-                'Under a 390x844 phone viewport, a keyboard faked at the visual viewport turns the bar’s key into Hide (C8: the label names the keyboard, not the caret), tapping it takes the caret off the engine, and dropping the fake leaves the state the step is about: keyboard down, caret away, key reading Show. From there, tapping bar keys leaves it down EVEN WHEN THE PLATFORM MOVES FOCUS TO THE TAPPED BUTTON, which is what Android does and what CDP’s own touch does not: after each tap the step focuses the button itself and then watches the caret over two frames and a settle window - it must not land on the engine’s textarea and the key must still read Show. Opening Settings and closing it again leaves the keyboard down the same way. Tapping Show puts the caret back on the engine, and the key turns over when the keyboard it asked for actually arrives. And NOT on desktop: with the emulation cleared, closing Settings hands the caret straight back to the focused pane’s surface, exactly as it does today.',
+                'Under a 390x844 phone viewport, in raw mode (the composer’s ⌨ gives the terminal the caret and the bar its keyboard key; device round 1), a keyboard faked at the visual viewport turns the bar’s key into Hide (C8: the label names the keyboard, not the caret), tapping it takes the caret off the engine, and dropping the fake leaves the state the step is about: keyboard down, caret away, key reading Show. From there, tapping bar keys leaves it down EVEN WHEN THE PLATFORM MOVES FOCUS TO THE TAPPED BUTTON, which is what Android does and what CDP’s own touch does not: after each tap the step focuses the button itself and then watches the caret over two frames and a settle window - it must not land on the engine’s textarea and the key must still read Show. Opening Settings and closing it again leaves the keyboard down the same way. Tapping Show puts the caret back on the engine, and the key turns over when the keyboard it asked for actually arrives. And NOT on desktop: with the emulation cleared, closing Settings hands the caret straight back to the focused pane’s surface, exactly as it does today.',
             async run(recorder) {
                 // `reattach-after-relaunch` replaces the CDP session, and this step is after it.
                 const view = runtime.page ?? page;
@@ -32764,10 +33224,21 @@ function buildFlows(ctx) {
                 };
 
                 try {
-                    await emulatePhone(view);
+                    // Always: every tap below is a key pressed with the caret away from the engine,
+                    // which Auto (the default) answers with no bar at all.
+                    await emulatePhone(view, { keyBar: 'always' });
                     await view.waitFor(`document.querySelector('${bar}') !== null`, {
                         timeoutMs: 20_000,
                         label: 'the key bar to mount under the phone viewport'
+                    });
+                    // Device round 1: the session opens in compose mode, where the engine holds no
+                    // caret and the bar has no keyboard key; raw mode (the composer's ⌨) gives the
+                    // terminal the caret inside the tap and the bar its keyboard key, which is the
+                    // state everything below starts from.
+                    await phoneRawMode(view);
+                    await view.waitFor(`document.querySelector('${keyboardKey}') !== null`, {
+                        timeoutMs: 5000,
+                        label: 'the keyboard key in raw mode'
                     });
                     /*
                      * PUT A KEYBOARD UP FIRST, then take it away with the key. The pane holds the
@@ -33156,12 +33627,10 @@ function buildFlows(ctx) {
 
                 /*
                  * B1: under the phone form factor the assembly renders the phone shell, whose
-                 * default is ONE pane (`phone/view.ts`). This step is about a split GRID, so it
-                 * asks for the layout mode through the shell's own remembered choice - read on
-                 * the desktop-to-phone edge - and puts the choice back in the `finally`.
+                 * session shows ONE pane (`phone/view.ts`). This step is about a split GRID, so once
+                 * the phone is up it asks for the grid the way a person does: the switcher's Show
+                 * layout. The grid is not remembered, so there is nothing to put back.
                  */
-                const viewModeBefore = String(await view.eval(`localStorage.getItem('kelpi.phone.view-mode') ?? ''`));
-                await view.eval(`localStorage.setItem('kelpi.phone.view-mode', 'layout')`);
 
                 try {
                     /*
@@ -33179,11 +33648,28 @@ function buildFlows(ctx) {
                     await runInTerminal(view, 'clear', { settleMs: 400 });
 
                     await emulatePhone(view);
+                    await view.waitFor(`document.querySelector('[data-testid="phone-switcher-pill"]') !== null`, {
+                        timeoutMs: 20_000,
+                        label: 'the phone session'
+                    });
+                    await phoneShowLayout(view, true);
+                    await view.waitFor(`document.querySelector('[data-testid="pane-grid"]') !== null`, {
+                        timeoutMs: 10_000,
+                        label: 'the layout grid'
+                    });
                     await view.waitFor(`document.querySelector('[data-terminal-key-bar]') !== null`, {
                         timeoutMs: 20_000,
                         label: 'the key bar to mount under the phone viewport'
                     });
                     await sleep(400);
+                    /*
+                     * Device round 1 needs nothing here: compose and raw mode belong to the one-pane
+                     * session, where the composer is. The layout grid has no composer and no typing
+                     * mode, so a tap on a pane in it takes the caret and raises the keyboard as it
+                     * always has, which is what this step's taps rely on.
+                     */
+                    const gridTyping = await readPhoneTyping(view);
+                    recorder.check('the layout grid carries no typing mode, so a tap on its panes still takes the caret (device round 1)', gridTyping === '(none)', `data-phone-typing=${gridTyping}`);
 
                     // ── 1. THE BOX ──────────────────────────────────────────────────────
                     const layout = await readFrame();
@@ -33495,13 +33981,6 @@ function buildFlows(ctx) {
                     await fakeKeyboard(false);
                     await sleep(500);
                 } finally {
-                    // B1: the view mode is put back before anything else, so the next phone step
-                    // opens the shell in the mode this window had.
-                    await view
-                        .eval(
-                            `(() => { const v = ${JSON.stringify(viewModeBefore)}; if (v === '') localStorage.removeItem('kelpi.phone.view-mode'); else localStorage.setItem('kelpi.phone.view-mode', v); })()`
-                        )
-                        .catch(() => {});
                     /*
                      * Belt and braces, in the order that keeps the next step honest: the viewport
                      * shadow first (a window that lies about its own height poisons every later
@@ -34397,22 +34876,29 @@ function buildFlows(ctx) {
         },
 
         /*
-         * B1/B2/B3 (docs/MOBILE-PLAN.md) plus the owner's layout toggle: the phone SHELL. Under
-         * the phone form factor the assembly renders `phone/PhoneShell.tsx` instead of the
-         * desktop's title bar, sidebar, grid, inspector and footer, and this is the live proof.
+         * The phone SHELL, rebuilt (the phone UI rebuild's task A1: two roots, a pushed session,
+         * sheets over anything). Under the phone form factor the assembly renders
+         * `phone/PhoneShell.tsx` instead of the desktop's title bar, sidebar, grid, inspector and
+         * footer, and this is the live proof of the session: its header, its toolbar, the
+         * switcher sheet the toolbar's pill opens, the layout grid behind the switcher's Show
+         * layout, the pane's actions that read the pane (Find…, Copy last output, Select text:
+         * device round 3 took the header's Terminal/Text toggle away and made the Text view a
+         * temporary mode), and the history entry every level owns.
          *
          * A phone-lane step, so it owes the lane's clause: it borrows the widest shell pane and
-         * focuses it at desktop size (the shell shows the FOCUSED pane, so the borrowed pane is
-         * the one on screen), moves focus to a sibling through the pane sheet and moves it BACK
-         * through the same sheet, so the roster, the focused pane and the active workspace read
-         * either side are byte-identical. Nothing is provisioned, no setting is written, and the
-         * view mode is toggled to the layout and back so the remembered choice is what it was.
-         * The emulation is cleared in a `finally`.
+         * focuses it at desktop size (the session shows the FOCUSED pane, so the borrowed pane is
+         * the one on screen), moves focus to a sibling through the switcher and moves it BACK
+         * through the same switcher, so the roster, the focused pane and the active workspace read
+         * either side are byte-identical. Nothing is provisioned and no setting is written; the
+         * layout grid and the Text view are not remembered, so going there and back leaves nothing
+         * behind. What it does leave is two marker lines printed in the borrowed pane (left at a
+         * prompt) and, on the machine's clipboard, what Copy last output copied. The emulation is
+         * cleared in a `finally`.
          */
         {
             id: 'phone-shell',
             expect:
-                'Under a 390x844 phone viewport the desktop chrome (title bar, sidebar, pane grid, status footer) is gone and the phone shell is on screen: a pane header whose controls are all at least 44 px tall, a location bar at the bottom naming the active workspace and the focused pane, and exactly ONE pane body - the focused pane\'s - filling the content box. The view toggle switches to the full layout (the workspace\'s own pane grid with every pane body) and back to one pane, remembering the choice. The bar\'s host segment opens the picker at its Hosts level (never an edge swipe, which is the phone\'s own back gesture): a card above the bar listing the origin as the current host and a second, unreachable host that says how to reach it, each row at least 44 px, with Scan code and Paste URL under them. It closes on its scrim. The bar\'s pane segment opens the picker at its Panes level, listing every pane of the workspace with the shown one marked; tapping a sibling row focuses it (the sibling\'s body replaces the shown one, the bar renames) and the daemon zooms nothing. With the emulation cleared the desktop tree is back and the roster, the focused pane and the active workspace are exactly what they were.',
+                'Under a 390x844 phone viewport the desktop chrome (title bar, sidebar, pane grid, status footer) is gone and the phone session is on screen: a header naming the focused pane in words (never a path) with every control at least 44 px, a toolbar at the bottom whose pill names the active workspace and the focused pane, and exactly ONE pane body - the focused pane\'s - filling the content box. Each level is one history entry. The pill opens the switcher sheet: it takes focus, lists every pane of the workspace with the shown one marked, and lists the second, unreachable host with how to reach it, every row at least 44 px; it closes on Escape. Its Show layout draws the workspace\'s own pane grid with every pane body, and Done returns to one pane, the same one, with nothing remembered. The header has no Terminal/Text toggle (device round 3): the pane\'s actions (⋯) start with Find…, Copy last output and Select text. Find… opens the Text view over the still-live terminal with Find\'s field focused, as one history entry, and Find\'s Done returns to the terminal; Select text opens it without Find, says how to select, pins Done inside the phone\'s width, and the system Back returns to the terminal; Copy last output copies the marker lines without leaving the terminal and says so in a toast. Tapping a sibling\'s row in the switcher (from the Text view) focuses it (the sibling\'s body replaces the shown one, in the terminal, the pill follows) and the daemon zooms nothing. With the emulation cleared the desktop tree is back and the roster, the focused pane and the active workspace are exactly what they were.',
             async run(recorder) {
                 // `reattach-after-relaunch` replaces the CDP session, and this step is after it.
                 const view = runtime.page ?? page;
@@ -34442,10 +34928,13 @@ function buildFlows(ctx) {
                                 `(() => {
                                     const shell = document.querySelector('[data-testid="phone-shell"]');
                                     const header = document.querySelector('[data-testid="phone-header"]');
+                                    const pill = document.querySelector('[data-testid="phone-switcher-pill"]');
+                                    const toolbar = document.querySelector('[data-testid="phone-session-toolbar"]');
                                     const bodies = Array.from(document.querySelectorAll('[data-testid^="pane-body-"]')).map((el) => el.getAttribute('data-testid').slice('pane-body-'.length));
                                     const controls = header === null ? [] : Array.from(header.querySelectorAll('button')).map((el) => ({ id: el.getAttribute('data-testid'), h: Math.round(el.getBoundingClientRect().height), w: Math.round(el.getBoundingClientRect().width) }));
                                     return JSON.stringify({
                                         shell: shell !== null,
+                                        screen: shell?.getAttribute('data-phone-screen') ?? '(none)',
                                         mode: shell?.getAttribute('data-phone-mode') ?? '(none)',
                                         host: shell?.getAttribute('data-phone-host') ?? '(none)',
                                         topBar: document.querySelector('[data-testid="top-bar"]') !== null,
@@ -34455,43 +34944,48 @@ function buildFlows(ctx) {
                                         headerHeight: header === null ? 0 : Math.round(header.getBoundingClientRect().height),
                                         controls,
                                         bodies,
-                                        title: (document.querySelector('[data-testid="phone-title-workspace"]')?.textContent ?? '').trim(),
-                                        paneTitle: (document.querySelector('[data-testid="phone-bar-pane-title"]')?.textContent ?? '').trim(),
-                                        headerPane: document.querySelector('[data-testid="phone-bar-pane-title"]')?.getAttribute('data-pane-id') ?? '',
-                                        picker: document.querySelector('[data-testid="phone-picker"]') !== null,
-                                        paneSheet: document.querySelector('[data-testid="phone-picker"]') !== null,
-                                        contentBox: (() => { const el = document.querySelector('[data-testid="phone-content"]'); if (el === null) return null; const b = el.getBoundingClientRect(); return { x: Math.round(b.x), y: Math.round(b.y), w: Math.round(b.width), h: Math.round(b.height) }; })()
+                                        title: (document.querySelector('[data-testid="phone-switcher-pill-title"]')?.textContent ?? '').trim(),
+                                        paneTitle: (document.querySelector('[data-testid="phone-pane-title"]')?.textContent ?? '').trim(),
+                                        headerPane: pill?.getAttribute('data-pane-id') ?? '',
+                                        toolbar: toolbar === null ? null : { top: Math.round(toolbar.getBoundingClientRect().top), h: Math.round(toolbar.getBoundingClientRect().height) },
+                                        depth: (history.state && typeof history.state === 'object' ? history.state['kelpi.phone.nav'] : null) ?? 0,
+                                        switcher: document.querySelector('[data-testid="phone-switcher"]') !== null,
+                                        contentBox: (() => { const el = document.querySelector('[data-testid="phone-content"]'); if (el === null) return null; const b = el.getBoundingClientRect(); return { x: Math.round(b.x), y: Math.round(b.y), w: Math.round(b.width), h: Math.round(b.height) }; })(),
+                                        // Device round 3: no view toggle; the Text view is a mode the pane's actions open.
+                                        viewToggle: document.querySelector('[data-testid="phone-session-views"]') !== null,
+                                        sessionView: document.querySelector('[data-testid="phone-session"]')?.getAttribute('data-session-view') ?? '(none)',
+                                        textView: document.querySelector('[data-testid="phone-text-view"]') !== null
                                     });
                                 })()`
                             )
                         )
                     );
 
-                // Focus at DESKTOP size: the shell shows the focused pane, so this is what puts
+                // Focus at DESKTOP size: the session shows the focused pane, so this is what puts
                 // the borrowed pane on screen once the viewport shrinks.
                 await focusPaneBody(view, paneID);
                 const rosterBefore = await readRoster();
                 recorder.note(`roster before: ${JSON.stringify(rosterBefore)}`);
                 /*
                  * The panes of the workspace ON SCREEN, which is what the phone's grid draws and
-                 * what its pane sheet lists - not the daemon's whole roster.
+                 * what its switcher lists - not the daemon's whole roster.
                  *
                  * `pane list --json` is every pane the daemon holds. In the lane, with one
                  * workspace, that is the same list; in a full run it is not. Measured 2026-09-08
                  * (`verify-latest` step 127): the workspace on screen had ONE pane and the global
-                 * list had 30-odd belonging to thirteen other workspaces, so "the workspace grid
-                 * with every pane body" compared a one-pane grid against all of them and failed on
-                 * a true statement. `--workspace` is the scope the assertion always meant; the DOM
-                 * roster is the fallback when no sidebar row is marked active, and it is the same
-                 * question asked of the client instead of the daemon.
+                 * list had 30-odd belonging to thirteen other workspaces. `--workspace` is the scope
+                 * the assertion always meant; the DOM roster is the fallback when no sidebar row is
+                 * marked active.
                  */
                 const workspacePaneRows =
                     rosterBefore.workspace.length === 0
                         ? (await cli.json(['pane', 'list', '--json'])).filter((pane) => rosterBefore.panes.includes(pane.id))
                         : await cli.json(['pane', 'list', '--workspace', rosterBefore.workspace, '--json']);
                 const workspacePanes = workspacePaneRows.map((pane) => String(pane.id));
+                /** The tab on screen: what the grid draws (the switcher lists every tab's panes). */
+                const onScreenPanes = workspacePaneRows.filter((pane) => pane.is_active_tab !== false).map((pane) => String(pane.id));
                 recorder.note(
-                    `the workspace on screen: ${rosterBefore.workspace || '(none marked active)'} with ${String(workspacePanes.length)} pane(s)`
+                    `the workspace on screen: ${rosterBefore.workspace || '(none marked active)'} with ${String(workspacePanes.length)} pane(s), ${String(onScreenPanes.length)} in the tab on screen`
                 );
                 const sibling = rosterBefore.panes.find((id) => id !== paneID && workspacePaneRows.some((pane) => pane.id === id && pane.type === 'shell'))
                     ?? rosterBefore.panes.find((id) => id !== paneID)
@@ -34500,11 +34994,10 @@ function buildFlows(ctx) {
 
                 try {
                     /*
-                     * B9 - a SECOND host, so the drawer's tree has something to keep shut. The
-                     * lane has one daemon, and "the host you are in is open, the others are shut"
-                     * cannot be measured against a list of one. Its URL is the discard port, which
-                     * refuses instantly: the section is real, shut, and honest about being out of
-                     * reach. `clearPhoneEmulation` removes it again in this step's `finally`.
+                     * A SECOND host, so the switcher's Other hosts has something to say about a
+                     * host out of reach. The lane has one daemon. Its URL is the discard port, which
+                     * refuses instantly: the row is real and honest about being out of reach.
+                     * `clearPhoneEmulation` removes it again in this step's `finally`.
                      */
                     await seedPhoneHosts(view, [{ id: 'audit-2', name: 'offsite', url: 'http://127.0.0.1:9/' }]);
                     await emulatePhone(view);
@@ -34514,10 +35007,10 @@ function buildFlows(ctx) {
                     });
                     await view.waitFor(`document.querySelector('[data-testid="pane-body-${paneID}"]') !== null`, {
                         timeoutMs: 10_000,
-                        label: 'the borrowed pane in the phone shell'
+                        label: 'the borrowed pane in the phone session'
                     });
                     const opened = await readShell();
-                    recorder.note(`the shell in pane mode: ${JSON.stringify(opened)}`);
+                    recorder.note(`the session: ${JSON.stringify(opened)}`);
                     await recorder.shot(view, 'phone-shell-pane');
 
                     recorder.check(
@@ -34526,109 +35019,78 @@ function buildFlows(ctx) {
                         `shell=${String(opened.shell)} topBar=${String(opened.topBar)} sidebar=${String(opened.sidebar)} grid=${String(opened.grid)} footer=${String(opened.footer)}`
                     );
                     recorder.check(
-                        'pane mode shows exactly one pane body, the focused pane, on the origin host',
-                        opened.mode === 'pane' && opened.host === 'origin' && opened.bodies.length === 1 && opened.bodies[0] === paneID,
-                        `mode=${String(opened.mode)} host=${String(opened.host)} bodies=${opened.bodies.join(',')}`
+                        'the session shows exactly one pane body, the focused pane, on the origin host',
+                        opened.screen === 'session' && opened.mode === 'pane' && opened.host === 'origin' && opened.bodies.length === 1 && opened.bodies[0] === paneID,
+                        `screen=${String(opened.screen)} mode=${String(opened.mode)} host=${String(opened.host)} bodies=${opened.bodies.join(',')}`
                     );
                     recorder.check(
-                        'the location bar names the active workspace and the shown pane',
-                        opened.title === rosterBefore.workspaceName || (opened.title.length > 0 && opened.headerPane === paneID),
+                        'the pill names the active workspace and the shown pane, and the header names the pane in words, never a path',
+                        opened.title.length > 0 && opened.headerPane === paneID && opened.paneTitle.length > 0 && !opened.paneTitle.startsWith('/') && !opened.paneTitle.startsWith('~'),
                         `title=${JSON.stringify(opened.title)} headerPane=${String(opened.headerPane)} paneTitle=${JSON.stringify(opened.paneTitle)}`
                     );
                     recorder.check(
                         'every header control is at least 44x44 CSS px',
-                        opened.controls.length >= 3 && opened.controls.every((control) => control.h >= 44 && control.w >= 44),
+                        opened.controls.length >= 1 && opened.controls.every((control) => control.h >= 44 && control.w >= 44),
                         opened.controls.map((control) => `${String(control.id)}:${String(control.w)}x${String(control.h)}`).join(' ')
                     );
                     recorder.check(
-                        'the content box spans the phone width below the header',
-                        opened.contentBox !== null && opened.contentBox.x === 0 && opened.contentBox.w === PHONE_VIEWPORT.width && opened.contentBox.y >= 44 && opened.contentBox.h > 300,
-                        JSON.stringify(opened.contentBox)
+                        'the header has no Terminal/Text toggle (device round 3): its one control is ⋯, and the session opens in the terminal',
+                        !opened.viewToggle && opened.controls.map((control) => control.id).join(',') === 'phone-more' && opened.sessionView === 'terminal' && !opened.textView,
+                        `toggle=${String(opened.viewToggle)} controls=${opened.controls.map((control) => String(control.id)).join(',')} view=${String(opened.sessionView)} textView=${String(opened.textView)}`
                     );
-
-                    // ── the layout toggle ──────────────────────────────────────────────
-                    await view.tap('[data-testid="phone-view-toggle"]');
-                    await view.waitFor(`document.querySelector('[data-testid="pane-grid"]') !== null`, {
-                        timeoutMs: 8000,
-                        label: 'the full layout'
-                    });
-                    const layout = await readShell();
-                    recorder.note(`the shell in layout mode: ${JSON.stringify(layout)}`);
-                    await recorder.shot(view, 'phone-shell-layout');
                     recorder.check(
-                        'the toggle shows the full layout: the workspace grid with every pane body',
-                        layout.mode === 'layout' && layout.grid === true && [...layout.bodies].sort().join(',') === [...workspacePanes].sort().join(','),
-                        `mode=${String(layout.mode)} bodies=${layout.bodies.join(',')} workspace=${workspacePanes.join(',')}`
-                    );
-                    const remembered = String(await view.eval(`localStorage.getItem('kelpi.phone.view-mode') ?? '(none)'`));
-                    recorder.check('the choice is remembered on the phone', remembered === 'layout', `stored: ${remembered}`);
-
-                    await view.tap('[data-testid="phone-view-toggle"]');
-                    await view.waitFor(`document.querySelector('[data-testid="pane-grid"]') === null`, {
-                        timeoutMs: 8000,
-                        label: 'one pane again'
-                    });
-                    const back = await readShell();
-                    recorder.check(
-                        'and back to one pane, the same one',
-                        back.mode === 'pane' && back.bodies.length === 1 && back.bodies[0] === paneID,
-                        `mode=${String(back.mode)} bodies=${back.bodies.join(',')}`
+                        'the content box spans the phone width between the header and the toolbar',
+                        opened.contentBox !== null &&
+                            opened.contentBox.x === 0 &&
+                            opened.contentBox.w === PHONE_VIEWPORT.width &&
+                            opened.contentBox.y >= 44 &&
+                            opened.contentBox.h > 300 &&
+                            opened.toolbar !== null &&
+                            opened.toolbar.h >= 44 &&
+                            opened.contentBox.y + opened.contentBox.h <= opened.toolbar.top,
+                        `content=${JSON.stringify(opened.contentBox)} toolbar=${JSON.stringify(opened.toolbar)}`
                     );
 
-                    // ── the picker at its Hosts level, from the bar's host segment ─────
-                    await view.tap('[data-testid="phone-bar-host"]');
-                    await view.waitFor(`document.querySelector('[data-testid="phone-picker"]') !== null`, {
+                    // ── the switcher, from the toolbar's pill ──────────────────────────
+                    await view.tap('[data-testid="phone-switcher-pill"]');
+                    await view.waitFor(`document.querySelector('[data-testid="phone-switcher"]') !== null`, {
                         timeoutMs: 8000,
-                        label: 'the picker'
+                        label: 'the switcher'
                     });
-                    const readPicker = async () =>
+                    const readSwitcher = async () =>
                         JSON.parse(
                             String(
                                 await view.eval(
                                     `(() => {
-                                        const panel = document.querySelector('[data-testid="phone-picker-panel"]');
-                                        const bar = document.querySelector('[data-testid="phone-location-bar"]');
+                                        const panel = document.querySelector('[data-testid="phone-switcher-panel"]');
                                         const box = panel.getBoundingClientRect();
-                                        const read = (key) => {
-                                            const el = document.querySelector('[data-testid="phone-host-' + key + '"]');
-                                            if (el === null) return null;
-                                            const row = el.querySelector('[data-testid="phone-picker-host-' + key + '"]');
-                                            return {
-                                                kind: el.getAttribute('data-host-kind'),
-                                                status: el.getAttribute('data-status') ?? '',
-                                                current: row?.getAttribute('data-current') ?? '',
-                                                text: (row?.textContent ?? '').trim(),
-                                                h: row === null ? 0 : Math.round(row.getBoundingClientRect().height)
-                                            };
-                                        };
+                                        const second = document.querySelector('[data-testid="phone-switcher-host-phone:audit-2"]');
                                         return JSON.stringify({
-                                            level: document.querySelector('[data-testid="phone-picker-tabs"]')?.getAttribute('data-level') ?? '',
-                                            panel: { x: Math.round(box.x), y: Math.round(box.y), w: Math.round(box.width), h: Math.round(box.height), bottom: Math.round(box.bottom) },
-                                            barTop: bar === null ? null : Math.round(bar.getBoundingClientRect().top),
-                                            origin: read('origin'),
-                                            second: read('phone:audit-2'),
-                                            scan: document.querySelector('[data-testid="phone-picker-scan"]') !== null,
-                                            paste: document.querySelector('[data-testid="phone-add-host"]') !== null,
+                                            detent: document.querySelector('[data-testid="phone-switcher"]')?.getAttribute('data-phone-sheet-detent') ?? '',
+                                            panel: { y: Math.round(box.y), h: Math.round(box.height), bottom: Math.round(box.bottom) },
+                                            rows: Array.from(document.querySelectorAll('[data-testid^="phone-pane-show-"]')).map((el) => ({ id: el.getAttribute('data-testid').slice('phone-pane-show-'.length), shown: el.getAttribute('data-shown'), h: Math.round(el.getBoundingClientRect().height) })),
+                                            second: second === null ? null : { text: (second.textContent ?? '').trim(), h: Math.round(second.getBoundingClientRect().height) },
+                                            depth: (history.state && typeof history.state === 'object' ? history.state['kelpi.phone.nav'] : null) ?? 0,
                                             modal: document.activeElement === panel
                                         });
                                     })()`
                                 )
                             )
                         );
-                    const picker = await readPicker();
-                    recorder.note(`the picker: ${JSON.stringify(picker)}`);
-                    await recorder.shot(view, 'phone-shell-drawer');
+                    const switcher = await readSwitcher();
+                    recorder.note(`the switcher: ${JSON.stringify(switcher)}`);
+                    await recorder.shot(view, 'phone-shell-pane-sheet');
                     recorder.check(
-                        'the picker floats above the location bar at its Hosts level, the origin marked current, with Scan code and Paste URL',
-                        picker.level === 'hosts' &&
-                            picker.barTop !== null &&
-                            picker.panel.bottom <= picker.barTop &&
-                            picker.origin !== null &&
-                            picker.origin.current === 'true' &&
-                            picker.origin.h >= 44 &&
-                            picker.scan === true &&
-                            picker.paste === true,
-                        JSON.stringify(picker)
+                        'the switcher opens at its medium detent as one more history entry, and takes focus so Escape and the keyboard are its own',
+                        switcher.detent === 'medium' && switcher.depth === opened.depth + 1 && switcher.modal === true,
+                        `detent=${String(switcher.detent)} depth ${String(opened.depth)} -> ${String(switcher.depth)} modal=${String(switcher.modal)}`
+                    );
+                    recorder.check(
+                        'the switcher lists every pane of the workspace, the shown one marked, every row at least 44 px',
+                        [...switcher.rows.map((row) => row.id)].sort().join(',') === [...workspacePanes].sort().join(',') &&
+                            switcher.rows.filter((row) => row.shown === 'true').map((row) => row.id).join(',') === paneID &&
+                            switcher.rows.every((row) => row.h >= 44),
+                        `rows=${switcher.rows.map((row) => `${row.id}:${String(row.shown)}:${String(row.h)}`).join(' ')} workspace=${workspacePanes.join(',')}`
                     );
                     /*
                      * The seeded second host refuses instantly, so it sits in `reconnecting`
@@ -34637,58 +35099,221 @@ function buildFlows(ctx) {
                      */
                     const notReachable = ['unreachable', 'connecting…', 'reconnecting…', 'refused'];
                     recorder.check(
-                        'the unreachable host is listed, not current, and says how to reach it',
-                        picker.second !== null &&
-                            picker.second.current === 'false' &&
-                            picker.second.kind === 'phone' &&
-                            notReachable.some((word) => picker.second.text.includes(word)) &&
-                            picker.second.h >= 44,
-                        JSON.stringify(picker.second)
+                        'the unreachable host has its own section in the switcher\'s grouped list and says how to reach it',
+                        switcher.second !== null && notReachable.some((word) => switcher.second.text.includes(word)) && switcher.second.h >= 44,
+                        JSON.stringify(switcher.second)
                     );
-                    recorder.check('the picker took focus, so Escape and the keyboard are its own', picker.modal === true, `activeElement is the panel: ${String(picker.modal)}`);
-                    // Escape rather than a scrim tap: the card can cover the scrim's centre, where a tap lands.
                     await view.key('Escape');
-                    await view.waitFor(`document.querySelector('[data-testid="phone-picker"]') === null`, {
+                    await view.waitFor(`document.querySelector('[data-testid="phone-switcher"]') === null`, {
                         timeoutMs: 8000,
-                        label: 'the picker to close on its scrim'
+                        label: 'the switcher to close on Escape'
                     });
+                    await sleep(300);
+                    const closed = await readShell();
+                    recorder.check(
+                        'closing the switcher takes its history entry back, and only its entry',
+                        closed.depth === opened.depth && closed.screen === 'session',
+                        `depth ${String(opened.depth)} -> ${String(closed.depth)} screen=${String(closed.screen)}`
+                    );
 
-                    // No edge swipe: on the owner's phone the edge is the system's back gesture
-                    // (device round, 2026-09-08), so the bar is the picker's only opener and a
-                    // swipe from the edge is left to the OS.
-                    // ── the picker at its Panes level, and a switch to a sibling ───────
-                    await view.tap('[data-testid="phone-title"]');
-                    await view.waitFor(`document.querySelector('[data-testid="phone-pane-list"]') !== null`, {
+                    // ── the layout grid, behind Show layout ────────────────────────────
+                    await phoneShowLayout(view, true);
+                    await view.waitFor(`document.querySelector('[data-testid="pane-grid"]') !== null`, {
                         timeoutMs: 8000,
-                        label: 'the picker at its Panes level'
+                        label: 'the full layout'
                     });
-                    const sheet = JSON.parse(
+                    const layout = await readShell();
+                    recorder.note(`the session in its layout: ${JSON.stringify(layout)}`);
+                    await recorder.shot(view, 'phone-shell-layout');
+                    recorder.check(
+                        'Show layout draws the full layout: the grid of the tab on screen with every pane body, as one history entry',
+                        layout.mode === 'layout' && layout.grid === true && [...layout.bodies].sort().join(',') === [...onScreenPanes].sort().join(',') && layout.depth === opened.depth + 1,
+                        `mode=${String(layout.mode)} bodies=${layout.bodies.join(',')} tab=${onScreenPanes.join(',')} depth=${String(layout.depth)}`
+                    );
+                    await phoneShowLayout(view, false);
+                    await view.waitFor(`document.querySelector('[data-testid="pane-grid"]') === null`, {
+                        timeoutMs: 8000,
+                        label: 'one pane again'
+                    });
+                    await sleep(300);
+                    const back = await readShell();
+                    const remembered = String(await view.eval(`localStorage.getItem('kelpi.phone.view-mode') ?? '(none)'`));
+                    recorder.check(
+                        'and Done returns to one pane, the same one, with the grid remembered nowhere',
+                        back.mode === 'pane' && back.bodies.length === 1 && back.bodies[0] === paneID && remembered === '(none)' && back.depth === opened.depth,
+                        `mode=${String(back.mode)} bodies=${back.bodies.join(',')} stored=${remembered} depth=${String(back.depth)}`
+                    );
+
+                    // ── reading the pane, from its actions (device round 3) ────────────
+                    /*
+                     * The header's Terminal/Text toggle is gone; Find…, Copy last output and Select
+                     * text are the pane's first actions, and the Text view is a temporary mode they
+                     * open: one history entry over the session, with Done and Back to the terminal.
+                     * Two marker lines give Find something to find and Copy something to copy; the
+                     * pane is left at a prompt.
+                     */
+                    const MARK = 'kelpi-audit-copy';
+                    await cli.ok(['pane', 'send', '--target', paneID, `printf '${MARK}-1\\n${MARK}-2\\n'`]);
+                    for (let attempt = 0; attempt < 20; attempt += 1) {
+                        if (String(await cli.ok(['pane', 'capture', '--target', paneID])).includes(`${MARK}-2\n`)) break;
+                        await sleep(150);
+                    }
+                    const openMenu = async () => {
+                        await view.tap('[data-testid="phone-more"]');
+                        await view.waitFor(`document.querySelector('[data-testid="phone-menu-find"]') !== null`, { timeoutMs: 8000, label: "the pane's actions" });
+                        await sleep(300);
+                    };
+                    await openMenu();
+                    const menuRows = JSON.parse(
                         String(
                             await view.eval(
-                                `JSON.stringify({
-                                    rows: Array.from(document.querySelectorAll('[data-testid^="phone-pane-row-"]')).map((el) => ({ id: el.getAttribute('data-testid').slice('phone-pane-row-'.length), shown: el.getAttribute('data-shown') })),
-                                    heights: Array.from(document.querySelectorAll('[data-testid^="phone-pane-show-"]')).map((el) => Math.round(el.getBoundingClientRect().height))
-                                })`
+                                `JSON.stringify(Array.from(document.querySelectorAll('[data-testid="phone-menu-items"] button')).map((el) => ({ id: el.getAttribute('data-testid'), h: Math.round(el.getBoundingClientRect().height) })))`
                             )
                         )
                     );
-                    recorder.note(`the pane sheet: ${JSON.stringify(sheet)}`);
-                    await recorder.shot(view, 'phone-shell-pane-sheet');
+                    recorder.note(`the pane's actions: ${JSON.stringify(menuRows)}`);
+                    await recorder.shot(view, 'phone-shell-actions');
                     recorder.check(
-                        'the picker lists every pane of the workspace, the shown one marked, every row at least 44 px',
-                        [...sheet.rows.map((row) => row.id)].sort().join(',') === [...workspacePanes].sort().join(',') &&
-                            sheet.rows.filter((row) => row.shown === 'true').map((row) => row.id).join(',') === paneID &&
-                            sheet.heights.every((height) => height >= 44),
-                        `rows=${sheet.rows.map((row) => `${row.id}:${String(row.shown)}`).join(' ')} heights=${sheet.heights.join(',')}`
+                        "the pane's actions start with Find…, Copy last output and Select text, every row at least 44 px",
+                        menuRows.slice(0, 3).map((row) => row.id).join(',') === 'phone-menu-find,phone-menu-copy-output,phone-menu-select-text' && menuRows.every((row) => row.h >= 44),
+                        menuRows.map((row) => `${String(row.id)}:${String(row.h)}`).join(' ')
                     );
 
+                    // Find…: the Text view with Find's field focused inside the tap.
+                    await tapPhoneTarget(view, recorder, '[data-testid="phone-menu-find"]', 'Find…');
+                    await view.waitFor(`document.querySelector('[data-testid="phone-text-view-find-field"]') !== null`, { timeoutMs: 8000, label: 'Find in the Text view' });
+                    const readText = async () =>
+                        JSON.parse(
+                            String(
+                                await view.eval(
+                                    `(() => {
+                                        const field = document.querySelector('[data-testid="phone-text-view-find-field"]');
+                                        const terminals = Array.from(document.querySelectorAll('[data-pane-id="${paneID}"][data-terminal-status]'));
+                                        return JSON.stringify({
+                                            sessionView: document.querySelector('[data-testid="phone-session"]')?.getAttribute('data-session-view') ?? '(none)',
+                                            textView: document.querySelector('[data-testid="phone-text-view"]') !== null,
+                                            find: field !== null,
+                                            focused: field !== null && document.activeElement === field,
+                                            count: (document.querySelector('[data-testid="phone-text-view-find-count"]')?.textContent ?? '').trim(),
+                                            done: (() => { const el = document.querySelector('[data-testid="phone-text-view-done"]'); if (el === null) return null; const b = el.getBoundingClientRect(); return { x: Math.round(b.x), right: Math.round(b.right), h: Math.round(b.height) }; })(),
+                                            notice: (document.querySelector('[data-testid="phone-text-view-notice"]')?.textContent ?? '').trim(),
+                                            text: (document.querySelector('[data-testid="phone-text-view-text"]')?.textContent ?? '').includes(${JSON.stringify(`${MARK}-2`)}),
+                                            terminals: terminals.length,
+                                            status: terminals[0]?.getAttribute('data-terminal-status') ?? '(none)',
+                                            menu: document.querySelector('[data-testid="phone-menu"]') !== null,
+                                            depth: (history.state && typeof history.state === 'object' ? history.state['kelpi.phone.nav'] : null) ?? 0
+                                        });
+                                    })()`
+                                )
+                            )
+                        );
+                    await view.waitFor(`(document.querySelector('[data-testid="phone-text-view-text"]')?.textContent ?? '').includes(${JSON.stringify(`${MARK}-2`)})`, {
+                        timeoutMs: 8000,
+                        label: 'the Text view to read the pane'
+                    }).catch(() => {});
+                    const finding = await readText();
+                    recorder.note(`Find…: ${JSON.stringify(finding)}`);
+                    recorder.check(
+                        'Find… opens the Text view over the still-live terminal with Find’s field focused, as ONE history entry in the menu’s place',
+                        finding.sessionView === 'text' && finding.find && finding.focused && finding.text && finding.terminals === 1 && finding.status === 'live' && !finding.menu && finding.depth === opened.depth + 1,
+                        JSON.stringify(finding)
+                    );
+                    await view.insertText(MARK);
+                    await sleep(300);
+                    const found = await readText();
+                    await recorder.shot(view, 'phone-shell-find');
+                    recorder.check('Find marks the marker lines and counts them', /^\d+ of \d+\+?$/.test(found.count) && !found.count.startsWith('0'), `count=${JSON.stringify(found.count)}`);
+                    // Finding was the errand: Find's Done is the way back to the terminal.
+                    await view.tap('[data-testid="phone-text-view-find-done"]');
+                    await view.waitFor(`document.querySelector('[data-testid="phone-text-view"]') === null`, { timeoutMs: 8000, label: 'the terminal after Find’s Done' });
+                    await sleep(400);
+                    const afterFind = await readShell();
+                    recorder.check(
+                        'Find’s Done returns to the terminal and takes the history entry back',
+                        afterFind.sessionView === 'terminal' && afterFind.depth === opened.depth && afterFind.bodies.length === 1 && afterFind.bodies[0] === paneID,
+                        `view=${String(afterFind.sessionView)} depth ${String(opened.depth)} -> ${String(afterFind.depth)} bodies=${afterFind.bodies.join(',')}`
+                    );
+
+                    // Select text: no Find, no keyboard, Done pinned at the strip's end; Back leaves it.
+                    await openMenu();
+                    await tapPhoneTarget(view, recorder, '[data-testid="phone-menu-select-text"]', 'Select text');
+                    await view.waitFor(`document.querySelector('[data-testid="phone-text-view-done"]') !== null`, { timeoutMs: 8000, label: 'the Text view with Done' });
+                    await sleep(500);
+                    const selecting = await readText();
+                    recorder.note(`Select text: ${JSON.stringify(selecting)}`);
+                    await recorder.shot(view, 'phone-shell-select-text');
+                    recorder.check(
+                        'Select text opens the Text view without Find or a focused field, says how to select, and pins Done inside the phone’s width',
+                        selecting.sessionView === 'text' &&
+                            !selecting.find &&
+                            selecting.notice === 'Touch and hold the text to select it.' &&
+                            selecting.done !== null &&
+                            selecting.done.right <= PHONE_VIEWPORT.width &&
+                            selecting.depth === opened.depth + 1,
+                        JSON.stringify(selecting)
+                    );
+                    await view.eval('history.back()');
+                    await view.waitFor(`document.querySelector('[data-testid="phone-text-view"]') === null`, { timeoutMs: 8000, label: 'the terminal after Back' });
+                    await sleep(400);
+                    const afterBack = await readShell();
+                    recorder.check(
+                        'the system Back leaves the Text view for the terminal, not the session',
+                        afterBack.screen === 'session' && afterBack.sessionView === 'terminal' && afterBack.depth === opened.depth,
+                        `screen=${String(afterBack.screen)} view=${String(afterBack.sessionView)} depth=${String(afterBack.depth)}`
+                    );
+
+                    // Copy last output: copied without opening anything, and said in a toast.
+                    await view.eval(`navigator.clipboard.writeText('kelpi-audit-sentinel').then(() => 'ok').catch((error) => 'ERR:' + String(error))`);
+                    await openMenu();
+                    await tapPhoneTarget(view, recorder, '[data-testid="phone-menu-copy-output"]', 'Copy last output');
+                    await view.waitFor(`document.querySelector('[data-testid="toast-phone-copy-output"]') !== null`, { timeoutMs: 8000, label: 'the copy toast' }).catch(() => {});
+                    const copied = JSON.parse(
+                        String(
+                            await view.eval(
+                                `(() => {
+                                    const toast = document.querySelector('[data-testid="toast-phone-copy-output"]');
+                                    const spans = toast === null ? [] : Array.from(toast.querySelectorAll('span')).map((el) => (el.textContent ?? '').trim());
+                                    return JSON.stringify({
+                                        toast: toast !== null,
+                                        title: spans[0] ?? '',
+                                        body: spans[1] ?? '',
+                                        sessionView: document.querySelector('[data-testid="phone-session"]')?.getAttribute('data-session-view') ?? '(none)',
+                                        textView: document.querySelector('[data-testid="phone-text-view"]') !== null
+                                    });
+                                })()`
+                            )
+                        )
+                    );
+                    const clip = String(await view.eval(`navigator.clipboard.readText().then((text) => text).catch((error) => 'ERR:' + String(error))`));
+                    recorder.note(`Copy last output: ${JSON.stringify(copied)}; clipboard reads ${JSON.stringify(clip.slice(0, 200))}`);
+                    await recorder.shot(view, 'phone-shell-copied');
+                    recorder.check(
+                        'Copy last output copies without leaving the terminal and says what it copied in a toast',
+                        copied.toast && copied.title.startsWith('Copied') && copied.sessionView === 'terminal' && !copied.textView,
+                        JSON.stringify(copied)
+                    );
+                    recorder.check(
+                        'what it copied is what the last command printed (the marker lines), when the shell’s prompt is recognised',
+                        copied.title !== 'Copied the last output' || (copied.body === '2 lines' && (clip.startsWith('ERR:') || clip === `${MARK}-1\n${MARK}-2`)),
+                        `title=${JSON.stringify(copied.title)} body=${JSON.stringify(copied.body)} clipboard=${JSON.stringify(clip.slice(0, 120))}`
+                    );
+
+                    // ── a switch to a sibling, through the switcher ────────────────────
                     if (sibling === null) {
                         recorder.note('no sibling pane on screen to switch to; the switch is covered by the jsdom suite');
-                        // Escape rather than a scrim tap: the card can cover the scrim's centre, where a tap lands.
-                        await view.key('Escape');
                     } else {
-                        // Under the thumb first: the list scrolls, and a workspace with more
-                        // panes than fit the card puts a row past the fold.
+                        // From the Text view: showing another pane is the terminal again (device round 3).
+                        await openMenu();
+                        await view.tap('[data-testid="phone-menu-select-text"]');
+                        await view.waitFor(`document.querySelector('[data-testid="phone-text-view"]') !== null`, { timeoutMs: 8000, label: 'the Text view before the switch' });
+                        await sleep(300);
+                        await view.tap('[data-testid="phone-switcher-pill"]');
+                        await view.waitFor(`document.querySelector('[data-testid="phone-pane-show-${sibling}"]') !== null`, {
+                            timeoutMs: 8000,
+                            label: 'the switcher again'
+                        });
+                        // Under the thumb first: the list scrolls, and a workspace with more panes
+                        // than fit the sheet puts a row past the fold.
                         await tapPhoneTarget(view, recorder, `[data-testid="phone-pane-show-${sibling}"]`, "the sibling pane's row");
                         await view.waitFor(`document.querySelector('[data-testid="pane-body-${sibling}"]') !== null && document.querySelector('[data-testid="pane-body-${paneID}"]') === null`, {
                             timeoutMs: 8000,
@@ -34697,12 +35322,9 @@ function buildFlows(ctx) {
                         /*
                          * The switch must attach the new terminal ONCE, at the grid it will keep.
                          * Owner device round (2026-09-08): "garbage symbols flash into a pane when
-                         * swapping". Measured on the dev instance: the new pane attached at 53
-                         * rows and was resized to 50 about 200 ms later, because the key bar's
-                         * 45 px left the content box between the old engine's unregister and the
-                         * new one's register, so the first replay was reflowed. `PhoneKeyBar`'s
-                         * `reserve` holds the room; this samples the new pane's rows through the
-                         * settle and asserts one value, with no paint hold that ended on a timeout.
+                         * swapping". `PhoneKeyBar`'s `reserve` holds the bar's room across the
+                         * switch; this samples the new pane's rows through the settle and asserts
+                         * one value, with no paint hold that ended on a timeout.
                          */
                         if (siblingIsShell) {
                             const rowSamples = [];
@@ -34724,23 +35346,25 @@ function buildFlows(ctx) {
                                 `rows seen while live: ${[...liveRows].join(',') || '(none)'}; samples: ${rowSamples.join(' ')}`
                             );
                         } else {
-                            // A markdown or web pane has no terminal host or row count. The
-                            // switch itself is still checked below; the terminal grid property
-                            // is only meaningful for a shell sibling.
                             recorder.note(`pane ${sibling} is not a shell; terminal row sampling does not apply`);
                         }
                         const switched = await readShell();
                         const zoomed = (await cli.json(['pane', 'list', '--json'])).filter((pane) => pane.is_zoomed === true).length;
                         recorder.check(
-                            'tapping a sibling row focuses it: its body replaces the shown one, the header follows, nothing is zoomed',
-                            switched.bodies.length === 1 && switched.bodies[0] === sibling && switched.headerPane === sibling && switched.paneSheet === false && zoomed === 0,
-                            `bodies=${switched.bodies.join(',')} headerPane=${String(switched.headerPane)} sheet=${String(switched.paneSheet)} zoomed=${String(zoomed)}`
+                            'tapping a sibling row focuses it: its body replaces the shown one, the pill follows, nothing is zoomed',
+                            switched.bodies.length === 1 && switched.bodies[0] === sibling && switched.headerPane === sibling && switched.switcher === false && zoomed === 0,
+                            `bodies=${switched.bodies.join(',')} headerPane=${String(switched.headerPane)} switcher=${String(switched.switcher)} zoomed=${String(zoomed)}`
                         );
-                        // …and back, through the same picker, so the roster reads as it did.
-                        await view.tap('[data-testid="phone-title"]');
+                        recorder.check(
+                            'the Text view does not follow the switch: the sibling shows in the terminal, and the Text view’s history entry is gone',
+                            switched.sessionView === 'terminal' && !switched.textView && switched.depth === opened.depth,
+                            `view=${String(switched.sessionView)} textView=${String(switched.textView)} depth ${String(opened.depth)} -> ${String(switched.depth)}`
+                        );
+                        // …and back, through the same switcher, so the roster reads as it did.
+                        await view.tap('[data-testid="phone-switcher-pill"]');
                         await view.waitFor(`document.querySelector('[data-testid="phone-pane-show-${paneID}"]') !== null`, {
                             timeoutMs: 8000,
-                            label: 'the picker again'
+                            label: 'the switcher a third time'
                         });
                         await tapPhoneTarget(view, recorder, `[data-testid="phone-pane-show-${paneID}"]`, "the borrowed pane's row");
                         await view.waitFor(`document.querySelector('[data-testid="pane-body-${paneID}"]') !== null`, {
@@ -34766,7 +35390,9 @@ function buildFlows(ctx) {
             }
         },
         /*
-         * B8 - the VIEW toggle keeps the pane's terminal (issue #120).
+         * B8 - one pane <-> the layout grid keeps the pane's terminal (issue #120). The rebuilt
+         * shell reaches the grid through the switcher's Show layout and leaves it with Done
+         * (`phoneShowLayout`); the step id is the old header toggle's, which the shard map names.
          *
          * Owner, real Android phone, device round 10: "there is still garbage landing into the
          * console when swapping between single and multi pane view." Round 9's fix (C9's key bar
@@ -34786,14 +35412,14 @@ function buildFlows(ctx) {
          * answered by nobody. `phone/PhoneShell.tsx` carries the fix and the reason.
          *
          * This step borrows the widest shell pane already on screen, provisions nothing, writes no
-         * setting (the view mode it toggles is toggled back, so the remembered choice is what it
-         * was), creates and destroys no pane or workspace, restores the pane's line discipline and
-         * leaves it at a prompt, and clears the emulation in a `finally`.
+         * setting (the grid is not remembered), creates and destroys no pane or workspace,
+         * restores the pane's line discipline and leaves it at a prompt, and clears the emulation
+         * in a `finally`.
          */
         {
             id: 'phone-view-toggle',
             expect:
-                'Tapping the phone\'s view toggle moves the pane between the full box and its cell in the layout WITHOUT rebuilding its terminal: through the whole round trip the pane stays live with its canvas drawn, exactly one terminal is mounted for it, and its resize count only ever grows - one settled resize each way, which is the same message a desktop divider drag sends. A raw reader running in the pane sees the toggle type nothing at all into the PTY, so no terminal response lands at the prompt. When the layout puts the pane back at the columns it started with, the screen after the round trip is byte-identical to the screen before it.',
+                'Show layout (in the session\'s switcher) and Done move the pane between the full box and its cell in the layout WITHOUT rebuilding its terminal: through the whole round trip the pane stays live with its canvas drawn, exactly one terminal is mounted for it, and its resize count only ever grows - one settled resize each way, which is the same message a desktop divider drag sends. A raw reader running in the pane sees the toggle type nothing at all into the PTY, so no terminal response lands at the prompt. When the layout puts the pane back at the columns it started with, the screen after the round trip is byte-identical to the screen before it.',
             async run(recorder) {
                 // `reattach-after-relaunch` replaces the CDP session, and this step is after it.
                 const view = runtime.page ?? page;
@@ -34835,8 +35461,8 @@ function buildFlows(ctx) {
                 const rosterBefore = await readRoster();
                 recorder.note(`roster before: ${JSON.stringify(rosterBefore)}`);
 
-                /** Toggle one way and sample the pane the whole time it is settling. */
-                const toggleAndSample = async (label, until) => {
+                /** Switch one way and sample the pane the whole time it is settling. */
+                const toggleAndSample = async (label, until, show) => {
                     const samples = [];
                     const sampler = (async () => {
                         for (let index = 0; index < 60; index += 1) {
@@ -34844,7 +35470,7 @@ function buildFlows(ctx) {
                             await sleep(25);
                         }
                     })();
-                    await view.tap('[data-testid="phone-view-toggle"]');
+                    await phoneShowLayout(view, show);
                     await view.waitFor(until, { timeoutMs: 8000, label });
                     await sampler;
                     return samples;
@@ -34880,7 +35506,8 @@ function buildFlows(ctx) {
 
                     const out = await toggleAndSample(
                         'the full layout',
-                        `document.querySelector('[data-testid="pane-grid"]') !== null`
+                        `document.querySelector('[data-testid="pane-grid"]') !== null`,
+                        true
                     );
                     const inLayout = await readPane();
                     recorder.note(`pane in the layout: ${JSON.stringify(inLayout)}`);
@@ -34889,7 +35516,8 @@ function buildFlows(ctx) {
 
                     const back = await toggleAndSample(
                         'one pane again',
-                        `document.querySelector('[data-testid="pane-grid"]') === null`
+                        `document.querySelector('[data-testid="pane-grid"]') === null`,
+                        false
                     );
                     await sleep(600);
                     const after = await readPane();
@@ -34971,10 +35599,10 @@ function buildFlows(ctx) {
                     await cli.ok(['pane', 'send', '--target', paneID, 'clear; stty -icanon -echo min 1; cat -v']);
                     await sleep(1500);
                     const rawBefore = await cli.ok(['pane', 'capture', '--target', paneID]);
-                    await view.tap('[data-testid="phone-view-toggle"]');
+                    await phoneShowLayout(view, true);
                     await view.waitFor(`document.querySelector('[data-testid="pane-grid"]') !== null`, { timeoutMs: 8000, label: 'the full layout, with the raw reader up' });
                     await sleep(1200);
-                    await view.tap('[data-testid="phone-view-toggle"]');
+                    await phoneShowLayout(view, false);
                     await view.waitFor(`document.querySelector('[data-testid="pane-grid"]') === null`, { timeoutMs: 8000, label: 'one pane again, with the raw reader up' });
                     await sleep(1200);
                     const rawAfter = await cli.ok(['pane', 'capture', '--target', paneID]);
@@ -35008,14 +35636,16 @@ function buildFlows(ctx) {
             }
         },
         /**
-         * B7 - the phone's landing page, and every pane type through the shell.
+         * The phone's ROOTS, and every pane type through the shell. (The id is the B7 step's, whose
+         * landing page the rebuild's two roots replaced; the shard map and the surface map name it.)
          *
-         * Owner, 2026-09-08, after driving the B1 shell on a real Android phone: a landing page to
-         * pick a host, with local state, and all pane types (web panes included) passing through.
-         * Both halves only exist on screen, so both are driven here:
+         * Owner, 2026-09-08, after driving the B1 shell on a real Android phone: a first screen with
+         * local state, and all pane types (web panes included) passing through. The rebuild (task
+         * A1) made that first screen the Inbox, with Workspaces beside it on the bottom bar. Both
+         * halves only exist on screen, so both are driven here:
          *
-         *   - the landing page is the shell's THIRD top-level state (`data-phone-screen`), where a
-         *     phone with nothing remembered opens. This step is the one that clears the remembered
+         *   - a phone with nothing remembered opens on a ROOT (`data-phone-screen` `inbox`), with
+         *     no session and nothing streaming. This step is the one that clears the remembered
          *     place before it emulates, so it sees the first open every other phone step seeds past;
          *   - the shell hands the origin's panes to the desktop's own `renderPane`, so the markdown
          *     pane opened below is the very component the Mac draws. The one exception is a web
@@ -35030,7 +35660,7 @@ function buildFlows(ctx) {
         {
             id: 'phone-landing',
             expect:
-                'A phone with nothing remembered opens on HOME: no pane on screen; Needs you (or All clear) at the top; a pager card per host carrying its name, reachability and workspace count, with Add a host after the pager dots; the workspaces of the host the pager is on as tiles; and the location bar showing that host and Jump to…. Tapping a workspace tile opens it in one move, and the phone remembers host and workspace in localStorage so a reopen lands there. The picker\'s Hosts level lists the same hosts as Home\'s pager, in the same order. The picker\'s Panes level lists EVERY pane of the workspace with its own type glyph, and switching to each works: a markdown pane renders the desktop\'s own preview, a web pane renders a card that says the phone cannot host the page (never the desktop browser chrome), and the key bar is on screen for the terminal and gone for both of the others. The full layout shows all three at once with the web pane still a card. The header\'s Home button returns to Home and forgets the place. With the emulation cleared the desktop tree is back and the roster is what it was.',
+                'A phone with nothing remembered opens on its INBOX: no pane on screen and no key bar; Needs you (or All clear) at the top; and the bottom bar with Inbox, Workspaces, Search and New. The Workspaces root has a section per host carrying its name, reachability and workspace count, and a row per workspace. Tapping a workspace row opens its session in one move, and the phone remembers host and workspace in localStorage so a reopen lands there. The session\'s switcher lists EVERY pane of the workspace with its own type glyph, and switching to each works: a markdown pane renders the desktop\'s own preview, a web pane renders a card that says the phone cannot host the page (never the desktop browser chrome), and the key bar is on screen for the terminal and gone for both of the others. The terminal opens in compose mode (device round 1); its composer\'s ⌨ is raw mode, the bar with Done, and Done is compose again. Show layout draws all three at once with the web pane still a card. Back returns to the Workspaces root and forgets the place, and Settings lists the same hosts as that root, in the same order. With the emulation cleared the desktop tree is back and the roster is what it was.',
             needsEyes: true,
             async run(recorder) {
                 // `reattach-after-relaunch` replaces the CDP session, and this step is after it.
@@ -35050,7 +35680,7 @@ function buildFlows(ctx) {
                                         screen: shell?.getAttribute('data-phone-screen') ?? '(none)',
                                         mode: shell?.getAttribute('data-phone-mode') ?? '(none)',
                                         host: shell?.getAttribute('data-phone-host') ?? '(none)',
-                                        landing: document.querySelector('[data-testid="phone-landing"]') !== null,
+                                        root: document.querySelector('[data-testid="phone-root"]') !== null,
                                         bodies,
                                         keyBar: document.querySelector('[data-terminal-key-bar]') !== null,
                                         place: localStorage.getItem('kelpi.phone.last-place') ?? '(none)'
@@ -35063,7 +35693,7 @@ function buildFlows(ctx) {
                 /*
                  * The workspace this step works IN, read before it provisions anything: the one on
                  * screen, which is where `kelpi md` and `kelpi web open` put their panes and which
-                 * the landing page will be asked to open.
+                 * the Workspaces root will be asked to open.
                  *
                  * Every roster read below is scoped to it. `pane list --json` is the daemon's whole
                  * roster, which in the lane (one workspace) is the same list and in a full run is
@@ -35104,128 +35734,134 @@ function buildFlows(ctx) {
                 );
                 if (mdPane === undefined || webPane === undefined) return;
 
-                // The pane the shell will show first: the shell shows the daemon's FOCUSED pane, so
+                // The pane the session will show first: it shows the daemon's FOCUSED pane, so
                 // focusing the terminal here is what decides which of the three is on screen when
-                // the landing page hands the workspace over.
+                // the Workspaces root hands the workspace over.
                 await focusPaneBody(view, terminalPane);
                 const workspacePanes = (await listPanes()).map((pane) => String(pane.id));
 
                 try {
-                    // ── the first open: nothing remembered, so the host list ────────────
-                    await emulatePhone(view, { place: null });
-                    await view.waitFor(`document.querySelector('[data-testid="phone-landing"]') !== null`, {
+                    // ── the first open: nothing remembered, so the Inbox ────────────────
+                    // Always: this step reads the key bar with no software keyboard up, which Auto (the
+                    // default) leaves off with the composer on screen; phone-key-bar checks Auto itself.
+                    await emulatePhone(view, { place: null, keyBar: 'always' });
+                    await view.waitFor(`document.querySelector('[data-testid="phone-root"]') !== null`, {
                         timeoutMs: 10_000,
-                        label: 'the landing page'
+                        label: 'the Inbox'
                     });
                     const landing = await readShell();
-                    recorder.note(`the landing page: ${JSON.stringify(landing)}`);
+                    recorder.note(`the first screen: ${JSON.stringify(landing)}`);
                     await recorder.shot(view, 'phone-landing');
-                    recorder.check(
-                        'a phone with nothing remembered opens on the landing page, with no pane on screen and no key bar',
-                        landing.screen === 'landing' && landing.landing === true && landing.bodies.length === 0 && landing.keyBar === false,
-                        `screen=${String(landing.screen)} bodies=${landing.bodies.join(',')} keyBar=${String(landing.keyBar)}`
-                    );
-                    /** Home as a person reads it: the host cards in pager order, and the tiles under them. */
-                    const readHome = async () =>
+                    /** The roots as a person reads them: what the Inbox leads with, the bar, the Workspaces root's hosts and rows. */
+                    const readRoots = async () =>
                         JSON.parse(
                             String(
                                 await view.eval(
                                     `JSON.stringify({
-                                        hosts: Array.from(document.querySelectorAll('[data-testid^="phone-landing-host-"][data-host-kind]')).map((el) => ({
-                                            key: (el.getAttribute('data-testid') ?? '').slice('phone-landing-host-'.length),
+                                        attention: document.querySelector('[data-testid="phone-inbox-needs-you"], [data-testid="phone-inbox-all-clear"], [data-testid="phone-inbox-unreachable"], [data-testid="phone-inbox-checking"]') !== null,
+                                        bar: ['phone-root-inbox', 'phone-root-workspaces', 'phone-search', 'phone-new'].filter((id) => document.querySelector('[data-testid="' + id + '"]') !== null),
+                                        hosts: Array.from(document.querySelectorAll('[data-testid^="phone-workspaces-host-"][data-host-kind]')).map((el) => ({
+                                            key: (el.getAttribute('data-testid') ?? '').slice('phone-workspaces-host-'.length),
                                             kind: el.getAttribute('data-host-kind'),
                                             status: el.getAttribute('data-status') ?? '',
-                                            text: (el.textContent ?? '').trim(),
-                                            h: Math.round(el.getBoundingClientRect().height)
+                                            text: (el.querySelector('[data-testid^="phone-workspaces-host-summary-"]')?.textContent ?? '').trim()
                                         })),
-                                        tiles: Array.from(document.querySelectorAll('[data-testid^="phone-home-workspace-"]')).map((el) => (el.getAttribute('data-testid') ?? '').slice('phone-home-workspace-'.length)),
-                                        attention: document.querySelector('[data-testid="phone-home-needs-you"], [data-testid="phone-home-all-clear"]') !== null,
-                                        addHost: document.querySelector('[data-testid="phone-landing-add-host"]') !== null,
-                                        bar: document.querySelector('[data-testid="phone-location-bar"]')?.getAttribute('data-phone-bar') ?? '(none)'
+                                        rows: Array.from(document.querySelectorAll('[data-testid^="phone-workspace-row-"]')).map((el) => ({ id: el.getAttribute('data-workspace-id'), h: Math.round(el.getBoundingClientRect().height) }))
                                     })`
                                 )
                             )
                         );
-                    const onLanding = await readHome();
-                    recorder.note(`Home: ${JSON.stringify(onLanding)}`);
-                    const originOnLanding = onLanding.hosts.find((host) => host.key === 'origin') ?? null;
+                    const onInbox = await readRoots();
+                    recorder.note(`the Inbox: ${JSON.stringify(onInbox)}`);
                     recorder.check(
-                        'Home leads with what needs you, has a card for the origin (reachable, its workspace count on it, at the thumb floor), its workspaces as tiles, Add a host, and the bar on its host and Jump to…',
-                        originOnLanding !== null &&
-                            originOnLanding.kind === 'origin' &&
-                            originOnLanding.status === 'connected' &&
-                            /workspace/.test(String(originOnLanding.text)) &&
-                            originOnLanding.h >= 44 &&
-                            onLanding.tiles.includes(workspaceID) &&
-                            onLanding.attention === true &&
-                            onLanding.addHost === true &&
-                            onLanding.bar === 'home',
-                        JSON.stringify({ origin: originOnLanding, tiles: onLanding.tiles.length, attention: onLanding.attention, addHost: onLanding.addHost, bar: onLanding.bar })
+                        'a phone with nothing remembered opens on its Inbox, leading with what needs it, with the bottom bar, no pane on screen and no key bar',
+                        landing.screen === 'inbox' &&
+                            landing.root === true &&
+                            landing.bodies.length === 0 &&
+                            landing.keyBar === false &&
+                            onInbox.attention === true &&
+                            onInbox.bar.length === 4,
+                        `screen=${String(landing.screen)} bodies=${landing.bodies.join(',')} keyBar=${String(landing.keyBar)} attention=${String(onInbox.attention)} bar=${onInbox.bar.join(',')}`
+                    );
+                    await view.tap('[data-testid="phone-root-workspaces"]');
+                    await view.waitFor(`document.querySelector('[data-testid="phone-workspaces"]') !== null`, {
+                        timeoutMs: 8000,
+                        label: 'the Workspaces root'
+                    });
+                    const onWorkspaces = await readRoots();
+                    recorder.note(`the Workspaces root: ${JSON.stringify(onWorkspaces)}`);
+                    await recorder.shot(view, 'phone-landing-workspaces');
+                    const originSection = onWorkspaces.hosts.find((host) => host.key === 'origin') ?? null;
+                    const targetRow = onWorkspaces.rows.find((row) => row.id === workspaceID) ?? null;
+                    recorder.check(
+                        'the Workspaces root has a section for the origin (reachable, its workspace count on it) and a row for the workspace at the thumb floor',
+                        originSection !== null &&
+                            originSection.kind === 'origin' &&
+                            originSection.status === 'connected' &&
+                            /workspace/.test(String(originSection.text)) &&
+                            targetRow !== null &&
+                            targetRow.h >= 44,
+                        JSON.stringify({ origin: originSection, row: targetRow, rows: onWorkspaces.rows.length })
                     );
 
                     /*
-                     * ── pick the workspace, straight off the page ───────────────────────
+                     * ── pick the workspace, straight off the root ───────────────────────
                      *
-                     * Scrolled under the thumb first: Home's grid holds every workspace on the host,
+                     * Scrolled under the thumb first: the root lists every workspace on every host,
                      * and in a full audit (14 workspaces on 2026-09-08) the target sits below the
                      * fold of a 844 px screen, where a tap at its centre goes off-screen and hits
                      * nothing.
                      *
-                     * The wait is deliberately pane-type-agnostic: what the tap causes is the
-                     * landing page giving way to a workspace, and what the workspace then shows is
-                     * whatever the daemon has focused - a `pane-body-…` for a terminal or a content
-                     * pane, and `phone-web-card-…` for a web pane, which draws no body at all
-                     * (MOBILE-PLAN.md §9). Waiting on the terminal's body specifically turned "the
-                     * focused pane is not the one this step focused" into an 8 s timeout instead of
-                     * the failed assertion below, which says so.
+                     * The wait is deliberately pane-type-agnostic: what the tap causes is the root
+                     * giving way to a session, and what the session then shows is whatever the
+                     * daemon has focused - a `pane-body-…` for a terminal or a content pane, and
+                     * `phone-web-card-…` for a web pane, which draws no body at all (MOBILE-PLAN.md
+                     * §9). Waiting on the terminal's body specifically turned "the focused pane is
+                     * not the one this step focused" into an 8 s timeout instead of the failed
+                     * assertion below, which says so.
                      */
-                    await tapPhoneTarget(
-                        view,
-                        recorder,
-                        `[data-testid="phone-home-workspace-${workspaceID}"]`,
-                        "the target workspace's tile"
-                    );
+                    await tapPhoneTarget(view, recorder, `[data-testid="phone-workspace-row-${workspaceID}"]`, "the target workspace's row");
                     await view.waitFor(
-                        `document.querySelector('[data-testid="phone-landing"]') === null &&
+                        `document.querySelector('[data-testid="phone-root"]') === null &&
                          (document.querySelector('[data-testid^="pane-body-"]') !== null || document.querySelector('[data-testid^="phone-web-card-"]') !== null)`,
                         {
                             timeoutMs: 10_000,
-                            label: 'the workspace, showing whatever pane the daemon has focused'
+                            label: 'the session, showing whatever pane the daemon has focused'
                         }
                     );
                     const opened = await readShell();
                     recorder.note(`after picking a workspace: ${JSON.stringify(opened)}`);
                     recorder.check(
-                        'tapping a workspace leaves the landing page for that workspace, and the phone remembers host and workspace',
-                        opened.screen === 'pane' &&
-                            opened.landing === false &&
+                        'tapping a workspace opens its session, and the phone remembers host and workspace',
+                        opened.screen === 'session' &&
+                            opened.root === false &&
                             opened.bodies.join(',') === terminalPane &&
                             opened.place.includes('"host":"origin"') &&
                             opened.place.includes(workspaceID),
                         `screen=${String(opened.screen)} bodies=${opened.bodies.join(',')} place=${String(opened.place)}`
                     );
 
-                    // ── every pane type in the picker, with its own glyph ───────────────
-                    await view.tap('[data-testid="phone-title"]');
+                    // ── every pane type in the switcher, with its own glyph ─────────────
+                    await view.tap('[data-testid="phone-switcher-pill"]');
                     await view.waitFor(`document.querySelector('[data-testid="phone-pane-list"]') !== null`, {
                         timeoutMs: 8000,
-                        label: 'the picker at its Panes level'
+                        label: 'the switcher'
                     });
                     const sheet = JSON.parse(
                         String(
                             await view.eval(
-                                `JSON.stringify(Array.from(document.querySelectorAll('[data-testid^="phone-pane-row-"]')).map((el) => ({
-                                    id: el.getAttribute('data-testid').slice('phone-pane-row-'.length),
+                                `JSON.stringify(Array.from(document.querySelectorAll('[data-testid^="phone-pane-show-"]')).map((el) => ({
+                                    id: el.getAttribute('data-testid').slice('phone-pane-show-'.length),
                                     glyph: el.querySelector('svg[data-glyph]')?.getAttribute('data-glyph') ?? ''
                                 })))`
                             )
                         )
                     );
-                    recorder.note(`the pane sheet: ${JSON.stringify(sheet)}`);
+                    recorder.note(`the switcher: ${JSON.stringify(sheet)}`);
                     await recorder.shot(view, 'phone-landing-pane-sheet');
                     const glyphOf = (id) => sheet.find((row) => row.id === id)?.glyph ?? '(missing)';
                     recorder.check(
-                        'the picker lists every pane of the workspace, whatever its type, each with its own glyph',
+                        'the switcher lists every pane of the workspace, whatever its type, each with its own glyph',
                         sheet.map((row) => row.id).sort().join(',') === [...workspacePanes].sort().join(',') &&
                             glyphOf(terminalPane) === 'terminal' &&
                             glyphOf(String(mdPane.id)) === 'doc' &&
@@ -35234,8 +35870,8 @@ function buildFlows(ctx) {
                     );
 
                     // ── the content pane: the desktop's own component ───────────────────
-                    // Under the thumb first, here and at the two picker taps below: the list
-                    // scrolls, and a busy workspace puts a row past the card's fold.
+                    // Under the thumb first, here and at the two switcher taps below: the list
+                    // scrolls, and a busy workspace puts a row past the sheet's fold.
                     await tapPhoneTarget(view, recorder, `[data-testid="phone-pane-show-${String(mdPane.id)}"]`, "the markdown pane's row");
                     await view.waitFor(`document.querySelector('[data-testid="pane-body-${String(mdPane.id)}"]') !== null`, {
                         timeoutMs: 10_000,
@@ -35257,10 +35893,10 @@ function buildFlows(ctx) {
                     );
 
                     // ── the web pane: a card, not the desktop's browser chrome ──────────
-                    await view.tap('[data-testid="phone-title"]');
+                    await view.tap('[data-testid="phone-switcher-pill"]');
                     await view.waitFor(`document.querySelector('[data-testid="phone-pane-show-${String(webPane.id)}"]') !== null`, {
                         timeoutMs: 8000,
-                        label: 'the picker again'
+                        label: 'the switcher again'
                     });
                     await tapPhoneTarget(view, recorder, `[data-testid="phone-pane-show-${String(webPane.id)}"]`, "the web pane's row");
                     await view.waitFor(`document.querySelector('[data-testid="phone-web-card-${String(webPane.id)}"]') !== null`, {
@@ -35296,7 +35932,7 @@ function buildFlows(ctx) {
                     );
 
                     // ── the full layout: all three at once, the web one still a card ────
-                    await view.tap('[data-testid="phone-view-toggle"]');
+                    await phoneShowLayout(view, true);
                     await view.waitFor(`document.querySelector('[data-testid="pane-grid"]') !== null`, {
                         timeoutMs: 8000,
                         label: 'the full layout'
@@ -35312,22 +35948,22 @@ function buildFlows(ctx) {
                     await recorder.shot(view, 'phone-landing-layout');
                     recorder.check(
                         'the full layout draws every pane type at once, and the web pane is the same card there',
-                        layout.screen === 'layout' &&
+                        layout.mode === 'layout' &&
                             [...layout.bodies].sort().join(',') === [...workspacePanes].sort().join(',') &&
                             layoutCard === 'true/false',
-                        `screen=${String(layout.screen)} bodies=${layout.bodies.join(',')} webCard/webChrome=${layoutCard}`
+                        `mode=${String(layout.mode)} bodies=${layout.bodies.join(',')} webCard/webChrome=${layoutCard}`
                     );
-                    await view.tap('[data-testid="phone-view-toggle"]');
+                    await phoneShowLayout(view, false);
                     await view.waitFor(`document.querySelector('[data-testid="pane-grid"]') === null`, {
                         timeoutMs: 8000,
                         label: 'one pane again'
                     });
 
                     // ── back to the terminal: the bar comes back ────────────────────────
-                    await view.tap('[data-testid="phone-title"]');
+                    await view.tap('[data-testid="phone-switcher-pill"]');
                     await view.waitFor(`document.querySelector('[data-testid="phone-pane-show-${terminalPane}"]') !== null`, {
                         timeoutMs: 8000,
-                        label: 'the picker a third time'
+                        label: 'the switcher a third time'
                     });
                     await tapPhoneTarget(view, recorder, `[data-testid="phone-pane-show-${terminalPane}"]`, "the terminal's row");
                     await view.waitFor(`document.querySelector('[data-terminal-key-bar]') !== null`, {
@@ -35340,49 +35976,59 @@ function buildFlows(ctx) {
                         back.bodies.join(',') === terminalPane && back.keyBar === true,
                         `bodies=${back.bodies.join(',')} keyBar=${String(back.keyBar)}`
                     );
+                    /*
+                     * Device round 1: the terminal opens in COMPOSE mode (its composer on screen,
+                     * the bar there under Always, with the keyboard down), and the composer's ⌨ is
+                     * the way to type into it: RAW mode, the bar with Done. Done is compose again.
+                     */
+                    const landedTyping = await readPhoneTyping(view);
+                    recorder.check('the terminal opens in compose mode, the composer’s ⌨ on screen (device round 1)', landedTyping === 'compose', `data-phone-typing=${landedTyping}`);
+                    await phoneRawMode(view);
+                    await view.waitFor(`document.querySelector('[data-terminal-key="done"]') !== null`, { timeoutMs: 5000, label: 'raw mode’s Done' });
+                    recorder.check('⌨ is raw mode: the key bar with Done, and the composer gone', (await view.eval(`document.querySelector('[data-testid="phone-composer"]') === null`)) === true, 'raw mode');
+                    await phoneComposeMode(view);
+                    recorder.check('and Done is compose mode again, with the composer back', (await view.eval(`document.querySelector('[data-testid="phone-composer"]') !== null`)) === true, 'compose mode');
 
-                    // ── the picker's hosts are Home's hosts ─────────────────────────────
-                    await view.tap('[data-testid="phone-bar-host"]');
-                    await view.waitFor(`document.querySelector('[data-testid="phone-picker-hosts"]') !== null`, {
+                    // ── Back to the root it came from, and the place it forgets ─────────
+                    await view.tap('[data-testid="phone-back"]');
+                    await view.waitFor(`document.querySelector('[data-testid="phone-root"]') !== null`, {
                         timeoutMs: 8000,
-                        label: 'the picker at its Hosts level'
+                        label: 'the Workspaces root again'
                     });
-                    const pickerHosts = JSON.parse(
+                    const returned = await readShell();
+                    recorder.note(`back on the root: ${JSON.stringify(returned)}`);
+                    recorder.check(
+                        'Back returns to the Workspaces root, nothing is on screen, and the remembered place is forgotten (a root is a place too)',
+                        returned.screen === 'workspaces' && returned.bodies.length === 0 && returned.place === '(none)',
+                        `screen=${String(returned.screen)} bodies=${returned.bodies.join(',')} place=${String(returned.place)}`
+                    );
+                    const rootHosts = (await readRoots()).hosts.map((host) => host.key);
+
+                    // ── Settings' hosts are the root's hosts ────────────────────────────
+                    await view.tap('[data-testid="phone-workspaces-settings"]');
+                    await view.waitFor(`document.querySelector('[data-testid="phone-settings-hosts"]') !== null`, {
+                        timeoutMs: 8000,
+                        label: 'Settings'
+                    });
+                    const settingsHosts = JSON.parse(
                         String(
                             await view.eval(
-                                `JSON.stringify(Array.from(document.querySelectorAll('[data-testid="phone-picker-hosts"] [data-host-kind]')).map((el) => (el.getAttribute('data-testid') ?? '').slice('phone-host-'.length)))`
+                                `JSON.stringify(Array.from(document.querySelectorAll('[data-testid="phone-settings-hosts"] [data-host-kind]')).map((el) => (el.getAttribute('data-testid') ?? '').slice('phone-host-'.length)))`
                             )
                         )
                     );
-                    recorder.note(`the picker's hosts: ${JSON.stringify(pickerHosts)}`);
-                    await recorder.shot(view, 'phone-landing-drawer-tree');
-                    // Escape rather than a scrim tap: the card can cover the scrim's centre, where a tap lands.
-                    await view.key('Escape');
-                    await view.waitFor(`document.querySelector('[data-testid="phone-picker"]') === null`, {
-                        timeoutMs: 8000,
-                        label: 'the picker to close again'
-                    });
-
-                    // ── the way back Home, and the place it forgets ─────────────────────
-                    await view.tap('[data-testid="phone-open-landing"]');
-                    await view.waitFor(`document.querySelector('[data-testid="phone-landing"]') !== null`, {
-                        timeoutMs: 8000,
-                        label: 'Home again'
-                    });
-                    const returned = await readShell();
-                    recorder.note(`back Home: ${JSON.stringify(returned)}`);
+                    recorder.note(`Settings' hosts: ${JSON.stringify(settingsHosts)}`);
+                    await recorder.shot(view, 'phone-landing-settings');
                     recorder.check(
-                        'the header returns Home, nothing is on screen, and the remembered place is forgotten (Home is a place too)',
-                        returned.screen === 'landing' && returned.bodies.length === 0 && returned.place === '(none)',
-                        `screen=${String(returned.screen)} bodies=${returned.bodies.join(',')} place=${String(returned.place)}`
+                        "Settings and the Workspaces root list the same hosts in the same order",
+                        JSON.stringify(settingsHosts) === JSON.stringify(rootHosts) && rootHosts.length >= 1,
+                        `settings=${JSON.stringify(settingsHosts)} root=${JSON.stringify(rootHosts)}`
                     );
-                    const backOnLanding = await readHome();
-                    const homeHosts = backOnLanding.hosts.map((host) => host.key);
-                    recorder.check(
-                        "the picker's Hosts level and Home's pager list the same hosts in the same order",
-                        JSON.stringify(pickerHosts) === JSON.stringify(homeHosts) && homeHosts.length >= 1,
-                        `picker=${JSON.stringify(pickerHosts)} home=${JSON.stringify(homeHosts)}`
-                    );
+                    await view.tap('[data-testid="phone-settings-back"]');
+                    await view.waitFor(`document.querySelector('[data-testid="phone-settings"]') === null`, {
+                        timeoutMs: 8000,
+                        label: 'Settings to close'
+                    });
                 } finally {
                     await clearPhoneEmulation(view).catch(() => {});
                     // The roster this step found, restored: the panes it opened are its own.

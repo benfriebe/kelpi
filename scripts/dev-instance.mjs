@@ -200,6 +200,12 @@ const sandbox = {
         KELPID_SOCKET_PATH: socketPath,
         KELPID_TCP_PORT: String(controlPort),
         KELPID_DB_PATH: path.join(root, 'nex.db'),
+        // The phone registries default to the per-user data dir, which is the INSTALLED app's
+        // (`~/Library/Application Support/kelpid`): a candidate a phone paired with or subscribed
+        // to push on would read and rewrite the live app's devices and push subscriptions, and
+        // send its own alerts to the live app's phones. Its own state dir keeps them apart.
+        KELPID_DEVICES_PATH: path.join(root, 'devices.json'),
+        KELPID_PUSH_PATH: path.join(root, 'push.json'),
         KELPID_CONFIG_PATH: configPath,
         KELPID_GHOSTTY_CONFIG: ghosttyConfigPath,
         KELPID_HTTP_PORT: String(httpPort),

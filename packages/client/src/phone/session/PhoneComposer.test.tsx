@@ -1,0 +1,442 @@
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+import { PhoneComposer, SHIFT_TAB_BYTES, type PhoneComposerProps } from './PhoneComposer';
+import { composerKey, createComposerMemory, resetSharedComposerMemory, type ComposerMemory } from './composer-memory';
+import { STEER_WAIT_MS } from './composer-send';
+import { SESSION_PANE, createMemoryStorage, createSessionHost, type SessionHost, type SessionPaneFields } from './testing';
+
+const hosts: SessionHost[] = [];
+afterEach(() => {
+    cleanup();
+    for (const host of hosts.splice(0)) host.dispose();
+    resetSharedComposerMemory();
+});
+
+const instant = (): Promise<void> => Promise.resolve();
+
+function setup(fields: SessionPaneFields = { agentKind: 'claude' }, props: Partial<PhoneComposerProps> = {}) {
+    const host = createSessionHost(fields);
+    hosts.push(host);
+    const memory = props.memory ?? createComposerMemory({ storage: createMemoryStorage() });
+    const onSent = vi.fn();
+    const view = render(<PhoneComposer runtime={host.runtime} hostKey="origin" paneID={SESSION_PANE} memory={memory} sleep={instant} onSent={onSent} {...props} />);
+    const field = () => screen.getByTestId('phone-composer-field') as HTMLTextAreaElement;
+    const type = (text: string) => fireEvent.change(field(), { target: { value: text } });
+    const sends = () => host.commands().filter((payload) => payload['command'] === 'pane-send' || payload['command'] === 'pane-send-key');
+    return { host, memory, onSent, view, field, type, sends };
+}
+
+describe('the composer field', () => {
+    it('names the pane kind and is a prose field for an agent, a command field for a shell', () => {
+        const claude = setup({ agentKind: 'claude' });
+        expect(claude.field().placeholder).toBe('Reply to Claude');
+        expect(claude.field().getAttribute('enterkeyhint')).toBe('enter');
+        expect(claude.field().getAttribute('autocapitalize')).toBe('sentences');
+        expect(claude.field().getAttribute('autocorrect')).toBe('on');
+        // Under 16 px iOS zooms the page in when the field takes focus.
+        expect(claude.field().style.fontSize).toBe('16px');
+        cleanup();
+
+        const codex = setup({ agentKind: 'codex' });
+        expect(codex.field().placeholder).toBe('Message Codex');
+        cleanup();
+
+        const shell = setup({ agentKind: null });
+        expect(shell.field().placeholder).toBe('Run a command');
+        expect(shell.field().getAttribute('autocapitalize')).toBe('off');
+        expect(shell.field().getAttribute('autocorrect')).toBe('off');
+    });
+
+    it('lets Return make a new line and sends only from Send', async () => {
+        const h = setup();
+        h.type('first line');
+        fireEvent.keyDown(h.field(), { key: 'Enter' });
+        expect(h.sends()).toEqual([]);
+        expect((screen.getByTestId('phone-composer-send') as HTMLButtonElement).disabled).toBe(false);
+    });
+
+    it('focuses itself when asked to', () => {
+        const h = setup({ agentKind: 'claude' }, { autoFocus: true });
+        expect(document.activeElement).toBe(h.field());
+    });
+});
+
+describe('sending', () => {
+    it('pastes the text, presses Enter as its own key, then empties the field and forgets the draft', async () => {
+        const h = setup();
+        h.type('Open a PR, and pin the clock\n\n');
+        expect(h.memory.get(composerKey('origin', SESSION_PANE)).draft).toBe('Open a PR, and pin the clock\n\n');
+        fireEvent.click(screen.getByTestId('phone-composer-send'));
+        await waitFor(() => expect(h.onSent).toHaveBeenCalledWith({ text: 'Open a PR, and pin the clock', mode: 'send' }));
+        expect(h.sends()).toEqual([
+            { command: 'pane-send', target: SESSION_PANE, text: 'Open a PR, and pin the clock', bare: true },
+            { command: 'pane-send-key', target: SESSION_PANE, key: 'enter' }
+        ]);
+        expect(h.field().value).toBe('');
+        expect(h.memory.get(composerKey('origin', SESSION_PANE))).toMatchObject({ draft: '', sending: null, sent: ['Open a PR, and pin the clock'] });
+    });
+
+    it('sends nothing for a blank field', () => {
+        const h = setup();
+        h.type('   \n ');
+        expect((screen.getByTestId('phone-composer-send') as HTMLButtonElement).disabled).toBe(true);
+        fireEvent.click(screen.getByTestId('phone-composer-send'));
+        expect(h.sends()).toEqual([]);
+    });
+
+    it('puts a refused message back in the field and says why', async () => {
+        const h = setup();
+        h.host.answer((payload) => (payload['command'] === 'pane-send' ? { ok: false, error: 'pane not found' } : { ok: true }));
+        h.type('use the paddock colour');
+        fireEvent.click(screen.getByTestId('phone-composer-send'));
+        await waitFor(() => expect(screen.getByTestId('phone-composer-notice').textContent).toBe('Not sent: pane not found.'));
+        expect(h.field().value).toBe('use the paddock colour');
+        expect(h.memory.get(composerKey('origin', SESSION_PANE))).toMatchObject({ draft: 'use the paddock colour', sending: null, sent: [] });
+        expect(h.onSent).not.toHaveBeenCalled();
+    });
+
+    it('puts the text back, in front of anything typed since, when the link drops mid-send', async () => {
+        const h = setup();
+        h.host.answer(() => 'hang');
+        h.type('first message');
+        fireEvent.click(screen.getByTestId('phone-composer-send'));
+        await waitFor(() => expect(screen.getByTestId('phone-composer-notice').textContent).toBe('Sending…'));
+        // Written down before it left the field: a page killed now keeps it.
+        expect(h.memory.get(composerKey('origin', SESSION_PANE)).sending).toBe('first message');
+        h.type('typed while it was sending');
+        act(() => h.host.socket.serverClose());
+        await waitFor(() => expect(screen.getByTestId('phone-composer-notice').textContent).toMatch(/may have reached the pane/));
+        expect(h.field().value).toBe('first message\n\ntyped while it was sending');
+        expect(h.sends().filter((payload) => payload['command'] === 'pane-send-key')).toEqual([]);
+    });
+
+    it('sends once however fast Send is tapped twice', async () => {
+        const h = setup();
+        h.type('only once');
+        const send = screen.getByTestId('phone-composer-send');
+        // Both taps in one batch, before React re-renders and disables the button.
+        act(() => {
+            send.click();
+            send.click();
+        });
+        await waitFor(() => expect(h.onSent).toHaveBeenCalledTimes(1));
+        expect(h.sends().filter((payload) => payload['command'] === 'pane-send')).toHaveLength(1);
+    });
+
+    it('waits on a send still in flight when mounted again, and never offers the text twice', async () => {
+        const memory = createComposerMemory({ storage: createMemoryStorage() });
+        const h = setup({ agentKind: 'claude' }, { memory });
+        let release: (reply: Record<string, unknown>) => void = () => {};
+        h.host.answer((payload) => (payload['command'] === 'pane-send' ? new Promise((resolve) => (release = resolve)) : { ok: true }));
+        h.type('sent from the first composer');
+        fireEvent.click(screen.getByTestId('phone-composer-send'));
+        await waitFor(() => expect(screen.getByTestId('phone-composer-notice').textContent).toBe('Sending…'));
+
+        // The shell swaps views mid-send: a new composer for the same pane.
+        h.view.unmount();
+        render(<PhoneComposer runtime={h.host.runtime} hostKey="origin" paneID={SESSION_PANE} memory={memory} sleep={instant} />);
+        expect(h.field().value).toBe('');
+        expect(screen.getByTestId('phone-composer-notice').textContent).toBe('Sending…');
+
+        act(() => release({ ok: true }));
+        await waitFor(() => expect(screen.queryByTestId('phone-composer-notice')).toBeNull());
+        expect(h.field().value).toBe('');
+        expect(memory.get(composerKey('origin', SESSION_PANE))).toMatchObject({ draft: '', sending: null, sent: ['sent from the first composer'] });
+        expect(h.sends().filter((payload) => payload['command'] === 'pane-send')).toHaveLength(1);
+    });
+
+    it('puts a failed send back in the composer mounted since, with what was typed there', async () => {
+        const memory = createComposerMemory({ storage: createMemoryStorage() });
+        const h = setup({ agentKind: 'claude' }, { memory });
+        h.host.answer(() => 'hang');
+        h.type('first');
+        fireEvent.click(screen.getByTestId('phone-composer-send'));
+        await waitFor(() => expect(screen.getByTestId('phone-composer-notice').textContent).toBe('Sending…'));
+        h.view.unmount();
+        render(<PhoneComposer runtime={h.host.runtime} hostKey="origin" paneID={SESSION_PANE} memory={memory} sleep={instant} />);
+        h.type('second');
+        act(() => h.host.socket.serverClose());
+        await waitFor(() => expect(h.field().value).toBe('first\n\nsecond'));
+        expect(screen.getByTestId('phone-composer-notice').textContent).toMatch(/may have reached the pane/);
+        expect(memory.get(composerKey('origin', SESSION_PANE))).toMatchObject({ draft: 'first\n\nsecond', sending: null, notice: null });
+    });
+
+    it('keeps the reason a send failed for when the person comes back to the pane', async () => {
+        const memory = createComposerMemory({ storage: createMemoryStorage() });
+        const h = setup({ agentKind: 'claude' }, { memory });
+        h.host.answer(() => 'hang');
+        h.type('sent, then I left');
+        fireEvent.click(screen.getByTestId('phone-composer-send'));
+        await waitFor(() => expect(screen.getByTestId('phone-composer-notice').textContent).toBe('Sending…'));
+        // Off to another pane; the link drops while nobody is looking at this one.
+        h.view.unmount();
+        act(() => h.host.socket.serverClose());
+        await waitFor(() => expect(memory.get(composerKey('origin', SESSION_PANE)).sending).toBeNull());
+
+        render(<PhoneComposer runtime={h.host.runtime} hostKey="origin" paneID={SESSION_PANE} memory={memory} sleep={instant} />);
+        expect(h.field().value).toBe('sent, then I left');
+        expect(screen.getByTestId('phone-composer-notice').textContent).toMatch(/may have reached the pane/);
+        // Shown once: taken from the memory.
+        expect(memory.get(composerKey('origin', SESSION_PANE)).notice).toBeNull();
+    });
+
+    it('offers Enter on return to a pane whose message was typed but not submitted', async () => {
+        const memory = createComposerMemory({ storage: createMemoryStorage() });
+        const h = setup({ agentKind: 'claude' }, { memory });
+        let release: (reply: Record<string, unknown>) => void = () => {};
+        h.host.answer((payload) => (payload['key'] === 'enter' ? new Promise((resolve) => (release = resolve)) : { ok: true }));
+        h.type('typed, not submitted');
+        fireEvent.click(screen.getByTestId('phone-composer-send'));
+        await waitFor(() => expect(h.sends().at(-1)).toMatchObject({ key: 'enter' }));
+        h.view.unmount();
+        act(() => release({ ok: false, error: 'busy' }));
+        await waitFor(() => expect(memory.get(composerKey('origin', SESSION_PANE)).notice?.pressEnter).toBe(true));
+
+        render(<PhoneComposer runtime={h.host.runtime} hostKey="origin" paneID={SESSION_PANE} memory={memory} sleep={instant} />);
+        expect(h.field().value).toBe('');
+        expect(screen.getByTestId('phone-composer-press-enter')).toBeTruthy();
+    });
+
+    it('sends nothing while the link is down, and keeps the text in the field', async () => {
+        const h = setup();
+        act(() => h.host.socket.serverClose());
+        h.type('wait for the link');
+        fireEvent.click(screen.getByTestId('phone-composer-send'));
+        expect(screen.getByTestId('phone-composer-notice').textContent).toBe('Not connected to the host. Nothing was sent.');
+        expect(h.field().value).toBe('wait for the link');
+        expect(h.sends()).toEqual([]);
+        expect(h.memory.get(composerKey('origin', SESSION_PANE))).toMatchObject({ draft: 'wait for the link', sending: null });
+    });
+
+    it('keeps a message whose Enter failed out of the field, and offers Enter', async () => {
+        const h = setup();
+        h.host.answer((payload) => (payload['command'] === 'pane-send-key' && payload['key'] === 'enter' && h.sends().length < 3 ? { ok: false, error: 'busy' } : { ok: true }));
+        h.type('half sent');
+        fireEvent.click(screen.getByTestId('phone-composer-send'));
+        await waitFor(() => expect(screen.getByTestId('phone-composer-notice').textContent).toMatch(/Typed into the pane, but Enter did not go through/));
+        // In the pane already: sending it again would type it twice. ↑ still has it.
+        expect(h.field().value).toBe('');
+        expect(h.memory.get(composerKey('origin', SESSION_PANE)).sent).toEqual(['half sent']);
+        fireEvent.click(screen.getByTestId('phone-composer-press-enter'));
+        await waitFor(() => expect(h.sends().at(-1)).toEqual({ command: 'pane-send-key', target: SESSION_PANE, key: 'enter' }));
+        await waitFor(() => expect(screen.queryByTestId('phone-composer-notice')).toBeNull());
+    });
+});
+
+describe('drafts', () => {
+    it('keeps a draft per pane across a reload, and never mixes two hosts', () => {
+        const memory = createComposerMemory({ storage: createMemoryStorage() });
+        const first = setup({ agentKind: 'claude' }, { memory });
+        first.type('half a thought');
+        first.view.unmount();
+
+        const again = setup({ agentKind: 'claude' }, { memory });
+        expect(again.field().value).toBe('half a thought');
+        again.view.rerender(<PhoneComposer runtime={again.host.runtime} hostKey="phone:studio" paneID={SESSION_PANE} memory={memory} sleep={instant} />);
+        expect(again.field().value).toBe('');
+    });
+
+    it('survives a real reload through localStorage', () => {
+        const first = setup({ agentKind: 'claude' }, { memory: undefined });
+        first.type('kept in localStorage');
+        first.view.unmount();
+        resetSharedComposerMemory();
+        const again = setup({ agentKind: 'claude' }, { memory: undefined });
+        expect(again.field().value).toBe('kept in localStorage');
+    });
+
+    it('brings back a message a dead page was sending, with a note to check the pane', () => {
+        const memory = createComposerMemory({ storage: createMemoryStorage() });
+        // The page sent one message, the person kept typing, and the page died.
+        memory.beginSend(composerKey('origin', SESSION_PANE), 'the one in flight');
+        memory.setDraft(composerKey('origin', SESSION_PANE), 'the next thought');
+        const h = setup({ agentKind: 'claude' }, { memory });
+        expect(h.field().value).toBe('the one in flight\n\nthe next thought');
+        expect(screen.getByTestId('phone-composer-notice').textContent).toBe('Kelpi closed while this was sending. Check the pane before sending it again.');
+        expect(memory.get(composerKey('origin', SESSION_PANE)).sending).toBeNull();
+    });
+});
+
+describe('while the agent works', () => {
+    it('offers Stop with an empty field: Esc for an agent', async () => {
+        const h = setup({ agentKind: 'claude', status: 'running' });
+        expect(screen.queryByTestId('phone-composer-send')).toBeNull();
+        expect(screen.getByTestId('phone-composer').getAttribute('data-layout')).toBe('stop');
+        fireEvent.click(screen.getByTestId('phone-composer-stop'));
+        await waitFor(() => expect(h.sends()).toEqual([{ command: 'pane-send-key', target: SESSION_PANE, key: 'escape' }]));
+    });
+
+    it('stops a shell with ⌃C', async () => {
+        const h = setup({ agentKind: null, status: 'running' });
+        fireEvent.click(screen.getByTestId('phone-composer-stop'));
+        await waitFor(() => expect(h.sends()).toEqual([{ command: 'pane-send-key', target: SESSION_PANE, key: 'ctrl-c' }]));
+    });
+
+    it('offers Steer now and Queue once there is text, says when Queue is read, and Queue sends at once', async () => {
+        const h = setup({ agentKind: 'claude', status: 'running' });
+        h.type('also check the labels in dark mode');
+        expect(screen.getByTestId('phone-composer').getAttribute('data-layout')).toBe('steer-or-queue');
+        expect(screen.getByTestId('phone-composer-steer').textContent).toBe('Steer now');
+        // Not "for next turn": Claude Code can absorb a queued message mid-turn.
+        expect(screen.getByTestId('phone-composer-queue').textContent).toBe('Queue');
+        expect(screen.getByTestId('phone-composer-queue-help').textContent).toBe('Claude reads it at its next step');
+        expect(screen.getByTestId('phone-composer-queue').getAttribute('aria-describedby')).toBe(screen.getByTestId('phone-composer-queue-help').id);
+        fireEvent.click(screen.getByTestId('phone-composer-queue'));
+        await waitFor(() => expect(h.onSent).toHaveBeenCalledWith({ text: 'also check the labels in dark mode', mode: 'queue' }));
+        expect(h.sends().map((payload) => payload['command'])).toEqual(['pane-send', 'pane-send-key']);
+        expect(screen.getByTestId('phone-composer-notice').textContent).toBe('Queued for Claude');
+    });
+
+    it('steers: Esc, then the message as soon as the agent stops', async () => {
+        // The steer timeout never fires here, so only the status change can end the wait.
+        const h = setup({ agentKind: 'claude', status: 'running' }, { sleep: (ms) => (ms === STEER_WAIT_MS ? new Promise(() => {}) : Promise.resolve()) });
+        h.type('use the paddock colour instead');
+        fireEvent.click(screen.getByTestId('phone-composer-steer'));
+        await waitFor(() => expect(screen.getByTestId('phone-composer-notice').textContent).toBe('Waiting for Claude to stop…'));
+        expect(h.sends()).toEqual([{ command: 'pane-send-key', target: SESSION_PANE, key: 'escape' }]);
+        h.host.setPane({ status: 'waitingForInput' });
+        await waitFor(() => expect(h.onSent).toHaveBeenCalledWith({ text: 'use the paddock colour instead', mode: 'steer' }));
+        expect(h.sends().map((payload) => payload['key'] ?? payload['text'])).toEqual(['escape', 'use the paddock colour instead', 'enter']);
+    });
+
+    it('steers after 1.5 s when the agent never reports stopping (Claude fires no hook on Esc)', async () => {
+        const waited: number[] = [];
+        const h = setup({ agentKind: 'claude', status: 'running' }, { sleep: (ms) => (waited.push(ms), Promise.resolve()) });
+        h.type('stop and do this instead');
+        fireEvent.click(screen.getByTestId('phone-composer-steer'));
+        await waitFor(() => expect(h.onSent).toHaveBeenCalled());
+        expect(waited).toContain(STEER_WAIT_MS);
+        expect(h.sends().map((payload) => payload['key'] ?? payload['text'])).toEqual(['escape', 'stop and do this instead', 'enter']);
+    });
+});
+
+describe('the accessory row', () => {
+    it('shows while the field has focus, and sends Esc and ⌃C straight to the pane', async () => {
+        const h = setup();
+        expect(screen.queryByTestId('phone-composer-accessory')).toBeNull();
+        act(() => h.field().focus());
+        expect(screen.getByTestId('phone-composer-accessory')).toBeTruthy();
+        fireEvent.click(screen.getByTestId('phone-composer-key-esc'));
+        fireEvent.click(screen.getByTestId('phone-composer-key-ctrl-c'));
+        await waitFor(() => expect(h.sends().map((payload) => payload['key'])).toEqual(['escape', 'ctrl-c']));
+        act(() => h.field().blur());
+        expect(screen.queryByTestId('phone-composer-accessory')).toBeNull();
+    });
+
+    it('types / and @ into the draft at the caret', () => {
+        const h = setup();
+        h.type('look at  please');
+        act(() => h.field().focus());
+        h.field().setSelectionRange(8, 8);
+        fireEvent.click(screen.getByTestId('phone-composer-key-at'));
+        expect(h.field().value).toBe('look at @ please');
+        expect(h.field().selectionStart).toBe(9);
+        h.type('');
+        fireEvent.click(screen.getByTestId('phone-composer-key-slash'));
+        expect(h.field().value).toBe('/');
+        expect(h.sends()).toEqual([]);
+    });
+
+    it('sends ⇧⇥ as the daemon\'s shift-tab key, which needs no attached terminal', async () => {
+        const writes: string[] = [];
+        const h = setup({ agentKind: 'claude' }, { writeRaw: (bytes) => (writes.push(bytes), true) });
+        act(() => h.field().focus());
+        fireEvent.click(screen.getByTestId('phone-composer-key-shift-tab'));
+        await waitFor(() => expect(h.sends()).toEqual([{ command: 'pane-send-key', target: SESSION_PANE, key: 'shift-tab' }]));
+        // The raw stream is the fallback only.
+        expect(writes).toEqual([]);
+        expect(screen.queryByTestId('phone-composer-notice')).toBeNull();
+    });
+
+    it('falls back to the pane stream for a daemon that does not know shift-tab, and says so when there is none', async () => {
+        const writes: string[] = [];
+        const old = setup({ agentKind: 'claude' }, { writeRaw: (bytes) => (writes.push(bytes), true) });
+        old.host.answer((payload) => (payload['key'] === 'shift-tab' ? { ok: false, error: "unknown key 'shift-tab' (valid: enter, return)" } : { ok: true }));
+        act(() => old.field().focus());
+        fireEvent.click(screen.getByTestId('phone-composer-key-shift-tab'));
+        await waitFor(() => expect(writes).toEqual([SHIFT_TAB_BYTES]));
+        cleanup();
+
+        const h = setup();
+        h.host.answer((payload) => (payload['key'] === 'shift-tab' ? { ok: false, error: "unknown key 'shift-tab'" } : { ok: true }));
+        act(() => h.field().focus());
+        fireEvent.click(screen.getByTestId('phone-composer-key-shift-tab'));
+        await waitFor(() => expect(screen.getByTestId('phone-composer-notice').textContent).toBe('Open the Terminal view to send ⇧⇥.'));
+    });
+
+    it('says why ⇧⇥ did not go through when the host refuses it for another reason', async () => {
+        const writes: string[] = [];
+        const h = setup({ agentKind: 'claude' }, { writeRaw: (bytes) => (writes.push(bytes), true) });
+        h.host.answer(() => ({ ok: false, error: 'no pane with UUID' }));
+        act(() => h.field().focus());
+        fireEvent.click(screen.getByTestId('phone-composer-key-shift-tab'));
+        await waitFor(() => expect(screen.getByTestId('phone-composer-notice').textContent).toBe('⇧⇥ did not go through: no pane with UUID.'));
+        expect(writes).toEqual([]);
+    });
+
+    it('recalls the last messages with ↑ into an empty field, and never over a draft', () => {
+        const memory = createComposerMemory({ storage: createMemoryStorage() });
+        const key = composerKey('origin', SESSION_PANE);
+        for (const text of ['first', 'second']) {
+            memory.beginSend(key, text);
+            memory.sendSucceeded(key, text);
+        }
+        const h = setup({ agentKind: 'claude' }, { memory });
+        act(() => h.field().focus());
+        fireEvent.click(screen.getByTestId('phone-composer-key-recall'));
+        expect(h.field().value).toBe('second');
+        fireEvent.click(screen.getByTestId('phone-composer-key-recall'));
+        expect(h.field().value).toBe('first');
+        h.type('my own words');
+        expect((screen.getByTestId('phone-composer-key-recall') as HTMLButtonElement).disabled).toBe(true);
+        fireEvent.click(screen.getByTestId('phone-composer-key-recall'));
+        expect(h.field().value).toBe('my own words');
+    });
+
+    it('recalls with the ↑ key in an empty field, and ↓ walks back to empty', () => {
+        const memory = createComposerMemory({ storage: createMemoryStorage() });
+        const key = composerKey('origin', SESSION_PANE);
+        memory.beginSend(key, 'only one');
+        memory.sendSucceeded(key, 'only one');
+        const h = setup({ agentKind: 'claude' }, { memory });
+        fireEvent.keyDown(h.field(), { key: 'ArrowUp' });
+        expect(h.field().value).toBe('only one');
+        fireEvent.keyDown(h.field(), { key: 'ArrowDown' });
+        expect(h.field().value).toBe('');
+    });
+});
+
+describe('holding the send', () => {
+    it('keeps the field usable but sends nothing while held, and says why', async () => {
+        const h = setup({ agentKind: 'claude' }, { holdSend: 'Waiting for Claude to leave the prompt…' });
+        h.type('use the paddock colour');
+        expect(screen.getByTestId('phone-composer-notice').textContent).toBe('Waiting for Claude to leave the prompt…');
+        expect((screen.getByTestId('phone-composer-send') as HTMLButtonElement).disabled).toBe(true);
+        fireEvent.click(screen.getByTestId('phone-composer-send'));
+        fireEvent.keyDown(h.field(), { key: 'Enter', metaKey: true });
+        expect(h.sends()).toEqual([]);
+
+        h.view.rerender(<PhoneComposer runtime={h.host.runtime} hostKey="origin" paneID={SESSION_PANE} memory={h.memory} sleep={instant} holdSend={null} />);
+        expect(screen.queryByTestId('phone-composer-notice')).toBeNull();
+        fireEvent.click(screen.getByTestId('phone-composer-send'));
+        await waitFor(() => expect(h.sends().map((payload) => payload['command'])).toEqual(['pane-send', 'pane-send-key']));
+    });
+
+    it('holds Steer and Queue too while the agent works', () => {
+        const h = setup({ agentKind: 'claude', status: 'running' }, { holdSend: 'Waiting' });
+        h.type('later');
+        expect((screen.getByTestId('phone-composer-steer') as HTMLButtonElement).disabled).toBe(true);
+        expect((screen.getByTestId('phone-composer-queue') as HTMLButtonElement).disabled).toBe(true);
+    });
+});
+
+describe('what Queue says', () => {
+    it('names who reads a queued message, and what a shell does with it', () => {
+        setup({ agentKind: 'codex', status: 'running' }).type('next');
+        expect(screen.getByTestId('phone-composer-queue-help').textContent).toBe('Codex reads it at its next step');
+        cleanup();
+        setup({ agentKind: null, status: 'running' }).type('y');
+        expect(screen.getByTestId('phone-composer-queue-help').textContent).toBe('The running command gets it');
+    });
+});

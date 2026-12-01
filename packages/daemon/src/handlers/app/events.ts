@@ -17,12 +17,17 @@
  * (`./agent-events.ts`), whether or not a desktop notification is shown. `resume` (#483) is the
  * exception: it fires on every tool call and is the same turn carrying on, so it publishes none;
  * plugins see the status it changes as `state.changed`'s `agent-status-changed`.
+ *
+ * A notification's broadcast also hands the phone push the facts it words itself from
+ * (`pushFacts`, `push/words.ts`): the workspace is named in its title, and a permission prompt's
+ * body says what the prompt asks. The broadcast, and so every window's banner, is unchanged.
  */
 
-import { notificationDecision, type AgentEvent } from '@kelpi/core/agent';
+import { notificationDecision, type AgentEvent, type AgentKind } from '@kelpi/core/agent';
 import type { WsNotificationKind } from '@kelpi/protocol';
 
 import { dualFirePrimary, isDualFire } from '../../control/dual-fire.js';
+import type { PushFacts } from '../../push/words.js';
 import { findPaneAnywhere, workspaceByID } from '../../store/index.js';
 import { createAgentHookQueue, type AgentHookMessage } from './agent-events.js';
 import { dispatchAgentEvent } from './agent-turns.js';
@@ -41,6 +46,25 @@ const NOTIFICATION_KIND: Readonly<Record<'stop' | 'agentNotification' | 'error',
 /** Dedup identity preserved from the Swift app: a re-post replaces the pane's previous one. */
 export function notificationDedupeKey(paneID: string): string {
     return `kelpi-${paneID}`;
+}
+
+/** Claude's `notification_type` for "Claude needs your permission to use <tool>". */
+export const PERMISSION_PROMPT_NOTIFICATION_TYPE = 'permission_prompt';
+
+/**
+ * What the phone push of this event's notification may say beyond the event (agent-lifecycle.md
+ * §7.8): the pane's agent, and, for Claude's permission prompt only, what the open prompt asks.
+ * The type is what ties the two: a pane with no PostToolUse `resume` keeps an answered prompt
+ * open until the turn ends, so any other notification in the same turn (an elicitation, a
+ * sign-in) would otherwise be described as that older prompt. Read after the dispatch, which
+ * leaves a permission prompt's request open (`machine.ts`, `notification`).
+ */
+function pushFacts(paneID: string, event: AgentEvent, agent: AgentKind | null, deps: AppDeps): PushFacts {
+    const ask =
+        event.type === 'notification' && event.notificationType === PERMISSION_PROMPT_NOTIFICATION_TYPE
+            ? deps.agentTurns.openAsk(paneID)
+            : null;
+    return { agent, ask };
 }
 
 /** True when the store applied the event (false for a muted, unknown or unowned pane). */
@@ -88,17 +112,21 @@ export function applyAgentEvent(
         // and one posted while the pane runs (a sign-in notice, background work) do not count,
         // so the reminder still comes once the user walks away from the finished turn.
         if (!decision.observersOnly && preview.state.status === 'waitingForInput') deps.agentTurns.bannerPosted(paneID);
-        ctx.broadcast({
-            type: 'notification',
-            kind: NOTIFICATION_KIND[pending.source],
-            paneID,
-            workspaceID: workspace.id,
-            // A null title means "pane title, falling back to the workspace name".
-            title: pending.title ?? location.pane.title ?? workspace.name,
-            body: pending.body,
-            dedupeKey: notificationDedupeKey(paneID),
-            ...audience
-        });
+        ctx.broadcast(
+            {
+                type: 'notification',
+                kind: NOTIFICATION_KIND[pending.source],
+                paneID,
+                workspaceID: workspace.id,
+                // A null title means "pane title, falling back to the workspace name".
+                title: pending.title ?? location.pane.title ?? workspace.name,
+                body: pending.body,
+                dedupeKey: notificationDedupeKey(paneID),
+                ...audience
+            },
+            // The phone push's own words (`push/words.ts`); the broadcast above is unchanged.
+            { push: pushFacts(paneID, event, preview.state.agentKind, deps) }
+        );
     }
     if (decision.shouldBounce) {
         ctx.broadcast({ type: ATTENTION_EVENT, paneID, workspaceID: workspace.id, ...audience });

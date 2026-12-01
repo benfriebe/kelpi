@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { buildTerminalLab } from '../build-terminal-lab.mjs';
 import { makeSandbox, startDaemon, waitForHealthz, makeCli, PROTOCOL_VERSION, WS_PROTOCOL_VERSION } from '../ui-audit/lib/stack.mjs';
-import { daemonIDFromSandbox, phoneRevealWorkspace, phoneToLanding, restoreBundledSlots } from '../ui-audit/lib/workbench.mjs';
+import { daemonIDFromSandbox, phoneRevealWorkspace, phoneToRoot, restoreBundledSlots } from '../ui-audit/lib/workbench.mjs';
 
 export const covers = ['examples/plugins/terminal-lab/', 'packages/plugin-sdk/', 'packages/client/src/features/',
     'packages/client/src/plugins/', 'packages/client/src/connection/pty.ts', 'packages/client/src/terminal/',
@@ -17,7 +17,7 @@ const frame = id => `[data-testid="plugin-view-${id}"] iframe`;
 const normal = value => value.replaceAll('\r', '').split('\n').map(line => line.trimEnd()).join('\n').trimEnd();
 const ptyFrame = (type, paneID, payload) => Buffer.concat([Buffer.from([type]), Buffer.from(paneID.replaceAll('-', ''), 'hex'), payload]);
 
-export default async function ({ page, cli, sandbox, rec, d, harness, sleep }) {
+export default async function ({ page, cli, sandbox, rec, d, harness, shell, sleep }) {
     await page.watchFrames();
     const packagePath = await buildTerminalLab(repoRoot);
     const builtFiles = ['packages/daemon/dist/kelpid.js', 'packages/cli/dist/kelpi.js', 'packages/client/dist/index.html', 'packages/plugin-sdk/browser.js', 'examples/plugins/terminal-lab/ui/bundle.js', 'examples/plugins/terminal-lab/ui/bundle.css', 'scripts/fixtures/plugin-terminal.cjs', 'scripts/scenarios/plugin-terminal-features.mjs', ...fs.readdirSync(path.join(repoRoot, 'packages/client/dist/assets')).filter(file => /\.(js|css)$/.test(file)).map(file => `packages/client/dist/assets/${file}`)];
@@ -95,6 +95,20 @@ export default async function ({ page, cli, sandbox, rec, d, harness, sleep }) {
             try { const p = await point(id); await page.clickAt(p.x, p.y); return await inside(id, `document.activeElement === terminalLab.terminal.textarea`); } catch { return false; }
         }, { ceilingMs: 5000 });
         if (!focused) throw new Error('Real pointer input did not focus Terminal Lab');
+    };
+    /*
+     * A press into the host page (a chip, a field, a phone control), with the window in front.
+     *
+     * In the shipped window a run's window can go to the background mid-run (its owner moved to
+     * another app), and the page's activation click (#339, `client/src/app/activation-click.ts`)
+     * then takes the next host-page press as the click that brings it forward, and presses nothing.
+     * The take-size-control chip below is where that bit: its press vanished and the check failed on
+     * `main` as on the phone branch. `bringWindowForward` (driver.mjs) has the measurement; it does
+     * nothing in a lane. Presses into Terminal Lab's own frame (`focus`, `point`) need none of this.
+     */
+    const press = async (selector, what) => {
+        await d.bringWindowForward(page, harness, shell, { what, note: message => rec.note(message) });
+        return page.click(selector);
     };
     /**
      * The focus state the two clipboard chords need, recorded and repaired: `driver.mjs`.
@@ -238,7 +252,7 @@ export default async function ({ page, cli, sandbox, rec, d, harness, sleep }) {
         await inside(local.paneID, `terminalLab.session.resize(51, 17); true`); await sleep(150);
         rec.check('plugin resize cannot override another native connection owning PTY geometry', state(local).cols === 73 && state(local).rows === 19 && alive(local));
         if (!await d.settleDom(page, `document.querySelector('[data-testid="take-size-control"]')`)) throw new Error('Native size control affordance did not appear');
-        await page.click('[data-testid="take-size-control"]');
+        await press('[data-testid="take-size-control"]', 'the take-size-control chip');
         await page.send('Emulation.setDeviceMetricsOverride', { width: 900, height: 650, deviceScaleFactor: 1, mobile: false });
         rec.check('native size control returns ownership to the plugin renderer window', await d.settle(() => state(local).cols !== 73 && state(local).rows !== 19) && await d.settleDom(page, `!document.querySelector('[data-testid="take-size-control"]')`) && alive(local) && await sameScreen(local, 'SWITCH-BURST-COMPLETE'));
         observer.close(); sizeObserver = null;
@@ -294,14 +308,14 @@ export default async function ({ page, cli, sandbox, rec, d, harness, sleep }) {
         await page.key('KeyF', { key: 'f', modifiers: d.MOD.meta });
         const search = `[data-testid="pane-search-input-${local.paneID}"]`;
         if (!await d.settleDom(page, `document.querySelector(${JSON.stringify(search)})`)) throw new Error('Native terminal search did not open from the renderer');
-        await page.click(search); await page.insertText('SEARCH-ANCHOR');
+        await press(search, 'the search field'); await page.insertText('SEARCH-ANCHOR');
         if (!await d.settleDom(page, `document.querySelector('[data-testid="pane-search-count-${local.paneID}"]')?.textContent?.includes('/1')`)) rec.note('Search counter: ' + await page.eval(`document.querySelector('[data-testid="pane-search-${local.paneID}"]')?.textContent`));
         await page.key('Enter', { key: 'Enter' });
         rec.check('native terminal search reveals and selects a plugin-rendered hit', await check(local.paneID, `terminalLab.terminal.getSelection() === 'SEARCH-ANCHOR'`));
         const reveal = await inside(local.paneID, `terminalLab.presentation.reveal?.seq`);
         await page.key('Enter', { key: 'Enter' });
         rec.check('repeating the same search hit delivers a fresh reveal action', await check(local.paneID, `terminalLab.presentation.reveal?.seq !== ${JSON.stringify(reveal)} && terminalLab.terminal.getSelection() === 'SEARCH-ANCHOR'`));
-        await page.click(`[data-testid="pane-search-close-${local.paneID}"]`);
+        await press(`[data-testid="pane-search-close-${local.paneID}"]`, 'the search bar\'s close');
 
         rec.note('Local workspace/zoom eviction follows the bundled mounting policy. Remote desktop zoom keeps hidden renderers attached; remote phone mode changes reattach. Each path preserves the daemon-owned process.');
         await cli.ok(['pane', 'split', '--target', local.paneID, '--direction', 'horizontal']);
@@ -357,7 +371,7 @@ export default async function ({ page, cli, sandbox, rec, d, harness, sleep }) {
         let editorStarted = false;
         for (let attempt = 0; attempt < 3 && !editorStarted; attempt += 1) {
             if (attempt > 0) rec.note(`the external-editor control did not start $EDITOR; pressing it again (attempt ${String(attempt + 1)})`);
-            await page.click(`[data-testid="open-external-editor-${editorPane.id}"]`);
+            await press(`[data-testid="open-external-editor-${editorPane.id}"]`, 'the external-editor control');
             editorStarted = await d.settle(() => state(editor)?.pid > 0, { ceilingMs: 12_000 });
             if (!editorStarted && !await d.settleDom(page, `document.querySelector('[data-testid="open-external-editor-${editorPane.id}"]')`, { ceilingMs: 3_000 })) break;
         }
@@ -437,6 +451,10 @@ export default async function ({ page, cli, sandbox, rec, d, harness, sleep }) {
         // desktop layout at 390px and remount into the phone one frame later, on the path already
         // under test. This order has no transient at the natural 1280x820 lane window, whose narrow
         // side is 820, and the wait below is what keeps that true for a window that is shorter.
+        // The phone's key bar is Auto by default: it shows only for raw typing (the terminal holding
+        // the caret with a software keyboard up), and a lane window has no software keyboard. This
+        // half drives the bar's keys, which is Always's rule (Settings ▸ Terminal on this phone).
+        await page.eval(`(() => { localStorage.setItem('kelpi.phone.key-bar', 'always'); window.dispatchEvent(new StorageEvent('storage', { key: 'kelpi.phone.key-bar' })); return true; })()`);
         await page.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 });
         await page.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
         /*
@@ -461,7 +479,7 @@ export default async function ({ page, cli, sandbox, rec, d, harness, sleep }) {
         const tapPhone = async (selector, what) => {
             await phoneAlive(what);
             if (!await d.settleDom(page, `document.querySelector(${JSON.stringify(selector)})`)) throw new Error(`the phone shell never showed ${what}`);
-            await page.click(selector);
+            await press(selector, what);
         };
         // And wait for the answer rather than assuming the frame, which is what makes the order of
         // the two emulation calls above stop mattering: `bindFormFactorAttribute` publishes the
@@ -471,18 +489,32 @@ export default async function ({ page, cli, sandbox, rec, d, harness, sleep }) {
         if (!await d.settleDom(page, `document.documentElement.dataset.formFactor === 'phone'`))
             throw new Error('the window never resolved to the phone form factor');
         const phoneRow = `[data-testid="phone-shell"] [data-workspace-id="${remote.workspaceID}"]`;
-        // Home shows one host's workspaces: page it to the host that holds this one.
+        // The Workspaces root lists every host's workspaces: bring this one's row on screen.
         await phoneRevealWorkspace(page, d, remote.workspaceID);
-        const viewToggle = '[data-testid="phone-view-toggle"]';
+        const pill = '[data-testid="phone-switcher-pill"]';
+        const showLayout = '[data-testid="phone-switcher-show-layout"]';
+        const layoutDone = '[data-testid="phone-layout-done"]';
         await tapPhone(phoneRow, 'the remote workspace row');
         rec.check('phone remote workspace mounts the same replacement contract', await ready(remote.paneID) && alive(remote));
-        await tapPhone(viewToggle, 'its view toggle'); if (!await ready(remote.paneID)) throw new Error('Phone layout renderer did not attach');
-        await tapPhone(viewToggle, 'its view toggle');
+        await tapPhone(pill, 'its switcher pill');
+        // Device round 1: the switcher's actions sit behind its + chip.
+        await d.settleDom(page, `document.querySelector('[data-testid="phone-switcher-more"]')`);
+        await tapPhone('[data-testid="phone-switcher-more"]', 'the switcher’s +');
+        await d.settleDom(page, `document.querySelector(${JSON.stringify(showLayout)})`);
+        await tapPhone(showLayout, 'the switcher’s Show layout'); if (!await ready(remote.paneID)) throw new Error('Phone layout renderer did not attach');
+        await tapPhone(layoutDone, 'the layout’s Done');
         rec.check('phone remote pane/layout toggles preserve the process and screen', await ready(remote.paneID) && alive(remote) && await sameScreen(remote, 'HIDDEN-QUERY-COMPLETE'));
         const key = `[data-testid="terminal-key-left-${remote.paneID}"]`;
         await phoneAlive('the phone key bar');
+        // Device round 1: the one-pane session types through its composer, so a person gives the
+        // terminal the caret through the composer's ⌨ (raw mode), never with a tap on it.
+        await tapPhone('[data-testid="phone-composer-keys"]', 'the composer’s ⌨');
+        if (!await d.settleDom(page, `document.querySelector('[data-testid="phone-content"][data-phone-typing="raw"]')`)) throw new Error('the composer’s ⌨ did not put the session in raw mode');
+        rec.check('the composer’s ⌨ puts the plugin terminal’s session in raw mode', true);
+        // The terminal takes the caret, as raw mode hands it over.
+        await focus(remote.paneID);
         if (!await d.settleDom(page, `document.querySelector(${JSON.stringify(key)})`)) throw new Error('Remote terminal has no phone key bar');
-        offset = input(remote).length; await page.click(key);
+        offset = input(remote).length; await press(key, 'the phone key bar\'s left arrow');
         rec.check('phone key bar dispatches application cursor keys through the plugin renderer', await d.settle(() => input(remote).subarray(offset).includes(Buffer.from('\x1bOD'))));
         await focus(remote.paneID);
         const ctrl = `[data-testid="terminal-key-ctrl-${remote.paneID}"]`;
@@ -495,6 +527,9 @@ export default async function ({ page, cli, sandbox, rec, d, harness, sleep }) {
         rec.check('the following phone key is unmodified', await d.settle(() => input(remote).subarray(offset).equals(Buffer.from([3, 99]))));
         const alt = `[data-testid="terminal-key-alt-${remote.paneID}"]`;
         for (const [modifier, character, expected] of [['ctrl', '[', '\x1b'], ['ctrl', '\\', '\x1c'], ['alt', '/', '\x1b/'], ['alt', 'X', '\x1bX']]) {
+            // Alt lives in the bar's scrolling middle, which raw mode's Done (after Enter) leaves
+            // narrow on a 390 px phone: bring it into view first, as a thumb scrolls to it.
+            if (modifier === 'alt') await page.eval(`(() => { document.querySelector(${JSON.stringify(alt)})?.scrollIntoView({ inline: 'start', block: 'nearest' }); return true; })()`);
             await tapPhone(modifier === 'ctrl' ? ctrl : alt, `its ${modifier} key`);
             if (!await check(remote.paneID, `terminalLab.modifiers.${modifier} === true`)) throw new Error('Phone modifier did not reach the renderer');
             offset = input(remote).length;
@@ -512,10 +547,11 @@ export default async function ({ page, cli, sandbox, rec, d, harness, sleep }) {
             const shot = await page.send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: false, fromSurface: true });
             fs.writeFileSync(file, Buffer.from(shot.data, 'base64')); return file;
         } }, 'terminal-lab-phone');
-        // Back to the landing page BEFORE the window widens again, while the shell is still
+        // Back to a root BEFORE the window widens again, while the shell is still
         // mounted: it is the one tap that forgets where this scenario took the phone (#205).
-        if (!await phoneToLanding(page, d, { note: rec.note })) rec.note('the phone shell did not return to its landing page; the next phone scenario may open where this one left it');
+        if (!await phoneToRoot(page, d, { note: rec.note })) rec.note('the phone shell did not return to a root; the next phone scenario may open where this one left it');
         await page.send('Emulation.clearDeviceMetricsOverride'); await page.send('Emulation.setTouchEmulationEnabled', { enabled: false });
+        await page.eval(`(() => { localStorage.removeItem('kelpi.phone.key-bar'); localStorage.removeItem('kelpi.phone.typing-mode'); return true; })()`).catch(() => {});
         await page.send('Page.navigate', { url: `${remoteSandbox.base}/?token=${token}` });
         await choose(remote.paneID); rec.check('direct browser attachment preserves the remote process', await ready(remote.paneID) && alive(remote) && await sameScreen(remote, 'HIDDEN-QUERY-COMPLETE'));
         await page.send('Emulation.setUserAgentOverride', { userAgent: originalAgent.userAgent, platform: 'Linux x86_64' });
@@ -541,7 +577,7 @@ export default async function ({ page, cli, sandbox, rec, d, harness, sleep }) {
         // First, while the shell is still mounted and the host it is on is still configured: the
         // config restore below takes that host out of the navigation and the widening after it
         // unmounts the shell, and neither can be undone from here (#205, `lib/workbench.mjs`).
-        await safely('the phone returns to its landing page', async () => { if (!await phoneToLanding(page, d, { note: message => rec.note(`cleanup: ${message}`) })) rec.note('cleanup: the phone shell never reached its landing page'); });
+        await safely('the phone returns to a root', async () => { if (!await phoneToRoot(page, d, { note: message => rec.note(`cleanup: ${message}`) })) rec.note('cleanup: the phone shell never reached a root'); });
         fs.writeFileSync(sandbox.configPath, originalConfig);
         await harness.clipboardWrite(originalClipboard).catch(() => {});
         await page.send('Emulation.clearDeviceMetricsOverride').catch(() => {});
@@ -557,7 +593,7 @@ export default async function ({ page, cli, sandbox, rec, d, harness, sleep }) {
             if (restored.others !== null) rec.note(`cleanup: a stopped daemon's store still holds ${String(restored.others)}`);
         });
         await safely('the Settings overlay is closed', async () => {
-            if (await page.eval(`!!document.querySelector('[data-testid="settings-close"]')`)) await page.click('[data-testid="settings-close"]');
+            if (await page.eval(`!!document.querySelector('[data-testid="settings-close"]')`)) await press('[data-testid="settings-close"]', 'Settings\' close');
         });
         await cli.run(['plugin', 'remove', pluginID]);
         for (const workspace of await json(['workspace', 'list', '--json'])) if (!initial.has(workspace.id)) await cli.run(['workspace', 'delete', workspace.id, '--force']);

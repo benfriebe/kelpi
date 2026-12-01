@@ -38,6 +38,12 @@ export interface FakePhoneWindow extends FormFactorWindow {
     raiseKeyboard(inset: number): void;
     /** Put it away again. */
     lowerKeyboard(): void;
+    /**
+     * Raise a keyboard the way Chrome on Android does under `interactive-widget=resizes-content`:
+     * the WINDOW shrinks by `px` (the visual viewport with it, so the inset stays zero) and one
+     * `resize` fires on the window and on the viewport. `px` of 0 grows it back.
+     */
+    shrinkWindow(px: number): void;
     /** Live listener count, so a test can pin that a desktop render subscribes to nothing. */
     listenerCount(): number;
 }
@@ -65,6 +71,7 @@ export function createFakePhoneWindow(init: FakePhoneWindowInit = {}): FakePhone
     const height = init.height ?? FAKE_PHONE_VIEWPORT.height;
     const coarse = init.coarse ?? true;
     let viewportHeight = height;
+    let windowHeight = height;
 
     const media = new Set<() => void>();
     const windowListeners = new Set<() => void>();
@@ -85,7 +92,9 @@ export function createFakePhoneWindow(init: FakePhoneWindowInit = {}): FakePhone
 
     return {
         innerWidth: width,
-        innerHeight: height,
+        get innerHeight(): number {
+            return windowHeight;
+        },
         visualViewport: {
             width,
             get height(): number {
@@ -122,10 +131,15 @@ export function createFakePhoneWindow(init: FakePhoneWindowInit = {}): FakePhone
             windowListeners.delete(listener);
         },
         raiseKeyboard(inset: number): void {
-            setViewportHeight(height - inset);
+            setViewportHeight(windowHeight - inset);
         },
         lowerKeyboard(): void {
-            setViewportHeight(height);
+            setViewportHeight(windowHeight);
+        },
+        shrinkWindow(px: number): void {
+            windowHeight = height - px;
+            for (const listener of [...windowListeners]) listener();
+            setViewportHeight(windowHeight);
         },
         listenerCount(): number {
             let total = media.size + windowListeners.size;

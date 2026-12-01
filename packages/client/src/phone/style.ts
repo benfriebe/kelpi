@@ -16,6 +16,9 @@ function mix(color: string, percent: number, base: string): string {
     return `color-mix(in srgb, ${color} ${String(percent)}%, ${base})`;
 }
 
+/** The phone's "needs you" colour, read through the variable `phoneThemeVars` writes. */
+const NEEDS_YOU = 'var(--kelpi-phone-needs-you, var(--kelpi-needs-you, #F0BD5E))';
+
 /**
  * The few colours that cannot be a mix, because light and dark want different RULES rather than
  * different inputs: a light page raises its cards to white and fills its buttons with a deeper
@@ -28,6 +31,12 @@ export function phoneThemeVars(bucket: ChromeBucket): CSSProperties {
     return {
         '--kelpi-phone-accent': light ? '#3F6BA6' : 'var(--kelpi-accent, #6F9BD8)',
         '--kelpi-phone-on-accent': light ? '#FFFFFF' : '#0A0A0C',
+        /*
+         * "Needs you" (DESIGN.md §5, D4): amber, so a waiting agent stops sharing the accent's
+         * blue, which stays for actions. A preset (or a theme file) that sets `--kelpi-needs-you`
+         * wins in both buckets; a light page gets a deeper amber so the word still reads on white.
+         */
+        '--kelpi-phone-needs-you': light ? 'var(--kelpi-needs-you, #A86A12)' : 'var(--kelpi-needs-you, #F0BD5E)',
         '--kelpi-phone-card': light ? '#FFFFFF' : mix(tokens.textPrimary, 4, tokens.windowBackground),
         '--kelpi-phone-raised': light ? '#FFFFFF' : mix(tokens.textPrimary, 9, tokens.windowBackground),
         '--kelpi-phone-shadow': light ? '0 8px 24px rgba(43, 43, 46, 0.14)' : '0 10px 30px rgba(0, 0, 0, 0.45)',
@@ -48,7 +57,7 @@ export const phoneStyle = {
     cardBorder: mix(tokens.textPrimary, 12, tokens.windowBackground),
     /** The tile behind a glyph inside a card. */
     well: mix(tokens.textPrimary, 9, tokens.windowBackground),
-    /** The floating location bar and the picker card above it. */
+    /** The floating bottom bar, the switcher pill and the circles beside it. */
     bar: mix(tokens.textPrimary, 7, tokens.windowBackground),
     barBorder: mix(tokens.textPrimary, 15, tokens.windowBackground),
     raised: `var(--kelpi-phone-raised, ${mix(tokens.textPrimary, 9, tokens.windowBackground)})`,
@@ -66,6 +75,23 @@ export const phoneStyle = {
     waitingHalo: mix(tokens.statusWaiting, 25, 'transparent'),
     /** Text on an accent fill. */
     onAccent: 'var(--kelpi-phone-on-accent, #0A0A0C)',
+    /**
+     * Something needs the person: the needs-you colour itself (`phoneThemeVars`), and the mixes
+     * the kit's waiting states are drawn with. Separate from `waiting*` above, which mix the
+     * chrome's `statusWaiting` and stay for the surfaces the rebuild has not reached yet.
+     */
+    needsYou: NEEDS_YOU,
+    needsYouFill: mix(NEEDS_YOU, 16, tokens.windowBackground),
+    needsYouCard: mix(NEEDS_YOU, 5, tokens.windowBackground),
+    needsYouBorder: mix(NEEDS_YOU, 32, tokens.windowBackground),
+    /** Finished, "your turn": the chrome's blue, as a tile behind a glyph. */
+    finishedFill: mix(tokens.accent, 18, tokens.windowBackground),
+    /** Working: the running green, as a tile behind a glyph and the halo round a pulsing dot. */
+    workingFill: mix(tokens.statusRunning, 16, tokens.windowBackground),
+    workingHalo: mix(tokens.statusRunning, 22, 'transparent'),
+    /** An error: red, from the same family the danger rows use. */
+    error: '#E5736B',
+    errorFill: mix('#E5736B', 16, tokens.windowBackground),
     scrim: 'var(--kelpi-phone-scrim, rgba(0, 0, 0, 0.55))',
     shadow: 'var(--kelpi-phone-shadow, 0 10px 30px rgba(0, 0, 0, 0.45))'
 } as const;

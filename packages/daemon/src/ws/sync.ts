@@ -97,7 +97,7 @@ import { renderReleaseNotes } from '../content/markdown.js';
 import { dualFireMessage } from '../control/server.js';
 import { dispatchAgentEvent, type AgentTurns } from '../handlers/app/agent-turns.js';
 import { promoteRepo } from '../git/registry.js';
-import type { ControlDispatchItem, ControlDispatcher, DomainStore, ReplyHandle } from '../seams.js';
+import type { BroadcastOptions, ControlDispatchItem, ControlDispatcher, DomainStore, ReplyHandle } from '../seams.js';
 import {
     findPaneAnywhere,
     groupByID,
@@ -123,7 +123,8 @@ import {
     type PaneLifecycleCommand
 } from './panes.js';
 import { DEVICE_TOKEN_PREFIX, credentialFingerprint } from '../lifecycle/devices.js';
-import { isPushCommand, type PushCommand, type PushService } from '../push/service.js';
+import { isPushCommand, type PushCommand, type PushNotice, type PushService } from '../push/service.js';
+import { pushWords } from '../push/words.js';
 import { isRemoteCommand, type RemoteChannel, type RemoteCommand } from './remote.js';
 import { handleRepoCommand, isOwnerOnlyRepoCommand, isRepoCommand, type RepoChannel, type RepoCommand } from './repos.js';
 import {
@@ -339,8 +340,12 @@ export interface SyncHub {
         panes?: SyncPaneBridge | undefined,
         options?: SessionOptions | undefined
     ): SyncSession;
-    /** The `HandlerContext.broadcast` seam: fan a daemon event out to attached clients. */
-    broadcast(event: Record<string, unknown>): void;
+    /**
+     * The `HandlerContext.broadcast` seam: fan a daemon event out to attached clients. A
+     * `notification` also goes to the phones not looking at Kelpi, in the words `options.push`
+     * gives it (`push/words.ts`) when there are any; the clients get `event` either way.
+     */
+    broadcast(event: Record<string, unknown>, options?: BroadcastOptions): void;
     /**
      * One message to one session, by its client id: today the `agent-launch` frame of a create
      * that session sent (`ReplyHandle.originClientID`, wire-protocol.md §6.3). False when no such
@@ -4124,7 +4129,7 @@ export function createSyncHub(options: SyncHubOptions): SyncHub {
             sessions.add(session);
             return session;
         },
-        broadcast(event) {
+        broadcast(event, broadcastOptions) {
             if (closed) return;
             const type = typeof event['type'] === 'string' ? (event['type'] as string) : 'notification';
             const message = { ...event, type } as JsonObject;
@@ -4147,7 +4152,20 @@ export function createSyncHub(options: SyncHubOptions): SyncHub {
                     if (endpoint !== null) watching.set(endpoint, [...(watching.get(endpoint) ?? []), session]);
                 }
                 const field = (key: string): string => (typeof event[key] === 'string' ? (event[key] as string) : '');
-                const notice = { kind: field('kind'), title: field('title'), body: field('body'), dedupeKey: field('dedupeKey'), paneID, workspaceID };
+                const banner: PushNotice = { kind: field('kind'), title: field('title'), body: field('body'), dedupeKey: field('dedupeKey'), paneID, workspaceID };
+                // An agent's notification is pushed in its own words: the workspace's name, and
+                // what the agent wants (`push/words.ts`). Built once, here, so the late look below
+                // re-sends the same words, and a workspace renamed or deleted since cannot change
+                // or stop it; one already gone keeps the event's title. The tag is the banner's.
+                let notice = banner;
+                const facts = broadcastOptions?.push;
+                if (facts !== undefined) {
+                    try {
+                        notice = { ...banner, ...pushWords(banner, facts, options.store.getState()) };
+                    } catch (error) {
+                        report(error, 'push words');
+                    }
+                }
                 const tag = notice.dedupeKey.length > 0 ? notice.dedupeKey : `kelpi-${paneID}`;
                 const seq = (pushNoticeSeq += 1);
                 latestPushNotice.set(tag, seq);

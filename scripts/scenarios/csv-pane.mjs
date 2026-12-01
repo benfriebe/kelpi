@@ -25,7 +25,7 @@ const bigSource = () => {
 import fs from 'node:fs';
 import path from 'node:path';
 
-import { phoneRevealWorkspace, phoneToLanding } from '../ui-audit/lib/workbench.mjs';
+import { phoneRevealWorkspace, phoneToRoot } from '../ui-audit/lib/workbench.mjs';
 
 /** The source this presses (ui-audit/README.md ▸ The rule). */
 export const covers = [
@@ -236,12 +236,12 @@ export default async function ({ page, cli, sandbox, rec, d, sleep }) {
         await page.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 });
         try {
             await d.settleDom(page, `document.querySelector('[data-testid="phone-shell"]') !== null`, { ceilingMs: 8_000 });
-            // The phone opens on its landing page: pick this workspace, then its pane list.
+            // The phone opens on a root: pick this workspace, then its switcher.
             const phoneRow = `[data-testid="phone-shell"] [data-workspace-id="${String(ownID)}"]`;
-            // Home shows one host's workspaces: page it to the host that holds this one.
+            // The Workspaces root lists every host's workspaces: bring this one's row on screen.
             await phoneRevealWorkspace(page, d, String(ownID));
             if (await d.settleDom(page, `document.querySelector(${JSON.stringify(phoneRow)}) !== null`, { ceilingMs: 6_000 })) await page.click(phoneRow);
-            if (await d.settleDom(page, `document.querySelector('[data-testid="phone-title"]') !== null`, { ceilingMs: 6_000 })) await page.click('[data-testid="phone-title"]');
+            if (await d.settleDom(page, `document.querySelector('[data-testid="phone-switcher-pill"]') !== null`, { ceilingMs: 6_000 })) await page.click('[data-testid="phone-switcher-pill"]');
             const show = `[data-testid="phone-pane-show-${paneID}"]`;
             if (await d.settleDom(page, `document.querySelector(${JSON.stringify(show)}) !== null`, { ceilingMs: 6_000 })) await page.click(show);
             const phoneGrid = await d.settleDom(page, `document.querySelector('[data-testid="phone-shell"] [data-testid="csv-grid-${paneID}"] [data-testid="csv-cell-1-1"]') !== null`, { ceilingMs: 8_000 });
@@ -273,7 +273,7 @@ export default async function ({ page, cli, sandbox, rec, d, sleep }) {
                 if (menu) await press('Escape');
             }
         } finally {
-            if (!await phoneToLanding(page, d, { note: rec.note })) rec.note('the phone shell did not return to its landing page');
+            if (!await phoneToRoot(page, d, { note: rec.note })) rec.note('the phone shell did not return to a root');
             await page.send('Emulation.clearDeviceMetricsOverride');
             await page.send('Emulation.setTouchEmulationEnabled', { enabled: false });
         }

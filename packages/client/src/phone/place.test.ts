@@ -1,5 +1,5 @@
 /**
- * The remembered place (B7). The rules it encodes are in `place.ts`'s header; these pin the
+ * The remembered place and root. The rules they encode are in `place.ts`'s header; these pin the
  * parsing, the round trip and the two ways a store can let you down (blocked, or holding rubbish
  * a previous version wrote).
  */
@@ -7,7 +7,7 @@
 import { describe, expect, it } from 'vitest';
 
 import type { StorageLike } from '../app/config';
-import { PHONE_PLACE_KEY, isPhonePlace, readStoredPlace, writeStoredPlace } from './place';
+import { PHONE_PLACE_KEY, PHONE_ROOT_KEY, isPhonePlace, readStoredPlace, readStoredRoot, writeStoredPlace, writeStoredRoot } from './place';
 
 function memoryStorage(initial: Record<string, string> = {}): StorageLike & { readonly map: Map<string, string> } {
     const map = new Map(Object.entries(initial));
@@ -77,5 +77,22 @@ describe('the remembered place', () => {
         expect(() => writeStoredPlace({ host: 'origin', workspaceID: 'w1' }, blocked)).not.toThrow();
         expect(() => writeStoredPlace(null, blocked)).not.toThrow();
         expect(readStoredPlace(null)).toBeNull();
+    });
+});
+
+describe('the remembered root', () => {
+    it('is the Inbox when nothing is remembered, and round-trips the bottom bar\'s choice', () => {
+        const storage = memoryStorage();
+        expect(readStoredRoot(storage)).toBe('inbox');
+        writeStoredRoot('workspaces', storage);
+        expect(storage.map.get(PHONE_ROOT_KEY)).toBe('workspaces');
+        expect(readStoredRoot(storage)).toBe('workspaces');
+    });
+
+    it('is the Inbox for rubbish and for a blocked store, and a blocked write does not throw', () => {
+        expect(readStoredRoot(memoryStorage({ [PHONE_ROOT_KEY]: 'landing' }))).toBe('inbox');
+        expect(readStoredRoot(blockedStorage())).toBe('inbox');
+        expect(readStoredRoot(null)).toBe('inbox');
+        expect(() => writeStoredRoot('workspaces', blockedStorage())).not.toThrow();
     });
 });

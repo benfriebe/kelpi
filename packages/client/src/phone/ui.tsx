@@ -1,7 +1,7 @@
 /**
- * The phone shell's primitives: a thumb-sized button, the safe-area insets, and the sheet every
- * phone overlay is built from (a bottom sheet for lists and actions, a left drawer for the
- * workspaces).
+ * The phone shell's older primitives: a thumb-sized button, the safe-area insets, and the plain
+ * sheet the form sheets (Add host, New workspace, Notifications, Services, Jump to…) are built
+ * from. The rebuild's own parts, the detented sheet among them, are the kit (`kit/`).
  *
  * **An owner-directed divergence from the shipped Swift app**, like every phone rule in this
  * program (there is no Swift phone UI; `chrome/form-factor.ts` says so once for all of it).
@@ -34,6 +34,17 @@ export const PHONE_SAFE_AREA = {
     left: 'calc(env(safe-area-inset-left))',
     right: 'calc(env(safe-area-inset-right))'
 } as const;
+
+/**
+ * The space under anything docked to the bottom edge: the home indicator's inset, but never less
+ * than 16 px.
+ *
+ * Android reports no safe area for a display's rounded corners, so a control docked flush to the
+ * bottom (New's Create, the session toolbar's Next, Search's field) had its corner clipped by the
+ * glass on the owner's phone (device round, 2026-12-01). 16 px keeps a pill button inside a corner
+ * radius of about 60 px; a phone with a home indicator already reports more and gets that.
+ */
+export const PHONE_BOTTOM_GUTTER = 'max(env(safe-area-inset-bottom), 16px)';
 
 export interface PhoneButtonProps {
     readonly testID: string;
@@ -76,7 +87,7 @@ export function PhoneButton(props: PhoneButtonProps): ReactElement {
  * its ends, so a keyboard or a screen reader cannot walk into the shell behind the scrim), and
  * handed back to whatever opened it when it closes, so VoiceOver lands where the person was.
  */
-function useDialogFocus(open: boolean, panelRef: RefObject<HTMLDivElement | null>): (event: KeyboardEvent<HTMLDivElement>) => void {
+export function useDialogFocus(open: boolean, panelRef: RefObject<HTMLDivElement | null>): (event: KeyboardEvent<HTMLDivElement>) => void {
     const opener = useRef<Element | null>(null);
     // A layout effect, so it runs before a sheet's own (a child's run first): the opener is still
     // the control that was tapped, and a sheet that focuses a field of its own does so after this.
@@ -176,68 +187,10 @@ export function PhoneSheet(props: PhoneSheetProps): ReactElement | null {
                     background: tokens.surfaceBackground,
                     color: tokens.textPrimary,
                     boxShadow: '0 -4px 24px rgba(0, 0, 0, 0.35)',
-                    paddingBottom: PHONE_SAFE_AREA.bottom,
+                    paddingBottom: PHONE_BOTTOM_GUTTER,
                     ...(bottom
                         ? { paddingLeft: PHONE_SAFE_AREA.left, paddingRight: PHONE_SAFE_AREA.right }
                         : { paddingTop: PHONE_SAFE_AREA.top, paddingLeft: PHONE_SAFE_AREA.left })
-                }}
-                onKeyDown={onKeyDown}
-            >
-                {props.children}
-            </div>
-        </div>
-    );
-}
-
-export interface PhoneFloatingCardProps {
-    readonly open: boolean;
-    readonly label: string;
-    readonly testID: string;
-    /** The card's bottom edge, as a CSS length from the viewport's bottom. */
-    readonly bottom: string;
-    readonly onClose: () => void;
-    readonly children: ReactNode;
-}
-
-/**
- * A card that floats above the location bar: the picker. The sheet's rules (a scrim that closes on
- * tap, Escape, focus on open, modal presence) with the panel lifted off the bottom edge, so the
- * bar under it stays on screen and keeps saying where the person is.
- */
-export function PhoneFloatingCard(props: PhoneFloatingCardProps): ReactElement | null {
-    const panelRef = useRef<HTMLDivElement | null>(null);
-    useModalPresence(props.open);
-    const trapTab = useDialogFocus(props.open, panelRef);
-
-    if (!props.open) return null;
-
-    const onKeyDown = (event: KeyboardEvent<HTMLDivElement>): void => {
-        trapTab(event);
-        if (event.key !== 'Escape') return;
-        event.preventDefault();
-        event.stopPropagation();
-        props.onClose();
-    };
-
-    return (
-        <div data-testid={props.testID} className="fixed inset-0 z-40">
-            <div data-testid={`${props.testID}-scrim`} className="absolute inset-0" style={{ background: phoneStyle.scrim }} onClick={props.onClose} />
-            <div
-                ref={panelRef}
-                role="dialog"
-                aria-modal="true"
-                aria-label={props.label}
-                tabIndex={-1}
-                data-testid={`${props.testID}-panel`}
-                className="absolute flex max-h-[70vh] flex-col gap-2 overflow-y-auto overscroll-contain rounded-[22px] border p-2 outline-none"
-                style={{
-                    left: `calc(${PHONE_SAFE_AREA.left} + 12px)`,
-                    right: `calc(${PHONE_SAFE_AREA.right} + 12px)`,
-                    bottom: props.bottom,
-                    background: phoneStyle.raised,
-                    borderColor: phoneStyle.raisedBorder,
-                    color: tokens.textPrimary,
-                    boxShadow: phoneStyle.shadow
                 }}
                 onKeyDown={onKeyDown}
             >

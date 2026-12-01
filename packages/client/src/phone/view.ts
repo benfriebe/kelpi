@@ -1,36 +1,31 @@
 /**
- * The phone shell's own view state (B1/B2/B7/B9, docs/MOBILE-PLAN.md).
+ * The phone shell's own view state: where the phone is (`nav.ts`), which host's workspace a
+ * session shows, and which pane it shows.
  *
  * **Every phone rule in this program is an owner-directed divergence from the shipped Swift app**
  * (there is no Swift phone UI; `chrome/form-factor.ts` says so once for all of it).
  *
- * Three things live here, all CLIENT-LOCAL (plan §3.2: "which pane is in view, which drawer is
- * open ... all client-side, never daemon state"):
+ * Owned by assembly (`App.tsx`) rather than the shell, because the visible-pane report (what the
+ * daemon fans PTY bytes out for, what the mount policy may mount) has to know whether a session is
+ * on screen, and whether it is one pane or the grid. All of it is CLIENT-LOCAL (plan §3.2: "which
+ * pane is in view, which sheet is open ... all client-side, never daemon state"):
  *
- *   1. **The view mode.** `pane` shows ONE pane filling the screen; `layout` shows the
- *      workspace's whole split tree, the same `PaneGrid` the desktop draws, at phone size. The
- *      owner asked for both and for a switch between them (2026-09-08). The choice is remembered
- *      per client in `localStorage`, guarded: a blocked store falls back to `pane`, which is the
- *      plan's default ("one pane at a time").
- *   2. **Which REMOTE host's workspace is showing**, if any. Mirrors `App.tsx`'s
+ *   1. **The stack** (`nav.ts`): a root, and the screens and sheets pushed over it. Every level
+ *      owns one browser history entry (`nav-history.ts`), so the system's back gesture goes back
+ *      one step. The root is remembered, and so is an open session (`place.ts`), so a reopen lands
+ *      where the person was, with the root beneath it.
+ *   2. **Which REMOTE host's workspace a session shows**, if any. Mirrors `App.tsx`'s
  *      `remoteSelection`: null means the origin daemon's active workspace.
- *   3. **Whether the LANDING page is on screen** (B7, owner request 2026-09-08 after the device
- *      round: "a landing page to pick a host, with local state"). It is the shell's third
- *      top-level state, beside `pane` and `layout` and read as one value through `screen`; it is
- *      deliberately not a sheet, because it is where the phone STARTS rather than something laid
- *      over what it was showing, and it registers nothing with `chrome/modal-presence.ts` for the
- *      same reason. Nothing of the origin's is on screen while it is up, which
- *      {@link phoneVisiblePaneIDs} reports and the daemon acts on.
- *
- * Which pane `pane` mode shows is deliberately NOT state of its own: it is the daemon-focused
- * pane, echo-fast (`selectFocusedPaneID`), and the phone's pane switcher FOCUSES. The plan's B2
- * sketched a client-local "shown pane" that never wrote focus, but the focus report is already
- * how every remote client works (a tap in a pane's body calls `act.focusPane`, and the owner
- * validated exactly that on the device in rounds 4 to 8 under the desktop layout), the daemon's
- * own focus is what `kelpi pane focus`, a notification's Open and a split's new pane move, and a
- * second source of truth for "the pane you are looking at" would have had to be reconciled with
- * all of them. One rule, one owner: the daemon's focus is the shown pane. What it costs is the
- * ring on a Mac that is being used at the same time, which a pane tap on the phone already moved.
+ *   3. **The shown pane**, which is deliberately NOT state of its own: it is the daemon-focused
+ *      pane, echo-fast (`selectFocusedPaneID`), and the phone's pane switcher FOCUSES. The plan's
+ *      B2 sketched a client-local "shown pane" that never wrote focus, but the focus report is
+ *      already how every remote client works (a tap in a pane's body calls `act.focusPane`, and
+ *      the owner validated exactly that on the device in rounds 4 to 8 under the desktop layout),
+ *      the daemon's own focus is what `kelpi pane focus`, a notification's Open and a split's new
+ *      pane move, and a second source of truth for "the pane you are looking at" would have had
+ *      to be reconciled with all of them. One rule, one owner: the daemon's focus is the shown
+ *      pane. What it costs is the ring on a Mac that is being used at the same time, which a
+ *      pane tap on the phone already moved.
  *
  * `zoomedPaneID` is never written (plan §2: zoom is daemon state and would zoom the desktop too).
  */
@@ -39,44 +34,38 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { defaultStorage, type StorageLike } from '../app/config';
 import { ORIGIN_HOST_KEY } from './model';
-import { readStoredPlace, writeStoredPlace, type PhonePlace } from './place';
+import {
+    navAtRoot,
+    navBack,
+    navFromPush,
+    navInLayout,
+    navInSession,
+    navPicker,
+    navScreen,
+    navSheet,
+    navTextPane,
+    navTruncated,
+    navWithLayout,
+    navWithPicker,
+    navWithSession,
+    navWithSettings,
+    navWithSheet,
+    navWithText,
+    navWithoutLayout,
+    navWithoutPicker,
+    navWithoutSheet,
+    navWithoutText,
+    rootNav,
+    SESSION_ENTRY,
+    type PhoneNav,
+    type PhoneNavScreen,
+    type PhoneRoot
+} from './nav';
+import { usePhoneNavHistory, type PhoneHistoryLike } from './nav-history';
+import { readStoredPlace, readStoredRoot, writeStoredPlace, writeStoredRoot, type PhonePlace } from './place';
 
+/** How a session draws its workspace: one pane, or the full grid (DESIGN.md D2). */
 export type PhoneViewMode = 'pane' | 'layout';
-
-/**
- * The shell's ONE top-level state: the landing page, or the view mode of the workspace on screen.
- *
- * `mode` survives a trip to the landing page (it is the person's standing choice of "one pane" or
- * "the whole layout"), so the screen is the pair read as one value rather than a fourth field.
- */
-export type PhoneScreen = 'landing' | PhoneViewMode;
-
-/** Where the per-client mode choice is remembered. */
-export const PHONE_VIEW_MODE_KEY = 'kelpi.phone.view-mode';
-
-export const DEFAULT_PHONE_VIEW_MODE: PhoneViewMode = 'pane';
-
-export function isPhoneViewMode(value: unknown): value is PhoneViewMode {
-    return value === 'pane' || value === 'layout';
-}
-
-/** The remembered mode; the default when nothing is stored or the store is blocked. */
-export function readStoredViewMode(storage: StorageLike | null = defaultStorage()): PhoneViewMode {
-    try {
-        const value = storage?.getItem(PHONE_VIEW_MODE_KEY);
-        return isPhoneViewMode(value) ? value : DEFAULT_PHONE_VIEW_MODE;
-    } catch {
-        return DEFAULT_PHONE_VIEW_MODE;
-    }
-}
-
-export function writeStoredViewMode(mode: PhoneViewMode, storage: StorageLike | null = defaultStorage()): void {
-    try {
-        storage?.setItem(PHONE_VIEW_MODE_KEY, mode);
-    } catch {
-        // Convenience only; the mode still holds for this page's life.
-    }
-}
 
 /** A remote host's workspace on screen. `host` is the host's key in the phone's host list. */
 export interface PhoneRemoteSelection {
@@ -85,7 +74,7 @@ export interface PhoneRemoteSelection {
 }
 
 /**
- * The pane `pane` mode shows: the focused pane, or the first pane in layout order when nothing
+ * The pane a session shows: the focused pane, or the first pane in layout order when nothing
  * holds focus (a workspace whose focused pane was just closed, between the close and the
  * daemon's next focus). Null only for an empty workspace.
  */
@@ -101,23 +90,23 @@ export interface PhoneVisibleInput {
     readonly layoutVisible: readonly string[];
     /** A remote host's workspace is on screen, so none of the origin's panes are. */
     readonly remoteSelected: boolean;
-    /** The landing page is on screen, so NO workspace is: not the origin's, not a remote's. */
-    readonly landing: boolean;
+    /** A session is in the stack. Without one the phone is on a root and NO workspace is on screen. */
+    readonly inSession: boolean;
 }
 
 /**
  * What the ORIGIN daemon is told this client is showing (`reportVisiblePanes`), and what the
- * mount policy is allowed to mount. `pane` mode shows one pane, so one pane is visible: the
- * daemon fans PTY bytes out only for that one, which on a tailnet is the difference between one
- * stream and six. The landing page shows none, which is the cheapest screen the phone has: a
- * person picking a host is streaming nothing from anybody.
+ * mount policy is allowed to mount. A session in `pane` mode shows one pane, so one pane is
+ * visible: the daemon fans PTY bytes out only for that one, which on a tailnet is the difference
+ * between one stream and six. A root shows none, which is the cheapest screen the phone has: a
+ * person reading their Inbox is streaming nothing from anybody.
  *
  * The report is about what is ON SCREEN, not about what has a terminal: a web pane drawn as B7's
  * card and a markdown pane drawn by the desktop's own component are both visible panes, and the
  * daemon's notification suppression is right to treat them as looked at.
  */
 export function phoneVisiblePaneIDs(input: PhoneVisibleInput): readonly string[] {
-    if (input.landing) return EMPTY;
+    if (!input.inSession) return EMPTY;
     if (input.remoteSelected) return EMPTY;
     if (input.mode === 'layout') return input.layoutVisible;
     return input.shownPaneID === null ? EMPTY : [input.shownPaneID];
@@ -126,23 +115,51 @@ export function phoneVisiblePaneIDs(input: PhoneVisibleInput): readonly string[]
 const EMPTY: readonly string[] = [];
 
 export interface PhoneView {
+    /** The whole stack, for the shell's assembly. The fields below read it. */
+    readonly nav: PhoneNav;
+    readonly root: PhoneRoot;
+    /** The screen under any sheet: a root, the session, or Settings. */
+    readonly screen: PhoneNavScreen;
+    /** The open sheet's name (the shell's own vocabulary), or null. */
+    readonly sheet: string | null;
+    /** The chip whose choices are open over the sheet (`kit/PickerSheet.tsx`), or null. */
+    readonly picker: string | null;
+    /** A session is in the stack (perhaps under Settings or a sheet), so its pane is mounted. */
+    readonly inSession: boolean;
+    /** How the session draws its workspace. `pane` whenever no session is open. */
     readonly mode: PhoneViewMode;
-    /** The shell's one top-level state: `landing`, or the view mode of the workspace on screen. */
-    readonly screen: PhoneScreen;
-    readonly atLanding: boolean;
+    /**
+     * The pane (`host/pane`) the session is showing as text, while it is in that mode (device
+     * round 3: a temporary mode, one history entry, never remembered); null in the terminal.
+     */
+    readonly textPane: string | null;
     readonly shownPaneID: string | null;
     readonly remote: PhoneRemoteSelection | null;
-    setMode(mode: PhoneViewMode): void;
-    toggleMode(): void;
     selectRemote(selection: PhoneRemoteSelection | null): void;
-    /** Back to the host list; forgets the remembered place (`phone/place.ts` says why). */
-    showLanding(): void;
-    /** A workspace is being opened: leave the landing page, remembering where. */
-    openWorkspace(): void;
+    /** The bottom bar: a root, with nothing over it. Remembered. */
+    selectRoot(root: PhoneRoot): void;
+    /** Show the session (pushed from a root; from above a session, back to it). */
+    openSession(): void;
+    /** A push notification's pane: the session with the Inbox beneath it. */
+    openFromPush(): void;
+    /** One step back, as the system's gesture would go. */
+    back(): void;
+    openSheet(sheet: string): void;
+    closeSheet(): void;
+    /** A chip's choices over the sheet, as an entry of their own; closing names the same chip. */
+    openPicker(picker: string): void;
+    closePicker(picker: string): void;
+    /** The session's full grid ("Show layout"), and back to one pane ("Done"). */
+    showLayout(): void;
+    hideLayout(): void;
+    /** The Text view of `pane` (`host/pane`), and back to the terminal ("Done", or Back). */
+    openText(pane: string): void;
+    closeText(): void;
+    openSettings(): void;
 }
 
 export interface UsePhoneViewOptions {
-    /** False on a desktop: the hook then holds defaults and touches no storage. */
+    /** False on a desktop: the hook then holds defaults and touches no storage and no history. */
     readonly enabled: boolean;
     readonly focusedPaneID: string | null;
     readonly paneOrder: readonly string[];
@@ -152,29 +169,33 @@ export interface UsePhoneViewOptions {
      * (`phone/place.ts`, rule 2).
      */
     readonly originWorkspaceID?: string | null | undefined;
-    readonly storage?: StorageLike | null | undefined;
     /**
-     * Where the remembered place lives: the phone's OWN store, the one that holds the host list,
-     * because a place names a host in that list (`phone/place.ts`).
+     * Where the remembered place and root live: the phone's OWN store, the one that holds the host
+     * list, because a place names a host in that list (`phone/place.ts`).
      */
     readonly placeStorage?: StorageLike | null | undefined;
+    /** The history the stack owns entries in (`nav-history.ts`); a test hands in a fake. */
+    readonly history?: PhoneHistoryLike | null | undefined;
+}
+
+/** The stack a phone opens on: the remembered session over the remembered root, or the root. */
+function restoredNav(place: PhonePlace | null, root: PhoneRoot): PhoneNav {
+    return place === null ? rootNav(root) : { root, stack: [SESSION_ENTRY] };
 }
 
 /** The view state, owned by assembly so the visible-pane report can read it. */
 export function usePhoneView(options: UsePhoneViewOptions): PhoneView {
     const { enabled, focusedPaneID, paneOrder } = options;
-    const storage = options.storage === undefined ? defaultStorage() : options.storage;
     const placeStorage = options.placeStorage === undefined ? defaultStorage() : options.placeStorage;
     const originWorkspaceID = options.originWorkspaceID ?? null;
-    const [mode, setModeState] = useState<PhoneViewMode>(() => (enabled ? readStoredViewMode(storage) : DEFAULT_PHONE_VIEW_MODE));
+    const [nav, setNav] = useState<PhoneNav>(() =>
+        enabled ? restoredNav(readStoredPlace(placeStorage), readStoredRoot(placeStorage)) : rootNav('inbox')
+    );
     const [remote, setRemote] = useState<PhoneRemoteSelection | null>(() => remoteFromPlace(enabled ? readStoredPlace(placeStorage) : null));
-    // Nothing remembered means the phone has never been anywhere, or was last put down on the
-    // landing page: either way the host list is the first screen (`phone/place.ts`, rule 1).
-    const [landing, setLanding] = useState<boolean>(() => (enabled ? readStoredPlace(placeStorage) === null : false));
 
     // A desktop that becomes a phone (the audit's emulation, a tablet losing its mouse) reads the
-    // remembered mode and place on that edge; a phone that becomes a desktop drops its remote
-    // selection, because the desktop tree has its own.
+    // remembered place on that edge; a phone that becomes a desktop drops its remote selection,
+    // because the desktop tree has its own.
     const first = useRef(true);
     useEffect(() => {
         if (first.current) {
@@ -182,27 +203,35 @@ export function usePhoneView(options: UsePhoneViewOptions): PhoneView {
             return;
         }
         if (enabled) {
-            setModeState(readStoredViewMode(storage));
             const place = readStoredPlace(placeStorage);
             setRemote(remoteFromPlace(place));
-            setLanding(place === null);
+            setNav(restoredNav(place, readStoredRoot(placeStorage)));
         } else {
             setRemote(null);
-            setLanding(false);
+            setNav(rootNav('inbox'));
         }
-        // `storage` and `placeStorage` are stable handles; the edge is `enabled`.
+        // `placeStorage` is a stable handle; the edge is `enabled`.
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [enabled]);
 
+    usePhoneNavHistory({
+        enabled,
+        depth: nav.stack.length,
+        onBack: (depth) => setNav((current) => navTruncated(current, depth)),
+        history: options.history
+    });
+
+    const inSession = navInSession(nav);
+
     /*
-     * The place, written whenever a workspace is on screen and cleared when the landing page is.
+     * The place, written whenever a session is open and cleared when a root is all there is.
      *
      * Guarded on `enabled`: a DESKTOP window must not touch the phone's storage at all, which is
-     * the same rule the mode has and the same rule `PhoneKeyBar` has about the content row.
+     * the same rule `PhoneKeyBar` has about the content row.
      */
     useEffect(() => {
         if (!enabled) return;
-        if (landing) {
+        if (!inSession) {
             writeStoredPlace(null, placeStorage);
             return;
         }
@@ -211,42 +240,80 @@ export function usePhoneView(options: UsePhoneViewOptions): PhoneView {
         // leave whatever is stored alone rather than forgetting a good place on a reconnect.
         if (workspaceID === null || workspaceID.length === 0) return;
         writeStoredPlace({ host: remote?.host ?? ORIGIN_HOST_KEY, workspaceID }, placeStorage);
-    }, [enabled, landing, remote, originWorkspaceID, placeStorage]);
+    }, [enabled, inSession, remote, originWorkspaceID, placeStorage]);
 
-    const setMode = useCallback(
-        (next: PhoneViewMode): void => {
-            setModeState(next);
-            writeStoredViewMode(next, storage);
+    const selectRoot = useCallback(
+        (root: PhoneRoot): void => {
+            if (enabled) writeStoredRoot(root, placeStorage);
+            setNav((current) => navAtRoot(current, root));
         },
-        [storage]
+        [enabled, placeStorage]
     );
-    const toggleMode = useCallback((): void => {
-        setModeState((current) => {
-            const next: PhoneViewMode = current === 'pane' ? 'layout' : 'pane';
-            writeStoredViewMode(next, storage);
-            return next;
-        });
-    }, [storage]);
-
-    const showLanding = useCallback((): void => setLanding(true), []);
-    const openWorkspace = useCallback((): void => setLanding(false), []);
+    const openSession = useCallback((): void => setNav(navWithSession), []);
+    const openFromPush = useCallback((): void => setNav(navFromPush()), []);
+    const back = useCallback((): void => setNav(navBack), []);
+    const openSheet = useCallback((sheet: string): void => setNav((current) => navWithSheet(current, sheet)), []);
+    const closeSheet = useCallback((): void => setNav(navWithoutSheet), []);
+    const openPicker = useCallback((picker: string): void => setNav((current) => navWithPicker(current, picker)), []);
+    const closePicker = useCallback((picker: string): void => setNav((current) => navWithoutPicker(current, picker)), []);
+    const showLayout = useCallback((): void => setNav(navWithLayout), []);
+    const hideLayout = useCallback((): void => setNav(navWithoutLayout), []);
+    const openText = useCallback((pane: string): void => setNav((current) => navWithText(current, pane)), []);
+    const closeText = useCallback((): void => setNav(navWithoutText), []);
+    const openSettings = useCallback((): void => setNav(navWithSettings), []);
 
     const shownPaneID = useMemo(() => resolveShownPane(focusedPaneID, paneOrder), [focusedPaneID, paneOrder]);
+    const mode: PhoneViewMode = navInLayout(nav) ? 'layout' : 'pane';
+    const textPane = navTextPane(nav);
 
     return useMemo(
         () => ({
+            nav,
+            root: nav.root,
+            screen: navScreen(nav),
+            sheet: navSheet(nav),
+            picker: navPicker(nav),
+            inSession,
             mode,
-            screen: landing ? ('landing' as const) : mode,
-            atLanding: landing,
+            textPane,
             shownPaneID,
             remote,
-            setMode,
-            toggleMode,
             selectRemote: setRemote,
-            showLanding,
-            openWorkspace
+            selectRoot,
+            openSession,
+            openFromPush,
+            back,
+            openSheet,
+            closeSheet,
+            openPicker,
+            closePicker,
+            showLayout,
+            hideLayout,
+            openText,
+            closeText,
+            openSettings
         }),
-        [mode, landing, shownPaneID, remote, setMode, toggleMode, showLanding, openWorkspace]
+        [
+            nav,
+            inSession,
+            mode,
+            textPane,
+            shownPaneID,
+            remote,
+            selectRoot,
+            openSession,
+            openFromPush,
+            back,
+            openSheet,
+            closeSheet,
+            openPicker,
+            closePicker,
+            showLayout,
+            hideLayout,
+            openText,
+            closeText,
+            openSettings
+        ]
     );
 }
 

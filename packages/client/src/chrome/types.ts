@@ -261,7 +261,8 @@ export interface NewWorkspaceExtras {
     /**
      * The sheet's Agent row (shell-ui.md §10.1): the agent the daemon starts in the new
      * workspace's first pane (wire-protocol.md §6.3 `start_agent`). Absent = no agent, which is
-     * every caller but the sheet (the phone's sheet, `phone/new-workspace.ts`, has no agent row).
+     * every caller but this sheet (the phone's New sends the same fields from its Agent kind,
+     * `phone/create/`, through its own create path).
      */
     readonly agent?: WorkspaceAgentRequest | undefined;
 }

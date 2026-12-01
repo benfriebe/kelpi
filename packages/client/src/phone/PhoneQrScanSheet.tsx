@@ -1,15 +1,16 @@
 /**
- * "Scan pairing code": the camera over the Add host sheet (`phone/qr-camera.ts`). The first code
+ * "Scan a Mac's code": the camera over the Add a Mac sheet (`phone/qr-camera.ts`). The first code
  * that is a pairing link (an http(s) URL carrying a `token`) is handed back and the sheet is done;
- * any other code (a menu, a Wi-Fi card) says so and the camera keeps looking.
+ * any other code (a menu, a Wi-Fi card) says so and the camera keeps looking. Drawn with the kit
+ * (`kit/Sheet.tsx`), like the sheet it opens over.
  */
 
 import { useEffect, useRef, useState, type ReactElement } from 'react';
 
 import { tokens } from '../chrome/tokens';
 import { parsePairingURL } from './hosts';
+import { Sheet } from './kit';
 import { defaultQrCamera, qrCameraError, type QrCamera } from './qr-camera';
-import { PhoneSheet, PhoneSheetHeader } from './ui';
 
 export interface PhoneQrScanSheetProps {
     readonly open: boolean;
@@ -67,10 +68,16 @@ export function PhoneQrScanSheet(props: PhoneQrScanSheetProps): ReactElement | n
     }, [props.open, camera]);
 
     return (
-        <PhoneSheet open={props.open} side="bottom" label="Scan pairing code" testID="phone-qr-sheet" onClose={props.onClose}>
-            <PhoneSheetHeader title="Scan pairing code" testID="phone-qr-sheet-header" onClose={props.onClose} />
-            <div className="flex flex-col gap-3 px-3 py-3">
-                <div className="relative mx-auto aspect-square w-full max-w-[360px] overflow-hidden rounded-lg" style={{ background: '#000' }}>
+        <Sheet
+            open={props.open}
+            label="Scan a Mac's code"
+            testID="phone-qr-sheet"
+            detent="fit"
+            onClose={props.onClose}
+            header={<span className="text-[18px] font-bold tracking-[-0.01em]">Scan a Mac's code</span>}
+        >
+            <div className="flex flex-col gap-3 px-4 pt-1 pb-4">
+                <div className="relative mx-auto aspect-square w-full max-w-[360px] overflow-hidden rounded-[18px]" style={{ background: '#000' }}>
                     {/* muted + playsInline: what iOS needs to play a camera inline without a tap. */}
                     <video
                         ref={videoRef}
@@ -82,12 +89,12 @@ export function PhoneQrScanSheet(props: PhoneQrScanSheetProps): ReactElement | n
                     />
                     <div
                         aria-hidden
-                        className="pointer-events-none absolute inset-[15%] rounded-md border-2"
+                        className="pointer-events-none absolute inset-[15%] rounded-[14px] border-2"
                         style={{ borderColor: 'rgba(255, 255, 255, 0.7)' }}
                     />
                 </div>
                 {error === null ? (
-                    <span data-testid="phone-qr-hint" className="text-[13px]" style={{ color: hint === null ? tokens.textTertiary : tokens.textSecondary }}>
+                    <span data-testid="phone-qr-hint" className="text-[13px] leading-[1.45]" style={{ color: hint === null ? tokens.textTertiary : tokens.textSecondary }}>
                         {hint ?? 'Point at the code on the Mac: Settings ▸ Remote ▸ Pair a device, over the tailnet.'}
                     </span>
                 ) : (
@@ -96,6 +103,6 @@ export function PhoneQrScanSheet(props: PhoneQrScanSheetProps): ReactElement | n
                     </span>
                 )}
             </div>
-        </PhoneSheet>
+        </Sheet>
     );
 }

@@ -39,7 +39,7 @@ vi.mock('node:net', () => ({ default: { createConnection: () => {
     return socket;
 } } }));
 
-import { boot } from './driver.mjs';
+import { boot, bringWindowForward } from './driver.mjs';
 
 beforeEach(() => {
     state.order = [];
@@ -145,5 +145,79 @@ describe('boot watches the first client navigation', () => {
         state.page.eval.mockResolvedValue(false);
         await expect(boot({ repoRoot: '/repo', build: false, timeoutMs: -1 })).rejects.toThrow('the client app root did not appear');
         expect(state.sandbox.cleanup).toHaveBeenCalledTimes(1);
+    });
+});
+
+describe('bringWindowForward puts the shipped window in front before a host-page press (#339)', () => {
+    /** A page that hears what a CDP session hears: frame events, sends and evaluations. */
+    const fakePage = () => {
+        const listeners = new Map();
+        const page = {
+            sent: [],
+            listening: () => (listeners.get('Network.webSocketFrameReceived') ?? []).length,
+            on: (method, listener) => {
+                listeners.set(method, [...(listeners.get(method) ?? []), listener]);
+                return () => listeners.set(method, (listeners.get(method) ?? []).filter((item) => item !== listener));
+            },
+            frame: (payloadData, opcode = 1) => {
+                for (const listener of listeners.get('Network.webSocketFrameReceived') ?? []) listener({ response: { opcode, payloadData } });
+            },
+            send: vi.fn(async (method) => { page.sent.push(method); }),
+            eval: vi.fn(async () => true)
+        };
+        return page;
+    };
+    const shipped = { lines: ['harness-window: placement=default'] };
+
+    it('does nothing without a harness, in a lane, or with the window already focused', async () => {
+        const page = fakePage();
+        expect(await bringWindowForward(page, null, shipped)).toBe('no-harness');
+        const harness = { window: vi.fn(async () => ({ focused: false })), focus: vi.fn() };
+        const lane = { lines: ['harness-window: placement=hidden backgroundThrottling=false opacity=0 clickThrough=true focusable=false'] };
+        expect(await bringWindowForward(page, harness, lane)).toBe('lane');
+        expect(harness.window).not.toHaveBeenCalled();
+        harness.window.mockResolvedValue({ focused: true });
+        expect(await bringWindowForward(page, harness, shipped)).toBe('active');
+        expect(harness.focus).not.toHaveBeenCalled();
+        expect(page.sent).toEqual([]);
+    });
+
+    it('brings a background window forward and waits for the page to hear "active"', async () => {
+        const page = fakePage();
+        const notes = [];
+        const harness = {
+            window: vi.fn(async () => ({ focused: false })),
+            focus: vi.fn(async () => {
+                // What the shell relays when its window takes the key again, after noise the page also gets.
+                page.frame('not json');
+                page.frame(JSON.stringify({ type: 'shell-activation', active: false }));
+                page.frame(JSON.stringify({ type: 'shell-activation', active: true, windowID: 'w' }));
+                return { focused: true };
+            })
+        };
+        expect(await bringWindowForward(page, harness, shipped, { what: 'the chip', note: (message) => notes.push(message) })).toBe('brought-forward');
+        expect(harness.focus).toHaveBeenCalledTimes(1);
+        expect(page.sent).toContain('Network.enable');
+        expect(page.eval).toHaveBeenCalled();
+        expect(notes).toHaveLength(1);
+        expect(notes[0]).toMatch(/^the chip: the window was in the background/);
+        expect(page.listening()).toBe(0);
+    });
+
+    it('says so, and still lets the press go, when the page never hears "active"', async () => {
+        const page = fakePage();
+        const notes = [];
+        const harness = {
+            window: vi.fn(async () => ({ focused: false })),
+            focus: vi.fn(async () => {
+                page.frame(JSON.stringify({ type: 'shell-activation', active: false }));
+                page.frame('AAAA', 2);
+                return { focused: false };
+            })
+        };
+        expect(await bringWindowForward(page, harness, null, { note: (message) => notes.push(message), ceilingMs: 20 })).toBe('unconfirmed');
+        expect(notes).toHaveLength(1);
+        expect(notes[0]).toMatch(/never heard "active"/);
+        expect(page.listening()).toBe(0);
     });
 });

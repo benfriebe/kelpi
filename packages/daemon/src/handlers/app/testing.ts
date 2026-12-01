@@ -26,6 +26,7 @@ import {
     type KelpiStore
 } from '../../store/index.js';
 import { dualFireMessage } from '../../control/server.js';
+import type { PushFacts } from '../../push/words.js';
 import { createAppHandlers } from './index.js';
 import type { AgentHookEvent } from './agent-events.js';
 import type { AppContext, AppHandlerOptions, AppHandlerTable, SpawnPaneRequest } from './context.js';
@@ -56,6 +57,8 @@ export interface Harness {
     readonly ctx: AppContext;
     readonly table: AppHandlerTable;
     readonly broadcasts: Record<string, unknown>[];
+    /** Beside each broadcast, at the same index: the facts it handed the phone push, if any. */
+    readonly pushFacts: (PushFacts | undefined)[];
     readonly spawned: RecordedSpawn[];
     readonly killed: string[];
     readonly ptySpawns: PtySpawnOptions[];
@@ -154,6 +157,7 @@ export interface HarnessOptions extends AppHandlerOptions {
 export function harness(options: HarnessOptions = {}): Harness {
     const store = createStore(options.initial ?? emptyDaemonState(HOME));
     const broadcasts: Record<string, unknown>[] = [];
+    const pushFacts: (PushFacts | undefined)[] = [];
     const spawned: RecordedSpawn[] = [];
     const killed: string[] = [];
     const disposed: string[] = [];
@@ -181,8 +185,9 @@ export function harness(options: HarnessOptions = {}): Harness {
         term: fakeTerm(disposed),
         input: fakeInput,
         version: { version: '9.9.9', build: '4242', protocol: 1 },
-        broadcast: (event) => {
+        broadcast: (event, broadcastOptions) => {
             broadcasts.push(event);
+            pushFacts.push(broadcastOptions?.push);
         }
     };
 
@@ -279,6 +284,7 @@ export function harness(options: HarnessOptions = {}): Harness {
         ctx,
         table,
         broadcasts,
+        pushFacts,
         spawned,
         killed,
         ptySpawns,

@@ -388,6 +388,9 @@ export interface AppProps {
  * every pane fill in the tree (terminal, markdown, diff, scratchpad, the placeholder cards)
  * already resolves that variable, so one assignment tints all of them (§3.8).
  */
+/** The notification kinds an agent raises, which a phone shows in its Inbox rather than as a toast. */
+const PHONE_AGENT_TOAST_KINDS: ReadonlySet<string> = new Set(['agent-waiting', 'agent-notification', 'agent-error']);
+
 export function App(props: AppProps): ReactElement {
     const settings = useStore(props.runtime.store, (state) => state.settings);
     const appearance = settings.value.appearance;
@@ -891,7 +894,7 @@ function Shell(props: AppProps): ReactElement {
 
     // Browsers only grant notification permission from a user gesture, so the first click in
     // the window is the prompt (agent-lifecycle.md §7 client half). Not on a phone: there the
-    // prompt comes from the Notifications sheet's own button, which says what it is for
+    // prompt comes from the switch in Settings' Notifications section, which says what it is for
     // (§7.8, `pwa/push.ts`); an unexplained prompt on the first tap is how push gets refused.
     useEffect(() => {
         const ask = (): void => {
@@ -1085,7 +1088,8 @@ function Shell(props: AppProps): ReactElement {
                  * about it, because a declined claim is now armed rather than lost (issue #35).
                  */
                 revealHandoff.current?.();
-                revealHandoff.current = handCaretToPaneWhenReady(target.paneID);
+                // The window the form factor is read from, as everywhere else in App: a phone takes no handoff.
+                revealHandoff.current = handCaretToPaneWhenReady(target.paneID, props.formFactorWindow);
             }, 0);
             timers.add(timer);
         });
@@ -1096,7 +1100,7 @@ function Shell(props: AppProps): ReactElement {
             revealHandoff.current?.();
             revealHandoff.current = null;
         };
-    }, [activateWorkspaceAndReveal, runtime, shellWindowID]);
+    }, [activateWorkspaceAndReveal, runtime, shellWindowID, props.formFactorWindow]);
 
     // ── derived reads ───────────────────────────────────────────────────────────────
 
@@ -1140,6 +1144,14 @@ function Shell(props: AppProps): ReactElement {
      */
     const formFactor = useFormFactor(props.formFactorWindow ?? defaultFormFactorWindow());
     const phoneActive = formFactor === 'phone';
+    /*
+     * The phone's toasts (the integration of the phone UI rebuild): an agent's notification
+     * (waiting, a prompt, an error) is what the Inbox, the bottom bar's badge and Web Push are
+     * for, so the page draws no toast for it on a phone, where it would sit over the bottom bar
+     * and the Undo snackbar until the pane was visited. Everything else (a copy, an error, a
+     * program's own OSC notification) still shows, above the phone's bottom chrome.
+     */
+    const phoneToasts = useMemo(() => ui.toasts.filter((toast) => !PHONE_AGENT_TOAST_KINDS.has(toast.kind)), [ui.toasts]);
     /** Read by the tab actions and the key gate, which are built once. */
     const phoneActiveRef = useRef(phoneActive);
     phoneActiveRef.current = phoneActive;
@@ -1158,7 +1170,8 @@ function Shell(props: AppProps): ReactElement {
     /** Read by the text-size step, which is built once (#267). */
     const phoneRemoteSelectedRef = useRef(phoneRemoteSelected);
     phoneRemoteSelectedRef.current = phoneRemoteSelected;
-    const phoneAtLanding = phoneView.atLanding;
+    /** No session is open: the phone is on a root (or Settings over one), showing no workspace. */
+    const phoneOffSession = !phoneView.inSession;
     const visible = useMemo(() => {
         const layoutVisible = visiblePaneIDs({
             paneOrder,
@@ -1171,9 +1184,9 @@ function Shell(props: AppProps): ReactElement {
             shownPaneID: phoneShownPaneID,
             layoutVisible,
             remoteSelected: phoneRemoteSelected,
-            landing: phoneAtLanding
+            inSession: !phoneOffSession
         });
-    }, [paneOrder, workspace, phoneActive, phoneMode, phoneShownPaneID, phoneRemoteSelected, phoneAtLanding]);
+    }, [paneOrder, workspace, phoneActive, phoneMode, phoneShownPaneID, phoneRemoteSelected, phoneOffSession]);
 
     /**
      * The root arrangement's report to this window's shell: the toolbar is hidden, so the macOS
@@ -2877,13 +2890,13 @@ function Shell(props: AppProps): ReactElement {
      * agent-lifecycle §5.10: visiting a workspace acknowledges its hand-set Awaiting Input, on
      * the pane's own timer (§5.8) keyed on the active workspace instead of the focused pane. So
      * it arms on a switch or an activation, never on the status change itself, and only while
-     * this window is showing that workspace: not a remote daemon's, not the phone's host list.
+     * this window is showing that workspace: not a remote daemon's, not one of the phone's roots.
      */
     useFocusDwell({
         paneID: workspace?.id ?? null,
         status: workspace?.status ?? null,
         onDwellClear: act.dwellClearWorkspace,
-        enabled: isAppActive(ui) && remoteSelection === null && !(phoneActive && (phoneAtLanding || phoneRemoteSelected))
+        enabled: isAppActive(ui) && remoteSelection === null && !(phoneActive && (phoneOffSession || phoneRemoteSelected))
     });
 
     // ⌃Tab (docs/config-keybindings.md §7.8). The activation
@@ -3019,8 +3032,8 @@ function Shell(props: AppProps): ReactElement {
         // and a late one can never pull another client back to a tab it has left (§12.6).
         runtime.reportObservedFocus(current.id, current.focusedPaneID);
         if (current.focusedPaneID === null) return;
-        return handCaretToPaneWhenReady(current.focusedPaneID);
-    }, [focusKey, runtime, store]);
+        return handCaretToPaneWhenReady(current.focusedPaneID, props.formFactorWindow);
+    }, [focusKey, runtime, store, props.formFactorWindow]);
 
     /**
      * The engines want concrete colors, so the palette is read off the DOM — but the answer is
@@ -5466,9 +5479,7 @@ function Shell(props: AppProps): ReactElement {
                         closePane: act.closePane,
                         renamePane: act.renamePane,
                         createPane: act.createPane,
-                        toggleSyncInput: act.toggleSyncInput,
-                        openPalette: () => { surface.palette.open({ id: 'native:phone-menu', kind: 'native', displayName: 'Command Palette' }); },
-                        openSettings: () => openSettings(),
+                        openSettings: (tab) => openSettings(tab),
                         runTabCommand: run,
                         confirmTabClose
                     }}
@@ -6107,7 +6118,11 @@ function Shell(props: AppProps): ReactElement {
             )}
 
             <ToastStack
-                toasts={ui.toasts}
+                // The phone (the integration of its UI rebuild): an agent's toast is the Inbox's,
+                // the badge's and Web Push's to show, so the page draws none; the rest sit above
+                // the phone's bottom chrome. A desktop window is unchanged.
+                toasts={phoneActive ? phoneToasts : ui.toasts}
+                phone={phoneActive}
                 oldHosts={oldHostsNotice}
                 onDismiss={clickToast}
                 onRestartOldHosts={restartOldTerminals}

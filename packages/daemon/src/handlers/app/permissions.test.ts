@@ -8,6 +8,7 @@ import type { JsonObject, JsonValue } from '@kelpi/protocol';
 
 import { findPaneAnywhere } from '../../store/index.js';
 import type { AgentHookEvent } from './agent-events.js';
+import { createAgentTurns } from './agent-turns.js';
 import type { PermissionDecisionCall } from './context.js';
 import { PERMISSION_DEADLINE_MS } from './permissions.js';
 import { flush, harness, id, NOW, seeded } from './testing.js';
@@ -270,6 +271,29 @@ describe('permission-request', () => {
         expect(payloads).toEqual([{ ok: true, behavior: 'abstain' }]);
         expect(calls).toEqual([]);
         expect(logs).toEqual([`permission-request: pane ${P1} tool Bash: abstain (agent events muted)`]);
+    });
+
+    it('keeps what the request asks, in words relative to its cwd, only while Claude shows the prompt', async () => {
+        const run = async (behavior: string, muted = false) => {
+            const agentTurns = createAgentTurns();
+            const h = harness({
+                initial: seeded(1),
+                agentTurns,
+                decidePermission: provider(async () => ({ behavior })).decidePermission,
+                log: () => {},
+                ...(muted ? { agentEventsMuted: () => true } : {})
+            });
+            h.send({ ...REQUEST, tool_name: 'Edit', tool_input: { file_path: '/work/app/src/a.ts', old_string: 'a', new_string: 'b' }, cwd: '/work/app' });
+            const before = agentTurns.openAsk(P1);
+            await flush();
+            return { before, after: agentTurns.openAsk(P1) };
+        };
+        // Abstained: Claude shows its prompt, and the Notification that follows is described by it.
+        expect(await run('abstain')).toEqual({ before: 'Claude wants to edit src/a.ts', after: 'Claude wants to edit src/a.ts' });
+        // Decided for the user: no prompt is shown, so no words are left behind.
+        expect(await run('allow')).toEqual({ before: 'Claude wants to edit src/a.ts', after: null });
+        expect(await run('deny')).toEqual({ before: 'Claude wants to edit src/a.ts', after: null });
+        expect(await run('allow', true)).toEqual({ before: null, after: null });
     });
 });
 

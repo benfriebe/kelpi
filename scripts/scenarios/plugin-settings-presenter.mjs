@@ -89,7 +89,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { phoneRevealWorkspace, phoneToLanding } from '../ui-audit/lib/workbench.mjs';
+import { phoneRevealWorkspace, phoneToRoot } from '../ui-audit/lib/workbench.mjs';
 
 /*
  * `examples/plugins/settings-lab/` is the example this drives; `settings/` is the surface, the
@@ -1020,7 +1020,7 @@ export default async function ({ page, cli, sandbox, rec, d, sleep, daemon, shel
         await page.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
         await page.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 });
         const phoneRow = `[data-testid="phone-shell"] [data-workspace-id="${workspaceID}"]`;
-        // Home shows one host's workspaces: page it to the host that holds this one.
+        // The Workspaces root lists every host's workspaces: bring this one's row on screen.
         await phoneRevealWorkspace(page, d, workspaceID);
         if (await d.settleDom(page, `document.querySelector(${JSON.stringify(phoneRow)})`, { ceilingMs: 12_000 })) await clickHost(phoneRow);
         await page.key('Comma', { modifiers: 4, key: ',' });
@@ -1048,9 +1048,9 @@ export default async function ({ page, cli, sandbox, rec, d, sleep, daemon, shel
             noPresenter && sheetDraws,
             `sheet ${String(phoneSheet)} · presenter nodes ${String(await page.eval(`document.querySelectorAll('[data-settings-presenter]').length`))} · list ${String(sheetDraws)}`);
         await closeSettings();
-        // Back to the landing page BEFORE the window widens again, while the shell is still
+        // Back to a root BEFORE the window widens again, while the shell is still
         // mounted: it is the one tap that forgets where this scenario took the phone.
-        if (!await phoneToLanding(page, d, { note: rec.note })) rec.note('the phone shell did not return to its landing page; the next phone scenario may open where this one left it');
+        if (!await phoneToRoot(page, d, { note: rec.note })) rec.note('the phone shell did not return to a root; the next phone scenario may open where this one left it');
         await page.send('Emulation.clearDeviceMetricsOverride');
         await page.send('Emulation.setTouchEmulationEnabled', { enabled: false });
         await openSettings();
@@ -1189,7 +1189,7 @@ export default async function ({ page, cli, sandbox, rec, d, sleep, daemon, shel
             try { await step(); } catch (error) { rec.note(`cleanup: ${what} - ${error instanceof Error ? error.message : String(error)}`); }
         };
         await safely('the search instrument is removed', () => page.eval('delete globalThis.__settingsSearchInput'));
-        await safely('the phone returns to its landing page', async () => { if (!await phoneToLanding(page, d, { note: message => rec.note(`cleanup: ${message}`) })) rec.note('cleanup: the phone shell never reached its landing page'); });
+        await safely('the phone returns to a root', async () => { if (!await phoneToRoot(page, d, { note: message => rec.note(`cleanup: ${message}`) })) rec.note('cleanup: the phone shell never reached a root'); });
         await safely('device metrics are cleared', () => page.send('Emulation.clearDeviceMetricsOverride'));
         await safely('touch emulation is cleared', () => page.send('Emulation.setTouchEmulationEnabled', { enabled: false }));
         // Check 11's recorder, if a throw landed between installing it and reading it: an observer

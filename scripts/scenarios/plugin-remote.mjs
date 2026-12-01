@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { makeSandbox, startDaemon, waitForHealthz, makeCli, PROTOCOL_VERSION } from '../ui-audit/lib/stack.mjs';
-import { phoneRevealWorkspace, phoneToLanding } from '../ui-audit/lib/workbench.mjs';
+import { phoneRevealWorkspace, phoneToRoot } from '../ui-audit/lib/workbench.mjs';
 
 export const covers = ['packages/client/src/app/RemoteWorkspaceView.tsx', 'packages/client/src/phone/PhoneRemoteWorkspace.tsx', 'packages/client/src/plugins/', 'packages/daemon/src/plugins/',
     'packages/client/src/settings/RemoteTab.tsx', 'packages/client/src/settings/SettingsOverlay.tsx', 'packages/client/src/settings/sections.ts',
@@ -145,17 +145,17 @@ export default async function ({ page, cli, sandbox, rec, d }) {
         await page.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
         await page.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 });
         const phoneRow = `[data-testid="phone-shell"] [data-workspace-id="${workspace.workspace_id}"]`;
-        // Home shows one host's workspaces: page it to the host that holds this one.
+        // The Workspaces root lists every host's workspaces: bring this one's row on screen.
         await phoneRevealWorkspace(page, d, workspace.workspace_id);
         rec.check('the phone host picker includes the plugin workspace', await d.settleDom(page, `document.querySelector(${JSON.stringify(phoneRow)})`, { ceilingMs: 8_000 }));
         await page.click(phoneRow);
-        await page.click('[data-testid="phone-title"]');
+        await page.click('[data-testid="phone-switcher-pill"]');
         await d.settleDom(page, `document.querySelector('[data-testid="phone-pane-show-${pane.paneID}"]')`);
         await page.click(`[data-testid="phone-pane-show-${pane.paneID}"]`);
         rec.check('phone single-pane mode renders the remote plugin and its saved state', await ready() && await page.evalInFrame(frame, `kelpi.state.filter === 'remote remembered'`));
     } finally {
         /*
-         * Back to the landing page FIRST, before the config restore below and before the window
+         * Back to a root FIRST, before the config restore below and before the window
          * widens, while the phone shell is still mounted and the host it is on is still
          * configured: `phone/place.ts` remembers `{host, workspaceID}` and a remembered place
          * means the NEXT phone window opens there - on a remote host this block is about to stop -
@@ -164,9 +164,9 @@ export default async function ({ page, cli, sandbox, rec, d }) {
          * that must not leave it.
          */
         try {
-            if (!await phoneToLanding(page, d, { note: message => rec.note(`cleanup: ${message}`) })) rec.note('cleanup: the phone shell never reached its landing page');
+            if (!await phoneToRoot(page, d, { note: message => rec.note(`cleanup: ${message}`) })) rec.note('cleanup: the phone shell never reached a root');
         } catch (error) {
-            rec.note(`cleanup: the phone shell never reached its landing page — ${error instanceof Error ? error.message : String(error)}`);
+            rec.note(`cleanup: the phone shell never reached a root: ${error instanceof Error ? error.message : String(error)}`);
         }
         fs.writeFileSync(sandbox.configPath, previousConfig);
         await page.send('Emulation.clearDeviceMetricsOverride');

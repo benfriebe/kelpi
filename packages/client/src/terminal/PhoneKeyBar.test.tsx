@@ -22,13 +22,16 @@ import { useRef, type ReactElement } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { KEY_BAR_HEIGHT_PX } from './KeyBar';
+import type { PhoneKeyBarShow } from './PhoneKeyBar';
 import {
     PHONE_CONTENT_AREA_ATTR,
+    PHONE_HARDWARE_KEYBOARD_ATTR,
     PHONE_KEYBOARD_INSET_ATTR,
     PHONE_KEY_BAR_SLOT_ATTR,
     PhoneKeyBar
 } from './PhoneKeyBar';
 import { ENGINE_AUTOFOCUS_WINDOW_MS, TerminalPane } from './TerminalPane';
+import { isPhysicalKeyEvent, isSoftKeyEvent } from './hardware-keyboard';
 import { PHONE_KEYBOARD_SETTLE_MS } from './keyboard-inset';
 import {
     createFakePhoneWindow,
@@ -57,6 +60,11 @@ afterEach(() => {
     vi.useRealTimers();
 });
 
+/** The fields the hardware-keyboard rule reads, off a jsdom key event. */
+function shapeOf(event: KeyboardEvent): { key: string; code: string; keyCode: number; isComposing: boolean } {
+    return { key: event.key, code: event.code, keyCode: event.keyCode, isComposing: event.isComposing };
+}
+
 async function settle(): Promise<void> {
     await act(async () => {
         await Promise.resolve();
@@ -68,7 +76,7 @@ async function settle(): Promise<void> {
  * A pane's height, modelled: the window minus whatever the CONTENT ROW has taken off itself.
  *
  * jsdom has no layout, so the seam has to do the one piece of CSS C9 turns on - the row's bottom
- * padding, which is the bar's 45 px plus the keyboard's inset, and which every pane in the grid
+ * padding, which is the bar's height plus the keyboard's inset, and which every pane in the grid
  * loses because the grid is what fills the row. Both panes here are full-height siblings, so both
  * lose all of it; a stacked split would divide it, which is a layout fact and therefore the live
  * step's (`phone-key-bar-split`).
@@ -118,6 +126,8 @@ function ContentRow(props: {
     renderers: ReturnType<typeof createFakeRendererFactory>;
     reserve?: boolean | undefined;
     belowPx?: number | undefined;
+    agentKind?: string | null | undefined;
+    show?: PhoneKeyBarShow | undefined;
 }): ReactElement {
     const row = useRef<HTMLDivElement | null>(null);
     const focused = props.panes.find((pane) => pane.focused === true) ?? null;
@@ -148,6 +158,12 @@ function ContentRow(props: {
                 // The shell reserves for a TERMINAL pane only (`PhoneShell.tsx`); this mirrors it.
                 reserve={props.reserve === true && focused !== null && focused.terminal !== false}
                 belowPx={props.belowPx}
+                agentKind={props.agentKind}
+                show={props.show}
+                // jsdom's key events are never trusted, so the seams run the real rule on the
+                // event as if it were (`hardware-keyboard.ts`).
+                isPhysicalKey={(event) => isPhysicalKeyEvent({ ...shapeOf(event), isTrusted: true })}
+                isSoftKey={(event) => isSoftKeyEvent({ ...shapeOf(event), isTrusted: true })}
                 measure={(element) => ({
                     width: WINDOW.width,
                     height: props.win.innerHeight - Number.parseFloat(element.style.paddingBottom || '0')
@@ -157,12 +173,15 @@ function ContentRow(props: {
     );
 }
 
-async function mount(panes: Pane[], { coarse = true, reserve = false, belowPx = 0 } = {}): Promise<Harness> {
+async function mount(
+    panes: Pane[],
+    { coarse = true, reserve = false, belowPx = 0, agentKind = undefined as string | null | undefined, show = undefined as PhoneKeyBarShow | undefined } = {}
+): Promise<Harness> {
     const win = createFakePhoneWindow({ ...WINDOW, coarse });
     const pty = createFakePtyApi();
     const renderers = createFakeRendererFactory({ cell: CELL });
     const element = (next: Pane[]): ReactElement => (
-        <ContentRow panes={next} win={win} pty={pty} renderers={renderers} reserve={reserve} belowPx={belowPx} />
+        <ContentRow panes={next} win={win} pty={pty} renderers={renderers} reserve={reserve} belowPx={belowPx} agentKind={agentKind} show={show} />
     );
     const view = render(element(panes));
     await settle();
@@ -269,7 +288,7 @@ describe('the window has ONE key bar', () => {
 
     /**
      * NOTHING IS DRAWN OVER A TERMINAL. The bar is out of flow, so the room it takes is the row's
-     * own padding: 45 px of it, which every pane in the grid loses through the `ResizeObserver` it
+     * own padding: the bar's height, which every pane in the grid loses through the `ResizeObserver` it
      * already has. The live step measures the rects; this pins the arithmetic.
      */
     it('makes room for itself in the row, so the grid ends where the bar starts', async () => {
@@ -642,5 +661,219 @@ describe('B1 - a one-pane switch keeps the bar\'s room while the next terminal m
         expect(h.bar()).toBeNull();
         await h.rerender([]);
         expect(h.padding()).toBe(0);
+    });
+});
+
+/**
+ * B3: which keys the middle shows, and when there is no bar at all.
+ *
+ * The middle follows the focused pane's agent kind, which the SHELL passes (this component finds
+ * its pane through the registry, which knows nothing about agents), and a hardware keyboard in use
+ * puts the bar away and gives its row back to the terminal.
+ */
+describe('B3: the key set, and a hardware keyboard', () => {
+    it('shows the shell set when the shell says nothing, and the agent set it names', async () => {
+        const shell = await mount([{ id: 'a', focused: true }]);
+        expect(shell.bar()?.getAttribute('data-key-set')).toBe('shell');
+        cleanup();
+        const claude = await mount([{ id: 'a', focused: true }], { agentKind: 'claude' });
+        expect(claude.bar()?.getAttribute('data-key-set')).toBe('claude');
+        expect(claude.key('shift-tab')).toBeTruthy();
+        cleanup();
+        const codex = await mount([{ id: 'a', focused: true }], { agentKind: 'codex' });
+        expect(codex.bar()?.getAttribute('data-key-set')).toBe('codex');
+        expect(codex.key('ctrl-g')).toBeTruthy();
+    });
+
+    it('puts the bar away on a hardware key, gives the row its height back, and returns for a software one', async () => {
+        const h = await mount([{ id: 'a', focused: true }]);
+        expect(h.bar()).not.toBeNull();
+        expect(h.padding()).toBe(KEY_BAR_HEIGHT_PX);
+
+        // A letter with its physical key in `code` is what the audit's typing looks like, and it
+        // proves nothing: the bar stays.
+        act(() => {
+            fireEvent.keyDown(document.body, { key: 'l', code: 'KeyL', keyCode: 76 });
+        });
+        expect(h.bar()).not.toBeNull();
+        // A modifier on its own is what only a hardware keyboard sends.
+        act(() => {
+            fireEvent.keyDown(document.body, { key: 'Shift', code: 'ShiftLeft', keyCode: 16 });
+        });
+        expect(h.bar()).toBeNull();
+        expect(h.padding()).toBe(0);
+        expect(h.row().hasAttribute(PHONE_HARDWARE_KEYBOARD_ATTR)).toBe(true);
+        // …and the pane got the bar's room back, through the resize path it already has.
+        await act(async () => {
+            observers.trigger();
+            await vi.advanceTimersByTimeAsync(200);
+        });
+        expect(h.renderer('a').rows).toBe(Math.floor(WINDOW.height / CELL.height));
+
+        // A software keystroke (Android's placeholder) means the person is on the glass again.
+        act(() => {
+            fireEvent.keyDown(document.body, { key: 'Unidentified', code: '', keyCode: 229 });
+        });
+        expect(h.bar()).not.toBeNull();
+        expect(h.padding()).toBe(KEY_BAR_HEIGHT_PX);
+        expect(h.row().hasAttribute(PHONE_HARDWARE_KEYBOARD_ATTR)).toBe(false);
+    });
+
+    it('comes back when a software keyboard takes space, and ignores a hardware key while one is up', async () => {
+        const h = await mount([{ id: 'a', focused: true }]);
+        act(() => {
+            fireEvent.keyDown(document.body, { key: 'Control', code: 'ControlLeft', keyCode: 17 });
+        });
+        expect(h.bar()).toBeNull();
+        // C7's attribute, which is how the window says a software keyboard is measurably up.
+        await act(async () => {
+            document.documentElement.setAttribute('data-keyboard-viewport', 'resizes-visual');
+            await Promise.resolve();
+        });
+        expect(h.bar()).not.toBeNull();
+        act(() => {
+            fireEvent.keyDown(document.body, { key: 'Control', code: 'ControlLeft', keyCode: 17 });
+        });
+        expect(h.bar()).not.toBeNull();
+        document.documentElement.removeAttribute('data-keyboard-viewport');
+    });
+
+    it('AND NOT ON DESKTOP: no key listener, so a desktop keyboard changes nothing', async () => {
+        const h = await mount([{ id: 'a', focused: true }], { coarse: false });
+        expect(h.bar()).toBeNull();
+        act(() => {
+            fireEvent.keyDown(document.body, { key: 'Shift', code: 'ShiftLeft', keyCode: 16 });
+        });
+        expect(h.row().hasAttribute(PHONE_HARDWARE_KEYBOARD_ATTR)).toBe(false);
+        expect(h.row().style.paddingBottom).toBe('');
+    });
+});
+
+describe('the integration: when the shell wants a bar at all (`show`)', () => {
+    /** The engine's input, as the real engine's `open()` builds it (the fake builds none unasked). */
+    function engineInput(h: Harness, paneID: string): HTMLTextAreaElement {
+        const existing = h.host(paneID).querySelector('textarea');
+        if (existing !== null) return existing;
+        const area = document.createElement('textarea');
+        h.host(paneID).appendChild(area);
+        return area;
+    }
+
+    it('never: no bar and no room for one, while the keyboard is still taken out of the row', async () => {
+        const h = await mount([{ id: 'a', focused: true }], { show: 'never' });
+        expect(h.bar()).toBeNull();
+        expect(h.padding()).toBe(0);
+        act(() => {
+            h.win.raiseKeyboard(KEYBOARD_HEIGHT, 1);
+        });
+        expect(h.padding()).toBe(KEYBOARD_HEIGHT);
+        expect(h.bar()).toBeNull();
+    });
+
+    /** A software keyboard up, as raw typing has one (the window is the test's, so it is measured). */
+    async function keyboardUp(h: Harness): Promise<void> {
+        await act(async () => {
+            h.win.raiseKeyboard(KEYBOARD_HEIGHT, 1);
+            await vi.advanceTimersByTimeAsync(PHONE_KEYBOARD_SETTLE_MS);
+        });
+    }
+
+    it('caret: the engine holding the caret with no keyboard up is not raw typing (its own grab as it opens)', async () => {
+        const h = await mount([{ id: 'a', focused: true }], { show: 'caret' });
+        const input = engineInput(h, 'a');
+        act(() => input.focus());
+        await act(async () => {
+            await vi.advanceTimersByTimeAsync(600);
+        });
+        expect(h.bar()).toBeNull();
+        expect(h.padding()).toBe(0);
+        // The keyboard is what makes it raw typing.
+        await keyboardUp(h);
+        expect(h.bar()).not.toBeNull();
+    });
+
+    it('caret: the bar comes with the caret on the terminal, stays while a key holds it, and goes with it', async () => {
+        const h = await mount([{ id: 'a', focused: true }], { show: 'caret' });
+        expect(h.bar()).toBeNull();
+        expect(h.padding()).toBe(0);
+        await keyboardUp(h);
+        expect(h.bar()).toBeNull();
+        const input = engineInput(h, 'a');
+        act(() => input.focus());
+        expect(h.bar()).not.toBeNull();
+        expect(h.padding()).toBe(KEY_BAR_HEIGHT_PX + KEYBOARD_HEIGHT);
+        // Android may move focus to a key it was asked not to take: the bar stays under the thumb.
+        const esc = h.key('esc');
+        await act(async () => {
+            esc.focus();
+            await vi.advanceTimersByTimeAsync(1);
+        });
+        expect(h.bar()).not.toBeNull();
+        // The caret goes (Hide, a tap on the composer): a task later, so does the bar and its room.
+        await act(async () => {
+            esc.blur();
+            await vi.advanceTimersByTimeAsync(1);
+        });
+        expect(h.bar()).toBeNull();
+        expect(h.padding()).toBe(KEYBOARD_HEIGHT);
+        // Android's back gesture: the keyboard goes and the caret stays. No bar either.
+        act(() => input.focus());
+        expect(h.bar()).not.toBeNull();
+        await act(async () => {
+            h.win.lowerKeyboard(1);
+            await vi.advanceTimersByTimeAsync(PHONE_KEYBOARD_SETTLE_MS);
+        });
+        expect(document.activeElement).toBe(input);
+        expect(h.bar()).toBeNull();
+    });
+
+    it('caret: a focus that leaves and comes straight back does not take the bar away', async () => {
+        const h = await mount([{ id: 'a', focused: true }], { show: 'caret' });
+        // Well after the engine opened: its own-grab window (§N35) has closed, as it has long
+        // before anyone is typing.
+        await act(async () => {
+            await vi.advanceTimersByTimeAsync(ENGINE_AUTOFOCUS_WINDOW_MS + 50);
+        });
+        await keyboardUp(h);
+        const input = engineInput(h, 'a');
+        act(() => input.focus());
+        const other = document.createElement('input');
+        document.body.appendChild(other);
+        try {
+            await act(async () => {
+                other.focus();
+                input.focus();
+                await vi.advanceTimersByTimeAsync(1);
+            });
+            expect(h.bar()).not.toBeNull();
+        } finally {
+            other.remove();
+        }
+    });
+
+    it('caret: a renderer in a frame holding the caret counts, read on the slow clock (no focusin reaches this document)', async () => {
+        const h = await mount([{ id: 'a', focused: true }], { show: 'caret' });
+        await keyboardUp(h);
+        const frame = document.createElement('iframe');
+        h.host('a').appendChild(frame);
+        // What a browser does when the caret goes inside a frame: this document's activeElement is
+        // the frame, and nothing here hears a focusin.
+        const active = vi.spyOn(document, 'activeElement', 'get').mockReturnValue(frame);
+        expect(h.bar()).toBeNull();
+        await act(async () => {
+            await vi.advanceTimersByTimeAsync(600);
+        });
+        expect(h.bar()).not.toBeNull();
+        active.mockRestore();
+        await act(async () => {
+            await vi.advanceTimersByTimeAsync(600);
+        });
+        expect(h.bar()).toBeNull();
+    });
+
+    it('always (the default): the bar with the caret anywhere, as before', async () => {
+        const h = await mount([{ id: 'a', focused: true }]);
+        expect(document.activeElement === document.body || document.activeElement === null).toBe(true);
+        expect(h.bar()).not.toBeNull();
     });
 });

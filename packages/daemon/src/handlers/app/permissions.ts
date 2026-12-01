@@ -21,11 +21,16 @@
  * The event's `behavior` is the daemon's answer as Claude got it: a decision that arrives after
  * the CLI left (its guard fired, so Claude kept its prompt) publishes `abstain`. An internal
  * fault caught by the last-resort `.catch` answers abstain and publishes no event.
+ *
+ * The request also leaves what it asks, in words ("Claude wants to run npm test"), beside the
+ * open prompt (`AgentTurns.asked`): Claude's Notification that follows names only the tool, and
+ * the phone push of it says what the prompt is for (agent-lifecycle.md §7.8).
  */
 
 import { withPendingPrompt, withoutPendingPrompt } from '@kelpi/core/agent';
 import { agentPromptKey, pluginRecord, type JsonObject, type JsonValue } from '@kelpi/protocol';
 
+import { promptAsk } from '../../push/words.js';
 import { findPaneAnywhere, workspaceByID } from '../../store/index.js';
 import { permissionRequestEvent } from './agent-events.js';
 import { forCommand } from './common.js';
@@ -135,6 +140,13 @@ export function permissionHandlerEntries(deps: AppDeps): readonly (readonly [str
                     agentID: msg.agent_id ?? null,
                     toolName: msg.tool_name
                 })
+            );
+            // What it asks, in words, for the phone push of the Notification that announces it
+            // (`push/words.ts`). Only the words are kept, and only while the prompt is open.
+            deps.agentTurns.asked(
+                msg.pane_id,
+                promptKey,
+                promptAsk({ agent: pane.agentKind ?? 'claude', toolName: msg.tool_name, toolInput: msg.tool_input, cwd: msg.cwd })
             );
             // The line's own session id first: its dual-fire binds the pane only after this handler
             // ran, and a provider that remembers grants per session must not be told the previous one.

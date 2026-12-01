@@ -30,10 +30,15 @@ import {
     COPY_PILL_TIMEOUT_MS,
     KEY_BAR_HEIGHT_PX,
     KEY_BAR_KEYS,
-    KEY_BAR_KEY_SIZE_PX,
+    KEY_CAP_HEIGHT_PX,
+    KEY_HOLD_MS,
+    KEY_MIDDLE_ATTR,
+    KEY_SWIPE_MIN_PX,
     KeyBar,
+    MODIFIER_LOCK_WINDOW_MS,
     characterKey,
     dispatchPaste,
+    keyBarKeys,
     withSticky,
     type KeyBarProps
 } from './KeyBar';
@@ -599,6 +604,155 @@ describe('the soft keyboard: Android event shapes, end to end at the engine', ()
     });
 });
 
+/**
+ * B3's keys, measured where C1's are: as BYTES off the real engine.
+ *
+ * `KeyBar.gestures.test.tsx` decides what each gesture is; this block is the claim that each answer
+ * is the keystroke it names, encoded by libghostty's own encoder and not by the bar. The new keys
+ * are new `KeyboardEventInit`s, so each one is pinned here once: Enter and its held ⌃J, the
+ * swiped-up PgUp, an F-key from the panel, a typed slash command, and a LOCKED Ctrl, which is the
+ * one B3 change that could have looped the bar's own key back through its own listener.
+ */
+describe('B3: the new keys, end to end at the engine', () => {
+    beforeAll(installStubCanvas);
+    afterAll(restoreCanvas);
+
+    let root: HTMLElement;
+    let host: HTMLElement;
+    let area: HTMLTextAreaElement;
+    let renderer: ReturnType<typeof createTerminalRenderer>;
+    let out: string[];
+
+    function mount(set: 'claude' | 'codex' | 'shell'): void {
+        render(
+            <KeyBar
+                paneID="engine-b3"
+                keySet={set}
+                sendKey={(init) => renderer.dispatchKey(init)}
+                captureRoot={{ current: root }}
+                hideKeyboard={() => area.blur()}
+                showKeyboard={() => area.focus()}
+                pasteText={() => true}
+                vibrate={null}
+                panelHistory={null}
+            />
+        );
+    }
+
+    beforeEach(async () => {
+        root = document.createElement('div');
+        document.body.appendChild(root);
+        host = document.createElement('div');
+        root.appendChild(host);
+        renderer = createTerminalRenderer({ cols: 40, rows: 8 });
+        await renderer.open(host);
+        area = host.querySelector('textarea') as HTMLTextAreaElement;
+        out = [];
+        renderer.onData((data) => out.push(data));
+    });
+
+    afterEach(() => {
+        cleanup();
+        renderer.dispose();
+        root.remove();
+    });
+
+    function key(id: string): HTMLElement {
+        const button = document.querySelector(`[data-terminal-key="${id}"]`);
+        if (button === null) throw new Error(`no key bar button for ${id}`);
+        return button as HTMLElement;
+    }
+
+    it('Enter is a carriage return, and holding it is a line feed (⌃J) and nothing else', async () => {
+        mount('claude');
+        tap(key('enter'));
+        expect(hex(out.join(''))).toBe('0d');
+        out.length = 0;
+        act(() => pointer(key('enter'), 'pointerdown'));
+        await act(async () => {
+            await new Promise((resolve) => setTimeout(resolve, KEY_HOLD_MS + 40));
+        });
+        act(() => {
+            pointer(key('enter'), 'pointerup');
+            fireEvent.click(key('enter'));
+        });
+        expect(hex(out.join(''))).toBe('0a');
+    });
+
+    it('a swipe up on ↑ is Page Up, encoded by the engine', () => {
+        mount('shell');
+        drag(key('up'), 0, -(KEY_SWIPE_MIN_PX + 10));
+        expect(hex(out.join(''))).toBe(hex(`${ESC}[5~`));
+    });
+
+    it('a LOCKED Ctrl applies to every bar key exactly once, and to the soft keyboard', () => {
+        mount('shell');
+        tap(key('ctrl'));
+        tap(key('ctrl'));
+        expect(key('ctrl').getAttribute('data-modifier-state')).toBe('locked');
+        tap(key('up'));
+        tap(key('up'));
+        expect(hex(out.join(''))).toBe(hex(`${ESC}[1;5A${ESC}[1;5A`));
+        out.length = 0;
+        act(() => {
+            fireEvent.keyDown(area, { key: 'Unidentified', code: '', keyCode: 229 });
+            fireEvent(area, new InputEvent('beforeinput', { bubbles: true, cancelable: true, data: 'c', inputType: 'insertText' }));
+        });
+        expect(hex(out.join(''))).toBe('03');
+        expect(key('ctrl').getAttribute('data-modifier-state')).toBe('locked');
+    });
+
+    it('the agent keys are the bytes an agent reads: ⇧Tab, ⌃C, ⌃J', () => {
+        mount('claude');
+        tap(key('shift-tab'));
+        tap(key('ctrl-c'));
+        tap(key('ctrl-j'));
+        expect(hex(out.join(''))).toBe(hex(`${ESC}[Z\u0003\n`));
+    });
+
+    it('the panel sends F5, and types a slash command without Enter', async () => {
+        mount('claude');
+        act(() => pointer(key('ctrl'), 'pointerdown'));
+        await act(async () => {
+            await new Promise((resolve) => setTimeout(resolve, KEY_HOLD_MS + 40));
+        });
+        act(() => pointer(key('ctrl'), 'pointerup'));
+        act(() => {
+            fireEvent.click(document.querySelector('[data-terminal-panel-key="f5"]') as HTMLElement);
+        });
+        expect(hex(out.join(''))).toBe(hex(`${ESC}[15~`));
+        out.length = 0;
+        act(() => pointer(key('ctrl'), 'pointerdown'));
+        await act(async () => {
+            await new Promise((resolve) => setTimeout(resolve, KEY_HOLD_MS + 40));
+        });
+        act(() => pointer(key('ctrl'), 'pointerup'));
+        act(() => {
+            fireEvent.click(document.querySelector('[data-terminal-panel-key="cmd-compact"]') as HTMLElement);
+        });
+        expect(out.join('')).toBe('/compact');
+    });
+
+    it('every key in every set sends the same bytes blurred as focused', () => {
+        for (const set of ['claude', 'codex', 'shell'] as const) {
+            for (const entry of keyBarKeys(set)) {
+                if (entry.init === undefined) continue;
+                act(() => area.focus());
+                out.length = 0;
+                renderer.dispatchKey(entry.init);
+                const focused = out.join('');
+                act(() => area.blur());
+                out.length = 0;
+                renderer.dispatchKey(entry.init);
+                expect(`${set}/${entry.id}: ${hex(out.join(''))}`).toBe(`${set}/${entry.id}: ${hex(focused)}`);
+                // …and every one of them sends SOMETHING: a key with no bytes is a key the
+                // engine could not map, which is the `code` rule in the header.
+                expect(`${set}/${entry.id}: ${String(focused.length > 0)}`).toBe(`${set}/${entry.id}: true`);
+            }
+        }
+    });
+});
+
 // ── the component ───────────────────────────────────────────────────────────────────
 
 /** jsdom reports 0x0 for everything; the pane takes its box through this seam. */
@@ -732,12 +886,39 @@ function stubClipboard(
     Object.defineProperty(navigator, 'clipboard', { value: impl, configurable: true, writable: true });
 }
 
-/** A tap: the pointer-down the bar suppresses, then the click the browser raises anyway. */
+/**
+ * One pointer event at a client point.
+ *
+ * jsdom has no `PointerEvent`, and `fireEvent.pointerDown` falls back to a bare `Event` that carries
+ * no coordinates, which is exactly what B3's gestures read. A `MouseEvent` with the pointer type's
+ * name is what React's pointer handlers see in jsdom, coordinates and all.
+ */
+function pointer(target: HTMLElement, type: 'pointerdown' | 'pointermove' | 'pointerup' | 'pointercancel', x = 20, y = 20): void {
+    const event = new MouseEvent(type, { bubbles: true, cancelable: true, clientX: x, clientY: y });
+    Object.defineProperty(event, 'pointerId', { value: 1 });
+    Object.defineProperty(event, 'pointerType', { value: 'touch' });
+    fireEvent(target, event);
+}
+
+/**
+ * A tap, in the order a phone raises it: the pointer-down the bar suppresses, the release the bar
+ * answers (B3), then the click the browser raises anyway, which the bar must drop.
+ */
 function tap(button: HTMLElement): void {
     act(() => {
-        fireEvent.pointerDown(button);
+        pointer(button, 'pointerdown');
         fireEvent.mouseDown(button);
+        pointer(button, 'pointerup');
         fireEvent.click(button);
+    });
+}
+
+/** B3: a finger that goes down on a key, moves by `dx`/`dy` in `steps`, and lifts there. No click: a drag raises none. */
+function drag(button: HTMLElement, dx: number, dy: number, steps = 4): void {
+    act(() => {
+        pointer(button, 'pointerdown', 100, 100);
+        for (let step = 1; step <= steps; step += 1) pointer(button, 'pointermove', 100 + (dx * step) / steps, 100 + (dy * step) / steps);
+        pointer(button, 'pointerup', 100 + dx, 100 + dy);
     });
 }
 
@@ -761,23 +942,40 @@ describe('KeyBar in a terminal pane', () => {
         const bar = h.bar;
         expect(bar).not.toBeNull();
         expect(bar?.getAttribute('role')).toBe('toolbar');
+        // B3: three zones. Esc and Ctrl fixed on the left, the shell set scrolling in the middle
+        // (the default with no agent kind), the arrows and Enter fixed on the right.
         expect([...(bar?.querySelectorAll('[data-terminal-key]') ?? [])].map((el) => el.getAttribute('data-terminal-key'))).toEqual([
             'esc',
-            'tab',
             'ctrl',
+            'tab',
             'alt',
+            'pipe',
+            'slash',
+            'minus',
+            'tilde',
+            'backtick',
+            'ctrl-r',
+            'ctrl-d',
+            'ctrl-z',
+            'ctrl-l',
+            'home',
+            'end',
+            'pgup',
+            'pgdn',
+            'paste',
+            'hide-keyboard',
             'left',
             'down',
             'up',
             'right',
-            'home',
-            'end',
-            'minus',
-            'slash',
-            'pipe',
-            'paste',
-            'hide-keyboard'
+            'enter'
         ]);
+        // Only the middle scrolls: the ends are outside it.
+        const middle = bar?.querySelector(`[${KEY_MIDDLE_ATTR}]`);
+        expect(middle?.getAttribute(KEY_MIDDLE_ATTR)).toBe('shell');
+        expect(middle?.querySelector('[data-terminal-key="esc"]')).toBeNull();
+        expect(middle?.querySelector('[data-terminal-key="enter"]')).toBeNull();
+        expect(middle?.querySelector('[data-terminal-key="hide-keyboard"]')).not.toBeNull();
         // Every key is named and tooltipped, the rule the audit already enforces on pane headers.
         for (const button of bar?.querySelectorAll('button') ?? []) {
             expect(button.getAttribute('aria-label')?.length ?? 0).toBeGreaterThan(0);
@@ -785,15 +983,29 @@ describe('KeyBar in a terminal pane', () => {
         }
     });
 
-    it('gives every key a 44 px touch target and the bar a 45 px box', async () => {
+    /**
+     * B3: the prototype's sizes. The drawn key is 40 px tall on a 50 px bar, and as wide as its kind
+     * (device round 3: modifiers 36, arrows 28, Enter 34; `KEY_CAP_WIDTH_PX` has the history); the
+     * BUTTON is the bar's full height, so the target a thumb has is 49 px tall whatever the drawn
+     * key is.
+     */
+    it('draws 40 px keys on a 50 px bar, each key a full-height target, at the round-3 widths', async () => {
         const h = await mountPane();
         expect(h.bar?.style.height).toBe(`${KEY_BAR_HEIGHT_PX}px`);
-        expect(KEY_BAR_HEIGHT_PX).toBe(KEY_BAR_KEY_SIZE_PX + 1);
-        for (const button of h.bar?.querySelectorAll('button') ?? []) {
-            const style = (button as HTMLElement).style;
-            expect(style.height).toBe(`${KEY_BAR_KEY_SIZE_PX}px`);
-            expect(Number.parseInt(style.minWidth, 10)).toBeGreaterThanOrEqual(KEY_BAR_KEY_SIZE_PX);
+        expect(KEY_BAR_HEIGHT_PX).toBe(50);
+        const widths: Record<string, number> = {};
+        for (const button of h.bar?.querySelectorAll('[data-terminal-key]') ?? []) {
+            expect(button.className).toContain('h-full');
+            const cap = button.firstElementChild as HTMLElement;
+            expect(cap.style.height).toBe(`${KEY_CAP_HEIGHT_PX}px`);
+            widths[button.getAttribute('data-terminal-key') ?? ''] = Number.parseInt(cap.style.minWidth, 10);
         }
+        expect(KEY_CAP_HEIGHT_PX).toBe(40);
+        expect([widths['esc'], widths['ctrl'], widths['alt']]).toEqual([36, 36, 36]);
+        expect([widths['left'], widths['down'], widths['up'], widths['right']]).toEqual([28, 28, 28, 28]);
+        expect(widths['enter']).toBe(34);
+        // No key narrower than an arrow, the cluster's floor.
+        for (const width of Object.values(widths)) expect(width).toBeGreaterThanOrEqual(28);
     });
 
     /**
@@ -801,7 +1013,7 @@ describe('KeyBar in a terminal pane', () => {
      * ownership", as C9 re-homed it).
      *
      * The area is the column: the pane grid is its growing child and the bar is its fixed one, so
-     * the bar's 45 px come off every pane in the grid through the resize path each pane already
+     * the bar's height comes off every pane in the grid through the resize path each pane already
      * has, and the software keyboard's inset is applied to the same box by the same component.
      * `PhoneKeyBar.test.tsx` measures the box; this pins the tree it is made of.
      */
@@ -809,7 +1021,7 @@ describe('KeyBar in a terminal pane', () => {
         const h = await mountPane();
         const area = h.contentArea;
         expect(area).not.toBeNull();
-        // The room the bar takes is the row's padding: 45 px of it, and no keyboard.
+        // The room the bar takes is the row's padding: its height, and no keyboard.
         expect(area?.style.paddingBottom).toBe(`${String(KEY_BAR_HEIGHT_PX)}px`);
         expect(area?.getAttribute(PHONE_KEYBOARD_INSET_ATTR)).toBe('0');
         // The bar is the LAST child of the row, spanning its bottom edge.
@@ -906,12 +1118,18 @@ describe('KeyBar in a terminal pane', () => {
         expect(h.renderers.last().keys).toEqual([expect.objectContaining({ key: 'Escape' })]);
     });
 
-    /** The keys are out of the sequential focus order, so Tab never lands on one. */
-    it('gives every key tabIndex -1', async () => {
+    /**
+     * The keys are out of the sequential focus order, so Tab never lands on one. B3: a fixed key
+     * takes every gesture itself (`none`); a middle key lets a horizontal drag through to the
+     * middle's scroll (`pan-x`) and keeps the vertical swipe. Neither allows a double-tap zoom.
+     */
+    it('gives every key tabIndex -1, and the middle alone a horizontal scroll', async () => {
         const h = await mountPane();
+        const middle = h.bar?.querySelector(`[${KEY_MIDDLE_ATTR}]`) as HTMLElement;
+        expect(middle.style.touchAction).toBe('pan-x');
         for (const button of h.bar?.querySelectorAll('button') ?? []) {
             expect((button as HTMLButtonElement).tabIndex).toBe(-1);
-            expect((button as HTMLElement).style.touchAction).toBe('manipulation');
+            expect((button as HTMLElement).style.touchAction).toBe(middle.contains(button) ? 'pan-x' : 'none');
         }
     });
 
@@ -1190,11 +1408,19 @@ describe('KeyBar in a terminal pane', () => {
         expect(h.key('alt').getAttribute('aria-pressed')).toBe('false');
     });
 
-    it('a second tap on a latched modifier unlatches it, and adds no listener to the pane', async () => {
+    /**
+     * B3: a SLOW second tap still cancels, as it always did; only a second tap inside the lock
+     * window locks (the block below).
+     */
+    it('a second tap on a latched modifier, after the lock window, unlatches it, and adds no listener to the pane', async () => {
         const h = await mountPane();
+        const now = vi.spyOn(Date, 'now');
+        now.mockReturnValue(10_000);
         tap(h.key('ctrl'));
+        now.mockReturnValue(10_000 + MODIFIER_LOCK_WINDOW_MS + 1);
         tap(h.key('ctrl'));
         expect(h.key('ctrl').getAttribute('aria-pressed')).toBe('false');
+        expect(h.key('ctrl').getAttribute('data-modifier-state')).toBe('off');
         act(() => {
             fireEvent.keyDown(h.area, { key: 'c', code: 'KeyC' });
         });

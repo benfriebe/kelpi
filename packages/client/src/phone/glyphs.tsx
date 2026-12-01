@@ -2,7 +2,7 @@
  * The phone shell's own glyphs, drawn on a 24 px grid.
  *
  * The chrome's icons (`chrome/icons.tsx`) are a 12 px grid for a sidebar row and a title bar, and
- * at a thumb's size they read thin. The phone's Home, location bar and picker were drawn on a 24
+ * at a thumb's size they read thin. The phone's screens were drawn on a 24
  * px grid in the handoff canvas, so these are those paths, stroked in `currentColor` like every
  * chrome glyph and decorative unless a label is given.
  */
@@ -30,6 +30,8 @@ export type PhoneGlyphName =
     | 'x'
     | 'qr'
     | 'clipboard'
+    /** Select text (the pane's actions): an I-beam, the text cursor. */
+    | 'text-cursor'
     | 'gear'
     | 'ellipsis'
     | 'layout'
@@ -42,7 +44,17 @@ export type PhoneGlyphName =
     | 'resize'
     | 'palette'
     /** Running services (docs/running-services.md): the desktop's plug at this grid's scale. */
-    | 'plug';
+    | 'plug'
+    // The rebuild's status kinds (`kit/status.ts`) and its bottom bar.
+    | 'shield'
+    | 'question'
+    | 'alert'
+    | 'bubble'
+    | 'activity'
+    | 'ring'
+    | 'inbox'
+    | 'sidebar'
+    | 'sliders';
 
 const PATHS: Readonly<Record<PhoneGlyphName, string>> = {
     agent: 'M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z',
@@ -65,6 +77,7 @@ const PATHS: Readonly<Record<PhoneGlyphName, string>> = {
     x: 'M6 6l12 12M18 6L6 18',
     qr: 'M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h2v2h-2zM18 18h2v2h-2zM18 14h2M14 18v2',
     clipboard: 'M9 3h6v4H9zM9 5H6v16h12V5h-3M9 12h6M9 16h4',
+    'text-cursor': 'M9 4h2a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H9M15 4h-2a1 1 0 0 0-1 1M15 20h-2a1 1 0 0 1-1-1M9.5 12h5',
     gear: 'M12 9a3 3 0 1 0 0 6a3 3 0 1 0 0-6M12 2v3M12 19v3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M2 12h3M19 12h3M4.9 19.1L7 17M17 7l2.1-2.1',
     ellipsis: 'M5 12h.01M12 12h.01M19 12h.01',
     layout: 'M4 4h16v16H4zM12 4v16M12 12h8',
@@ -76,7 +89,16 @@ const PATHS: Readonly<Record<PhoneGlyphName, string>> = {
     sync: 'M4 7h12M13 4l3 3-3 3M20 17H8M11 14l-3 3 3 3',
     resize: 'M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5',
     palette: 'M5 7l5 5-5 5M12 17h7',
-    plug: 'M9.2 3.2v4.4M14.8 3.2v4.4M6 7.6h12v4.2a4.8 4.8 0 0 1-4.8 4.8h-2.4A4.8 4.8 0 0 1 6 11.8zM12 16.6v4.2'
+    plug: 'M9.2 3.2v4.4M14.8 3.2v4.4M6 7.6h12v4.2a4.8 4.8 0 0 1-4.8 4.8h-2.4A4.8 4.8 0 0 1 6 11.8zM12 16.6v4.2',
+    shield: 'M12 3l7 3v5c0 4.5-3 8.3-7 10-4-1.7-7-5.5-7-10V6z',
+    question: 'M12 3a9 9 0 1 0 0 18a9 9 0 1 0 0-18M9.5 9.5a2.5 2.5 0 1 1 3.5 2.3c-.6.3-1 .9-1 1.6V14M12 17h.01',
+    alert: 'M12 4l9 16H3zM12 10v4M12 17h.01',
+    bubble: 'M21 12a8 8 0 0 1-11.8 7L4 20l1-4.9A8 8 0 1 1 21 12z',
+    activity: 'M3 12h4l3-7 4 14 3-7h4',
+    ring: 'M12 7a5 5 0 1 0 0 10a5 5 0 1 0 0-10',
+    inbox: 'M3 13h5l1.5 3h5L16 13h5M5 5h14l2 8v6H3v-6z',
+    sidebar: 'M3 4h18v16H3zM9 4v16',
+    sliders: 'M4 7h10M18 7h2M4 17h2M10 17h10M16 5a2 2 0 1 0 0 4a2 2 0 1 0 0-4M8 15a2 2 0 1 0 0 4a2 2 0 1 0 0-4'
 };
 
 export interface PhoneGlyphProps {

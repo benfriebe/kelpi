@@ -96,7 +96,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { buildTerminalLab } from '../build-terminal-lab.mjs';
-import { phoneToLanding } from '../ui-audit/lib/workbench.mjs';
+import { phoneToRoot } from '../ui-audit/lib/workbench.mjs';
 
 /*
  * `examples/plugins/search-lab/` is the example this drives; `pane-search/` is the contract, the
@@ -1021,7 +1021,7 @@ export default async function ({ page, cli, sandbox, rec, d, sleep, daemon }) {
         const phonePresenter = await page.eval(`!!document.querySelector('[data-testid="pane-search-presenter"]')`);
         rec.check('a phone window keeps the native bar with the lab still selected',
             phoneShell && !phonePresenter, `shell ${String(phoneShell)} · presenter ${String(phonePresenter)}`);
-        await phoneToLanding(page, d, { note: message => rec.note(message) });
+        await phoneToRoot(page, d, { note: message => rec.note(message) });
         await page.send('Emulation.clearDeviceMetricsOverride');
         await page.send('Emulation.setTouchEmulationEnabled', { enabled: false });
         await d.settleDom(page, `!document.querySelector('[data-testid="phone-shell"]')`, { ceilingMs: 20_000 });
@@ -1045,7 +1045,7 @@ export default async function ({ page, cli, sandbox, rec, d, sleep, daemon }) {
         const safely = async (what, step) => {
             try { await step(); } catch (error) { rec.note(`cleanup: ${what} - ${error instanceof Error ? error.message : String(error)}`); }
         };
-        await safely('the phone returns to its landing page', async () => { if (!await phoneToLanding(page, d, { note: message => rec.note(`cleanup: ${message}`) })) rec.note('cleanup: the phone shell never reached its landing page'); });
+        await safely('the phone returns to a root', async () => { if (!await phoneToRoot(page, d, { note: message => rec.note(`cleanup: ${message}`) })) rec.note('cleanup: the phone shell never reached a root'); });
         await safely('device metrics are cleared', () => page.send('Emulation.clearDeviceMetricsOverride'));
         await safely('touch emulation is cleared', () => page.send('Emulation.setTouchEmulationEnabled', { enabled: false }));
         await safely('any search still open is closed', async () => {

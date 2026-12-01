@@ -4,6 +4,7 @@
 
 import type { WireMessage, WsOldTerminalHost } from '@kelpi/protocol';
 
+import type { PushFacts } from './push/words.js';
 import type { MouseFormat, MouseTrackingMode } from './term/mouse-modes.js';
 
 // ---------------------------------------------------------------------------
@@ -231,6 +232,19 @@ export interface RestartOldTerminalsOutcome {
 // Command handlers (socket-handlers.md)
 // ---------------------------------------------------------------------------
 
+/**
+ * The extras a broadcast can carry beside its event, for one consumer each and never sent to a
+ * client.
+ */
+export interface BroadcastOptions {
+  /**
+   * An agent `notification`'s facts for the phone push's own words (`push/words.ts`): the
+   * workspace's name as its title, what the agent wants as its body. The broadcast itself, and
+   * so every window's banner, keeps the event's title and body (agent-lifecycle.md §7.8).
+   */
+  readonly push?: PushFacts | undefined;
+}
+
 /** Everything a handler may touch. Boot composes the concrete instance. */
 export interface HandlerContext<State, Action, Event> {
   /** Refuse destructive close commands when a daemon-owned document cannot be saved. */
@@ -241,8 +255,12 @@ export interface HandlerContext<State, Action, Event> {
   readonly input: TerminalInput;
   /** Version info for ping. */
   readonly version: { version: string; build: string; protocol: number };
-  /** Broadcast a daemon-level event to attached WS clients (notifications etc). */
-  readonly broadcast: (event: Record<string, unknown>) => void;
+  /**
+   * Broadcast a daemon-level event to attached WS clients (notifications etc). `options` carries
+   * what only the phone push of a `notification` uses; the event every client gets is the same
+   * with or without it.
+   */
+  readonly broadcast: (event: Record<string, unknown>, options?: BroadcastOptions) => void;
   /**
    * Persistence health for `ping`. Optional so handler-level tests need not compose a database;
    * boot always supplies it, and `ping` reports "unknown" rather than "fine" without it.

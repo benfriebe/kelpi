@@ -5,9 +5,16 @@
  *
  * The words come from the agent's own event when the phone heard one (the tool it named, or
  * Claude's "Claude needs your permission to use Bash"), else from the box the prompt is drawn in
- * ("Bash command", "Edit file"). The command and reason come from the screen: Claude Code draws a
- * Bash prompt as its header, the command, the description the model gave, then "Do you want to
- * proceed?".
+ * ("Bash command", "Edit file"). The command and reason come from the screen. Claude Code draws a
+ * Bash prompt in one of two ways:
+ *
+ *   - until 2.1: its header, the command, the description the model gave, then "Do you want to
+ *     proceed?";
+ *   - from 2.1.333: its header, a "Tip:" line, the description, then the command between two
+ *     dashed fences (`╌╌╌`), a note ("This command requires approval"), then the question.
+ *
+ * Tips and notes say nothing about this prompt, so neither is ever shown as its reason; the
+ * fences, when there are two, are what say which lines are the command.
  *
  * **Never a persistent grant on a card.** The card answers with the menu's FIRST choice (Yes) and
  * its LAST (No), and only when the first is a plain yes: a menu that opens on "Yes, and
@@ -77,7 +84,15 @@ const HEADER_TOOLS: readonly (readonly [RegExp, string])[] = [
 
 /** A question that says nothing the card's "wants to …" line does not: Claude's, Codex's. */
 const GENERIC_ASK = /^(do you want to proceed|would you like to proceed|would you like to (run|make|apply) the following [a-z ]+|proceed|continue|allow( command)?|approve|are you sure)\??$/i;
-const PERSISTENT = /don't ask|do not ask|always|auto-accept|auto accept|this session|all edits|from now on|bypass|for all\b/i;
+const PERSISTENT = /don['’]t ask|do not ask|always|auto-accept|auto accept|auto mode|this session|all edits|from now on|bypass|for all\b/i;
+/**
+ * Lines inside a prompt that are about prompts in general, not this one: Claude Code's tips ("Tip:
+ * auto mode handles these prompts for you") and its notes on why it asked ("This command requires
+ * approval", "Permission rule … requires confirmation").
+ */
+const NOTE_LINE = /^tip:\s|\brequires (?:approval|confirmation)\b|^permission rule\b/i;
+/** The dashed rule Claude Code (2.1.333) draws above and below a command: `╌╌╌`, never a box edge. */
+const FENCE = /^[╌┄┈╍┅┉]{3,}$/;
 const PLAIN_YES = /^(yes|y|allow|approve|proceed|ok|run)\b/i;
 const NEGATIVE = /^(no|n|deny|reject|decline|cancel)\b/i;
 const TELLS = /^no,?\s+(?:and\s+)?tell\s+(\S+)\s+what to do/i;
@@ -106,7 +121,7 @@ export function splitAsk(question: string): { readonly ask: string | undefined; 
     return { ask, rest: lines };
 }
 
-const ALWAYS_FOR = /don't ask again for\s+(.+?)(?:\s+commands?)?(?:\s+in\s+.+)?$/i;
+const ALWAYS_FOR = /don['’]t ask again for:?\s+(.+?)(?:\s+commands?)?(?:\s+in\s+.+)?$/i;
 
 function toolKey(raw: string): string {
     return raw.replace(/[^a-z]/gi, '').toLowerCase();
@@ -141,7 +156,7 @@ function headerTool(line: string | undefined): string | null {
 function linkFor(choice: PhonePromptChoice): string {
     const always = ALWAYS_FOR.exec(choice.label);
     if (always?.[1] !== undefined) {
-        const subject = /^(this|these|that)\b/i.test(always[1]) ? (/don't ask again for\s+(.+)$/i.exec(choice.label)?.[1] ?? always[1]) : always[1];
+        const subject = /^(this|these|that)\b/i.test(always[1]) ? (/don['’]t ask again for:?\s+(.+)$/i.exec(choice.label)?.[1] ?? always[1]) : always[1];
         return `Always allow ${subject}…`;
     }
     const rest = choice.label.replace(/^yes,?\s*(and\s+)?/i, '').trim();
@@ -165,13 +180,21 @@ export function permissionAsk(agentKind: string | null, signal: PhoneAgentSignal
     const tool = signalTool(signal) ?? (fromHeader === 'tool' ? null : fromHeader) ?? fromAsk;
     const wants = tool === null ? `${agent} needs your permission` : `${agent} wants to ${toolWords(tool)}`;
 
-    // A Bash prompt is the command, then the model's description of it, on the line before the ask.
+    const body = lines.filter((line) => !NOTE_LINE.test(line));
+    const fences = body.flatMap((line, at) => (FENCE.test(line) ? [at] : []));
     const bash = fromHeader === 'bash' || (tool !== null && toolKey(tool) === 'bash');
-    let detail: string | null = lines.length > 0 ? lines.join('\n') : null;
+    let detail: string | null = body.length > 0 ? body.join('\n') : null;
     let reason: string | null = null;
-    if (bash && lines.length >= 2) {
-        detail = lines.slice(0, -1).join('\n');
-        reason = lines[lines.length - 1] ?? null;
+    const [open, close] = fences;
+    if (open !== undefined && close !== undefined) {
+        // From 2.1.333: the description, then the command between the fences.
+        const inside = body.slice(open + 1, close);
+        detail = inside.length > 0 ? inside.join('\n') : null;
+        reason = body[open - 1] ?? null;
+    } else if (bash && body.length >= 2) {
+        // Before it: the command, then the model's description of it, on the line before the ask.
+        detail = body.slice(0, -1).join('\n');
+        reason = body[body.length - 1] ?? null;
     }
     if (reason === null && ask !== undefined && !GENERIC_ASK.test(ask)) reason = ask;
 

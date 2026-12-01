@@ -49,10 +49,13 @@ const DOLLAR_LINE = /^\$\s+(.+)$/;
 /** A line that is itself about running a command ("Would you like to run the following command?"). */
 const RUN_QUESTION = /\brun (?:the following|this) command\b/i;
 
-const PERSISTENT = /don['’]t ask again|\balways\b|\ballow all\b|during this session|for (?:the rest of )?(?:this|the) session/i;
+const PERSISTENT = /don['’]t ask again|\balways\b|\ballow all\b|during this session|for (?:the rest of )?(?:this|the) session|switch to auto mode/i;
 const TELL = /\btell (?:claude|codex|the agent|it)\b|\bprovide feedback\b|\bexplain what to do\b|\bwhat to do differently\b/i;
 
-const RULE_NOTE = /^permission rule\b|\brequires confirmation\b/i;
+/** Notes about prompts in general, never the command: Claude Code's rule notes and (2.1.333) its tips. */
+const RULE_NOTE = /^permission rule\b|\brequires (?:approval|confirmation)\b|^tip:\s/i;
+/** The dashed rule Claude Code (2.1.333) draws above and below a command: `╌╌╌`. */
+const FENCE = /^[╌┄┈╍┅┉]{3,}$/;
 
 /**
  * Claude Code's one-line description under a command ("Run the grazing maths tests"): prose, a
@@ -76,9 +79,11 @@ function lines(question: string): readonly string[] {
 /**
  * The command a prompt would run, or null when it is not about a command.
  *
- *   - Claude Code: a `Bash command` header, then the command, then its one-line description, then
- *     the question. The description is the last line before the question, so a command that
- *     wrapped keeps every line but that one.
+ *   - Claude Code from 2.1.333: a `Bash command` header, a tip, the description, then the command
+ *     between two dashed fences (`╌╌╌`).
+ *   - Claude Code before it: a `Bash command` header, then the command, then its one-line
+ *     description, then the question. The description is the last line before the question, so a
+ *     command that wrapped keeps every line but that one.
  *   - Claude Code's older form: `Bash(npm test)`.
  *   - Codex: a line starting with `$ `.
  */
@@ -90,6 +95,9 @@ export function promptCommand(question: string): string | null {
         // Claude Code's notes about the rule that asked ("Permission rule … requires
         // confirmation") are not the command.
         const body = all.slice(header + 1, asks < 0 ? all.length : asks).filter((line) => !RULE_NOTE.test(line));
+        const open = body.findIndex((line) => FENCE.test(line));
+        const close = open < 0 ? -1 : body.findIndex((line, index) => index > open && FENCE.test(line));
+        if (close > open + 1) return body.slice(open + 1, close).join('\n');
         if (body.length === 0) return null;
         const last = body[body.length - 1] ?? '';
         return (body.length > 1 && isDescription(last) ? body.slice(0, -1) : body).join('\n');
@@ -153,7 +161,8 @@ export function isTellChoice(label: string): boolean {
  */
 export function grantAllows(label: string, givenPlace: string | null): string {
     const text = label.replace(/\s*\((?:esc|shift\+tab|tab|[a-z])\)\s*$/i, '').trim();
-    let forWhat = /don['’]t ask again for (.+)$/i.exec(text)?.[1]?.trim();
+    // Claude Code 2.1.333 says it with a colon and a pattern: "don’t ask again for: npm test *".
+    let forWhat = /don['’]t ask again for:?\s+(.+)$/i.exec(text)?.[1]?.trim();
     let place = givenPlace;
     // Claude Code may name the directory itself ("… commands in /Users/ben/My Project"): that is
     // the place.
@@ -168,12 +177,13 @@ export function grantAllows(label: string, givenPlace: string | null): string {
         const bash = /^Bash\((.+?)(?::\*)?\)$/.exec(forWhat);
         if (/^this command$/i.test(forWhat)) return `Allows this command without asking again${whereAfter}.`;
         if (/^(?:this|the) session$/i.test(forWhat)) return `Allows it for the rest of this session${whereAfter}.`;
-        if (bash !== null || /\scommands?$/i.test(forWhat)) {
-            const subject = (bash?.[1] ?? forWhat.replace(/\s+commands?$/i, '')).replace(/^[`'"]+|[`'"]+$/g, '');
+        if (bash !== null || /\scommands?$/i.test(forWhat) || /\s\*$/.test(forWhat)) {
+            const subject = (bash?.[1] ?? forWhat.replace(/\s+commands?$/i, '').replace(/\s+\*$/, '')).replace(/^[`'"]+|[`'"]+$/g, '');
             return `Allows every ${subject} command${where}.`;
         }
         return `Allows ${forWhat} without asking again${whereAfter}.`;
     }
+    if (/\bswitch to auto mode\b/i.test(text)) return `Switches this session to auto mode, which stops asking before most actions${whereAfter}.`;
     const all = /\ballow all (.+?) (?:during|for) (?:the rest of )?(?:this|the) session/i.exec(text);
     if (all !== null) return `Allows every ${singular(all[1] ?? 'action')} for the rest of this session${whereAfter}.`;
     if (/\b(?:this|the) session\b/i.test(text)) return `Allows it for the rest of this session${whereAfter}.`;

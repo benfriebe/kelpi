@@ -17,6 +17,30 @@ const CLAUDE_BASH = [
     '╰──────────────────────────────────────────────────────────╯'
 ].join('\n');
 
+/**
+ * Claude Code 2.1.333's Bash prompt, as a pane captured it on the owner's Mac (device round 3,
+ * 2026-12-01): a tip and the description above the command, the command between dashed fences
+ * and under a left bar, a note, and four answers, the grant with a curly apostrophe and a colon.
+ */
+const CLAUDE_BASH_2_1 = [
+    '──────────────────────────────────────────────────────────────────────────────',
+    ' Bash command',
+    ' Tip: auto mode handles these prompts for you \u2014 choose "switch to auto mode" below',
+    ' Inspect project files and run tests',
+    '╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌',
+    ' │ ls && cat package.json && cat src/price.js; npm test 2>&1 | tail -40',
+    '╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌',
+    ' This command requires approval',
+    '',
+    ' Do you want to proceed?',
+    ' ❯ 1. Yes',
+    '   2. Yes, and don\u2019t ask again for: npm test *',
+    '   3. Yes, and switch to auto mode · auto mode handles these prompts for you',
+    '   4. No',
+    '',
+    ' Esc to cancel · Tab to amend'
+].join('\n');
+
 describe('the tray title and command', () => {
     it('reads Claude Code’s Bash prompt as "Run this command?" with the command, not its description', () => {
         const prompt = parsePrompt(CLAUDE_BASH);
@@ -63,6 +87,26 @@ describe('the tray title and command', () => {
         expect(trayTitle('MCP tool\nDo you want to proceed?')).toBe('Do you want to proceed?');
         expect(trayTitle('Do you want to proceed?')).toBe('Do you want to proceed?');
         expect(promptCommand('Do you want to make this edit to grazing.js?')).toBeNull();
+    });
+});
+
+describe('Claude Code 2.1.333', () => {
+    it('reads the command between the fences, not the tip, the description or the note', () => {
+        const prompt = parsePrompt(CLAUDE_BASH_2_1);
+        if (prompt === null) throw new Error('no prompt');
+        const model = trayModel(prompt, 'demo-app');
+        expect(model.title).toBe('Run this command?');
+        expect(model.command).toBe('ls && cat package.json && cat src/price.js; npm test 2>&1 | tail -40');
+        expect(model.answers.map((answer) => answer.grant !== null)).toEqual([false, true, true, false]);
+    });
+
+    it('says what its grants allow: a pattern after a colon, and switching to auto mode', () => {
+        expect(isPersistentGrant('Yes, and don\u2019t ask again for: npm test *')).toBe(true);
+        expect(grantAllows('Yes, and don\u2019t ask again for: npm test *', 'demo-app')).toBe('Allows every npm test command in demo-app.');
+        expect(grantAllows('Yes, and don\u2019t ask again for: ./scripts/release.sh *', 'demo-app')).toBe('Allows every ./scripts/release.sh command in demo-app.');
+        const auto = 'Yes, and switch to auto mode · auto mode handles these prompts for you';
+        expect(isPersistentGrant(auto)).toBe(true);
+        expect(grantAllows(auto, 'demo-app')).toBe('Switches this session to auto mode, which stops asking before most actions, in demo-app.');
     });
 });
 

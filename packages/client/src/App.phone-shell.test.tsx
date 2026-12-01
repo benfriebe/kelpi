@@ -1954,7 +1954,9 @@ describe('quick replies', () => {
         expect((screen.getByTestId(`phone-reply-${PANE_A}-1`) as HTMLButtonElement).disabled).toBe(true);
     });
 
-    it('reads the prompt again, and says so, when the screen moved before the answer landed', async () => {
+    it('answers again at the new revision when the screen moved but the prompt did not (device round 3)', async () => {
+        // Claude Code blinks a dot above its permission box while it waits, which moves the
+        // screen's revision about every 600 ms: the revision a card read is always gone by the tap.
         const h = setup({ landing: true });
         waiting(h);
         await waitFor(() => {
@@ -1964,10 +1966,58 @@ describe('quick replies', () => {
         await waitFor(() => screen.getByTestId(`phone-reply-${PANE_A}-3`));
         tap(`phone-reply-${PANE_A}-3`);
         h.answer('pane-send-key', { ok: false, error: 'screen changed', code: 'SCREEN_CHANGED', revision: 9 });
+        await waitFor(() => expect(h.commands().filter((command) => command['command'] === 'pane-capture')).toHaveLength(2));
+        h.answer('pane-capture', { ok: true, text: MENU, revision: 9 });
+        await waitFor(() => expect(h.commands().filter((command) => command['command'] === 'pane-send-key')).toHaveLength(2));
+        expect(h.commands().filter((command) => command['command'] === 'pane-send-key')[1]).toMatchObject({ target: PANE_A, key: '3', if_revision: 9 });
+        h.answer('pane-send-key', { ok: true });
+        // Taken: the buttons stay down until the pane stops waiting, and nothing says it changed.
+        await waitFor(() => expect((screen.getByTestId(`phone-reply-${PANE_A}-3`) as HTMLButtonElement).disabled).toBe(true));
+        expect(screen.queryByTestId('phone-reply-notice')).toBeNull();
+    });
+
+    it('shows the new prompt, and says so, when the prompt itself changed before the answer landed', async () => {
+        const h = setup({ landing: true });
+        waiting(h);
+        await waitFor(() => {
+            expect(h.commands().some((command) => command['command'] === 'pane-capture')).toBe(true);
+        });
+        h.answer('pane-capture', { ok: true, text: MENU, revision: 7 });
+        await waitFor(() => screen.getByTestId(`phone-reply-${PANE_A}-3`));
+        tap(`phone-reply-${PANE_A}-3`);
+        h.answer('pane-send-key', { ok: false, error: 'screen changed', code: 'SCREEN_CHANGED', revision: 9 });
+        await waitFor(() => expect(h.commands().filter((command) => command['command'] === 'pane-capture')).toHaveLength(2));
+        h.answer('pane-capture', { ok: true, text: MENU.replace('PhoneShell.tsx?', 'PhoneDock.tsx?'), revision: 9 });
         await waitFor(() => {
             expect(screen.getByTestId('phone-reply-notice').textContent).toBe('The prompt changed. Check it again.');
         });
-        expect(h.commands().filter((command) => command['command'] === 'pane-capture')).toHaveLength(2);
+        expect(within(screen.getByTestId(`phone-needs-card-${PANE_A}`)).getByTestId(`phone-permission-reason-${PANE_A}`).textContent).toBe('Do you want to make this edit to PhoneDock.tsx?');
+        // Nothing was sent to the prompt the person did not see.
+        expect(h.commands().filter((command) => command['command'] === 'pane-send-key')).toHaveLength(1);
+    });
+
+    it('gives up and reads the prompt again when the screen keeps moving under the same prompt', async () => {
+        const h = setup({ landing: true });
+        waiting(h);
+        await waitFor(() => {
+            expect(h.commands().some((command) => command['command'] === 'pane-capture')).toBe(true);
+        });
+        h.answer('pane-capture', { ok: true, text: MENU, revision: 7 });
+        await waitFor(() => screen.getByTestId(`phone-reply-${PANE_A}-1`));
+        tap(`phone-reply-${PANE_A}-1`);
+        // The first send and three retries are all refused.
+        for (let sends = 1; sends <= 4; sends += 1) {
+            await waitFor(() => expect(h.commands().filter((command) => command['command'] === 'pane-send-key')).toHaveLength(sends));
+            h.answer('pane-send-key', { ok: false, error: 'screen changed', code: 'SCREEN_CHANGED', revision: 9 + sends });
+            if (sends < 4) {
+                await waitFor(() => expect(h.commands().filter((command) => command['command'] === 'pane-capture')).toHaveLength(sends + 1));
+                h.answer('pane-capture', { ok: true, text: MENU, revision: 9 + sends });
+            }
+        }
+        await waitFor(() => {
+            expect(screen.getByTestId('phone-reply-notice').textContent).toBe('The prompt changed. Check it again.');
+        });
+        expect(h.commands().filter((command) => command['command'] === 'pane-send-key')).toHaveLength(4);
     });
 
     it('offers Open alone for a host that reports no screen revision, which could not refuse a stale key', async () => {
@@ -2702,7 +2752,7 @@ describe('the session dock, views and banner (B2)', () => {
         expect(document.activeElement).toBe(field());
     });
 
-    it('says the prompt changed and reads it again when the screen moved before the answer', async () => {
+    it('says the prompt changed and shows the new one when the prompt moved before the answer', async () => {
         const h = setup();
         agentPane(h, { status: 'waitingForInput', agentKind: 'claude' });
         await waitFor(() => expect(h.commands().some((command) => command['command'] === 'pane-capture')).toBe(true));
@@ -2710,11 +2760,26 @@ describe('the session dock, views and banner (B2)', () => {
         await waitFor(() => screen.getByTestId('phone-tray-answer-1'));
         tap('phone-tray-answer-1');
         h.answer('pane-send-key', { ok: false, error: 'screen changed', code: 'SCREEN_CHANGED', revision: 6 });
+        await waitFor(() => expect(h.commands().filter((command) => command['command'] === 'pane-capture')).toHaveLength(2));
+        h.answer('pane-capture', { ok: true, revision: 6, text: ['Run that instead?', '❯ 1. Yes', '  2. No'].join('\n') });
         await waitFor(() => expect(screen.getByTestId('phone-tray-status').textContent).toBe('The prompt changed. Check it again.'));
-        expect(screen.getByTestId('phone-tray').getAttribute('data-tray-state')).toBe('reading');
-        expect(h.commands().filter((command) => command['command'] === 'pane-capture')).toHaveLength(2);
-        h.answer('pane-capture', { ok: true, revision: 6, text: ['Run this?', '❯ 1. Yes', '  2. No'].join('\n') });
-        await waitFor(() => expect(screen.getByTestId('phone-tray').getAttribute('data-tray-state')).toBe('ready'));
+        expect(screen.getByTestId('phone-tray').getAttribute('data-tray-state')).toBe('ready');
+        expect(h.commands().filter((command) => command['command'] === 'pane-send-key')).toHaveLength(1);
+    });
+
+    it('answers from the tray again at the new revision when only the screen around the prompt moved', async () => {
+        const h = setup();
+        agentPane(h, { status: 'waitingForInput', agentKind: 'claude' });
+        await waitFor(() => expect(h.commands().some((command) => command['command'] === 'pane-capture')).toBe(true));
+        const menu = ['Run this?', '❯ 1. Yes', '  2. No'].join('\n');
+        h.answer('pane-capture', { ok: true, revision: 5, text: menu });
+        await waitFor(() => screen.getByTestId('phone-tray-answer-1'));
+        tap('phone-tray-answer-1');
+        h.answer('pane-send-key', { ok: false, error: 'screen changed', code: 'SCREEN_CHANGED', revision: 6 });
+        await waitFor(() => expect(h.commands().filter((command) => command['command'] === 'pane-capture')).toHaveLength(2));
+        h.answer('pane-capture', { ok: true, revision: 6, text: menu });
+        await waitFor(() => expect(h.commands().filter((command) => command['command'] === 'pane-send-key')).toHaveLength(2));
+        expect(h.commands().filter((command) => command['command'] === 'pane-send-key')[1]).toMatchObject({ key: '1', if_revision: 6 });
     });
 
     it('reads a MUTED workspace’s waiting pane too, so its menu still gets the tray and never a live composer', async () => {

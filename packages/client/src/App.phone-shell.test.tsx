@@ -10,7 +10,7 @@
 import { DEFAULT_WS_SETTINGS, type JsonObject } from '@kelpi/protocol';
 import { createStore as createDaemonStore, emptyDaemonState, sidebarWorkspaceOrder } from '@kelpi/daemon/store';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { App } from './App';
 import type { StorageLike } from './app/config';
@@ -2837,12 +2837,23 @@ describe('the session dock, views and banner (B2)', () => {
     describe('reading the pane from its actions (device round 3)', () => {
         const sessionView = (): string | null => screen.getByTestId('phone-session').getAttribute('data-session-view');
         const depth = (): number => navHistoryDepth(window.history.state);
+        /**
+         * The history lands where the stack is. A traversal of ours lands a task later, and under
+         * load later than `settleHistory`'s beat, so these wait for the depth itself: a test that
+         * ends with one in flight would hand its popstate to the next test's shell.
+         */
+        const historyAt = async (expected: number): Promise<void> => {
+            await waitFor(() => expect(depth()).toBe(expected));
+        };
+        // A traversal a test before this block left behind lands on nobody, not on this block's shell.
+        beforeEach(async () => {
+            await new Promise((resolve) => setTimeout(resolve, 30));
+        });
 
         it('Find… opens the Text view over the one mounted terminal with Find’s field focused, and Find’s Done is the way back', async () => {
             setup();
-            await settleHistory();
+            await historyAt(1);
             const terminal = screen.getByTestId(`pane-body-${PANE_A}`);
-            const before = depth();
             tap('phone-more');
             tap('phone-menu-find');
             expect(screen.queryByTestId('phone-menu')).toBeNull();
@@ -2857,7 +2868,7 @@ describe('the session dock, views and banner (B2)', () => {
             expect(screen.getByTestId('phone-composer')).toBeTruthy();
             // The menu's history entry became the view's: one entry over the session.
             await settleHistory();
-            expect(depth()).toBe(before + 1);
+            expect(depth()).toBe(2);
             expect(screen.getByTestId('phone-back').getAttribute('aria-label')).toBe('Back to the terminal');
 
             tap('phone-text-view-find-done');
@@ -2865,15 +2876,13 @@ describe('the session dock, views and banner (B2)', () => {
             expect(screen.queryByTestId('phone-text-view')).toBeNull();
             expect(screen.getByTestId('phone-session-content').style.visibility).toBe('');
             expect(screen.getByTestId(`pane-body-${PANE_A}`)).toBe(terminal);
-            await settleHistory();
-            expect(depth()).toBe(before);
+            await historyAt(1);
             expect(screenOf()).toBe('session');
         });
 
         it('Select text opens the Text view without Find, says how to select, and the strip’s Done returns to the terminal', async () => {
             setup();
-            await settleHistory();
-            const before = depth();
+            await historyAt(1);
             tap('phone-more');
             tap('phone-menu-select-text');
             expect(sessionView()).toBe('text');
@@ -2892,35 +2901,32 @@ describe('the session dock, views and banner (B2)', () => {
             expect(sessionView()).toBe('text');
             tap('phone-text-view-done');
             expect(sessionView()).toBe('terminal');
-            await settleHistory();
-            expect(depth()).toBe(before);
+            await historyAt(1);
         });
 
         it('is a history entry of its own: the back gesture leaves the Text view for the terminal, not the session', async () => {
             setup();
-            await settleHistory();
+            await historyAt(1);
             tap('phone-more');
             tap('phone-menu-find');
-            await settleHistory();
+            await historyAt(2);
             act(() => {
                 window.history.back();
             });
-            await settleHistory();
+            await waitFor(() => expect(sessionView()).toBe('terminal'));
             expect(screenOf()).toBe('session');
-            expect(sessionView()).toBe('terminal');
             expect(screen.queryByTestId('phone-text-view')).toBeNull();
             // The next back leaves the session, as it always did.
             act(() => {
                 window.history.back();
             });
-            await settleHistory();
-            expect(screenOf()).toBe('inbox');
+            await waitFor(() => expect(screenOf()).toBe('inbox'));
+            await historyAt(0);
         });
 
         it('returns to the terminal when the session shows another pane, and lets its history entry go', async () => {
-            setup();
-            await settleHistory();
-            const before = depth();
+            const h = setup();
+            await historyAt(1);
             tap('phone-more');
             tap('phone-menu-select-text');
             expect(sessionView()).toBe('text');
@@ -2929,18 +2935,17 @@ describe('the session dock, views and banner (B2)', () => {
             expect(screen.getByTestId('phone-switcher-pill').getAttribute('data-pane-id')).toBe(PANE_B);
             expect(sessionView()).toBe('terminal');
             expect(screen.queryByTestId('phone-text-view')).toBeNull();
-            await settleHistory();
-            await settleHistory();
-            expect(depth()).toBe(before);
+            // The switcher's entry and the Text view's both go: the session's alone is left.
+            await historyAt(1);
             // …and the same when the first pane comes back: nothing remembers the text.
-            tap('phone-switcher-pill');
-            tap(`phone-pane-show-${PANE_A}`);
+            act(() => h.runtime.store.getState().setFocusEcho(W1, PANE_A));
+            expect(screen.getByTestId('phone-switcher-pill').getAttribute('data-pane-id')).toBe(PANE_A);
             expect(sessionView()).toBe('terminal');
         });
 
         it('always opens a session in the terminal: leaving drops the Text view, and an old remembered choice of Text is not read', async () => {
             setup();
-            await settleHistory();
+            await historyAt(1);
             tap('phone-more');
             tap('phone-menu-select-text');
             expect(sessionView()).toBe('text');
@@ -2952,6 +2957,7 @@ describe('the session dock, views and banner (B2)', () => {
             tap('phone-root-workspaces');
             tap(`phone-workspace-row-${W1}`);
             expect(sessionView()).toBe('terminal');
+            await historyAt(1);
             cleanup();
             // The toggle's per-kind memory (`kelpi.phone.session-view`) from before round 3.
             localStorage.setItem('kelpi.phone.session-view', JSON.stringify({ shell: 'text', agent: 'text' }));
@@ -2967,18 +2973,21 @@ describe('the session dock, views and banner (B2)', () => {
         it('⌨ from the Text view brings the terminal back first, so raw typing has a terminal to type into', async () => {
             setup();
             await waitFor(() => expect(paneHandle(PANE_A)).not.toBeNull());
+            await historyAt(1);
             engineTextarea(PANE_A);
             tap('phone-more');
             tap('phone-menu-select-text');
             tap('phone-composer-keys');
             expect(sessionView()).toBe('terminal');
             expect(screen.getByTestId('phone-content').getAttribute('data-phone-typing')).toBe('raw');
+            await historyAt(1);
         });
 
         it('offers no reading actions for a pane that is not a terminal', () => {
-            setup({ everyPaneType: true });
-            tap('phone-switcher-pill');
-            tap(`phone-pane-show-${PANE_MD}`);
+            const h = setup({ everyPaneType: true });
+            // The daemon's focus is the shown pane; moved here without a sheet, so no history moves.
+            act(() => h.runtime.store.getState().setFocusEcho(W1, PANE_MD));
+            expect(screen.getByTestId('phone-switcher-pill').getAttribute('data-pane-id')).toBe(PANE_MD);
             tap('phone-more');
             expect(screen.queryByTestId('phone-menu-find')).toBeNull();
             expect(screen.queryByTestId('phone-menu-copy-output')).toBeNull();
@@ -3007,8 +3016,7 @@ describe('the session dock, views and banner (B2)', () => {
             it('copies what the last command printed without opening the Text view, and says so in a toast', async () => {
                 Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
                 const h = setup();
-                await settleHistory();
-                const before = depth();
+                await historyAt(1);
                 const from = h.sent().length;
                 tap('phone-more');
                 tap('phone-menu-copy-output');
@@ -3019,13 +3027,14 @@ describe('the session dock, views and banner (B2)', () => {
                 const toast = await screen.findByTestId('toast-phone-copy-output');
                 expect(toast.textContent).toBe('Copied the last output2 lines');
                 expect(sessionView()).toBe('terminal');
-                await settleHistory();
-                expect(depth()).toBe(before);
+                // Only the menu's entry came and went.
+                await historyAt(1);
             });
 
             it('says clearly when there was nothing to copy, and leaves the clipboard alone', async () => {
                 Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
                 const h = setup();
+                await historyAt(1);
                 const from = h.sent().length;
                 tap('phone-more');
                 tap('phone-menu-copy-output');
@@ -3033,6 +3042,7 @@ describe('the session dock, views and banner (B2)', () => {
                 const toast = await screen.findByTestId('toast-phone-copy-output');
                 expect(toast.textContent).toBe('Nothing to copyThis pane has no output yet. The clipboard is unchanged.');
                 expect(writeText).not.toHaveBeenCalled();
+                await historyAt(1);
             });
         });
     });

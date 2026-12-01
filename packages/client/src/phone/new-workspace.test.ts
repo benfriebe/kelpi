@@ -3,13 +3,20 @@ import { describe, expect, it, vi } from 'vitest';
 import type { ChromeRepo } from '../chrome/types';
 import { agentCreateFields } from '../features/workspaces-actions';
 import type { SidebarEntry } from '../state';
+import { CommandClient } from '../connection';
 import {
     createPhoneWorkspace,
+    defaultProfile,
+    livePlacement,
     parsePlacementValue,
     phoneCreateInput,
+    placementChoices,
     placementDefaults,
     placementOptions,
     placementValue,
+    placementWords,
+    profileChoices,
+    workspaceProfile,
     type PhoneCreateCommands,
     type PhoneNewWorkspaceDraft
 } from './new-workspace';
@@ -59,6 +66,65 @@ describe('placements', () => {
         expect(placementDefaults({ kind: 'parent', workspaceID: 'w1' }, options, [REPO])).toEqual({ repoIDs: [], worktree: false });
         // A repository the registry does not list (not read yet) prefills nothing.
         expect(placementDefaults({ kind: 'group', groupID: 'g1' }, options, [])).toEqual({ repoIDs: [], worktree: false });
+    });
+
+    it('lists No group, the groups, then the parents, for both the Location field and the Group chip', () => {
+        expect(placementChoices(placementOptions(entries()))).toEqual([
+            { value: 'top', label: 'No group' },
+            { label: 'In group', options: [{ value: 'group:g1', label: 'Client' }] },
+            {
+                label: 'Nested under',
+                options: [
+                    { value: 'parent:w1', label: 'solo' },
+                    { value: 'parent:w2', label: 'api (Client)' }
+                ]
+            }
+        ]);
+        expect(placementChoices({ groups: [], parents: [] })).toEqual([{ value: 'top', label: 'No group' }]);
+    });
+
+    it('says a placement in a chip’s words, and reads one naming something gone as top level', () => {
+        const options = placementOptions(entries());
+        expect(placementWords({ kind: 'group', groupID: 'g1' }, options)).toEqual({ label: 'group', display: 'Client' });
+        expect(placementWords({ kind: 'top' }, options)).toEqual({ label: 'group', display: 'none' });
+        expect(placementWords({ kind: 'parent', workspaceID: 'w2' }, options)).toEqual({ label: 'under', display: 'api' });
+        expect(livePlacement({ kind: 'group', groupID: 'gone' }, options)).toEqual({ kind: 'top' });
+        expect(livePlacement({ kind: 'parent', workspaceID: 'w3' }, options)).toEqual({ kind: 'top' });
+        expect(livePlacement({ kind: 'parent', workspaceID: 'w2' }, options)).toEqual({ kind: 'parent', workspaceID: 'w2' });
+    });
+});
+
+describe('profiles (device round 3)', () => {
+    it('lists default first, then the config’s profiles in their order, once each', () => {
+        expect(profileChoices([])).toEqual(['default']);
+        expect(profileChoices(['claude2', 'default', 'work', 'claude2', ''])).toEqual(['default', 'claude2', 'work']);
+    });
+
+    it('opens on the workspace’s profile, else the last used, else default, each only while the host defines it', () => {
+        const choices = ['default', 'claude2', 'work'];
+        expect(defaultProfile({ choices, workspace: { profileName: 'work' }, remembered: 'claude2' })).toBe('work');
+        // An unassigned workspace says nothing: the last one used decides.
+        expect(defaultProfile({ choices, workspace: { profileName: null }, remembered: 'claude2' })).toBe('claude2');
+        expect(defaultProfile({ choices, workspace: null, remembered: 'default' })).toBe('default');
+        expect(defaultProfile({ choices, workspace: { profileName: 'removed' }, remembered: 'gone' })).toBe('default');
+        expect(defaultProfile({ choices: ['default'], workspace: null, remembered: undefined })).toBe('default');
+        expect(workspaceProfile({ profileName: null })).toBe('default');
+        expect(workspaceProfile({ profileName: 'claude2' })).toBe('claude2');
+    });
+
+    it('sends a chosen profile as workspace-create’s `profile`, and default as nothing (the daemon’s unassigned)', () => {
+        expect(phoneCreateInput(draft({ profile: 'claude2' }), true)).toEqual({ name: 'api', profile: 'claude2', groupDefaults: false, focus: true });
+        expect(phoneCreateInput(draft({ profile: 'default' }), true)).toEqual({ name: 'api', groupDefaults: false, focus: true });
+        expect(phoneCreateInput(draft({ profile: null }), true)).toEqual({ name: 'api', groupDefaults: false, focus: true });
+        const sent: Record<string, unknown>[] = [];
+        const client = Object.assign(Object.create(CommandClient.prototype) as CommandClient, {
+            raw: (payload: Record<string, unknown>) => {
+                sent.push(payload);
+                return Promise.resolve({ ok: true });
+            }
+        });
+        void client.createWorkspace(phoneCreateInput(draft({ profile: 'claude2' }), true));
+        expect(sent[0]).toMatchObject({ command: 'workspace-create', profile: 'claude2' });
     });
 });
 

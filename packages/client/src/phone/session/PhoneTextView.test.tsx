@@ -2,7 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { JsonObject } from '@kelpi/protocol';
 
-import { PhoneTextView, type PhoneTextViewProps } from './PhoneTextView';
+import { PhoneTextView, SELECT_HINT, type PhoneTextViewProps } from './PhoneTextView';
 import { TEXT_SIZE_DEFAULT, TEXT_SIZE_KEY } from './text-view';
 import { SESSION_PANE, createMemoryStorage, createSessionHost, type SessionHost } from './testing';
 
@@ -244,6 +244,62 @@ describe('the tools', () => {
         expect(h.storage.data.get(TEXT_SIZE_KEY)).toBe(String(TEXT_SIZE_DEFAULT + 1));
         // No daemon state: a size is this phone's, not the pane's.
         expect(h.host.commands().filter((payload) => payload['command'] !== 'pane-capture')).toEqual([]);
+    });
+});
+
+describe('a temporary mode, opened for an errand (device round 3)', () => {
+    it('opened for Find, focuses the field as it mounts, keeps the newest output in view, and its Done is the way back', async () => {
+        const onDone = vi.fn();
+        const h = setup(LOG, { opening: 'find', onDone });
+        const field = screen.getByTestId('phone-text-view-find-field');
+        expect(document.activeElement).toBe(field);
+        const box = screen.getByTestId('phone-text-view-scroller');
+        Object.defineProperty(box, 'scrollHeight', { configurable: true, get: () => 900 });
+        await waitFor(() => expect(h.text().textContent).toContain('watching'));
+        // Find is open but holds no query yet: the reading still follows the newest output.
+        expect(box.scrollTop).toBe(900);
+        fireEvent.change(field, { target: { value: 'ms)' } });
+        expect(screen.getByTestId('phone-text-view-find-count').textContent).toBe('3 of 3');
+        // Finding was the errand: its Done leaves the view (the strip is never shown).
+        expect(screen.getByTestId('phone-text-view-find-done').getAttribute('aria-label')).toBe('Done, back to the terminal');
+        fireEvent.click(screen.getByTestId('phone-text-view-find-done'));
+        expect(onDone).toHaveBeenCalledTimes(1);
+        // Escape in the field is the same way back.
+        fireEvent.keyDown(field, { key: 'Escape' });
+        expect(onDone).toHaveBeenCalledTimes(2);
+    });
+
+    it('opened to select, says how, raises no keyboard, and has Done pinned at the end of its tools', async () => {
+        const onDone = vi.fn();
+        const h = setup(LOG, { opening: 'select', onDone });
+        expect(screen.getByTestId('phone-text-view-notice').textContent).toBe(SELECT_HINT);
+        expect(screen.queryByTestId('phone-text-view-find')).toBeNull();
+        expect(document.activeElement).toBe(document.body);
+        await waitFor(() => expect(h.text().textContent).toContain('watching'));
+        // A Find opened from the strip closes back to the strip.
+        fireEvent.click(screen.getByTestId('phone-text-view-find-open'));
+        expect(screen.getByTestId('phone-text-view-find-done').getAttribute('aria-label')).toBe('Close Find');
+        fireEvent.click(screen.getByTestId('phone-text-view-find-done'));
+        expect(screen.getByTestId('phone-text-view-tools')).toBeTruthy();
+        expect(onDone).not.toHaveBeenCalled();
+        const done = screen.getByTestId('phone-text-view-done');
+        // Outside the tools' own scroller, so it is never scrolled off a narrow phone.
+        expect(done.parentElement).toBe(screen.getByTestId('phone-text-view-tools'));
+        fireEvent.click(done);
+        expect(onDone).toHaveBeenCalledTimes(1);
+    });
+
+    it('draws no Done where nothing takes it (the lab)', () => {
+        setup();
+        expect(screen.queryByTestId('phone-text-view-done')).toBeNull();
+    });
+
+    it('says when there is nothing to copy rather than copying the prompt', async () => {
+        const h = setup('studio:api ben$ ');
+        await waitFor(() => expect(h.text().textContent).toContain('ben$'));
+        fireEvent.click(screen.getByTestId('phone-text-view-copy'));
+        expect(screen.getByTestId('phone-text-view-notice').textContent).toBe('Nothing to copy: this pane has no output yet.');
+        expect(h.copied).toEqual([]);
     });
 });
 

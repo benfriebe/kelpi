@@ -6,6 +6,14 @@
  * Mounted as the session's Text view (`PhoneSessionAltView.tsx`), over the terminal, which stays
  * mounted under it; `lab/` also renders it at phone size against a real daemon.
  *
+ * A TEMPORARY MODE (device round 3). The session no longer has a Terminal/Text toggle: the pane's
+ * actions open this view for an errand (`opening`). Find… opens it with Find's field focused (the
+ * keyboard is wanted), and Select text opens it to select with the system's handles. `onDone` is
+ * the way back to the terminal, a Done pinned at the end of the tool strip. While the view was
+ * opened FOR Find, Find's own Done is that way back too, because finding was the errand; a Find
+ * opened from the strip closes back to the strip. The shell makes the view one history entry
+ * (`nav.ts`), so Back returns to the terminal as well (`session-view.ts` has the whole rule).
+ *
  * READING. The text is `pane-capture` with `scrollback`, which the daemon already returns as
  * logical lines (soft-wrapped rows joined, `text-view.ts` says exactly what it can and cannot
  * rejoin), so the view reflows it with `pre-wrap` and never needs Fit or a pan, except inside a
@@ -33,6 +41,7 @@ import { tokens } from '../../chrome/tokens';
 import { isOkReply, replyError, replyNumber, type CommandReply } from '../../connection';
 import type { KelpiRuntime } from '../../state';
 import { phoneStyle } from '../style';
+import { copyNotice, pageCopy, type PaneCopyOutcome } from './copy-output';
 import { SessionGlyph } from './glyphs';
 import { mix, STOP_RED } from './palette';
 import {
@@ -77,7 +86,20 @@ export interface PhoneTextViewProps {
      * take the bottom chrome's place (the composer's rule, `PhoneShell.tsx`).
      */
     readonly onInputFocusChange?: ((focused: boolean) => void) | undefined;
+    /**
+     * The errand the view was opened for, read once as it mounts (the shell mounts a fresh view for
+     * each): `find` opens Find with its field focused, inside the tap that asked, so iOS raises the
+     * keyboard; `select` says how to select. Left out (the lab), the view simply opens.
+     */
+    readonly opening?: PhoneTextViewOpening | undefined;
+    /** Back to the terminal: the strip's Done (and Find's, when Find was the errand). No Done without it. */
+    readonly onDone?: (() => void) | undefined;
 }
+
+export type PhoneTextViewOpening = 'find' | 'select';
+
+/** What Select text says as the view opens: the view looks like the terminal, so say what it is for. */
+export const SELECT_HINT = 'Touch and hold the text to select it.';
 
 interface Reading {
     readonly text: string;
@@ -96,28 +118,6 @@ function defaultStorage(): TextSizeStorage | null {
     } catch {
         return null;
     }
-}
-
-/**
- * The page's clipboard, with the old `execCommand` path for a page that is not a secure context
- * (plain HTTP to a tailnet address), where `navigator.clipboard` does not exist.
- */
-async function pageCopy(text: string): Promise<void> {
-    const clipboard = (globalThis.navigator as Navigator | undefined)?.clipboard;
-    if (clipboard?.writeText !== undefined) {
-        await clipboard.writeText(text);
-        return;
-    }
-    const area = document.createElement('textarea');
-    area.value = text;
-    area.setAttribute('readonly', '');
-    area.style.position = 'fixed';
-    area.style.opacity = '0';
-    document.body.appendChild(area);
-    area.select();
-    const copied = document.execCommand('copy');
-    area.remove();
-    if (!copied) throw new Error('the browser refused');
 }
 
 function textOf(reply: CommandReply): string {
@@ -143,10 +143,12 @@ function TextViewBody(props: PhoneTextViewProps): ReactElement {
     const [reading, setReading] = useState<Reading | null>(null);
     const [problem, setProblem] = useState<Problem | null>(null);
     const [size, setSize] = useState(() => readTextSize(storage));
-    const [findOpen, setFindOpen] = useState(false);
+    // Read once: the shell mounts a fresh view for each errand.
+    const [opening] = useState(props.opening);
+    const [findOpen, setFindOpen] = useState(opening === 'find');
     const [query, setQuery] = useState('');
     const [current, setCurrent] = useState(0);
-    const [notice, setNotice] = useState<{ readonly text: string; readonly error: boolean } | null>(null);
+    const [notice, setNotice] = useState<{ readonly text: string; readonly error: boolean } | null>(opening === 'select' ? { text: SELECT_HINT, error: false } : null);
     const scroller = useRef<HTMLDivElement | null>(null);
     const stick = useRef(true);
     const findField = useRef<HTMLInputElement | null>(null);
@@ -278,10 +280,13 @@ function TextViewBody(props: PhoneTextViewProps): ReactElement {
 
     // ── scrolling ─────────────────────────────────────────────────────────────────────────────
     const text = reading?.text ?? '';
+    // Not while Find holds a query: it has put the reading position on a match. An empty field
+    // (Find just opened from the pane's actions) still follows, so the newest output is in view.
+    const searching = findOpen && query !== '';
     useLayoutEffect(() => {
         const box = scroller.current;
-        if (box !== null && stick.current && !findOpen) box.scrollTop = box.scrollHeight;
-    }, [text, size, findOpen]);
+        if (box !== null && stick.current && !searching) box.scrollTop = box.scrollHeight;
+    }, [text, size, searching]);
 
     // ── find ──────────────────────────────────────────────────────────────────────────────────
     const matches = useMemo(() => (findOpen ? findMatches(text, query) : []), [findOpen, query, text]);
@@ -300,7 +305,18 @@ function TextViewBody(props: PhoneTextViewProps): ReactElement {
         // After the bar renders: focusing inside the tap is what lets iOS raise the keyboard.
         requestAnimationFrame(() => findField.current?.focus());
     };
+    // Opened FOR Find (the pane's Find…): the field takes the caret as the view mounts, which the
+    // shell does inside the tap (`flushSync`), so the keyboard comes up with it.
+    useLayoutEffect(() => {
+        if (opening === 'find') findField.current?.focus();
+    }, [opening]);
+    /** Find was the errand: done with it is done with the view. */
+    const findLeaves = opening === 'find' && props.onDone !== undefined;
     const closeFind = (): void => {
+        if (findLeaves) {
+            props.onDone?.();
+            return;
+        }
         inputFocus.current?.(false);
         setFindOpen(false);
         setQuery('');
@@ -315,11 +331,16 @@ function TextViewBody(props: PhoneTextViewProps): ReactElement {
     const step = (direction: 1 | -1): void => setCurrent(stepMatch(shown, matches.length, direction));
 
     // ── tools ─────────────────────────────────────────────────────────────────────────────────
-    const say = useCallback((text: string, error = false) => {
+    const say = useCallback((outcome: PaneCopyOutcome) => {
         if (noticeTimer.current !== null) clearTimeout(noticeTimer.current);
-        setNotice({ text, error });
+        // The same words the pane's actions put in their toast (`copy-output.ts`).
+        setNotice(copyNotice(outcome));
         noticeTimer.current = setTimeout(() => setNotice(null), NOTICE_MS);
     }, []);
+    // Select text's hint goes the way any notice does.
+    useEffect(() => {
+        if (opening === 'select') noticeTimer.current = setTimeout(() => setNotice(null), NOTICE_MS);
+    }, [opening]);
     useEffect(() => () => {
         if (noticeTimer.current !== null) clearTimeout(noticeTimer.current);
     }, []);
@@ -328,15 +349,14 @@ function TextViewBody(props: PhoneTextViewProps): ReactElement {
         if (reading === null) return;
         const output = lastOutput(reading.text, reading.screen);
         if (output.text === '') {
-            say('Nothing to copy yet.');
+            say({ kind: 'empty' });
             return;
         }
-        const lines = `${String(output.lines)} ${output.lines === 1 ? 'line' : 'lines'}`;
         // Called inside the tap, with nothing awaited first: Safari only lets a page write the
         // clipboard from within the gesture.
         (props.copyText ?? pageCopy)(output.text).then(
-            () => say(output.from === 'prompt' ? `Copied the last output (${lines})` : `No prompt found, so copied the screen (${lines})`),
-            () => say("Couldn't copy: the browser refused.", true)
+            () => say({ kind: 'copied', output }),
+            () => say({ kind: 'refused' })
         );
     };
 
@@ -492,7 +512,12 @@ function TextViewBody(props: PhoneTextViewProps): ReactElement {
                     <StripButton testID="phone-text-view-find-next" label="Next match" disabled={matches.length === 0} onPress={() => step(1)} round>
                         <SessionGlyph name="chevron-down" size={18} weight={2.2} />
                     </StripButton>
-                    <StripButton testID="phone-text-view-find-done" onPress={closeFind}>
+                    <StripButton
+                        testID="phone-text-view-find-done"
+                        label={findLeaves ? 'Done, back to the terminal' : 'Close Find'}
+                        accent={findLeaves}
+                        onPress={closeFind}
+                    >
                         Done
                     </StripButton>
                 </div>
@@ -501,21 +526,30 @@ function TextViewBody(props: PhoneTextViewProps): ReactElement {
                     role="toolbar"
                     aria-label="Text view tools"
                     data-testid="phone-text-view-tools"
-                    className="flex shrink-0 items-center gap-2 overflow-x-auto px-[10px] py-2"
-                    style={{ background: phoneStyle.sunken, borderTop: `1px solid ${tokens.divider}`, scrollbarWidth: 'none' }}
+                    className="flex shrink-0 items-center gap-2 px-[10px] py-2"
+                    style={{ background: phoneStyle.sunken, borderTop: `1px solid ${tokens.divider}` }}
                 >
-                    <StripButton testID="phone-text-view-copy" disabled={reading === null || reading.text === ''} onPress={copyLast}>
-                        Copy last output
-                    </StripButton>
-                    <StripButton testID="phone-text-view-find-open" onPress={openFind}>
-                        Find
-                    </StripButton>
-                    <StripButton testID="phone-text-view-smaller" label="Smaller text" disabled={size <= TEXT_SIZE_MIN} onPress={() => resize(-1)}>
-                        A−
-                    </StripButton>
-                    <StripButton testID="phone-text-view-larger" label="Larger text" disabled={size >= TEXT_SIZE_MAX} onPress={() => resize(1)}>
-                        A+
-                    </StripButton>
+                    {/* The tools scroll; Done stays pinned at the end, so the way back is never
+                        scrolled off a narrow phone. */}
+                    <div className="flex min-w-0 flex-1 items-center gap-[6px] overflow-x-auto" style={{ scrollbarWidth: 'none' }}>
+                        <StripButton testID="phone-text-view-copy" disabled={reading === null || reading.text === ''} onPress={copyLast}>
+                            Copy last output
+                        </StripButton>
+                        <StripButton testID="phone-text-view-find-open" onPress={openFind}>
+                            Find
+                        </StripButton>
+                        <StripButton testID="phone-text-view-smaller" label="Smaller text" disabled={size <= TEXT_SIZE_MIN} round onPress={() => resize(-1)}>
+                            A−
+                        </StripButton>
+                        <StripButton testID="phone-text-view-larger" label="Larger text" disabled={size >= TEXT_SIZE_MAX} round onPress={() => resize(1)}>
+                            A+
+                        </StripButton>
+                    </div>
+                    {props.onDone === undefined ? null : (
+                        <StripButton testID="phone-text-view-done" label="Done, back to the terminal" accent onPress={props.onDone}>
+                            Done
+                        </StripButton>
+                    )}
                 </div>
             )}
         </div>
@@ -549,9 +583,12 @@ function StripButton(props: {
     readonly label?: string | undefined;
     readonly disabled?: boolean | undefined;
     readonly round?: boolean | undefined;
+    /** The way back to the terminal: filled with the accent, so it reads as the strip's one exit. */
+    readonly accent?: boolean | undefined;
     readonly onPress: () => void;
     readonly children: ReactNode;
 }): ReactElement {
+    const accent = props.accent === true;
     return (
         <button
             type="button"
@@ -560,9 +597,9 @@ function StripButton(props: {
             disabled={props.disabled === true}
             className={`flex h-[38px] shrink-0 items-center justify-center gap-[6px] rounded-full text-[13.5px] font-semibold ${props.round === true ? 'w-[38px]' : 'px-[14px]'}`}
             style={{
-                background: phoneStyle.well,
-                border: `1px solid ${mix(tokens.textPrimary, 16, tokens.windowBackground)}`,
-                color: tokens.textPrimary,
+                background: accent ? phoneStyle.accentFill : phoneStyle.well,
+                border: `1px solid ${accent ? 'transparent' : mix(tokens.textPrimary, 16, tokens.windowBackground)}`,
+                color: accent ? phoneStyle.onAccent : tokens.textPrimary,
                 opacity: props.disabled === true ? 0.4 : 1
             }}
             onClick={props.onPress}

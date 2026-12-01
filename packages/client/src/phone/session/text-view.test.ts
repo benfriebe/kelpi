@@ -100,6 +100,12 @@ describe('Copy last output', () => {
         expect(lastOutput(screen, screen)).toEqual({ text: 'old.txt\n✔ 12 passed', from: 'screen', lines: 2 });
     });
 
+    it('has nothing to copy when the screen is the idle prompt alone', () => {
+        expect(lastOutput('studio:api ben$ ', 'studio:api ben$ ')).toEqual({ text: '', from: 'screen', lines: 0 });
+        // A command that has printed nothing yet is the same: its own line is the prompt.
+        expect(lastOutput('$ make', '$ make')).toEqual({ text: '', from: 'screen', lines: 0 });
+    });
+
     it('falls back to the last lines when no screen was read', () => {
         const text = Array.from({ length: 100 }, (_, index) => `line ${String(index)}`).join('\n');
         const output = lastOutput(text, null);

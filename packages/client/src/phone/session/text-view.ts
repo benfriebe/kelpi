@@ -118,7 +118,9 @@ function trimBlankEdges(lines: readonly string[]): readonly string[] {
  *     with it.
  *
  * The prompt line itself, command and all, is never part of the output, and neither is the idle
- * prompt at the foot of a fallback screen.
+ * prompt at the foot of a fallback screen. A screen that is ONLY that prompt (a fresh shell, or a
+ * command that has printed nothing yet) has nothing to copy: the text comes back empty, and the
+ * caller says so rather than putting a prompt on the clipboard.
  */
 export function lastOutput(text: string, screen: string | null): LastOutput {
     const lines = trimBlankEdges(text.split('\n'));
@@ -138,7 +140,7 @@ export function lastOutput(text: string, screen: string | null): LastOutput {
     }
     if (output.length > 0) return { text: output.join('\n'), from: 'prompt', lines: output.length };
     let fallback = screen === null ? lines.slice(-FALLBACK_LINES) : trimBlankEdges(screen.split('\n'));
-    if (fallback.length > 1 && isPromptLine(fallback[fallback.length - 1] ?? '')) fallback = trimBlankEdges(fallback.slice(0, -1));
+    if (fallback.length > 0 && isPromptLine(fallback[fallback.length - 1] ?? '')) fallback = trimBlankEdges(fallback.slice(0, -1));
     return { text: fallback.join('\n'), from: 'screen', lines: fallback.length };
 }
 

@@ -16,18 +16,22 @@ import {
     navFromPush,
     navInLayout,
     navInSession,
+    navPicker,
     navScreen,
     navSheet,
     navTruncated,
     navWithLayout,
+    navWithPicker,
     navWithSession,
     navWithSettings,
     navTextPane,
     navWithSheet,
     navWithText,
     navWithoutLayout,
+    navWithoutPicker,
     navWithoutSheet,
     navWithoutText,
+    pickerEntry,
     rootNav,
     sheetEntry,
     type PhoneNav
@@ -164,6 +168,46 @@ describe('sheets', () => {
     it('close by popping their entry, and closing with none open changes nothing', () => {
         expect(navWithoutSheet(navWithSheet(session, 'menu'))).toEqual(session);
         expect(navWithoutSheet(session)).toBe(session);
+    });
+});
+
+describe('a picker over a sheet (device round 3)', () => {
+    const withNew = navWithSheet(session, 'new');
+
+    it('is pushed over the sheet holding its chip, which stays open and drawn under it', () => {
+        const picking = navWithPicker(withNew, 'host-chip');
+        expect(picking.stack).toEqual([SESSION_ENTRY, sheetEntry('new'), pickerEntry('host-chip')]);
+        expect(navPicker(picking)).toBe('host-chip');
+        expect(navSheet(picking)).toBe('new');
+        expect(navScreen(picking)).toBe('session');
+        expect(navPicker(withNew)).toBeNull();
+    });
+
+    it('is the one level Back takes: the picker goes and the sheet stays', () => {
+        const picking = navWithPicker(withNew, 'host-chip');
+        expect(navBack(picking)).toEqual(withNew);
+        expect(navTruncated(picking, 2)).toEqual(withNew);
+    });
+
+    it('takes another picker’s place rather than stacking a second, and is not pushed twice', () => {
+        const picking = navWithPicker(withNew, 'host-chip');
+        expect(navWithPicker(picking, 'repo-chip').stack).toEqual([SESSION_ENTRY, sheetEntry('new'), pickerEntry('repo-chip')]);
+        expect(navWithPicker(picking, 'host-chip')).toBe(picking);
+    });
+
+    it('is closed only by the chip it belongs to', () => {
+        const picking = navWithPicker(withNew, 'host-chip');
+        expect(navWithoutPicker(picking, 'host-chip')).toEqual(withNew);
+        expect(navWithoutPicker(picking, 'repo-chip')).toBe(picking);
+        expect(navWithoutPicker(withNew, 'host-chip')).toBe(withNew);
+    });
+
+    it('goes with its sheet: closed, replaced, or given way to a screen', () => {
+        const picking = navWithPicker(withNew, 'host-chip');
+        expect(navWithoutSheet(picking)).toEqual(session);
+        expect(navWithSheet(picking, 'search').stack).toEqual([SESSION_ENTRY, sheetEntry('search')]);
+        expect(navWithSession(picking)).toEqual(session);
+        expect(navWithSettings(picking).stack).toEqual([SESSION_ENTRY, SETTINGS_ENTRY]);
     });
 });
 

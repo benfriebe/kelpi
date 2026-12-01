@@ -40,16 +40,19 @@ import {
     navFromPush,
     navInLayout,
     navInSession,
+    navPicker,
     navScreen,
     navSheet,
     navTextPane,
     navTruncated,
     navWithLayout,
+    navWithPicker,
     navWithSession,
     navWithSettings,
     navWithSheet,
     navWithText,
     navWithoutLayout,
+    navWithoutPicker,
     navWithoutSheet,
     navWithoutText,
     rootNav,
@@ -119,6 +122,8 @@ export interface PhoneView {
     readonly screen: PhoneNavScreen;
     /** The open sheet's name (the shell's own vocabulary), or null. */
     readonly sheet: string | null;
+    /** The chip whose choices are open over the sheet (`kit/PickerSheet.tsx`), or null. */
+    readonly picker: string | null;
     /** A session is in the stack (perhaps under Settings or a sheet), so its pane is mounted. */
     readonly inSession: boolean;
     /** How the session draws its workspace. `pane` whenever no session is open. */
@@ -141,6 +146,9 @@ export interface PhoneView {
     back(): void;
     openSheet(sheet: string): void;
     closeSheet(): void;
+    /** A chip's choices over the sheet, as an entry of their own; closing names the same chip. */
+    openPicker(picker: string): void;
+    closePicker(picker: string): void;
     /** The session's full grid ("Show layout"), and back to one pane ("Done"). */
     showLayout(): void;
     hideLayout(): void;
@@ -246,6 +254,8 @@ export function usePhoneView(options: UsePhoneViewOptions): PhoneView {
     const back = useCallback((): void => setNav(navBack), []);
     const openSheet = useCallback((sheet: string): void => setNav((current) => navWithSheet(current, sheet)), []);
     const closeSheet = useCallback((): void => setNav(navWithoutSheet), []);
+    const openPicker = useCallback((picker: string): void => setNav((current) => navWithPicker(current, picker)), []);
+    const closePicker = useCallback((picker: string): void => setNav((current) => navWithoutPicker(current, picker)), []);
     const showLayout = useCallback((): void => setNav(navWithLayout), []);
     const hideLayout = useCallback((): void => setNav(navWithoutLayout), []);
     const openText = useCallback((pane: string): void => setNav((current) => navWithText(current, pane)), []);
@@ -262,6 +272,7 @@ export function usePhoneView(options: UsePhoneViewOptions): PhoneView {
             root: nav.root,
             screen: navScreen(nav),
             sheet: navSheet(nav),
+            picker: navPicker(nav),
             inSession,
             mode,
             textPane,
@@ -274,13 +285,35 @@ export function usePhoneView(options: UsePhoneViewOptions): PhoneView {
             back,
             openSheet,
             closeSheet,
+            openPicker,
+            closePicker,
             showLayout,
             hideLayout,
             openText,
             closeText,
             openSettings
         }),
-        [nav, inSession, mode, textPane, shownPaneID, remote, selectRoot, openSession, openFromPush, back, openSheet, closeSheet, showLayout, hideLayout, openText, closeText, openSettings]
+        [
+            nav,
+            inSession,
+            mode,
+            textPane,
+            shownPaneID,
+            remote,
+            selectRoot,
+            openSession,
+            openFromPush,
+            back,
+            openSheet,
+            closeSheet,
+            openPicker,
+            closePicker,
+            showLayout,
+            hideLayout,
+            openText,
+            closeText,
+            openSettings
+        ]
     );
 }
 

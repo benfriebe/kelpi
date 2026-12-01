@@ -18,6 +18,12 @@
  *                           to the terminal, not to the root
  *               `settings`  the phone's Settings screen
  *               `sheet`     a sheet over whatever is under it; at most one, always on top
+ *               `picker`    a chip's choices, drawn as a sheet of their own over the sheet that
+ *                           holds the chip (New's host, group, repo, agent and profile;
+ *                           `kit/PickerSheet.tsx`). An entry so the system's Back closes the
+ *                           picker and leaves New open, the way a dialog over a dialog goes back
+ *                           one at a time (device round 3: the phone stopped using the system's
+ *                           own picker dialogs). At most one, only ever on top
  *
  * Every entry owns ONE browser history entry (`nav-history.ts`), so the system's back gesture
  * (Android's back, the iOS edge swipe) goes back exactly one step, and the app closes only from a
@@ -42,7 +48,9 @@ export type PhoneNavEntry =
     /** `pane` is the pane it reads (`host/pane`): the mode ends when the session shows another. */
     | { readonly kind: 'text'; readonly pane: string }
     | { readonly kind: 'settings' }
-    | { readonly kind: 'sheet'; readonly sheet: string };
+    | { readonly kind: 'sheet'; readonly sheet: string }
+    /** `picker` names the chip whose choices are open (a React id): only that chip draws them. */
+    | { readonly kind: 'picker'; readonly picker: string };
 
 export interface PhoneNav {
     readonly root: PhoneRoot;
@@ -64,17 +72,36 @@ export function rootNav(root: PhoneRoot): PhoneNav {
     return { root, stack: [] };
 }
 
-/** The open sheet's name, or null. Only the top entry can be a sheet. */
+export function pickerEntry(picker: string): PhoneNavEntry {
+    return { kind: 'picker', picker };
+}
+
+/** The stack without a picker on top: what is under a chip's choices. */
+function withoutTopPicker(stack: readonly PhoneNavEntry[]): readonly PhoneNavEntry[] {
+    return stack[stack.length - 1]?.kind === 'picker' ? stack.slice(0, -1) : stack;
+}
+
+/**
+ * The open sheet's name, or null. Only the top entry can be a sheet, or the entry right under a
+ * picker on top: the sheet whose chip opened it stays open, and drawn, beneath it.
+ */
 export function navSheet(nav: PhoneNav): string | null {
-    const top = nav.stack[nav.stack.length - 1];
+    const under = withoutTopPicker(nav.stack);
+    const top = under[under.length - 1];
     return top?.kind === 'sheet' ? top.sheet : null;
+}
+
+/** The open picker (the chip that owns it), or null. Only the top entry can be one. */
+export function navPicker(nav: PhoneNav): string | null {
+    const top = nav.stack[nav.stack.length - 1];
+    return top?.kind === 'picker' ? top.picker : null;
 }
 
 /** The screen under any sheet. A `layout` or `text` entry is the session, drawn another way. */
 export function navScreen(nav: PhoneNav): PhoneNavScreen {
     for (let at = nav.stack.length - 1; at >= 0; at -= 1) {
         const entry = nav.stack[at];
-        if (entry === undefined || entry.kind === 'sheet') continue;
+        if (entry === undefined || entry.kind === 'sheet' || entry.kind === 'picker') continue;
         if (entry.kind === 'settings') return 'settings';
         return 'session';
     }
@@ -95,8 +122,10 @@ export function navInLayout(nav: PhoneNav): boolean {
     return nav.stack.some((entry) => entry.kind === 'layout');
 }
 
+/** The stack without the sheet on top, and without a picker over that sheet. */
 function withoutTopSheet(stack: readonly PhoneNavEntry[]): readonly PhoneNavEntry[] {
-    return stack[stack.length - 1]?.kind === 'sheet' ? stack.slice(0, -1) : stack;
+    const under = withoutTopPicker(stack);
+    return under[under.length - 1]?.kind === 'sheet' ? under.slice(0, -1) : under;
 }
 
 /** Open a sheet: it replaces the sheet on top (one history entry between them), else it is pushed. */
@@ -105,9 +134,27 @@ export function navWithSheet(nav: PhoneNav, sheet: string): PhoneNav {
     return { root: nav.root, stack: [...withoutTopSheet(nav.stack), sheetEntry(sheet)] };
 }
 
-/** Close the sheet on top, if one is. */
+/** Close the sheet on top, if one is, and any picker open over it. */
 export function navWithoutSheet(nav: PhoneNav): PhoneNav {
     if (navSheet(nav) === null) return nav;
+    return { root: nav.root, stack: withoutTopSheet(nav.stack) };
+}
+
+/**
+ * Open a chip's choices over whatever is on top (today always the New sheet): pushed, so Back
+ * closes them and nothing else; a second picker takes the first one's place, in the same entry.
+ */
+export function navWithPicker(nav: PhoneNav, picker: string): PhoneNav {
+    if (navPicker(nav) === picker) return nav;
+    return { root: nav.root, stack: [...withoutTopPicker(nav.stack), pickerEntry(picker)] };
+}
+
+/**
+ * Close the picker on top. Named, so a chip that goes away (or closes late) can only ever close
+ * its OWN choices: a picker another chip has open since is left alone.
+ */
+export function navWithoutPicker(nav: PhoneNav, picker: string): PhoneNav {
+    if (navPicker(nav) !== picker) return nav;
     return { root: nav.root, stack: nav.stack.slice(0, -1) };
 }
 

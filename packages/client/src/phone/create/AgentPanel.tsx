@@ -412,14 +412,15 @@ export function AgentPanel(props: AgentPanelProps): ReactElement {
                     </div>
                 ) : null}
             </div>
-            <div className="flex shrink-0 flex-col gap-[10px] border-t px-4 pt-[10px] pb-[10px]" style={{ borderColor: phoneStyle.cardBorder }}>
+            <div className="flex shrink-0 flex-col gap-[6px] border-t px-4 pt-[6px] pb-[10px]" style={{ borderColor: phoneStyle.cardBorder }}>
                 {error === null ? null : <InlineError testID="phone-create-error">{error}</InlineError>}
                 {inFlight === null || busy ? null : (
                     <span data-testid="phone-create-in-flight" className="text-[13px] leading-snug" style={{ color: tokens.textSecondary }}>
                         {`${inFlight.label}… Start waits for it.`}
                     </span>
                 )}
-                <div className="flex flex-wrap gap-2">
+                {/* The chips wrap: each is a 44 pt target round a smaller pill, so the rows need no gap of their own. */}
+                <div data-testid="phone-create-chips" className="flex flex-wrap gap-x-2">
                     <SelectChip
                         testID="phone-create-host"
                         label="on"

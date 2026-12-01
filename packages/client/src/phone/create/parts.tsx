@@ -37,26 +37,32 @@ export interface SelectChipProps {
     readonly disabled?: boolean | undefined;
 }
 
-/** A 34 pt chip whose tap opens the system's picker. */
+/**
+ * The chips' shared box: a 44 pt target (DESIGN.md §5's thumb floor) round a 36 pt pill. The
+ * target is the whole box, so a row of wrapped chips needs no gap between its rows: the 8 pt
+ * between two rows of pills is the targets' own margin, and a thumb anywhere in it lands on a chip.
+ */
+const CHIP_TARGET = 'relative flex h-[44px] max-w-full min-w-0 shrink-0 items-center';
+const CHIP_PILL = 'flex h-[36px] max-w-full min-w-0 items-center gap-[6px] overflow-hidden rounded-full border px-3 text-[13.5px] font-medium';
+
+/** A chip whose tap opens the system's picker. */
 export function SelectChip(props: SelectChipProps): ReactElement {
     return (
-        <label
-            data-testid={`${props.testID}-chip`}
-            className="relative flex h-[34px] max-w-full min-w-0 shrink-0 items-center gap-[6px] overflow-hidden rounded-full border px-3 text-[13.5px] font-medium"
-            style={{ background: phoneStyle.card, borderColor: phoneStyle.raisedBorder, color: tokens.textPrimary, opacity: props.disabled === true ? 0.5 : 1 }}
-        >
-            <span className="shrink-0" style={{ color: tokens.textSecondary }}>
-                {props.label}
-            </span>
-            <span data-testid={`${props.testID}-value`} className="min-w-0 truncate">
-                {props.display}
+        <label data-testid={`${props.testID}-chip`} className={CHIP_TARGET} style={{ opacity: props.disabled === true ? 0.5 : 1 }}>
+            <span className={CHIP_PILL} style={{ background: phoneStyle.card, borderColor: phoneStyle.raisedBorder, color: tokens.textPrimary }}>
+                <span className="shrink-0" style={{ color: tokens.textSecondary }}>
+                    {props.label}
+                </span>
+                <span data-testid={`${props.testID}-value`} className="min-w-0 truncate">
+                    {props.display}
+                </span>
             </span>
             <select
                 data-testid={props.testID}
                 aria-label={props.ariaLabel}
                 value={props.value}
                 disabled={props.disabled ?? false}
-                // 16 px, so iOS does not zoom the page to the picker.
+                // 16 px, so iOS does not zoom the page to the picker. It covers the whole target, not just the pill.
                 className="absolute inset-0 h-full w-full cursor-pointer appearance-none opacity-0"
                 style={{ fontSize: 16 }}
                 onChange={(event) => props.onChange(event.target.value)}
@@ -89,25 +95,23 @@ export interface ButtonChipProps {
     readonly onClick: () => void;
 }
 
-/** A chip that opens something in the sheet itself (the Where editor). */
+/** A chip that opens something in the sheet itself (the Where editor), with the same 44 pt target. */
 export function ButtonChip(props: ButtonChipProps): ReactElement {
     return (
-        <button
-            type="button"
-            data-testid={props.testID}
-            aria-expanded={props.expanded}
-            className="flex h-[34px] max-w-full min-w-0 shrink-0 items-center gap-[6px] rounded-full border px-3 text-[13.5px] font-medium"
-            style={{
-                background: props.expanded === true ? `color-mix(in srgb, ${tokens.accent} 16%, ${phoneStyle.card})` : phoneStyle.card,
-                borderColor: props.expanded === true ? phoneStyle.accentFill : phoneStyle.raisedBorder,
-                color: tokens.textPrimary
-            }}
-            onClick={props.onClick}
-        >
-            <span className="shrink-0" style={{ color: tokens.textSecondary }}>
-                {props.label}
+        <button type="button" data-testid={props.testID} aria-expanded={props.expanded} className={CHIP_TARGET} onClick={props.onClick}>
+            <span
+                className={CHIP_PILL}
+                style={{
+                    background: props.expanded === true ? `color-mix(in srgb, ${tokens.accent} 16%, ${phoneStyle.card})` : phoneStyle.card,
+                    borderColor: props.expanded === true ? phoneStyle.accentFill : phoneStyle.raisedBorder,
+                    color: tokens.textPrimary
+                }}
+            >
+                <span className="shrink-0" style={{ color: tokens.textSecondary }}>
+                    {props.label}
+                </span>
+                <span className="min-w-0 truncate">{props.display}</span>
             </span>
-            <span className="min-w-0 truncate">{props.display}</span>
         </button>
     );
 }

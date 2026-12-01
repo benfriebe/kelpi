@@ -508,31 +508,67 @@ Search's does; changing kind does the same inside that tap.
 
 ### Agent (#454)
 
-A large prompt field, then chips: **on** (host), **repo**, **in** (where) and **agent**, the
-switch "Send the prompt now" (on by default), and Start. The pickers are native `<select>`s laid
-over the chips, so a tap opens the system's own picker. Their defaults (`create/create-model.ts`):
+A large prompt field, then chips: **on** (host), **group**, **repo**, **in** (where), **agent**
+and **profile**, the switch "Send the prompt now" (on by default), and Start. The pickers are
+native `<select>`s laid over the chips, so a tap opens the system's own picker. Each chip is a
+44 pt target round a 36 pt pill, and the row wraps, so at 393 pt it is three rows with no gap
+between them but the targets' own (`create/parts.tsx`). Their defaults (`create/create-model.ts`):
 
 - **Host:** the workspace the sheet was opened for, else the session's, else the host the last
   start went to, else the workspace the phone was last in, else the origin.
-- **Repo:** the host's registered repositories, most recently used first; the current
-  workspace's repository, else the last one used on that host, else the first. "No repository"
-  is a choice.
-- **Where:** a **new worktree from main** (with no repository: a new workspace), **this
-  workspace** (offered in a session), or **an existing workspace** of that host. Tapping the chip
-  opens its editor: the place, and for a new one its name, its branch and "Start from the latest
-  main", with the folder git will make.
+- **Group and repo** (where a new worktree lands, and what it is a worktree of;
+  `defaultAgentPlace`): in a session, beside the workspace on screen; else where the last start on
+  that host went (the group or parent it went to, with the repository it used), while that group
+  or parent still exists; else beside the workspace the phone was last in; else the host's most
+  recently used repository. "Beside a workspace" is its repository (else the last one used on
+  that host, else the first), in the group whose default repository that is (its own group
+  first). The Group chip lists No group, every group and every workspace a new one can nest under
+  (`placementChoices`, the Workspace kind's Location list), and says "group playground", "group
+  none" or "under api". "No repository" is a choice.
+- **The two follow each other until each is chosen.** Choosing a group applies its defaults the
+  way the desktop sheet does (`groupSheetDefaults`, app-state-core.md §5.5): its repository and its
+  worktree switch, unless a repository was chosen by hand (the desktop's `repoTouched`); a group
+  with no default repository keeps the repository in effect. Choosing a repository moves the group
+  to the one whose default repository it is (top level when none is), unless a group was chosen by
+  hand. Nested under a workspace, the parent's group lends its defaults.
+- **Where:** a **new worktree from main** (with no repository: a new workspace; in a group whose
+  worktree switch is off: a **new workspace in its checkout**, as that group's desktop sheet would
+  make it), **this workspace** (offered in a session), or **an existing workspace** of that host.
+  Tapping the chip opens its editor: the place, and for a new one its name, "Create a git
+  worktree" (with a repository), its branch and "Start from the latest main", with the folder git
+  will make. **The editor opens with the keyboard down:** no field takes the caret, a prompt that
+  had it gives it up, and the editor scrolls into view. The keyboard it used to raise for the name
+  covered the very editor and chips the person had tapped to see (device round 3); the name and
+  branch take the caret when tapped.
 - **Agent:** Claude Code or Codex, opening on `new-workspace-agent`, the default the desktop's
   sheet uses ("None" reads as Claude Code: this kind always starts one).
+- **Profile** (`new-workspace.ts`): `default` first, then the host's `profile` lines, as the
+  desktop's Profile picker lists them. The names are the host's settings snapshot
+  (`settings.value.profiles`), which the daemon parses from its config on every read and sends
+  every client on `welcome` and `settings-changed`: the desktop's own source, so no new verb. It
+  opens on the profile of the workspace the phone was last in when one is assigned, else the last
+  one a create on that host used, else `default`, each only while the host still defines it (a
+  group carries no profile in Kelpi). It is shown only when the host defines a profile beyond
+  `default`. An agent in an existing workspace runs under that workspace's profile, so there the
+  chip says which and cannot change it, as the Group and Repo chips say that workspace's group and
+  repository.
+
+What a start chose is remembered per host (`kelpi.phone.new`, `create/create-memory.ts`): the
+host, the repository, the place and the profile, so the next New (the bottom bar's, on a root)
+opens where the last one went. A start in an existing workspace chose none of them and changes
+none of them.
 
 **Start, new worktree.** One `workspace-create` (`new-workspace.ts`) with the desktop sheet's
-fields: `repo`, `worktree`, `branch`, `update_main`, `group_defaults: false`, and the agent fields
+fields: `group` or `parent`, `repo`, `worktree`, `branch`, `update_main`, `profile` (left off for
+`default`, the daemon's "unassigned", as the desktop sends it), `group_defaults: false`, and the agent fields
 built by the desktop's own `agentCreateFields` (`start_agent`, `agent_prompt` only when the prompt
 is not blank, `send_prompt` only when the switch is on; wire-protocol.md §6.3, #452). The
 workspace and its branch are named after the prompt (`create/create-name.ts`): a slug of its first
 four meaningful words, at most 32 characters, filler words left out, camelCase split, a fixed
 point of the daemon's git-name sanitizer, and `-2`, `-3` when the name is taken on the host. It
-goes in the group whose default repository it is (the current workspace's group first). The origin
-switches to it (`focus`); another host's own window is left alone. The daemon starts the agent and
+goes where the Group chip says. With the worktree switch off it is the desktop's plain create in
+the repository instead (`path`, then `add-repo-association`). The origin switches to it (`focus`);
+another host's own window is left alone. The daemon starts the agent and
 delivers the prompt (`agent-lifecycle.md` §6.5); the session is pushed as soon as the reply names
 the workspace.
 
@@ -597,7 +633,9 @@ Today's New workspace flow (a name, a group or a parent, a repository, a git wor
 branch, `new-workspace.ts`), re-skinned with the kit and unchanged in its rules: the §SET-011
 group of the workspace the phone was last in, the group's repository and worktree switch as the
 prefill, the worktree and branch following the name. It starts no agent and does not apply
-`new-workspace-agent`.
+`new-workspace-agent`. Its **Profile** field is the Agent's profile rule as a full-width picker
+under Location (the desktop sheet's order), shown when the host defines a profile beyond
+`default`; a create remembers its choice for the next on that host.
 
 ## New agent panes
 

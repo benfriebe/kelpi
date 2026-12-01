@@ -830,7 +830,8 @@ for agents and shells; the terminal takes keys only when you ask (`session/typin
   before any of that and are unchanged.
 - **Raw mode**, from the composer's ⌨ (or the tray's Keys). In one tap the Terminal view comes back
   if Text was on, the mode is committed, and the caret goes to the engine, so iOS raises the
-  keyboard. The dock (composer and tray) steps aside, the key bar shows with **Done** after Enter,
+  keyboard. The dock (composer and tray) steps aside, the key bar shows with **Done** (a check,
+  named Done for a screen reader) after Enter,
   and Android's shorter window takes the toolbar away while the keyboard is up (iOS's keyboard
   covers it, and the bar rides the keyboard). Done blurs the engine, the keyboard goes down and the
   composer is back. With the keyboard put away (Android's back) the pane stays raw, so a menu can
@@ -1032,16 +1033,30 @@ shell passes (`agentKind`). It has three zones:
     [Esc][Ctrl] | middle: scrolls, chosen by the pane's kind | [←][↓][↑][→][⏎]
 
 - **The ends are fixed.** Esc and Ctrl on the left; the four arrows and Enter on the right, so any
-  agent menu can be answered with the keyboard down. Keys are drawn 40 px tall (40 wide for a
-  modifier, 30 for an arrow, 36 for Enter, 34 for a middle key); each key's button is the bar's
-  full height. B3 drew the ends at the prototype's 46, 34 and 40, which left the middle about one
-  and a half keys of an agent's set at 393 pt; the narrower ends show about three.
+  agent menu can be answered with the keyboard down. Keys are drawn 40 px tall; each key's button
+  is the bar's full height (49 px), so no target is under 44.
+- **The ends are as narrow as a key can be, so the middle has the room** (`KEY_CAP_WIDTH_PX` and
+  its siblings in `KeyBar.tsx`; the bar is phone-only, so nothing on a desktop or tablet moves).
+  B3 drew the prototype's 46, 34 and 40, and the integration 40, 30 and 36. Device round 1's raw
+  mode then added a 50 px Done word after Enter, which at 393 pt left Claude Code's middle one key
+  (65 px). Device round 3, the owner's "more room for the key bar's scrolling middle":
+
+  | | Esc, Ctrl | Arrows | Enter | Done | Between keys | Middle, raw mode at 393 pt |
+  |---|---|---|---|---|---|---|
+  | Round 1 | 40 | 30 | 36 | 50, the word | 4 | 65 px: 1.0 key of Claude Code's |
+  | Round 3 | 36 | 28, 2 apart | 34 | 34, a check | 3 | 112 px: 2.6 of Claude Code's, 3.0 of Codex's, 2.8 of a shell's |
+
+  A word on a key has 4 px either side (8 before), so ⇧Tab is 48 px rather than 56; the shell's
+  Tab keeps a 10 px column on its right for the ⇧ in its corner. Out of raw mode there is no Done,
+  and the middle is 149 px (about three and a half keys). The audit's `phone-key-bar` measures the
+  raw-mode middle at 390 px and fails under two and a half keys.
 - **The middle follows the pane's agent kind** (`keyBarSetFor`), which the shell passes to
   `PhoneKeyBar` as `agentKind` (omitted is the shell set). Claude Code: ⇧Tab ⌃C / @ ⌃J ⌃O ⌃R !
   PgUp PgDn. Codex: ⌃C / @ ⌃J ⌃G ⌃O ⌃R. Shell: Tab Alt | / - ~ ` ⌃R ⌃D ⌃Z ⌃L Home End PgUp PgDn.
   Every set ends with Paste and then the keyboard toggle (Show or Hide, by what the viewport
   measures), except in the session's compose mode, where ⌨ is the way into raw typing and the bar
-  has no toggle. In raw mode a **Done** key follows Enter at the trailing end. A fade on the
+  has no toggle. In raw mode a **Done** key follows Enter at the trailing end: a check at Enter's
+  width, in a stronger accent wash than Enter's, named "Done" for a screen reader. A fade on the
   middle's edge says there is more to scroll to.
 - **Gestures, decided when the finger lifts**, so a tap stays a tap (under 16 px of travel):
   - hold an arrow to repeat it: after 400 ms, then every 80 ms, then faster;

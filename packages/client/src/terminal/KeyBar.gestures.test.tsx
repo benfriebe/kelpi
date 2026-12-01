@@ -13,9 +13,14 @@ import { act, cleanup, fireEvent, render } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
+    KEY_ARROW_GAP_PX,
+    KEY_BAR_GAP_PX,
     KEY_BAR_LEFT_KEYS,
     KEY_BAR_MIDDLE_KEYS,
     KEY_BAR_RIGHT_KEYS,
+    KEY_CAP_HEIGHT_PX,
+    KEY_CAP_PADDING_PX,
+    KEY_CAP_WIDTH_PX,
     KEY_HAPTIC_MS,
     KEY_HOLD_MS,
     KEY_MIDDLE_ATTR,
@@ -135,7 +140,7 @@ interface Bar {
     rerender(set: KeyBarSet): void;
 }
 
-function mountBar(set: KeyBarSet = 'shell'): Bar {
+function mountBar(set: KeyBarSet = 'shell', options: { readonly onDone?: () => void } = {}): Bar {
     const root = document.createElement('div');
     document.body.appendChild(root);
     const area = document.createElement('textarea');
@@ -163,6 +168,7 @@ function mountBar(set: KeyBarSet = 'shell'): Bar {
             readClipboard={() => Promise.resolve('from the clipboard')}
             vibrate={(ms) => vibrations.push(ms)}
             panelHistory={history}
+            onDone={options.onDone}
         />
     );
     const view = render(element(set));
@@ -269,6 +275,91 @@ describe('the three zones and the sets', () => {
             expect.objectContaining({ key: 'c', code: 'KeyC', ctrlKey: true }),
             expect.objectContaining({ key: '@', code: 'Digit2', shiftKey: true })
         ]);
+    });
+});
+
+/**
+ * Device round 3, the owner's "more room for the key bar's scrolling middle": in raw mode at 393
+ * pt the middle was 65 px, ONE of Claude Code's keys, because round 1's Done was a 50 px word after
+ * Enter. jsdom lays nothing out, so the drawn widths are read off the styles and the middle's room
+ * is the arithmetic the bar is built from; the round's screenshots measure the same 112 px in a
+ * real browser.
+ */
+describe('room for the middle (device round 3)', () => {
+    const capOf = (button: HTMLElement): HTMLElement => button.firstElementChild as HTMLElement;
+
+    it('draws the fixed ends at their narrowest: Esc and Ctrl 36, the arrows a 28 px cluster, Enter and Done 34', () => {
+        const bar = mountBar('claude', { onDone: () => undefined });
+        expect(['esc', 'ctrl'].map((id) => capOf(bar.key(id)).style.minWidth)).toEqual(['36px', '36px']);
+        expect(['left', 'down', 'up', 'right'].map((id) => capOf(bar.key(id)).style.minWidth)).toEqual(['28px', '28px', '28px', '28px']);
+        expect(capOf(bar.key('enter')).style.minWidth).toBe('34px');
+        expect(capOf(bar.key('done')).style.minWidth).toBe('34px');
+        // Every key keeps a target the bar's full height, Done's included.
+        for (const id of ['esc', 'ctrl', 'left', 'enter', 'done']) {
+            expect(bar.key(id).className).toContain('h-full');
+            expect(capOf(bar.key(id)).style.height).toBe(`${String(KEY_CAP_HEIGHT_PX)}px`);
+        }
+        // The four arrows are one cluster, closer together than the rest of the bar's keys.
+        const cluster = bar.key('left').parentElement as HTMLElement;
+        expect(['down', 'up', 'right'].every((id) => cluster.contains(bar.key(id)))).toBe(true);
+        expect(cluster.contains(bar.key('enter'))).toBe(false);
+        expect(cluster.style.gap).toBe(`${String(KEY_ARROW_GAP_PX)}px`);
+        expect((bar.key('enter').parentElement as HTMLElement).style.gap).toBe(`${String(KEY_BAR_GAP_PX)}px`);
+        expect((bar.key('esc').parentElement as HTMLElement).style.gap).toBe(`${String(KEY_BAR_GAP_PX)}px`);
+    });
+
+    it('pads a word by 4 px, and gives a word with a corner symbol a column for it', () => {
+        const bar = mountBar('shell');
+        expect(capOf(bar.key('alt')).style.padding).toBe(`0px ${String(KEY_CAP_PADDING_PX)}px`);
+        // Tab carries ⇧ in its corner: the word keeps clear of it.
+        expect(capOf(bar.key('tab')).style.paddingRight).toBe('10px');
+        expect(capOf(bar.key('tab')).style.paddingLeft).toBe(`${String(KEY_CAP_PADDING_PX)}px`);
+        // A one-glyph key's corner already sits in its floor's room.
+        expect(capOf(bar.key('pipe')).style.paddingRight).toBe(`${String(KEY_CAP_PADDING_PX)}px`);
+    });
+
+    it('leaves the middle 112 px at 393 pt in raw mode: about two and a half of Claude Code’s keys', () => {
+        const { modifier, arrow, enter } = KEY_CAP_WIDTH_PX;
+        const gap = KEY_BAR_GAP_PX;
+        // The bar's two sides, Esc and Ctrl, the two zone gaps and the middle's two dividers, the
+        // arrow cluster, Enter and Done.
+        const left = gap + modifier + gap + modifier + gap + 1;
+        const right = 1 + gap + (4 * arrow + 3 * KEY_ARROW_GAP_PX) + gap + enter + gap + enter + gap;
+        const middle = 393 - left - right;
+        expect(middle).toBe(112);
+        // ⇧Tab (its 38 px word and the padding either side) and ⌃C at the floor, with the middle's
+        // own padding and gaps, leave at least half of `/` on screen. Round 1: 65 px, one key.
+        const shiftTab = 38 + 2 * KEY_CAP_PADDING_PX + 2;
+        expect(middle - (gap + shiftTab + gap + KEY_CAP_WIDTH_PX.key + gap)).toBeGreaterThanOrEqual(KEY_CAP_WIDTH_PX.key / 2);
+        // Out of raw mode there is no Done: one more key's room.
+        expect(middle + gap + enter).toBe(149);
+    });
+
+    it('makes Done a check named Done, which leaves raw mode on a click and never ticks on touch-down', () => {
+        const onDone = vi.fn();
+        const bar = mountBar('claude', { onDone });
+        const done = bar.key('done');
+        expect(done.getAttribute('aria-label')).toBe('Done');
+        expect(done.getAttribute('title')?.length ?? 0).toBeGreaterThan(0);
+        // A glyph, not the word: the button reads "Done" to a screen reader and draws a check.
+        expect(done.textContent).toBe('');
+        expect(done.querySelector('svg')).not.toBeNull();
+        expect(bar.ids().slice(-3)).toEqual(['right', 'enter', 'done']);
+        pointer(done, 'pointerdown');
+        // The haptic rule (device round 2): a key ticks when it acts, never on touch-down.
+        expect(bar.vibrations).toEqual([]);
+        expect(onDone).not.toHaveBeenCalled();
+        pointer(done, 'pointerup');
+        act(() => {
+            fireEvent.click(done);
+        });
+        expect(onDone).toHaveBeenCalledTimes(1);
+        expect(bar.sent).toEqual([]);
+    });
+
+    it('draws no Done out of raw mode', () => {
+        const bar = mountBar('claude');
+        expect(bar.ids()).not.toContain('done');
     });
 });
 

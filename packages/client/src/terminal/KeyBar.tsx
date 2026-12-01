@@ -210,16 +210,61 @@ export const KEY_BAR_HEIGHT_PX = 50;
 export const KEY_CAP_HEIGHT_PX = 40;
 
 /**
- * The drawn key's minimum width by kind. The modifiers are the widest because they carry a word and
- * a state; the four arrows are the narrowest because there are four of them in a fixed cluster and
- * each is one glyph; Enter sits between.
+ * The drawn key's minimum width by kind. The modifiers are the widest of the fixed keys because
+ * they carry a word and a state; the four arrows are the narrowest because there are four of them
+ * in a fixed cluster and each is one glyph; Enter (and raw mode's Done, which is drawn as a glyph
+ * of Enter's width) sits between. `key` is a middle key's floor, which a one-glyph key (`/`, `@`)
+ * is drawn at and a word grows past.
  *
- * The integration of the phone UI rebuild narrowed the fixed ends from B3's prototype widths (46,
- * 34 and 40): at 393 pt those left the scrolling middle about one and a half keys of an agent's
- * set. At 40, 30 and 36 it shows about three. A target is still the bar's full height (49 px), and
- * the narrowest, an arrow, is still 30 px wide with 4 px between it and the next.
+ * Every pixel the fixed ends take is a pixel the scrolling middle does not have, so these are the
+ * narrowest each kind can be and still be a key:
+ *
+ *   - B3 drew the prototype's 46, 34 and 40, which left the middle about one and a half keys of an
+ *     agent's set at 393 pt; the integration took them to 40, 30 and 36.
+ *   - Device round 1 then put **Done** after Enter in raw mode, as a 50 px word, and the middle of
+ *     Claude Code's set was down to ONE key (65 px: ⇧Tab and the edge of ⌃C). The owner asked for
+ *     "more room for the key bar's scrolling middle" (device round 3).
+ *   - Device round 3: modifiers 36 (Esc and Ctrl are 24 and 25 px of text, with
+ *     {@link KEY_CAP_PADDING_PX} either side), arrows 28 (the cluster's floor: four one-glyph keys
+ *     a thumb still tells apart) {@link KEY_ARROW_GAP_PX} apart, Enter 34, Done a 34 px check
+ *     glyph instead of the word, and {@link KEY_BAR_GAP_PX} of 3 rather than 4 everywhere else.
+ *     In raw mode at 393 pt that is a 112 px middle: about two and a half of Claude Code's keys
+ *     (⇧Tab, ⌃C and most of `/`) and about three of Codex's or a shell's. Out of raw mode, with no
+ *     Done, about three and a half.
+ *
+ * A target is still the bar's full height (49 px), never under 44.
  */
-export const KEY_CAP_WIDTH_PX = { modifier: 40, arrow: 30, enter: 36, key: 34 } as const;
+export const KEY_CAP_WIDTH_PX = { modifier: 36, arrow: 28, enter: 34, key: 34 } as const;
+
+/**
+ * The text's side padding inside a drawn key that carries a word (an arrow and Enter are one
+ * glyph, centred, and have none). Four is the least that still reads as a key around its word
+ * (⇧Tab, PgUp, Paste) rather than a label on a fill: round 1's 8 made Claude Code's first key,
+ * ⇧Tab, 56 px, and the pixels it gives back are what keeps the third key's edge on screen. A word
+ * short enough to fit the kind's width ({@link KEY_CAP_WIDTH_PX}) is centred in it as before.
+ */
+export const KEY_CAP_PADDING_PX = 4;
+
+/**
+ * The right padding of a key whose word shares the key with a corner symbol: the symbol is 9 px
+ * text 4 px in from the key's right edge, so 10 px keeps the word out of its column.
+ */
+export const KEY_CORNER_ROOM_PX = 10;
+
+/**
+ * The space between two keys, between the three zones, and between the bar's edge and its first
+ * and last key (device round 3: was 4). Three is enough for a 9 px-radius key to read as its own
+ * key, and the bar has ten of them on screen at once in raw mode, so the one pixel each is about a
+ * fifth of a key more middle.
+ */
+export const KEY_BAR_GAP_PX = 3;
+
+/**
+ * …and between the four arrows, which are one cluster (DESIGN.md §4.1's `[←][↓][↑][→]`): 2 px,
+ * which draws them as a group of their own beside Enter and gives the middle the 3 px a uniform
+ * gap would have taken.
+ */
+export const KEY_ARROW_GAP_PX = 2;
 
 /** The stable hook the audit and the sibling lanes query the bar by. */
 export const KEY_BAR_ATTR = 'data-terminal-key-bar';
@@ -843,7 +888,8 @@ export interface KeyBarProps {
      */
     readonly panelHistory?: KeyPanelHistoryLike | null | undefined;
     /**
-     * Device round 1, the phone's raw mode: a **Done** key at the bar's trailing end, after Enter,
+     * Device round 1, the phone's raw mode: a **Done** key at the bar's trailing end, after Enter
+     * (drawn as a check of Enter's width since device round 3, named "Done"),
      * which ends raw typing (the shell blurs the engine, the keyboard goes down and the composer
      * comes back). The keyboard toggle stays at the middle's end beside it: Hide puts the keyboard
      * away and stays in raw mode (a menu still answered with arrows and Enter), Done leaves it.
@@ -1090,8 +1136,14 @@ function capStyle(key: KeyBarKey, state: { readonly down: boolean; readonly latc
     return {
         minWidth: KEY_CAP_WIDTH_PX[key.width ?? 'key'],
         height: KEY_CAP_HEIGHT_PX,
-        // A modifier's word ("Ctrl") fits its 40 px with 6 px either side; the rest keep 8.
-        padding: arrowLike ? 0 : key.width === 'modifier' ? '0 6px' : '0 8px',
+        /*
+         * A word with a symbol in its corner (the shell's Tab, ⇧ above it) keeps a column for the
+         * symbol on its right ({@link KEY_CORNER_ROOM_PX}), so the two do not crowd. A one-glyph
+         * key's corner already sits in the room its 34 px floor leaves.
+         */
+        padding: arrowLike
+            ? 0
+            : `0 ${String(key.corner === true && Array.from(key.label).length > 1 ? KEY_CORNER_ROOM_PX : KEY_CAP_PADDING_PX)}px 0 ${String(KEY_CAP_PADDING_PX)}px`,
         borderRadius: 9,
         // Longhands only: React warns (and can mis-style on a rerender) when the `border` shorthand
         // and a longhand both change. The 2 px bottom is the key's depth.
@@ -2319,9 +2371,12 @@ export function KeyBar({
                 role="toolbar"
                 aria-label="Terminal keys"
                 aria-orientation="horizontal"
-                className="flex w-full shrink-0 items-stretch gap-1 px-1"
+                className="flex w-full shrink-0 items-stretch"
                 style={{
                     height: KEY_BAR_HEIGHT_PX,
+                    gap: KEY_BAR_GAP_PX,
+                    paddingLeft: KEY_BAR_GAP_PX,
+                    paddingRight: KEY_BAR_GAP_PX,
                     boxSizing: 'border-box',
                     borderTop: `1px solid ${tokens.divider}`,
                     backgroundColor: tokens.headerBackground,
@@ -2331,7 +2386,9 @@ export function KeyBar({
                     WebkitTouchCallout: 'none'
                 }}
             >
-                <div className="flex shrink-0 items-stretch gap-1">{KEY_BAR_LEFT_KEYS.map((key) => renderKey(key, 'end'))}</div>
+                <div className="flex shrink-0 items-stretch" style={{ gap: KEY_BAR_GAP_PX }}>
+                    {KEY_BAR_LEFT_KEYS.map((key) => renderKey(key, 'end'))}
+                </div>
                 {/*
                  * The middle: the only part that scrolls. A horizontal drag scrolls it (`pan-x`); a
                  * vertical one is left to the key under the finger, which is the swipe up.
@@ -2344,8 +2401,11 @@ export function KeyBar({
                         ref={middleRef}
                         {...{ [KEY_MIDDLE_ATTR]: set }}
                         onScroll={measureFade}
-                        className="flex h-full min-w-0 flex-1 items-stretch gap-1 overflow-x-auto px-1"
+                        className="flex h-full min-w-0 flex-1 items-stretch overflow-x-auto"
                         style={{
+                            gap: KEY_BAR_GAP_PX,
+                            paddingLeft: KEY_BAR_GAP_PX,
+                            paddingRight: KEY_BAR_GAP_PX,
                             touchAction: 'pan-x',
                             scrollbarWidth: 'none',
                             overscrollBehaviorX: 'contain',
@@ -2355,14 +2415,17 @@ export function KeyBar({
                         {middleKeys.map((key) => renderKey(key, 'middle'))}
                     </div>
                 </div>
-                <div className="flex shrink-0 items-stretch gap-1">
-                    {KEY_BAR_RIGHT_KEYS.map((key) => renderKey(key, 'end'))}
+                <div className="flex shrink-0 items-stretch" style={{ gap: KEY_BAR_GAP_PX }}>
+                    <div className="flex shrink-0 items-stretch" style={{ gap: KEY_ARROW_GAP_PX }}>
+                        {KEY_BAR_RIGHT_KEYS.filter((key) => key.width === 'arrow').map((key) => renderKey(key, 'end'))}
+                    </div>
+                    {KEY_BAR_RIGHT_KEYS.filter((key) => key.width !== 'arrow').map((key) => renderKey(key, 'end'))}
                     {onDone === undefined ? null : (
                         <button
                             type="button"
                             data-testid={`terminal-key-${KEY_BAR_DONE_ID}-${paneID}`}
                             {...{ [KEY_ATTR]: KEY_BAR_DONE_ID }}
-                            aria-label="Done typing into the terminal"
+                            aria-label="Done"
                             title="Done: back to the message field"
                             // Never takes the caret: Done blurs the engine itself.
                             tabIndex={-1}
@@ -2373,23 +2436,31 @@ export function KeyBar({
                             className="relative flex h-full shrink-0 items-center justify-center"
                             style={{ padding: 0, border: 0, background: 'transparent', touchAction: 'none' }}
                         >
+                            {/*
+                             * A check, drawn at Enter's width (device round 3). Round 1's word was
+                             * a 50 px key, which at 393 pt left Claude Code's middle ONE key (see
+                             * `KEY_CAP_WIDTH_PX`); a check is the platforms' own compact Done and
+                             * cannot be read as Enter (⏎) or as Hide, the keyboard toggle that
+                             * stays raw. The accent wash, stronger than Enter's, is unchanged: it
+                             * is the one key that leaves the bar.
+                             */}
                             <span
                                 aria-hidden
-                                className="flex items-center justify-center whitespace-nowrap"
+                                data-done-glyph=""
+                                className="flex items-center justify-center"
                                 style={{
-                                    height: 40,
-                                    minWidth: 44,
-                                    padding: '0 7px',
-                                    borderRadius: 8,
-                                    // Enter's accent wash, stronger: the one key that leaves the bar.
+                                    height: KEY_CAP_HEIGHT_PX,
+                                    minWidth: KEY_CAP_WIDTH_PX.enter,
+                                    padding: 0,
+                                    borderRadius: 9,
                                     background: `color-mix(in srgb, ${tokens.accent} 42%, ${tokens.headerBackground})`,
                                     border: `1px solid color-mix(in srgb, ${tokens.accent} 70%, ${tokens.headerBackground})`,
-                                    color: tokens.textPrimary,
-                                    font: '600 13.5px system-ui, -apple-system, sans-serif',
-                                    lineHeight: 1
+                                    color: tokens.textPrimary
                                 }}
                             >
-                                Done
+                                <svg width={18} height={18} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2.6} strokeLinecap="round" strokeLinejoin="round">
+                                    <path d="M5 12.5l4.5 4.5L19 7" />
+                                </svg>
                             </span>
                         </button>
                     )}

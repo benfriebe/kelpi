@@ -31013,7 +31013,7 @@ function buildFlows(ctx) {
         {
             id: 'phone-key-bar',
             expect:
-                'Under a 390x844 phone viewport the window grows exactly ONE key bar, at the bottom of the content area rather than inside a pane (C9), in B3\'s three zones: Esc and Ctrl fixed on the left, the four arrows and Enter fixed on the right, and the shell set (it is a shell pane) scrolling between them, every key a target at least 44 CSS px tall and 30 wide with the fixed seven (and raw mode\'s Done after Enter) inside the bar\'s box, spanning the area, with the area padded by the bar\'s height so the terminal SHRINKS by the bar instead of being covered by it. The session opens in compose mode (device round 1): the composer on screen, the engine holding no caret, and under Auto, the default, no bar with or without a keyboard; the composer\'s ⌨ is raw mode, which takes the composer away, brings the bar with a Done key after Enter and puts the caret on the engine inside the tap; Done is compose again (no bar, the composer back, the caret off the engine); ⌨ once more, and the rest of the step runs in raw mode under Always, the rule it drives the bar by. Tapping Ctrl latches it (aria-pressed) without taking the caret off the engine textarea, and the next key typed reaches the PTY as an interrupt - a running `cat` dies and the shell is back at a prompt. The two shapes an Android soft keyboard actually sends work too: a keydown with `key` Enter and an EMPTY `code` runs the command in front of it, and a letter delivered by `Input.insertText` after a keyCode 229 placeholder keydown spends a latched Ctrl and arrives as the interrupt rather than as a letter. The keyboard-viewport detector is probed before anything is tapped (none, resizes-visual under a fake keyboard, none again), so a label failure below can never be confused with a baseline inherited from the step before. The keyboard key names the KEYBOARD and not the caret: it opens on Show with the caret on the engine textarea and nothing taking viewport space, turns into Hide the moment a keyboard faked at the visual viewport does take space, stays Hide across the tap that drops the caret (a tap is a request; the label is what is on screen) and reads Show again when that keyboard goes, including when it goes with the caret STILL in the textarea, which is Android\'s back gesture. The bar works with the keyboard down throughout: Esc and an arrow tapped with the caret off the engine still reach the PTY without the caret coming back, and tapping Show returns it. B3\'s key gestures reach the PTY through the real touch recognizer: a swipe up on ↑ is Page Up, holding Ctrl opens the Ctrl panel and choosing its F5 sends F5 and closes it, and holding ← repeats it. With the emulation cleared the bar is gone and the desktop pane is exactly what it was.',
+                'Under a 390x844 phone viewport the window grows exactly ONE key bar, at the bottom of the content area rather than inside a pane (C9), in B3\'s three zones: Esc and Ctrl fixed on the left, the four arrows and Enter fixed on the right, and the shell set (it is a shell pane) scrolling between them, every key a target at least 44 CSS px tall and 28 wide with the fixed seven (and raw mode\'s Done after Enter) inside the bar\'s box and at least two and a half keys of the middle on screen beside them (device round 3), spanning the area, with the area padded by the bar\'s height so the terminal SHRINKS by the bar instead of being covered by it. The session opens in compose mode (device round 1): the composer on screen, the engine holding no caret, and under Auto, the default, no bar with or without a keyboard; the composer\'s ⌨ is raw mode, which takes the composer away, brings the bar with a Done key after Enter and puts the caret on the engine inside the tap; Done is compose again (no bar, the composer back, the caret off the engine); ⌨ once more, and the rest of the step runs in raw mode under Always, the rule it drives the bar by. Tapping Ctrl latches it (aria-pressed) without taking the caret off the engine textarea, and the next key typed reaches the PTY as an interrupt - a running `cat` dies and the shell is back at a prompt. The two shapes an Android soft keyboard actually sends work too: a keydown with `key` Enter and an EMPTY `code` runs the command in front of it, and a letter delivered by `Input.insertText` after a keyCode 229 placeholder keydown spends a latched Ctrl and arrives as the interrupt rather than as a letter. The keyboard-viewport detector is probed before anything is tapped (none, resizes-visual under a fake keyboard, none again), so a label failure below can never be confused with a baseline inherited from the step before. The keyboard key names the KEYBOARD and not the caret: it opens on Show with the caret on the engine textarea and nothing taking viewport space, turns into Hide the moment a keyboard faked at the visual viewport does take space, stays Hide across the tap that drops the caret (a tap is a request; the label is what is on screen) and reads Show again when that keyboard goes, including when it goes with the caret STILL in the textarea, which is Android\'s back gesture. The bar works with the keyboard down throughout: Esc and an arrow tapped with the caret off the engine still reach the PTY without the caret coming back, and tapping Show returns it. B3\'s key gestures reach the PTY through the real touch recognizer: a swipe up on ↑ is Page Up, holding Ctrl opens the Ctrl panel and choosing its F5 sends F5 and closes it, and holding ← repeats it. With the emulation cleared the bar is gone and the desktop pane is exactly what it was.',
             needsEyes: true,
             async run(recorder) {
                 // `reattach-after-relaunch` replaces the CDP session, and this step is after it.
@@ -31246,7 +31246,16 @@ function buildFlows(ctx) {
                                         return { id: el.getAttribute('data-terminal-key'), x: Math.round(r.left), w: Math.round(r.width), h: Math.round(r.height) };
                                     });
                                     const a = area === null ? null : area.getBoundingClientRect();
+                                    // Device round 3: how much of the middle is on screen, in keys,
+                                    // each key counted by the share of its width inside the middle's box.
+                                    const middle = bar.querySelector('[data-terminal-key-middle]');
+                                    const m = middle === null ? null : middle.getBoundingClientRect();
+                                    const middleKeys = m === null ? 0 : Array.from(middle.querySelectorAll('[data-terminal-key]')).reduce((sum, el) => {
+                                        const r = el.getBoundingClientRect();
+                                        return sum + Math.max(0, Math.min(r.right, m.right) - Math.max(r.left, m.left)) / r.width;
+                                    }, 0);
                                     return JSON.stringify({
+                                        middle: m === null ? null : { w: Math.round(m.width), keys: Math.round(middleKeys * 100) / 100 },
                                         pane: { w: Math.round(pane.getBoundingClientRect().width) },
                                         bar: { top: Math.round(b.top), left: Math.round(b.left), w: Math.round(b.width), h: Math.round(b.height) },
                                         area: a === null ? null : { left: Math.round(a.left), w: Math.round(a.width), bottom: Math.round(a.bottom), padding: Math.round(Number.parseFloat(getComputedStyle(area).paddingBottom || '0')) },
@@ -31277,14 +31286,14 @@ function buildFlows(ctx) {
                     ].join(' ');
                     recorder.check('the bar carries B3\'s three zones, with the shell set in the middle, and raw mode\'s Done after Enter', ids === expectedIds, ids);
                     /*
-                     * The integration's sizes: keys are DRAWN 40 px tall (30 px wide for an arrow,
-                     * the narrowest, so the middle shows about three keys at 393 pt), and each
-                     * key's button is the bar's full height, so the target a thumb has is at least
-                     * 44 px tall whatever the drawn key is.
+                     * Device round 3's sizes (`KEY_CAP_WIDTH_PX`): keys are DRAWN 40 px tall, 28 px
+                     * wide for an arrow, the narrowest, and each key's button is the bar's full
+                     * height, so the target a thumb has is at least 44 px tall whatever the drawn
+                     * key is.
                      */
-                    const small = layout.keys.filter((key) => key.w < 30 || key.h < 44);
+                    const small = layout.keys.filter((key) => key.w < 28 || key.h < 44);
                     recorder.check(
-                        'every key is a target at least 44 CSS px tall and 30 wide',
+                        'every key is a target at least 44 CSS px tall and 28 wide',
                         small.length === 0,
                         small.length === 0 ? `${String(layout.keys.length)} keys, smallest ${String(Math.min(...layout.keys.map((k) => k.w)))}x${String(Math.min(...layout.keys.map((k) => k.h)))}` : `under: ${small.map((k) => `${k.id} ${String(k.w)}x${String(k.h)}`).join(', ')}`
                     );
@@ -31295,6 +31304,18 @@ function buildFlows(ctx) {
                      */
                     const outside = layout.keys.filter(
                         (key) => ['esc', 'ctrl', 'left', 'down', 'up', 'right', 'enter', 'done'].includes(key.id) && (key.x < layout.bar.left || key.x + key.w > layout.bar.left + layout.bar.w + 1)
+                    );
+                    /*
+                     * …and what all that is for (device round 3, "more room for the key bar's
+                     * scrolling middle"): in raw mode, with Done on the bar, round 1 left the
+                     * middle one agent key at 393 pt. With the ends at their narrowest (36, 28 and
+                     * 34, Done a check) this 390 px phone's shell set shows two and a half keys or
+                     * more; Claude Code's, whose first key is the wide ⇧Tab, measured 2.6 at 393.
+                     */
+                    recorder.check(
+                        'in raw mode, with Done on the bar, the middle shows at least two and a half keys',
+                        layout.middle !== null && layout.middle.keys >= 2.5,
+                        JSON.stringify(layout.middle)
                     );
                     recorder.check(
                         'Esc, Ctrl, the four arrows, Enter and raw mode\'s Done are all inside the bar, unscrolled',

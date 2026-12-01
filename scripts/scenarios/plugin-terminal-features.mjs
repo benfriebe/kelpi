@@ -17,7 +17,7 @@ const frame = id => `[data-testid="plugin-view-${id}"] iframe`;
 const normal = value => value.replaceAll('\r', '').split('\n').map(line => line.trimEnd()).join('\n').trimEnd();
 const ptyFrame = (type, paneID, payload) => Buffer.concat([Buffer.from([type]), Buffer.from(paneID.replaceAll('-', ''), 'hex'), payload]);
 
-export default async function ({ page, cli, sandbox, rec, d, harness, sleep }) {
+export default async function ({ page, cli, sandbox, rec, d, harness, shell, sleep }) {
     await page.watchFrames();
     const packagePath = await buildTerminalLab(repoRoot);
     const builtFiles = ['packages/daemon/dist/kelpid.js', 'packages/cli/dist/kelpi.js', 'packages/client/dist/index.html', 'packages/plugin-sdk/browser.js', 'examples/plugins/terminal-lab/ui/bundle.js', 'examples/plugins/terminal-lab/ui/bundle.css', 'scripts/fixtures/plugin-terminal.cjs', 'scripts/scenarios/plugin-terminal-features.mjs', ...fs.readdirSync(path.join(repoRoot, 'packages/client/dist/assets')).filter(file => /\.(js|css)$/.test(file)).map(file => `packages/client/dist/assets/${file}`)];
@@ -95,6 +95,20 @@ export default async function ({ page, cli, sandbox, rec, d, harness, sleep }) {
             try { const p = await point(id); await page.clickAt(p.x, p.y); return await inside(id, `document.activeElement === terminalLab.terminal.textarea`); } catch { return false; }
         }, { ceilingMs: 5000 });
         if (!focused) throw new Error('Real pointer input did not focus Terminal Lab');
+    };
+    /*
+     * A press into the host page (a chip, a field, a phone control), with the window in front.
+     *
+     * In the shipped window a run's window can go to the background mid-run (its owner moved to
+     * another app), and the page's activation click (#339, `client/src/app/activation-click.ts`)
+     * then takes the next host-page press as the click that brings it forward, and presses nothing.
+     * The take-size-control chip below is where that bit: its press vanished and the check failed on
+     * `main` as on the phone branch. `bringWindowForward` (driver.mjs) has the measurement; it does
+     * nothing in a lane. Presses into Terminal Lab's own frame (`focus`, `point`) need none of this.
+     */
+    const press = async (selector, what) => {
+        await d.bringWindowForward(page, harness, shell, { what, note: message => rec.note(message) });
+        return page.click(selector);
     };
     /**
      * The focus state the two clipboard chords need, recorded and repaired: `driver.mjs`.
@@ -238,7 +252,7 @@ export default async function ({ page, cli, sandbox, rec, d, harness, sleep }) {
         await inside(local.paneID, `terminalLab.session.resize(51, 17); true`); await sleep(150);
         rec.check('plugin resize cannot override another native connection owning PTY geometry', state(local).cols === 73 && state(local).rows === 19 && alive(local));
         if (!await d.settleDom(page, `document.querySelector('[data-testid="take-size-control"]')`)) throw new Error('Native size control affordance did not appear');
-        await page.click('[data-testid="take-size-control"]');
+        await press('[data-testid="take-size-control"]', 'the take-size-control chip');
         await page.send('Emulation.setDeviceMetricsOverride', { width: 900, height: 650, deviceScaleFactor: 1, mobile: false });
         rec.check('native size control returns ownership to the plugin renderer window', await d.settle(() => state(local).cols !== 73 && state(local).rows !== 19) && await d.settleDom(page, `!document.querySelector('[data-testid="take-size-control"]')`) && alive(local) && await sameScreen(local, 'SWITCH-BURST-COMPLETE'));
         observer.close(); sizeObserver = null;
@@ -294,14 +308,14 @@ export default async function ({ page, cli, sandbox, rec, d, harness, sleep }) {
         await page.key('KeyF', { key: 'f', modifiers: d.MOD.meta });
         const search = `[data-testid="pane-search-input-${local.paneID}"]`;
         if (!await d.settleDom(page, `document.querySelector(${JSON.stringify(search)})`)) throw new Error('Native terminal search did not open from the renderer');
-        await page.click(search); await page.insertText('SEARCH-ANCHOR');
+        await press(search, 'the search field'); await page.insertText('SEARCH-ANCHOR');
         if (!await d.settleDom(page, `document.querySelector('[data-testid="pane-search-count-${local.paneID}"]')?.textContent?.includes('/1')`)) rec.note('Search counter: ' + await page.eval(`document.querySelector('[data-testid="pane-search-${local.paneID}"]')?.textContent`));
         await page.key('Enter', { key: 'Enter' });
         rec.check('native terminal search reveals and selects a plugin-rendered hit', await check(local.paneID, `terminalLab.terminal.getSelection() === 'SEARCH-ANCHOR'`));
         const reveal = await inside(local.paneID, `terminalLab.presentation.reveal?.seq`);
         await page.key('Enter', { key: 'Enter' });
         rec.check('repeating the same search hit delivers a fresh reveal action', await check(local.paneID, `terminalLab.presentation.reveal?.seq !== ${JSON.stringify(reveal)} && terminalLab.terminal.getSelection() === 'SEARCH-ANCHOR'`));
-        await page.click(`[data-testid="pane-search-close-${local.paneID}"]`);
+        await press(`[data-testid="pane-search-close-${local.paneID}"]`, 'the search bar\'s close');
 
         rec.note('Local workspace/zoom eviction follows the bundled mounting policy. Remote desktop zoom keeps hidden renderers attached; remote phone mode changes reattach. Each path preserves the daemon-owned process.');
         await cli.ok(['pane', 'split', '--target', local.paneID, '--direction', 'horizontal']);
@@ -357,7 +371,7 @@ export default async function ({ page, cli, sandbox, rec, d, harness, sleep }) {
         let editorStarted = false;
         for (let attempt = 0; attempt < 3 && !editorStarted; attempt += 1) {
             if (attempt > 0) rec.note(`the external-editor control did not start $EDITOR; pressing it again (attempt ${String(attempt + 1)})`);
-            await page.click(`[data-testid="open-external-editor-${editorPane.id}"]`);
+            await press(`[data-testid="open-external-editor-${editorPane.id}"]`, 'the external-editor control');
             editorStarted = await d.settle(() => state(editor)?.pid > 0, { ceilingMs: 12_000 });
             if (!editorStarted && !await d.settleDom(page, `document.querySelector('[data-testid="open-external-editor-${editorPane.id}"]')`, { ceilingMs: 3_000 })) break;
         }
@@ -465,7 +479,7 @@ export default async function ({ page, cli, sandbox, rec, d, harness, sleep }) {
         const tapPhone = async (selector, what) => {
             await phoneAlive(what);
             if (!await d.settleDom(page, `document.querySelector(${JSON.stringify(selector)})`)) throw new Error(`the phone shell never showed ${what}`);
-            await page.click(selector);
+            await press(selector, what);
         };
         // And wait for the answer rather than assuming the frame, which is what makes the order of
         // the two emulation calls above stop mattering: `bindFormFactorAttribute` publishes the
@@ -500,7 +514,7 @@ export default async function ({ page, cli, sandbox, rec, d, harness, sleep }) {
         // The terminal takes the caret, as raw mode hands it over.
         await focus(remote.paneID);
         if (!await d.settleDom(page, `document.querySelector(${JSON.stringify(key)})`)) throw new Error('Remote terminal has no phone key bar');
-        offset = input(remote).length; await page.click(key);
+        offset = input(remote).length; await press(key, 'the phone key bar\'s left arrow');
         rec.check('phone key bar dispatches application cursor keys through the plugin renderer', await d.settle(() => input(remote).subarray(offset).includes(Buffer.from('\x1bOD'))));
         await focus(remote.paneID);
         const ctrl = `[data-testid="terminal-key-ctrl-${remote.paneID}"]`;
@@ -579,7 +593,7 @@ export default async function ({ page, cli, sandbox, rec, d, harness, sleep }) {
             if (restored.others !== null) rec.note(`cleanup: a stopped daemon's store still holds ${String(restored.others)}`);
         });
         await safely('the Settings overlay is closed', async () => {
-            if (await page.eval(`!!document.querySelector('[data-testid="settings-close"]')`)) await page.click('[data-testid="settings-close"]');
+            if (await page.eval(`!!document.querySelector('[data-testid="settings-close"]')`)) await press('[data-testid="settings-close"]', 'Settings\' close');
         });
         await cli.run(['plugin', 'remove', pluginID]);
         for (const workspace of await json(['workspace', 'list', '--json'])) if (!initial.has(workspace.id)) await cli.run(['workspace', 'delete', workspace.id, '--force']);

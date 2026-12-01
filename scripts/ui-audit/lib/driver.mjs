@@ -307,6 +307,73 @@ export async function shellReportedActiveSince(shell, mark, { ceilingMs = 10_000
     }, { ceilingMs });
 }
 
+/**
+ * #339 in the shipped window: bring the run's own window forward before a press the page has to act on.
+ *
+ * The shipped window (a run with no `--window` lane) reports its REAL activation to its page
+ * (§AGNT-056 `shell-activation`), and the page's activation click (`packages/client/src/app/
+ * activation-click.ts`, #340) spends the first primary press after an "inactive" report on
+ * bringing the window forward: it focuses the pane under it, if there is one, and the press goes no
+ * further. That is the product working as designed: a click on a background Kelpi only activates
+ * it, as AppKit does for any window. It is also exactly what happens to a scenario's synthesized
+ * press when the machine's owner moves to another app while the run is going. The shell says
+ * "inactive", and the next press into the host page never reaches its button. Nothing says so:
+ * CDP reports the press delivered, the pointer move before it arrives, and only the press is gone.
+ *
+ * Measured 2026-12-01 on `plugin-terminal-features`, in the shipped window, with the machine in
+ * use: the take-size-control chip's press was eaten in most runs, on the phone UI branch and on
+ * `main` alike, every time after another app (Kelpi, Chrome, Slack) had taken the key window 2 to
+ * 8 s into the run and no host-page press had happened since. Activating Finder just before the
+ * press reproduced it on both trees every time. The press after the eaten one got through, CDP
+ * focus emulation did not help (the rule reads the shell's report, not the page's focus), and
+ * bringing the window forward first did.
+ *
+ * So, before such a press, when the window is not the focused one, this does what the person would
+ * have done: it brings the window forward (`harness.focus()`) and waits until the page has heard the
+ * shell's "active" report, so the press is an ordinary one again. The note says it happened. A
+ * keyless lane window reports itself active whatever the OS says (`packages/shell/src/
+ * audit-window.ts` ▸ `auditWindowReportsActive`), so a lane never needs it and is left alone. A
+ * press into a plugin's out-of-process frame never needs it either: the activation click listens on
+ * the host window, which never sees that press.
+ *
+ * Returns what it found: `'no-harness'`, `'lane'`, `'active'` (nothing to do), `'brought-forward'`,
+ * or `'unconfirmed'` (the page did not hear "active" within `ceilingMs`; the press goes ahead and
+ * the note says why it may be eaten).
+ */
+export async function bringWindowForward(page, harness, shell, { what = 'the press', note = () => {}, ceilingMs = 3_000 } = {}) {
+    if (harness === null || harness === undefined) return 'no-harness';
+    if (shell?.lines.some((line) => line.includes('focusable=false'))) return 'lane';
+    const before = await harness.window();
+    if (before?.focused !== false) return 'active';
+    let heard = false;
+    const off = page.on('Network.webSocketFrameReceived', ({ response }) => {
+        if (response?.opcode !== 1) return;
+        try {
+            const message = JSON.parse(response.payloadData);
+            if (message?.type === 'shell-activation' && message.active === true) heard = true;
+        } catch {
+            // Not JSON, so not the report.
+        }
+    });
+    try {
+        await page.send('Network.enable');
+        const after = await harness.focus();
+        const relayed = await settle(() => heard, { ceilingMs });
+        // CDP shows the frame as it reaches the renderer; the page applies it in a task of its own.
+        // An evaluation queued after it and a moment more is the margin before the press.
+        await page.eval('true');
+        await sleep(50);
+        note(
+            relayed
+                ? `${what}: the window was in the background (focused ${String(before?.focused)}), so the press would only have activated it (#339); brought it forward first`
+                : `${what}: the window was in the background and the page never heard "active" after harness.focus() (focused ${String(after?.focused)}); pressing anyway, and the activation click may take it`
+        );
+        return relayed ? 'brought-forward' : 'unconfirmed';
+    } finally {
+        off();
+    }
+}
+
 /** Poll a page expression until it is truthy. */
 export async function settleDom(page, expression, options = {}) {
     return await settle(async () => (await page.eval(`Boolean(${expression})`)) === true, { intervalMs: 40, ...options });

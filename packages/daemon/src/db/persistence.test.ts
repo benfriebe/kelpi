@@ -340,6 +340,7 @@ describe('save → load round trip', () => {
                             terminalFontSize: 18,
                             scratchpadWrap: false,
                             agentSessionID: 'abc',
+                            agentTranscriptPath: '/Users/test/.claude/projects/-Users-test/abc.jsonl',
                             agentKind: 'claude',
                             agentProfileName: 'work',
                             markdownFontSize: 20,

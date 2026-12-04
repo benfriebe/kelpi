@@ -9,7 +9,7 @@
 
 import type { JsonObject, JsonValue } from '../json.js';
 import type { RunningServiceEntry } from '../replies/types.js';
-import type { AgentKind, PaneStatus } from '../wire/vocab.js';
+import { AGENT_KINDS, type AgentKind, type PaneStatus } from '../wire/vocab.js';
 import type { WsSettingsChangedMessage, WsSettingsSnapshot } from './settings.js';
 import type { WsUpdateStateMessage } from './update.js';
 
@@ -787,6 +787,24 @@ export type WsDeltaKind = (typeof WS_DELTA_KINDS)[number];
 /** `pane-upserted` names which lane of the workspace the pane lives in. */
 export const WS_PANE_LANES = ['visible', 'parked'] as const;
 export type WsPaneLane = (typeof WS_PANE_LANES)[number];
+
+/**
+ * Phase 2 Chat (agent-lifecycle.md §1.5): every pane a client receives, in a `snapshot` and on
+ * `pane-upserted`, carries `transcript`, the agent whose transcript the daemon has found for the
+ * pane's current session, or null when it has none (no hooks, a file the agent has not written
+ * yet, a pane that is not an agent's). It says only WHICH agent: the file's path stays in the
+ * daemon (`agentTranscriptPath`, dropped by `serializePane`), and the transcript verbs resolve the
+ * file from the pane id. Additive within generation 4: a daemon that predates it sends no key,
+ * which reads as null (`paneTranscriptFromWire`).
+ */
+export type WsPaneTranscript = AgentKind | null;
+
+/** A wire pane's `transcript`; anything but a known agent kind (an older daemon's absent key) is null. */
+export function paneTranscriptFromWire(pane: unknown): WsPaneTranscript {
+    if (typeof pane !== 'object' || pane === null) return null;
+    const value = (pane as { readonly transcript?: unknown }).transcript;
+    return AGENT_KINDS.find((kind) => kind === value) ?? null;
+}
 
 export type WsDeltaEvent =
     | { readonly kind: 'workspace-upserted'; readonly id: string; readonly workspace: JsonObject }

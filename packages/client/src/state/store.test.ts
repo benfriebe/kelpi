@@ -7,7 +7,7 @@ import {
 } from '@kelpi/daemon/store';
 import { describe, expect, it } from 'vitest';
 
-import { MAX_TOASTS, createKelpiStore, hydrateDomainEvents, hydrateSnapshotState, recentlyClosedCount } from './store';
+import { MAX_TOASTS, createKelpiStore, hydrateDomainEvents, hydrateSnapshotState, paneTranscript, recentlyClosedCount } from './store';
 
 const HOME = '/Users/test';
 const W1 = 'aaaaaaaa-0000-4000-8000-000000000001';
@@ -18,12 +18,27 @@ const P2 = 'dddddddd-0000-4000-8000-000000000002';
 const NOW = 1_755_500_000_000;
 
 // ── the daemon's `ws/serialize.ts`, reproduced so the test drives the REAL wire shape ──
-// (that module lives behind the daemon's internal path; the two stripped fields are the
-// whole contract — `homeDirectory` and each workspace's `recentlyClosedPanes`.)
+// (that module lives behind the daemon's internal path; the stripped fields are the whole
+// contract: `homeDirectory`, each workspace's `recentlyClosedPanes`, and each pane's
+// `agentTranscriptPath`, which rides as `transcript`: the agent, never the path.)
+
+function serializePane(pane: Record<string, unknown>): Record<string, unknown> {
+    const { agentTranscriptPath, ...rest } = pane;
+    return { ...rest, transcript: agentTranscriptPath !== null ? pane['agentKind'] : null };
+}
 
 function serializeWorkspace(workspace: Record<string, unknown>): Record<string, unknown> {
-    const { recentlyClosedPanes, ...rest } = workspace as { recentlyClosedPanes: unknown[] };
-    return { ...rest, recentlyClosedCount: recentlyClosedPanes.length };
+    const { recentlyClosedPanes, panes, parkedPanes, ...rest } = workspace as {
+        recentlyClosedPanes: unknown[];
+        panes?: Record<string, unknown>[];
+        parkedPanes?: Record<string, unknown>[];
+    };
+    return {
+        ...rest,
+        ...(panes === undefined ? {} : { panes: panes.map(serializePane) }),
+        ...(parkedPanes === undefined ? {} : { parkedPanes: parkedPanes.map(serializePane) }),
+        recentlyClosedCount: recentlyClosedPanes.length
+    };
 }
 
 function serializeState(state: DaemonState): unknown {
@@ -47,7 +62,9 @@ function serializeEvents(events: readonly DomainEvent[]): unknown {
             events.map((event) =>
                 event.kind === 'workspace-upserted'
                     ? { ...event, workspace: serializeWorkspace(event.workspace as unknown as Record<string, unknown>) }
-                    : event
+                    : event.kind === 'pane-upserted'
+                      ? { ...event, pane: serializePane(event.pane as unknown as Record<string, unknown>) }
+                      : event
             )
         )
     );
@@ -61,6 +78,16 @@ function comparable(state: DaemonState): unknown {
                 const record = { ...(workspace as unknown as Record<string, unknown>) };
                 delete record['recentlyClosedPanes'];
                 delete record['recentlyClosedCount'];
+                // The transcript's path stays in the daemon; the mirror has its projection instead.
+                const lane = (panes: unknown): unknown =>
+                    Array.isArray(panes)
+                        ? panes.map((pane: Record<string, unknown>) => {
+                              const { agentTranscriptPath: _path, transcript: _transcript, ...rest } = pane;
+                              return rest;
+                          })
+                        : panes;
+                record['panes'] = lane(record['panes']);
+                record['parkedPanes'] = lane(record['parkedPanes']);
                 return record;
             }),
             groups: state.groups,
@@ -141,6 +168,29 @@ describe('snapshot hydration', () => {
             { kind: 'workspace-upserted', id: W1, workspace: { id: W1, name: 'x', pullRequests: [pullRequest, { ...pullRequest, url: 'file:///etc' }] } }
         ]);
         expect(events[0]).toMatchObject({ workspace: { pullRequests: [pullRequest] } });
+    });
+
+    it('never holds a transcript path, only which agent has one (phase 2 Chat)', () => {
+        const { store } = seededDaemon();
+        store.dispatch({ type: 'pane-agent-event', paneID: P1, event: { type: 'sessionStarted', sessionID: 's1', agent: 'claude' }, now: NOW });
+        store.dispatch({ type: 'pane-agent-transcript', paneID: P1, sessionID: 's1', agent: 'claude', path: '/Users/test/.claude/projects/-w/s1.jsonl' });
+        const pane = hydrateSnapshotState(serializeState(store.getState())).workspaces[0]?.panes[0];
+        expect(pane?.agentTranscriptPath).toBeNull();
+        expect(paneTranscript(pane)).toBe('claude');
+        expect(JSON.stringify(pane)).not.toContain('s1.jsonl');
+
+        const [upserted] = hydrateDomainEvents([
+            { kind: 'pane-upserted', workspaceID: W1, paneID: P1, lane: 'visible', index: 0, pane: { id: P1, agentKind: 'codex', transcript: 'codex' } }
+        ]);
+        expect(upserted).toMatchObject({ pane: { agentTranscriptPath: null, transcript: 'codex' } });
+        // A daemon that predates it sends no key: no transcript.
+        const [legacy] = hydrateDomainEvents([
+            { kind: 'pane-upserted', workspaceID: W1, paneID: P1, lane: 'visible', index: 0, pane: { id: P1, agentKind: 'claude' } }
+        ]);
+        expect(paneTranscript(legacy?.kind === 'pane-upserted' ? legacy.pane : null)).toBeNull();
+        // The envelope of a workspace-upserted gains no pane lanes.
+        const [envelope] = hydrateDomainEvents([{ kind: 'workspace-upserted', id: W1, workspace: { id: W1, name: 'x' } }]);
+        expect(envelope?.kind === 'workspace-upserted' ? 'panes' in envelope.workspace : true).toBe(false);
     });
 
     it('survives a junk payload rather than blanking the app', () => {

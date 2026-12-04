@@ -427,6 +427,8 @@ export interface ApplicationSettingsAPI {
 export interface SnapshotPane {
     id: string; type: PaneType; title: string | null; label: string | null; status: PaneStatus;
     workingDirectory: string; workingDirectoryReal: string; agentKind: AgentKind | null; agentSessionID: string | null;
+    /** The agent whose transcript the daemon found for the pane's session, or null. Never the file's path. */
+    transcript?: AgentKind | null;
     plugin?: { pluginID: string; viewID: string; stateVersion: number; state: Data } | null;
     [key: string]: Json | undefined;
 }

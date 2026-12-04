@@ -8,6 +8,7 @@
 
 import type { TabDropTarget } from '../chrome/tab-drop';
 import type { DropZone, Pane, Rect, SplitDirection } from '@kelpi/core/layout';
+import type { WsPaneTranscript } from '@kelpi/protocol';
 import type { MouseEvent, ReactNode } from 'react';
 
 import type { PaneChromeItemDescriptor } from '../pane-chrome';
@@ -41,6 +42,14 @@ export type PaneModel = Pick<
     readonly csvHeaderRow?: boolean | undefined;
     /** A scratchpad's persisted wrap toggle; optional for the same reason as `csvHeaderRow`. */
     readonly scratchpadWrap?: boolean | undefined;
+    /**
+     * Phase 2 Chat (agent-lifecycle.md §1.5): the agent whose transcript the daemon found for the
+     * pane's session, or null (`WsPaneTranscript`). A wire projection, like `workingDirectoryReal`:
+     * the daemon keeps the file's path and never sends it, and the transcript verbs find the file
+     * from the pane id. Optional for the same reason as `csvHeaderRow`; the store mirror always
+     * holds it (null from a daemon that predates it, `state/store.ts` `hydratePane`).
+     */
+    readonly transcript?: WsPaneTranscript | undefined;
 };
 
 /** Terminal geometry for the resize badge; supplied by the terminal layer (WP3.2). */

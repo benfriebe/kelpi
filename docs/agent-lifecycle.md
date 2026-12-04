@@ -78,6 +78,8 @@ interface PaneAgentFields {
                                    // the session was launched under (null = unknown/legacy CLI)
   agentStartedAt: EpochMilliseconds | null; // transient (in-memory only): epoch ms start of current run
   backgroundTaskCount: number;     // transient — default 0; count of in-flight background units
+  agentTranscriptPath: string | null; // transient and daemon-only: the session's checked
+                                   // transcript file (§1.5); clients get `transcript` instead
 }
 ```
 
@@ -106,6 +108,14 @@ interface PaneAgentFields {
   memory** per pane (#472, #483): whether a permission prompt armed a `resume`, and whether a
   banner went out since the pane last ran. It is never persisted or sent to a client; §5.11
   has the rules.
+- `agentTranscriptPath` is the file the bound session's agent writes its transcript to, kept
+  only after the checks of §1.5. It is not persisted and never leaves the daemon: every pane a
+  client, a paired phone or a plugin receives carries `transcript` (`"claude"`, `"codex"` or
+  null: which agent's transcript the daemon has a checked path for) and no path
+  (`packages/daemon/src/ws/serialize.ts` `serializePane`). It belongs to its session: the
+  reducer drops it whenever `agentSessionID` or `agentKind` changes (a new `session-start`, a
+  matching `session-end`, the other agent taking the pane), and re-binding the same session
+  (every hook line's §4.2 dual-fire) keeps it.
 
 ### 1.4 Persistence
 
@@ -124,6 +134,79 @@ Persist triggers relevant to this subsystem: every agent lifecycle event
 debounced full-state persist. `sessionEnded` **explicitly** triggers persist (the
 whole point of session-end handling is that the cleared id must survive the next
 launch). Manual status override persists too.
+
+`agentTranscriptPath` is never written: a restart starts every pane without one, and §1.5's
+lookup finds it again from the persisted `agentSessionID`.
+
+### 1.5 The transcript path (phase 2 Chat)
+
+The phone's Chat view renders an agent's own transcript (Claude Code's
+`<config dir>/projects/<project folder>/<session id>.jsonl`, Codex's
+`<CODEX_HOME>/sessions/YYYY/MM/DD/rollout-<local time>-<thread id>.jsonl`). The daemon owns which
+file that is, in `packages/daemon/src/transcripts/`; a client never names one.
+
+**Roots, per profile** (`roots.ts`). A pane's transcripts live under its profile's folder: the
+profile is `agentProfileName`, else the workspace's, else `default`; its environment is the
+daemon's own overlaid with the profile's `profile` lines (`resolveProfileEnv`, as a spawn does).
+Claude Code's root is `<CLAUDE_CONFIG_DIR or ~/.claude>/projects`, Codex's is
+`<CODEX_HOME or ~/.codex>/sessions`. A config dir that is not an absolute path gives no root, so
+nothing is accepted for that agent under that profile.
+
+**From the hooks.** `kelpi event` forwards the hook's `transcript_path` on `session-start`,
+`stop` and `notification` (§3). After a line applied, its path is checked against the session id
+and agent the same line reported (`handlers/app/events.ts`): a `session-start` carries both; a
+`stop` or `notification` carries the path, and its §4.2 dual-fire, which binds the line's
+`session_id`, checks it. A line with a path but no `session_id` keeps nothing, having no session
+to check it against. Codex sends `transcript_path` on every hook (0.172's hook schemas list it
+as required, a string or null), null until the rollout exists; the CLI drops a null.
+
+**Validation** (`validate.ts`), before a path is kept and again before anything reads it:
+
+1. absolute, ends in `.jsonl`, no NUL, no `..` segment, at most 4 KiB;
+2. named after the session the line reported: `<session id>.jsonl` (Claude Code) or
+   `rollout-<time>-<thread id>.jsonl` (Codex), checked as given and again after symlinks are
+   resolved, so a link named for this session cannot point at another session's file; the id
+   itself must match `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`;
+3. with every symlink resolved (`realpath`, the root's too), strictly inside the pane's root for
+   that agent;
+4. a regular file, opened with `O_NOFOLLOW | O_NONBLOCK` (a FIFO never hangs the daemon) and
+   checked with `fstat` on that descriptor;
+5. its first record is the agent's: a Claude Code JSON object with a string `type` whose
+   `sessionId`, when present, is the session (every transcript surveyed starts with a small
+   `mode`, `session-owner` or title record that names it); a Codex `session_meta` whose
+   `payload.id` is the thread. An empty file passes (just created).
+
+What is kept is the resolved path. A path that fails is logged once per pane, path and reason
+(`transcript: ignored …`), and changes nothing: a forged line can neither set a path nor clear
+one the pane already holds. A path right by name and place but with no file yet is not refused:
+it becomes the hint of a lookup that waits for the file.
+
+**Lookup by session id** (`lookup.ts`, `locator.ts`), when no hook has named the file: after a
+restart (an adopted terminal's session is put back, §6.1), under an older CLI, for a session that
+predates the hooks, and for Codex before its rollout exists. A pane is looked up when it is a
+shell bound to a session of a known agent and holds no path; the store subscription nudges every
+pane whose agent state changed, every hook line nudges its pane, and boot sweeps once after the
+restore.
+
+- Claude Code: the pane's working directory names the likely project folder (every character
+  outside `[A-Za-z0-9]` becomes `-`), so the first try is one `stat`; failing that, one probe per
+  project folder, 32 at a time.
+- Codex: thread ids are UUIDv7, so the id carries its creation time and the rollout is in that
+  day's folder in local time, or the day either side (written across midnight): at most three
+  `readdir`s. Failing that, the date folders newest first.
+- Every directory listing is cached until the directory's mtime moves, and a found path is
+  kept per (agent, root, session) and re-checked before it is used again. A miss is not cached.
+- One lookup runs at a time, daemon-wide. A miss retries after 0.5 s, 1 s, 2 s and so on to
+  5 min (about nine minutes in all), then rests until a nudge, at most once a minute (at once
+  when a hook supplies a path to try, which costs one `stat`). A hook nudge brings a waiting
+  retry forward when the last try was 5 s ago or more. A new session id is a new search: the
+  reducer has already dropped the old path, and a lookup that finishes for an old session
+  changes nothing (`pane-agent-transcript` applies only while the pane is still bound to the
+  session and agent it was checked for).
+
+The transcript readers take the file from `TranscriptLocator.resolve(paneID)`, which runs the
+five checks again and returns the file's `dev` and `ino` beside its path; a path that no longer
+passes is dropped from the pane and looked up again.
 
 ---
 
@@ -1477,7 +1560,11 @@ plugin that answers an event by calling `agents.notify` loops.
   for plugins"): `title` / `body` on `notification` (with the decoder's defaults), `message`
   on `error`, `backgroundTasks` only when greater than 0. `muted: true` follows §7.6's rule
   for `daemon.notification`; the key is absent otherwise.
-- **Not stored.** `transcriptPath` rides on the event only; the pane does not keep it.
+- **`transcriptPath` is the hook's, as sent.** The event carries the line's `transcript_path`
+  unchanged, whether or not the daemon kept it. The daemon keeps it on the pane as
+  `agentTranscriptPath` only after §1.5's checks against the session the same line reported
+  (and a valid one is replaced by a new `session-start`'s and cleared with the id by a matching
+  `session-end`); it never sends the stored path to a client, which sees only `transcript`.
 - **`permission-request` (#388).** Every permission decision (allow, deny or abstain,
   including the timeout, error and malformed fallbacks) publishes one event after the reply,
   with `toolName`, `behavior`, `provider` (absent when none was asked) and `message` (deny

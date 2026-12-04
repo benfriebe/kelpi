@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
+import { paneTranscriptFromWire } from './messages.js';
+
 import {
     CHOOSE_FOLDER_CAPABILITY,
     CHOOSE_FOLDER_DIALOG_ACTION,
@@ -324,5 +326,16 @@ describe('web-pane host channel (M6)', () => {
             client: { kind: 'electron', name: 'kelpi-shell', capabilities: ['web-pane-host'] }
         };
         expect(JSON.parse(JSON.stringify(hello))).toEqual(hello);
+    });
+});
+
+describe('paneTranscriptFromWire (phase 2 Chat)', () => {
+    it('reads a known agent, and anything else (an older daemon sends no key) as null', () => {
+        expect(paneTranscriptFromWire({ transcript: 'claude' })).toBe('claude');
+        expect(paneTranscriptFromWire({ transcript: 'codex' })).toBe('codex');
+        expect(paneTranscriptFromWire({ transcript: null })).toBeNull();
+        expect(paneTranscriptFromWire({})).toBeNull();
+        expect(paneTranscriptFromWire({ transcript: '/Users/me/.claude/projects/-w/s.jsonl' })).toBeNull();
+        expect(paneTranscriptFromWire(null)).toBeNull();
     });
 });

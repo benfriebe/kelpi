@@ -18,18 +18,23 @@
  * exception: it fires on every tool call and is the same turn carrying on, so it publishes none;
  * plugins see the status it changes as `state.changed`'s `agent-status-changed`.
  *
+ * Phase 2 Chat: each line also tells the transcript locator (`deps.transcripts`) what it learnt.
+ * A line's `transcript_path` is checked against the session the same line bound, after the line
+ * applied, and kept on the pane only if it passes (`recordTranscript` below); every other line
+ * nudges a lookup for a pane bound to a session with no transcript yet.
+ *
  * A notification's broadcast also hands the phone push the facts it words itself from
  * (`pushFacts`, `push/words.ts`): the workspace is named in its title, and a permission prompt's
  * body says what the prompt asks. The broadcast, and so every window's banner, is unchanged.
  */
 
 import { notificationDecision, type AgentEvent, type AgentKind } from '@kelpi/core/agent';
-import type { WsNotificationKind } from '@kelpi/protocol';
+import type { AgentResumeMessage, WsNotificationKind } from '@kelpi/protocol';
 
 import { dualFirePrimary, isDualFire } from '../../control/dual-fire.js';
 import type { PushFacts } from '../../push/words.js';
 import { findPaneAnywhere, workspaceByID } from '../../store/index.js';
-import { createAgentHookQueue, type AgentHookMessage } from './agent-events.js';
+import { createAgentHookQueue, hookTranscriptPath, type AgentHookMessage } from './agent-events.js';
 import { dispatchAgentEvent } from './agent-turns.js';
 import { forCommand } from './common.js';
 import type { AppContext, AppDeps, AppHandler } from './context.js';
@@ -136,6 +141,24 @@ export function applyAgentEvent(
 
 export function eventHandlerEntries(deps: AppDeps): readonly (readonly [string, AppHandler])[] {
     const hookEvents = createAgentHookQueue(deps.emitAgentEvent);
+    /**
+     * Phase 2 Chat (agent-lifecycle.md §1.5): after a line applied, the pane's transcript. A
+     * `session-start` names the session, so the path the line carried is checked against it and
+     * kept or refused (`transcripts/locator.ts`): a hook's own SessionStart carries its path, and
+     * a `stop` or `notification` line's path is checked when its dual-fire binds the line's
+     * session, read back from the primary. Every other line only nudges the locator, which looks
+     * the transcript up when the pane is bound to a session and holds none.
+     */
+    const recordTranscript = (msg: AgentHookMessage | AgentResumeMessage, ctx: AppContext): void => {
+        if (msg.command === 'session-start') {
+            const path = isDualFire(msg) ? hookTranscriptPath(dualFirePrimary(msg)) : msg.transcript_path;
+            if (path !== undefined) {
+                deps.transcripts.fromHook(ctx.store, { paneID: msg.pane_id, agent: msg.agent, sessionID: msg.session_id, path });
+                return;
+            }
+        }
+        deps.transcripts.nudge(ctx.store, msg.pane_id);
+    };
     /** Apply one lifecycle message, then build its `agent.event` and hold it for the line's dual-fire. */
     const apply = (msg: AgentHookMessage, event: AgentEvent, ctx: AppContext): void => {
         if (isDualFire(msg)) {
@@ -143,13 +166,16 @@ export function eventHandlerEntries(deps: AppDeps): readonly (readonly [string, 
             // Another line's held event (this one's primary was a `ping`, say) keeps its own state.
             const completes = hookEvents.holds(dualFirePrimary(msg));
             if (!completes) hookEvents.flush();
-            applyAgentEvent(msg.pane_id, event, ctx, deps);
+            if (applyAgentEvent(msg.pane_id, event, ctx, deps)) recordTranscript(msg, ctx);
             if (completes) hookEvents.complete(ctx.store.getState());
             return;
         }
         // An earlier line's held event goes out first; it was built from the state that line left.
         hookEvents.flush();
-        if (applyAgentEvent(msg.pane_id, event, ctx, deps)) hookEvents.hold(msg, ctx.store.getState());
+        if (applyAgentEvent(msg.pane_id, event, ctx, deps)) {
+            recordTranscript(msg, ctx);
+            hookEvents.hold(msg, ctx.store.getState());
+        }
     };
     return [
         forCommand('start', (msg, ctx) => {
@@ -188,7 +214,7 @@ export function eventHandlerEntries(deps: AppDeps): readonly (readonly [string, 
             // #483: no `agent.event` (see the header), and no dual-fire to wait for: the decoder
             // excludes `resume` from it. An earlier line's held event still goes out first.
             hookEvents.flush();
-            applyAgentEvent(
+            const applied = applyAgentEvent(
                 msg.pane_id,
                 {
                     type: 'agentResumed',
@@ -200,6 +226,8 @@ export function eventHandlerEntries(deps: AppDeps): readonly (readonly [string, 
                 ctx,
                 deps
             );
+            // The agent is mid-turn, so a transcript it had not written yet may be there now.
+            if (applied) recordTranscript(msg, ctx);
         }),
         forCommand('session-start', (msg, ctx) => {
             apply(

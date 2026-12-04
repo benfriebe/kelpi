@@ -6,7 +6,13 @@
  * lives in @kelpi/core/agent — this module only routes and applies it).
  */
 
-import { reduceAgentEvent, type AgentEvent, type AgentEventResult, type AgentTurnMemory } from '@kelpi/core/agent';
+import {
+    reduceAgentEvent,
+    type AgentEvent,
+    type AgentEventResult,
+    type AgentKind,
+    type AgentTurnMemory
+} from '@kelpi/core/agent';
 import type { Pane } from '@kelpi/core/layout';
 import type { DaemonState, DomainAction, WorkspaceState } from '../types.js';
 import { findPane, mutatePane, seconds, updateWorkspace } from './helpers.js';
@@ -48,6 +54,19 @@ export function previewAgentEvent(
     return reduceAgentEvent(pane, event, { now, paneKind: pane.type, turn });
 }
 
+/**
+ * Phase 2 Chat: a transcript path answers for exactly the session and agent it was checked
+ * against (`transcripts/validate.ts` matches the file's name to the session id). Whatever moves
+ * the pane to another session, ends it, or hands the pane to the other agent drops the path, so
+ * a lookup or a hook for the new session has to name the new file before Chat reads anything.
+ * Re-binding the same session (every hook line's dual-fire does) keeps it.
+ */
+function keepTranscriptForSession(before: Pane, after: Pane): Pane {
+    if (after.agentTranscriptPath === null) return after;
+    if (after.agentSessionID === before.agentSessionID && after.agentKind === before.agentKind) return after;
+    return { ...after, agentTranscriptPath: null };
+}
+
 function applyAgentEvent(
     workspace: WorkspaceState,
     paneID: string,
@@ -61,8 +80,19 @@ function applyAgentEvent(
         const result = reduceAgentEvent(pane, event, { now, paneKind: pane.type, turn });
         if (!result.effects.changed) return pane;
         const next: Pane = { ...pane, ...result.state };
-        return next;
+        return keepTranscriptForSession(pane, next);
     });
+}
+
+/**
+ * `pane-agent-transcript`: store or forget the checked path, only while the pane is still bound
+ * to the session and agent it was checked for. The same path again is no change, so a hook that
+ * repeats it (every `stop` does) sends no delta.
+ */
+function setAgentTranscript(pane: Pane, sessionID: string, agent: AgentKind, path: string | null): Pane {
+    if (pane.agentSessionID !== sessionID || pane.agentKind !== agent) return pane;
+    if (pane.agentTranscriptPath === path) return pane;
+    return { ...pane, agentTranscriptPath: path };
 }
 
 export function reduceAgentAction(state: DaemonState, action: DomainAction): DaemonState {
@@ -78,7 +108,16 @@ export function reduceAgentAction(state: DaemonState, action: DomainAction): Dae
             const workspaceID = workspaceIDForPane(state, action.paneID, undefined);
             if (workspaceID === undefined) return state;
             return updateWorkspace(state, workspaceID, (workspace) =>
-                mutatePane(workspace, action.paneID, (pane) => ({ ...pane, ...action.agent }))
+                mutatePane(workspace, action.paneID, (pane) => keepTranscriptForSession(pane, { ...pane, ...action.agent }))
+            );
+        }
+        case 'pane-agent-transcript': {
+            const workspaceID = workspaceIDForPane(state, action.paneID, undefined);
+            if (workspaceID === undefined) return state;
+            return updateWorkspace(state, workspaceID, (workspace) =>
+                mutatePane(workspace, action.paneID, (pane) =>
+                    setAgentTranscript(pane, action.sessionID, action.agent, action.path)
+                )
             );
         }
         case 'pane-title-changed': {

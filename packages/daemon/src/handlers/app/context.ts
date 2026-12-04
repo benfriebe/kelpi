@@ -41,6 +41,7 @@ import { INERT_RUNNING_STOPPER, type RunningStopper } from '../../running/stop.j
 import type { AgentHookEvent } from './agent-events.js';
 import { createAgentTurns, type AgentTurns } from './agent-turns.js';
 import { BUNDLED_PERMISSIONS_PROVIDER } from '../../plugins/permissions-service.js';
+import { INERT_TRANSCRIPT_LOCATOR, type TranscriptLocator } from '../../transcripts/index.js';
 
 export type AppContext = HandlerContext<DaemonState, DomainAction, DomainEvent>;
 export type AppHandler = CommandHandler<AppContext>;
@@ -194,6 +195,14 @@ export interface AppHandlerOptions {
     readonly decidePermission?: ((args: JsonObject, signal: AbortSignal) => PermissionDecisionCall) | undefined;
     /** The daemon's log line (#388's permission decisions). Defaults to discarding. */
     readonly log?: ((message: string) => void) | undefined;
+    /**
+     * Phase 2 Chat: the owner of `Pane.agentTranscriptPath` (`transcripts/locator.ts`). The hook
+     * handlers hand it each line's `transcript_path` with the session the line bound, and nudge it
+     * on every line so a pane with no transcript is looked up. Boot composes the real one over
+     * the host's profiles; the default is inert (keeps nothing, looks nothing up), so a handler
+     * test that does not ask for one never touches a disk.
+     */
+    readonly transcripts?: TranscriptLocator | undefined;
     /** Default columns/rows for a PTY spawned without a client-reported size. */
     readonly defaultCols?: number | undefined;
     readonly defaultRows?: number | undefined;
@@ -236,6 +245,7 @@ export interface AppDeps {
     readonly emitAgentEvent: (event: AgentHookEvent) => void;
     readonly decidePermission: (args: JsonObject, signal: AbortSignal) => PermissionDecisionCall;
     readonly log: (message: string) => void;
+    readonly transcripts: TranscriptLocator;
     readonly agentLauncher: AgentLauncher;
     readonly running: RunningScanner;
     readonly runningStop: RunningStopper;
@@ -312,6 +322,7 @@ export function resolveAppDeps(options: AppHandlerOptions = {}): AppDeps {
             options.decidePermission ??
             (() => ({ provider: BUNDLED_PERMISSIONS_PROVIDER, result: Promise.resolve({ behavior: 'abstain' }) })),
         log: options.log ?? noop,
+        transcripts: options.transcripts ?? INERT_TRANSCRIPT_LOCATOR,
         agentLauncher: options.agentLauncher ?? INERT_AGENT_LAUNCHER,
         running: options.running ?? INERT_RUNNING_SCANNER,
         runningStop: options.runningStop ?? INERT_RUNNING_STOPPER,

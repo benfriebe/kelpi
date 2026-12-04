@@ -333,6 +333,12 @@ Effects, in order:
 The suppression while background work is in flight kills the notification churn from the
 repeat Stops Claude fires as each background shell/subagent completes.
 
+A valid `transcript_path` is recorded on the pane as `agentTranscriptPath` (phase 2 Chat,
+agent-lifecycle.md §1.5): the line's §4.2 dual-fire binds its `session_id`, and the path is then
+checked against that session and agent and kept only if it passes; one that fails is logged once
+and changes nothing. A line with a path and no `session_id` keeps nothing. Clients see only the
+pane's `transcript` (the agent), never the path.
+
 In a **muted** workspace (§6.7) steps 3 and 4 still broadcast, but each event carries
 `muted: true`, and the sync hub hands it to plugin observers only: no `notification` or
 `attention-request` message reaches a client (agent-lifecycle.md §7.6). The same holds for §3.3 and §3.4. The pane status in step 1 is
@@ -366,6 +372,9 @@ The handler also passes the line's `notification_type` and its own `session_id`
 - `permission_prompt`, `elicitation_dialog`, `elicitation_url_dialog`, or no type arms a resume
   (§3.8) for that session. A Codex line's `prompt_key` also opens that prompt.
 
+A valid `transcript_path` is recorded on the pane as `agentTranscriptPath`, exactly as on `stop`
+(§3.2): checked against the session the line's dual-fire binds.
+
 ### 3.5 `session-start` → sessionStarted(paneID, sessionID, agent)
 
 Forward to the workspace (binds `agentSessionID`, updates `agentKind`) and refresh
@@ -378,13 +387,24 @@ one (an older CLI) keeps the last-known value (`packages/core/src/agent/machine.
 later resume spawn reads it back so the pane gets the environment the session actually ran
 in (`handlers/pane/support.ts:151`).
 
+A valid `transcript_path` is recorded on the pane as `agentTranscriptPath` (phase 2 Chat,
+agent-lifecycle.md §1.5): after the session is bound, the path is checked against this
+`session_id` and `agent` under the pane's profile (`transcripts/validate.ts`: named for the
+session, inside the profile's `projects` or Codex `sessions` folder with symlinks resolved, a
+regular file whose first record is the agent's) and kept only if it passes. It replaces the path
+of an earlier session, which binding a new `session_id` already dropped. A path that fails is
+logged once and changes nothing; one with no file yet is waited for. Without a path (an older
+CLI, Codex before its rollout exists) the daemon looks the session's file up by id. Clients see
+only the pane's `transcript` (the agent, or null), never the path.
+
 ### 3.6 `session-end` → sessionEnded(paneID, sessionID)
 
 Forward to the workspace (clears the pane's tracked session id **only when it still equals
 the ending `sessionID`**, issue #178) and then **persist state** — the cleared id must
 survive the next launch or a restart would `--resume` a dead session. A matching end also
 clears `agentProfileName` together with the id, so a later resume can never spawn under a
-stale profile (`machine.ts:164`).
+stale profile (`machine.ts:164`), and `agentTranscriptPath` with it: the reducer drops the path
+whenever the id or agent changes (`store/reducers/agent.ts`).
 
 ### 3.7 `permission-request` → the `kelpi.agent.permissions` provider (request/response)
 

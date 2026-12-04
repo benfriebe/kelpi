@@ -84,6 +84,19 @@ export interface Pane {
      */
     scratchpadWrap: boolean;
     agentSessionID: string | null;
+    /**
+     * Transient and daemon-only (phase 2 Chat, agent-lifecycle.md §1.5): the file the bound
+     * session's agent writes its transcript to, symlinks resolved, kept only once it was checked
+     * to be a regular file inside the profile's transcript folder and named after
+     * `agentSessionID` (`daemon/src/transcripts/`). It belongs to that session: the daemon's
+     * reducer drops it whenever `agentSessionID` or `agentKind` changes, so a stale file can
+     * never answer for a new session.
+     *
+     * It never leaves the daemon. `serializePane` (`daemon/src/ws/serialize.ts`) removes it and
+     * sends `transcript` (the agent, or null) in its place, so no client, plugin or paired phone
+     * ever holds a path it could ask for; a client mirror holds null here.
+     */
+    agentTranscriptPath: string | null;
     /** Persisted; deliberately NOT cleared when agentSessionID is cleared on load. */
     agentKind: AgentKind | null;
     /**
@@ -150,7 +163,8 @@ export const PANE_TRANSIENT_FIELDS: readonly (keyof Pane)[] = [
     'markdownFontSize',
     'parkedSourcePaneID',
     'agentStartedAt',
-    'backgroundTaskCount'
+    'backgroundTaskCount',
+    'agentTranscriptPath'
 ];
 
 export interface NewPaneFields {
@@ -189,6 +203,7 @@ export function makePane(fields: NewPaneFields): Pane {
         terminalFontSize: fields.terminalFontSize ?? null,
         scratchpadWrap: fields.scratchpadWrap ?? false,
         agentSessionID: fields.agentSessionID ?? null,
+        agentTranscriptPath: null,
         agentKind: fields.agentKind ?? null,
         agentProfileName: fields.agentProfileName ?? null,
         markdownFontSize: DEFAULT_MARKDOWN_FONT_SIZE,
@@ -211,7 +226,8 @@ export function resetTransientPaneFields(pane: Pane): Pane {
         markdownFontSize: DEFAULT_MARKDOWN_FONT_SIZE,
         parkedSourcePaneID: null,
         agentStartedAt: null,
-        backgroundTaskCount: 0
+        backgroundTaskCount: 0,
+        agentTranscriptPath: null
     };
 }
 

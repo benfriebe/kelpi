@@ -48,6 +48,13 @@ absence, which is all a daemon older than tabs sends, as one tab holding the wor
 single tab then). The window sends the tab verbs over the WebSocket by id (socket-handlers.md
 §4.17); the control socket carries the same verbs with names (§6.10), additively.
 
+Phase 2 Chat adds `transcript` to every pane of the `snapshot` and of `pane-upserted`, additively
+within generation 4: `"claude"` or `"codex"` when the daemon has found that agent's transcript for
+the pane's session, else null (agent-lifecycle.md §1.5; `WsPaneTranscript`,
+`packages/protocol/src/ws/messages.ts`). A client reads its absence, all an older daemon sends,
+as null. The transcript's path is never on the wire: the daemon keeps it (`agentTranscriptPath`,
+dropped by `serializePane`) and the transcript verbs find the file from the pane id.
+
 The socket wire (this document) is unversioned: new fields and verbs are additive, and the CLI
 detects a daemon that predates one from its reply (for nesting, the missing `parent_id` echo
 on `workspace-create` and `workspace-list`).
@@ -748,6 +755,12 @@ The #387 hook fields are forwarded by `kelpi event` only when the hook's stdin c
 they come from Claude Code's documented hook payloads, and a Codex payload is forwarded the
 same way only if it carries the same keys. `transcript_path` is common to both agents'
 payloads; `tool_name` is forwarded only from Codex.
+
+The daemon keeps a `transcript_path` on the pane only after checking it against the session the
+same line reported (named for it, inside the pane's profile's transcript folder with symlinks
+resolved, a regular file whose first record is the agent's; agent-lifecycle.md §1.5), and never
+sends it to a client. A path that fails is ignored and logged; the line itself is applied as
+before.
 
 **`session-end`** — the session ended; the app clears the pane's tracked session id
 (and the profile recorded beside it, agent-lifecycle.md §5.6) **only if it still

@@ -88,6 +88,7 @@ import {
 import { createGhRunner, createPullRequestGit, createPullRequestPoller } from '../github/index.js';
 import { createAppHandlers, listedWorkspaceIDs, type WorktreeCreator } from '../handlers/app/index.js';
 import { createAgentTurns } from '../handlers/app/agent-turns.js';
+import { createTranscriptLocator } from '../transcripts/index.js';
 import {
     buildScanContext,
     createContainerStats,
@@ -1280,12 +1281,28 @@ export function createDaemon(options: DaemonOptions = {}): Daemon {
      */
     const agentTurns = createAgentTurns();
 
+    /*
+     * Phase 2 Chat (CHAT-VIEW.md §3.1): which file is each agent pane's transcript. The hook
+     * handlers hand it each line's `transcript_path`; this subscription nudges it for every pane
+     * whose agent state changed (a session bound, a terminal adopted from the host after a restart
+     * with its session put back), and it looks the transcript up by session id under the pane's
+     * profile when no hook has named it. Only the checked path reaches the pane, and only
+     * `transcript` (the agent) reaches a client.
+     */
+    const transcripts = createTranscriptLocator({
+        home,
+        env,
+        profiles: readProfiles,
+        log: (message) => log(message)
+    });
+
     const unsubscribe = store.subscribe((events) => {
         persist();
         if (events.some((event) => event.kind === 'pane-removed' || event.kind === 'workspace-removed')) {
             const state = store.getState();
             agentTurns.prune((paneID) => findPaneAnywhere(state, paneID) !== null);
         }
+        transcripts.observe(store, events);
         /*
          * workspace-feature.md §12.6: the PTY layer's broadcast group follows the derived one on
          * EVERY dispatch that moves it. Handlers still refresh it themselves, but with tabs a lot of
@@ -1735,6 +1752,7 @@ export function createDaemon(options: DaemonOptions = {}): Daemon {
         // A restart of old terminals (#372): the dying agent's hooks must not touch the pane.
         agentEventsMuted: (paneID) => mutedAgentPanes.has(paneID),
         agentTurns,
+        transcripts,
         // #387: one `agent.event` per hook line, onto the plugin event bus (plugins only).
         emitAgentEvent: (event) => {
             pluginHost?.emitDaemonEvent('agent.event', event as unknown as JsonValue);
@@ -2478,6 +2496,7 @@ export function createDaemon(options: DaemonOptions = {}): Daemon {
         // already-settled promise is a no-op, so a completed restore keeps its outcome).
         settleRestore({ spawned: [], resumed: [], skipped: [], settled: false });
         unsubscribe();
+        transcripts.dispose();
         offOldHosts();
         offData();
         offExit();
@@ -2957,6 +2976,9 @@ export function createDaemon(options: DaemonOptions = {}): Daemon {
         }
 
         const spawned = spawnRestoredPanes(store.getState(), restoreDeps(), resumableTuples());
+        // Every pane still bound to a session after the restore (an adopted terminal's agent runs
+        // on) looks its transcript up: the path itself never survives a restart.
+        transcripts.sweep(store);
 
         if (!runOwnsCompatPath) {
             compatControl = createControlServer({

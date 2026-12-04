@@ -171,6 +171,64 @@ describe('a screen with no prompt on it', () => {
         });
     });
 
+    /** A finished Claude Code turn whose last message is `body`, under its input box and footer. */
+    const claudeDone = (body: readonly string[]): string =>
+        [
+            '❯ What is at the root of this repo?',
+            ...body,
+            '✻ Worked for 4s · done 10:51 AM',
+            '────────────────────────────────────────────────────────────',
+            '❯ ',
+            '────────────────────────────────────────────────────────────',
+            '  ⏸ manual mode on · ? for shortcuts'
+        ].join('\n');
+
+    it('keeps each item of a bulleted list on a line of its own, under the line that leads into it', () => {
+        expect(parsePrompt(claudeDone(['⏺ Two files at its root:', '', '  - package.json', '  - README.md']))?.question).toBe(
+            ['Two files at its root:', '- package.json', '- README.md'].join('\n')
+        );
+        // With no blank line between the lead-in and the list, and with each bullet glyph an agent draws.
+        expect(parsePrompt(claudeDone(['⏺ Two files at its root:', '  * package.json', '  • README.md', '  + LICENSE', '  ◦ docs/']))?.question).toBe(
+            ['Two files at its root:', '* package.json', '• README.md', '+ LICENSE', '◦ docs/'].join('\n')
+        );
+    });
+
+    it('keeps each item of a numbered list on a line of its own, and a heading too', () => {
+        expect(parsePrompt(claudeDone(['⏺ ## Next steps', '', '  1. Fix formatPrice.', '  2) Fix applyDiscount.', '  10. Run the tests.']))?.question).toBe(
+            ['## Next steps', '1. Fix formatPrice.', '2) Fix applyDiscount.', '10. Run the tests.'].join('\n')
+        );
+    });
+
+    it('rejoins a list item the pane wrapped, with its tail hung under the item’s text or not', () => {
+        expect(
+            parsePrompt(
+                claudeDone([
+                    '⏺ Both functions have a bug:',
+                    '',
+                    '  1. formatPrice uses toFixed(1), so a price of 2.25 comes out as',
+                    '     2.3 instead of 2.25.',
+                    '  2. applyDiscount returns the discount instead of the discounted',
+                    '  price.',
+                    '',
+                    '  Want me to fix them?'
+                ])
+            )?.question
+        ).toBe(
+            [
+                'Both functions have a bug:',
+                '1. formatPrice uses toFixed(1), so a price of 2.25 comes out as 2.3 instead of 2.25.',
+                '2. applyDiscount returns the discount instead of the discounted price.',
+                'Want me to fix them?'
+            ].join('\n')
+        );
+    });
+
+    it('still rejoins prose whose wrapped line starts with a number or a dash that is not a list marker', () => {
+        expect(
+            parsePrompt(claudeDone(['⏺ formatPrice rounds a price of', '  2.25 down to 2.2, and applyDiscount takes', '  -10% off as +10%. Both are fixed.']))?.question
+        ).toBe('formatPrice rounds a price of 2.25 down to 2.2, and applyDiscount takes -10% off as +10%. Both are fixed.');
+    });
+
     it('keeps the last two lines of any other screen, a shell’s included', () => {
         expect(parsePrompt(['$ npm test', '', 'ok 12 tests passed', 'ben@werk ~/api $'].join('\n'))).toEqual({ question: 'ok 12 tests passed\nben@werk ~/api $', choices: [] });
     });

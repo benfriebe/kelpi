@@ -1,0 +1,124 @@
+import { cleanup, fireEvent, render } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+import { ChatActionsProvider } from './actions';
+import { fixedClock, ChatClockProvider } from './clock';
+import { Conversation, createdDiff, fileRef, image } from './fixtures';
+import { Delta, ImageTile } from './media';
+import { earlierWords, NoticeRow, PromptBubble, ThinkingRow, workedWords } from './parts';
+import { ToolRow } from './ToolRow';
+
+afterEach(cleanup);
+
+describe('the folds\' words (§2.3)', () => {
+    it('says how long a turn worked, in how many steps, and how it ended', () => {
+        const c = new Conversation();
+        expect(workedWords(c.end(112_000, 5))).toEqual({ lead: 'Worked 1m 52s', rest: ' · 5 steps' });
+        expect(workedWords(c.end(25_000, 1, [], 'interrupted'))).toEqual({ lead: 'Worked 25s', rest: ' · 1 step · stopped' });
+        expect(workedWords(c.end(60_000, 2, [], 'error')).rest).toBe(' · 2 steps · ended in an error');
+    });
+
+    it('names the earlier steps of the live turn', () => {
+        expect(earlierWords(2, ['Read grazing.js', 'Searched for "feedOnOffer"'])).toBe('2 earlier steps: read grazing.js, searched for "feedOnOffer"');
+        expect(earlierWords(1, [])).toBe('1 earlier step');
+    });
+});
+
+describe('Delta', () => {
+    it('draws +a −r, and leaves out a side that is zero or unknown', () => {
+        expect(render(<Delta added={2} removed={1} />).container.textContent).toBe('+2 −1');
+        cleanup();
+        expect(render(<Delta added={6} removed={0} />).container.textContent).toBe('+6');
+        cleanup();
+        expect(render(<Delta added={14} removed={null} />).container.textContent).toBe('+14');
+        cleanup();
+        expect(render(<Delta added={0} removed={3} />).container.textContent).toBe('−3');
+    });
+});
+
+describe('ImageTile', () => {
+    it('keeps its box and its name while no address is known', () => {
+        const view = render(<ImageTile image={image('r', 'Browser screenshot', 1280, 800)} />);
+        const button = view.getByRole('button', { name: 'Open the image: Browser screenshot, 1280 by 800' });
+        expect(button.querySelector('img')).toBeNull();
+        expect(view.getByRole('img', { name: 'Browser screenshot, 1280 by 800' })).toBeTruthy();
+        expect(button.style.width).toBe('240px');
+        expect(button.style.height).toBe('150px');
+        expect(view.container.textContent).toBe('Browser screenshot · 1280 × 800');
+    });
+});
+
+describe('PromptBubble', () => {
+    it('draws pasted images above the text, and their caption', () => {
+        const c = new Conversation();
+        const prompt = c.prompt('The labels overlap.', { images: [image('r', 'Pasted', 1170, 880)] });
+        const view = render(<PromptBubble item={prompt} agent="claude" />);
+        expect(view.getByRole('button', { name: 'Open the image: Pasted, 1170 by 880' })).toBeTruthy();
+        expect(view.container.textContent).toContain('Pasted image · 1170 × 880');
+        expect(view.container.textContent).toContain('You said: The labels overlap.');
+    });
+
+    it('names the agent a queued message waits for', () => {
+        const c = new Conversation();
+        const queued = c.prompt('and a test', { origin: 'queued', queued: 'waiting' });
+        expect(render(<PromptBubble item={queued} agent="codex" />).container.textContent).toContain('Queued · Codex reads it at its next step');
+    });
+});
+
+describe('ThinkingRow (C7)', () => {
+    it('is one closed row that opens to its text, and no button when there is none', () => {
+        const c = new Conversation();
+        const onToggle = vi.fn();
+        const withText = c.thinking(12_000, 'The gate paddock is at the residual.');
+        const view = render(<ThinkingRow item={withText} open={false} onToggle={onToggle} />);
+        fireEvent.click(view.getByRole('button', { name: 'Thought for 12s' }));
+        expect(onToggle).toHaveBeenCalledWith(withText.id, true);
+        expect(view.container.textContent).not.toContain('residual');
+        cleanup();
+        const silent = c.thinking(null, null);
+        const quiet = render(<ThinkingRow item={silent} open={false} onToggle={onToggle} />);
+        expect(quiet.queryByRole('button')).toBeNull();
+        expect(quiet.container.textContent).toBe('Thought');
+    });
+});
+
+describe('NoticeRow', () => {
+    it('draws a slash command as your chip and an away summary as a card', () => {
+        const c = new Conversation();
+        const slash = render(<NoticeRow item={c.notice('slash-command', '/compact')} open={false} onToggle={() => undefined} />);
+        expect(slash.container.querySelector('[data-chat-part="command"]')?.textContent).toContain('/compact');
+        cleanup();
+        const away = render(<NoticeRow item={c.notice('away-summary', 'Claude finished the doc.')} open={false} onToggle={() => undefined} />);
+        expect(away.getByRole('region', { name: 'While you were away' }).textContent).toContain('Claude finished the doc.');
+    });
+});
+
+describe('ToolRow', () => {
+    function draw(element: React.ReactElement) {
+        return render(
+            <ChatActionsProvider actions={undefined}>
+                <ChatClockProvider clock={fixedClock(10_000_000)}>{element}</ChatClockProvider>
+            </ChatActionsProvider>
+        );
+    }
+
+    it('draws a running row with a spinner and a live timer, named without the time', () => {
+        const c = new Conversation(10_000_000 - 14_000);
+        const running = c.tool({ tool: 'shell', name: 'Bash', summary: 'Running npm test', command: 'npm test', status: 'running', durationMs: null });
+        const view = draw(<ToolRow item={running} style="row" open={false} defaultOpen={false} onToggle={() => undefined} />);
+        expect(view.container.querySelector('[data-glyph="spinner"]')).toBeTruthy();
+        expect(view.container.textContent).toContain('12s');
+        expect(view.getByRole('button').getAttribute('aria-label')).toBe('Running npm test, running. Show the output.');
+    });
+
+    it('draws a created file that is not the open diff as a New card (§5.2)', () => {
+        const c = new Conversation();
+        const created = c.tool({ tool: 'write', name: 'Write', summary: 'Created rotation.md', file: fileRef('docs/rotation.md'), diff: createdDiff('docs/rotation.md', ['# Rotation', '', 'North first.']) });
+        const asCard = draw(<ToolRow item={created} style="row" open={false} defaultOpen={false} onToggle={() => undefined} />);
+        expect(asCard.container.querySelector('[data-chat-part="file-card"]')?.textContent).toContain('docs/ · New · 3 lines');
+        cleanup();
+        const asNewest = draw(<ToolRow item={created} style="row" open defaultOpen onToggle={() => undefined} />);
+        expect(asNewest.container.querySelector('[data-chat-part="file-card"]')).toBeNull();
+        expect(asNewest.container.querySelectorAll('[data-sign="add"]')).toHaveLength(3);
+    });
+});

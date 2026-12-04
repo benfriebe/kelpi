@@ -2537,23 +2537,49 @@ function buildFlows(ctx) {
                  * screen reader AND to a person hovering it, so the name is the thing to
                  * assert — the glyph is an eyes call, the label is not.
                  */
-                const headerButtons = await page.eval(
-                    `Array.from(document.querySelectorAll('[data-testid^="pane-header-"] button')).map(el => ({
-                        testid: el.getAttribute('data-testid'),
-                        label: (el.getAttribute('aria-label') ?? '').trim(),
-                        tooltip: (el.getAttribute('title') ?? '').trim()
-                    }))`
-                );
-                recorder.note(`pane header buttons: ${JSON.stringify(headerButtons)}`);
-                const unlabelled = (headerButtons ?? []).filter(
-                    (button) => button.label.length === 0 || button.tooltip.length === 0
+                const headerButtons =
+                    (await page.eval(
+                        `Array.from(document.querySelectorAll('[data-testid^="pane-header-"] button')).map(el => {
+                            const r = el.getBoundingClientRect();
+                            return {
+                                testid: el.getAttribute('data-testid'),
+                                label: (el.getAttribute('aria-label') ?? '').trim(),
+                                title: (el.getAttribute('title') ?? '').trim(),
+                                x: r.x + r.width / 2,
+                                y: r.y + r.height / 2
+                            };
+                        })`
+                    )) ?? [];
+                recorder.note(`pane header buttons: ${JSON.stringify(headerButtons.map(({ testid, label, title }) => ({ testid, label, title })))}`);
+                /*
+                 * The tooltip is read by HOVERING, not off a `title`: #377 gave the header's
+                 * buttons a name the page draws beside them (`HeaderTip` in grid/PaneHeader.tsx,
+                 * content-panes.md "Hover") in place of the native `title`, which waits about a
+                 * second and which macOS shows only while Kelpi is the active app. So each button
+                 * is hovered in turn and the tip must say its label; one that still carries a
+                 * native `title` passes on that. Along the row each tip shows at once.
+                 */
+                const tipFor = async (button) => {
+                    if (button.title.length > 0) return button.title;
+                    await page.mouse('mouseMoved', button.x, button.y, { button: 'none', buttons: 0 });
+                    const tipText = `(document.querySelector('[data-testid="pane-header-tip"]')?.textContent ?? '').trim()`;
+                    await settleDom(page, `${tipText} === ${JSON.stringify(button.label)}`, { ceilingMs: 2_500 });
+                    return await page.eval(tipText);
+                };
+                const named = [];
+                for (const button of headerButtons) named.push({ ...button, tooltip: (await tipFor(button)) ?? '' });
+                // Off the header again, so no tip is left on screen for the steps that follow.
+                const rest = await page.eval(`(() => { const r = document.querySelector('${PAGE.grid}')?.getBoundingClientRect(); return r ? { x: r.x + r.width / 2, y: r.y + r.height / 2 } : null; })()`);
+                if (rest !== null && rest !== undefined) await page.mouse('mouseMoved', rest.x, rest.y, { button: 'none', buttons: 0 });
+                const unlabelled = named.filter(
+                    (button) => button.label.length === 0 || (button.title.length === 0 && button.tooltip !== button.label)
                 );
                 recorder.check(
                     'every pane-header button carries a label and a tooltip',
-                    (headerButtons ?? []).length > 0 && unlabelled.length === 0,
+                    named.length > 0 && unlabelled.length === 0,
                     unlabelled.length === 0
-                        ? `${String((headerButtons ?? []).length)} buttons, all named`
-                        : `unlabelled: ${unlabelled.map((button) => button.testid).join(', ')}`
+                        ? `${String(named.length)} buttons, all named, ${String(named.filter((button) => button.title.length === 0).length)} by the hover tip`
+                        : `unlabelled: ${unlabelled.map((button) => `${String(button.testid)} (label ${JSON.stringify(button.label)}, tip ${JSON.stringify(button.tooltip)})`).join(', ')}`
                 );
                 recorder.eyes('spacing, contrast, focus ring, prompt legibility, title-bar affordances vs shell-ui.md §3');
             }

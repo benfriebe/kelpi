@@ -15,7 +15,10 @@
     "./icon/png": "./src/icon/png.ts",
     "./config": "./src/config/index.ts",
     "./qr": "./src/qr/index.ts",
-    "./plugin-package": "./src/plugin-package/index.ts"
+    "./plugin-package": "./src/plugin-package/index.ts",
+    "./transcript": "./src/transcript/index.ts",
+    "./transcript/file": "./src/transcript/file.ts",
+    "./transcript/fixtures": "./src/transcript/fixtures.ts"
   },
   "dependencies": {
     "@kelpi/protocol": "workspace:*"

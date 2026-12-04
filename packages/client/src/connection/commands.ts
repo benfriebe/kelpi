@@ -11,7 +11,9 @@
  * verbs (`pane-move`, `layout-*`, `workspace-profile`, the agent events) get a synthesized
  * `{ok:true}` from the daemon, and a malformed request comes back as `{ok:false,error}`
  * instead of the control socket's silent drop. A dropped connection rejects everything still
- * in flight rather than leaving the UI spinning.
+ * in flight rather than leaving the UI spinning. A command that settles before it reached the
+ * wire (it timed out, or the connection dropped, while it sat in the connection's handshake
+ * queue) is withdrawn from that queue: a caller told it failed never has it run later.
  *
  * Field names are the wire's snake_case ones; the helpers below are the only place the UI
  * should have to know that.
@@ -44,6 +46,7 @@ import type {
     SplitDirection,
     SyncAction,
     WorkspaceColor,
+    WsClientMessage,
     WsVisibilityReportMessage
 } from '@kelpi/protocol';
 import {
@@ -258,6 +261,8 @@ function defaultNewID(): string {
 
 interface PendingCommand {
     readonly command: string;
+    /** The frame as handed to `send`: withdrawn from the queue if the command settles unsent. */
+    readonly frame: WsClientMessage;
     readonly resolve: (reply: CommandReply) => void;
     readonly reject: (error: Error) => void;
     timer: ReturnType<typeof setTimeout> | null;
@@ -383,6 +388,7 @@ export class CommandClient {
         const timeoutMs = options.timeoutMs ?? this.timeoutMs;
 
         return new Promise<CommandReply>((resolve, reject) => {
+            const frame: WsClientMessage = { type: 'command', id, payload };
             const arm = (): ReturnType<typeof setTimeout> =>
                 setTimeout(() => {
                     this.settle(id);
@@ -390,6 +396,7 @@ export class CommandClient {
                 }, timeoutMs);
             const entry: PendingCommand = {
                 command,
+                frame,
                 resolve,
                 reject,
                 timer: null,
@@ -402,7 +409,7 @@ export class CommandClient {
             };
             entry.timer = arm();
             this.pending.set(id, entry);
-            this.connection.send({ type: 'command', id, payload });
+            this.connection.send(frame);
         });
     }
 
@@ -2191,11 +2198,17 @@ export class CommandClient {
 
     // ── internals ──────────────────────────────────────────────────────────────────
 
+    /**
+     * The command is over: its deadline cleared and, if it never reached the wire (the socket was
+     * still handshaking or redialing), its frame withdrawn from the connection's queue. A command
+     * whose caller was told it timed out or was cut off must never run later behind its back.
+     */
     private settle(id: string): void {
         const entry = this.pending.get(id);
         if (entry === undefined) return;
         if (entry.timer !== null) clearTimeout(entry.timer);
         this.pending.delete(id);
+        this.connection.withdraw(entry.frame);
     }
 
     private rejectAll(): void {
@@ -2203,6 +2216,7 @@ export class CommandClient {
         this.pending.clear();
         for (const [, entry] of entries) {
             if (entry.timer !== null) clearTimeout(entry.timer);
+            this.connection.withdraw(entry.frame);
             entry.reject(new CommandDisconnectedError(entry.command));
         }
     }

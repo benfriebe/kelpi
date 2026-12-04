@@ -281,7 +281,8 @@ export class KelpiConnection {
     private pingDeferred = false;
     private pingCounter = 0;
 
-    private readonly queuedJson: string[] = [];
+    /** Each message `send` queued, with its encoding: `withdraw` finds it by the object it was. */
+    private readonly queuedJson: { readonly message: WsClientMessage; readonly payload: string }[] = [];
     private readonly queuedFrames: Uint8Array[] = [];
 
     private welcomeMessage: WsWelcomeMessage | null = null;
@@ -396,8 +397,21 @@ export class KelpiConnection {
                 return false;
             }
         }
-        this.pushQueue(this.queuedJson, payload);
+        this.pushQueue(this.queuedJson, { message, payload });
         return false;
+    }
+
+    /**
+     * Take a message `send` queued back off the queue before it reaches the wire. True when it
+     * was still queued; false when it was on the wire already (or fell off a full queue). The
+     * command client withdraws a command it has given up on, so a caller told it timed out or
+     * was cut off never has it run behind its back once the handshake settles.
+     */
+    withdraw(message: WsClientMessage): boolean {
+        const index = this.queuedJson.findIndex((entry) => entry.message === message);
+        if (index < 0) return false;
+        this.queuedJson.splice(index, 1);
+        return true;
     }
 
     /** Binary PTY frame (already encoded by `./pty.ts`). */
@@ -627,7 +641,7 @@ export class KelpiConnection {
         if (socket === null || socket.readyState !== SOCKET_OPEN) return;
         const json = this.queuedJson.splice(0, this.queuedJson.length);
         const frames = this.queuedFrames.splice(0, this.queuedFrames.length);
-        for (const payload of json) {
+        for (const { payload } of json) {
             try {
                 socket.send(payload);
             } catch (error) {

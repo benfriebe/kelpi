@@ -193,6 +193,52 @@ describe('CommandClient RPC', () => {
         expect(h.client.inFlight).toBe(0);
     });
 
+    it('never sends a command that timed out while it waited for the connection', async () => {
+        const h = harness();
+        h.socket().serverClose();
+        vi.advanceTimersByTime(10); // the redial: a new socket, not yet open
+        const redialed = h.socket();
+
+        const abandoned = h.client.closePane({ target: 'old' });
+        const assertion = expect(abandoned).rejects.toBeInstanceOf(CommandTimeoutError);
+        vi.advanceTimersByTime(600);
+        const live = h.client.listPanes();
+        vi.advanceTimersByTime(400);
+        await assertion;
+        expect(h.client.inFlight).toBe(1);
+
+        completeHandshake(redialed);
+        // The caller was told the close timed out, so it must never run; the one still waiting goes.
+        const sent = redialed.messages().filter((message) => message['type'] === 'command');
+        expect(sent.map((message) => message['payload'])).toEqual([{ command: 'pane-list' }]);
+        h.answer({ ok: true, panes: [] });
+        expect(await live).toEqual({ ok: true, panes: [] });
+    });
+
+    it('never sends a command rejected as disconnected while it waited for the connection', async () => {
+        const sockets = createFakeSocketFactory();
+        const connection = new KelpiConnection({
+            url: 'ws://daemon.test/ws',
+            token: 't',
+            socketFactory: sockets.factory,
+            backoff: { initialMs: 10, maxMs: 10, factor: 1, jitter: 0 },
+            heartbeatIntervalMs: 0
+        });
+        const client = new CommandClient(connection, { newID: () => 'id-1', timeoutMs: 1000 });
+        connection.connect();
+
+        // Queued behind a first dial that then fails: the drop rejects it, and that is final.
+        const pending = client.closePane({ target: 'old' });
+        const assertion = expect(pending).rejects.toBeInstanceOf(CommandDisconnectedError);
+        sockets.last().serverClose();
+        await assertion;
+
+        vi.advanceTimersByTime(10);
+        completeHandshake(sockets.last());
+        expect(sockets.last().messages().filter((message) => message['type'] === 'command')).toEqual([]);
+        expect(sockets.sockets[0]?.messages() ?? []).toEqual([]);
+    });
+
     it('encodes the wire quirks the CLI relies on', async () => {
         const h = harness();
 

@@ -84,6 +84,25 @@ describe('KelpiConnection handshake', () => {
         expect(harness.last().messages().map((m) => m['type'])).toEqual(['hello', 'ping']);
     });
 
+    it('withdraws a queued message before it reaches the wire, and only while it is queued', () => {
+        const { connection, harness } = connectionWith();
+        connection.connect();
+
+        const dropped = { type: 'ping', id: 'dropped' } as const;
+        const kept = { type: 'ping', id: 'kept' } as const;
+        connection.send(dropped);
+        connection.send(kept);
+        // A message is found by the object handed to `send`, not by an equal one.
+        expect(connection.withdraw({ type: 'ping', id: 'kept' })).toBe(false);
+        expect(connection.withdraw(dropped)).toBe(true);
+        expect(connection.withdraw(dropped)).toBe(false);
+
+        completeHandshake(harness.last(), { snapshot: false });
+        expect(harness.last().messages().map((m) => m['id'] ?? m['type'])).toEqual(['hello', 'kept']);
+        // On the wire already: nothing to take back.
+        expect(connection.withdraw(kept)).toBe(false);
+    });
+
     it('emits snapshot and delta messages as typed events', () => {
         const { connection, harness } = connectionWith();
         const snapshots: number[] = [];

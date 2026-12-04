@@ -687,6 +687,23 @@ A plain `pnpm dist` is **ad-hoc signed** (an arm64 requirement, applied automati
 on the machine that built it, and that is what `scripts/self-upgrade.mjs` promotes. Any other
 Mac quarantines it ("Kelpi is damaged and can't be opened").
 
+There are two ways a running Kelpi gets a new build, and which one applies depends on where it
+was launched from:
+
+- **A checkout-launched app** runs this repository's own bundle,
+  `packages/shell/out/Kelpi-darwin-arm64/Kelpi.app`. `node scripts/self-upgrade.mjs` promotes it:
+  the full battery, a repackage, then a detached restart of that app and its daemon onto the new
+  bundle.
+- **A release install** is the signed app in `/Applications/Kelpi.app`. It updates itself from
+  GitHub releases (below), so **publishing a release is its promote**. `self-upgrade.mjs`
+  refuses to run beside it: it changes nothing and says so. Run
+  `node scripts/self-upgrade.mjs --gate-only` for the battery alone before you tag.
+
+`self-upgrade.mjs` also refuses when nothing launched from its bundle is running, since there is
+then nothing to stop and nothing a health check could prove was replaced. It writes "promoted" to
+`~/Library/Application Support/kelpid/last-promote.json` only when a new daemon of that bundle
+answers after the restart.
+
 A **release** is signed with a Developer ID, notarized and stapled. Pushing a `v<semver>` tag
 runs `.github/workflows/release.yml`, which:
 
@@ -889,8 +906,9 @@ node scripts/verify.mjs --full      # the full battery: typecheck, every suite, 
 node scripts/dev-hmr.mjs            # sub-second inner loop against a sandboxed instance
 node scripts/dev-instance.mjs       # a complete second Kelpi beside the one you are using
 node scripts/self-upgrade.mjs       # run the battery, package, and promote the RUNNING
-                                    # instance to this tree's build (detached restart; panes
-                                    # and agent sessions come back and resume)
+                                    # checkout-launched instance to this tree's build (detached
+                                    # restart; panes and agent sessions come back and resume)
+node scripts/self-upgrade.mjs --gate-only  # the battery alone, e.g. before tagging a release
 ```
 
 The README's screenshots (the tour, the plugin and the theme pictures) are regenerated with
@@ -899,8 +917,10 @@ off screen, so it never covers yours or touches your Kelpi, and writes `docs/ass
 at 2x (its header says how to shrink them before committing). `node scripts/readme-logo.mjs` exports the logo from the code that draws the app icon.
 
 If you run a **release** Kelpi from `/Applications`, try candidate builds with
-`dev-instance.mjs` rather than promoting. A promoted build from main is a `-dev` version, newer
-than any release, so it would take over the release app's daemon.
+`dev-instance.mjs`. `self-upgrade.mjs` refuses to promote beside a release install: a build from
+main is a `-dev` version, newer than any release, so it would take over the release app's daemon,
+and the release app updates itself when a release is published (see
+[Signing, notarization and releases](#signing-notarization-and-releases)).
 
 A battery runs every component before it decides, and prints a table of what each cost and how
 it ended. A component that goes red is retried once, on its own, and only the part that failed:

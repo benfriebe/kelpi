@@ -40,10 +40,12 @@ export default defineConfig({
         // `workbench.test.mjs` is the newest on that rule: `phoneToLanding` retries a tap and
         // counts what it did, and both halves fail silently by construction, a miscount reading as
         // a fault that is not there and an unbounded retry reading as nothing at all until a
-        // cleanup starts eating half a minute.
+        // cleanup starts eating half a minute. `promote-plan.test.mjs` holds the promote's own
+        // refusals: a promote that matched nothing once wrote "promoted" beside a release app
+        // whose untouched daemon answered its health check (2026-12-01).
         test: {
           name: 'harness',
-          include: ['scripts/ui-audit/lib/daemon-owner.test.mjs', 'scripts/ui-audit/lib/desktop-lifecycle.test.mjs', 'scripts/ui-audit/lib/desktop-slot.test.mjs', 'scripts/ui-audit/lib/verify-plan.test.mjs', 'scripts/ui-audit/lib/battery.test.mjs', 'scripts/ui-audit/lib/build-cache.test.mjs', 'scripts/ui-audit/lib/placement.test.mjs', 'scripts/ui-audit/lib/shards.test.mjs', 'scripts/ui-audit/lib/audit-options.test.mjs', 'scripts/ui-audit/lib/web-batch.test.mjs', 'scripts/ui-audit/lib/aim.test.mjs', 'scripts/ui-audit/lib/cli-invocations.test.mjs', 'scripts/ui-audit/lib/cdp.test.mjs', 'scripts/ui-audit/lib/workbench.test.mjs', 'scripts/ui-audit/lib/renderer-errors.test.mjs', 'scripts/ui-audit/lib/driver.test.mjs', 'scripts/ui-audit/lib/scenario-runner.test.mjs', 'scripts/ui-audit/lib/protocol-version.test.mjs', 'scripts/ui-audit/lib/launcher-env.test.mjs'],
+          include: ['scripts/ui-audit/lib/daemon-owner.test.mjs', 'scripts/ui-audit/lib/desktop-lifecycle.test.mjs', 'scripts/ui-audit/lib/desktop-slot.test.mjs', 'scripts/ui-audit/lib/verify-plan.test.mjs', 'scripts/ui-audit/lib/battery.test.mjs', 'scripts/ui-audit/lib/build-cache.test.mjs', 'scripts/ui-audit/lib/placement.test.mjs', 'scripts/ui-audit/lib/shards.test.mjs', 'scripts/ui-audit/lib/audit-options.test.mjs', 'scripts/ui-audit/lib/web-batch.test.mjs', 'scripts/ui-audit/lib/aim.test.mjs', 'scripts/ui-audit/lib/cli-invocations.test.mjs', 'scripts/ui-audit/lib/cdp.test.mjs', 'scripts/ui-audit/lib/workbench.test.mjs', 'scripts/ui-audit/lib/renderer-errors.test.mjs', 'scripts/ui-audit/lib/driver.test.mjs', 'scripts/ui-audit/lib/scenario-runner.test.mjs', 'scripts/ui-audit/lib/protocol-version.test.mjs', 'scripts/ui-audit/lib/launcher-env.test.mjs', 'scripts/ui-audit/lib/promote-plan.test.mjs'],
         },
       },
     ],

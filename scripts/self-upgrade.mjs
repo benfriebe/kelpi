@@ -1,7 +1,26 @@
 #!/usr/bin/env node
 /**
- * Promote a freshly packaged build under the RUNNING instance — including the instance
- * hosting the session that invokes this.
+ * Promote a freshly packaged build under the RUNNING checkout-launched instance, including the
+ * instance hosting the session that invokes this.
+ *
+ * TWO WAYS A KELPI IS UPDATED, and this script is only one of them:
+ *
+ *   1. A CHECKOUT-LAUNCHED app, run from this repository's own
+ *      `packages/shell/out/Kelpi-darwin-arm64/Kelpi.app` (or the bundle `--app` names). This
+ *      script promotes it: the battery, a package, then a detached restart of that app and its
+ *      daemon onto the new bundle.
+ *   2. A RELEASE install: the signed app in `/Applications/Kelpi.app`. It updates itself from
+ *      GitHub releases through update.electronjs.org (`.github/workflows/release.yml`,
+ *      `packages/shell/src/updater.ts`), so publishing a release IS its promote. This script
+ *      refuses to run beside it, and `--gate-only` runs just the battery before a release.
+ *
+ * It refuses, and changes nothing, when the running Kelpi is not this bundle's (a release, or
+ * another checkout's bundle) and when nothing of this bundle's is running at all: there is then
+ * nothing to stop, and the run dir's health check would be answered by whatever daemon is there.
+ * On 2026-12-01 it did neither: a promote from a fresh worktree found "(none)" running beside the
+ * release app, `open`ed its bundle (which only activated the release app), passed the health check
+ * against the release app's untouched daemon, and wrote "promoted". `ui-audit/lib/promote-plan.mjs`
+ * has the rules, and the restarter now counts only a NEW daemon of THIS bundle as healthy.
  *
  * The self-hosting problem: a pane's PTY is a child of the daemon, so the process that runs
  * this script dies partway through the upgrade it started. The dance is therefore DETACHED:
@@ -18,6 +37,8 @@
  *   node scripts/self-upgrade.mjs                # package the tree, verify, promote
  *   node scripts/self-upgrade.mjs --no-package   # promote the already-packaged bundle
  *   node scripts/self-upgrade.mjs --dry-run      # show the plan, touch nothing
+ *   node scripts/self-upgrade.mjs --gate-only    # just the battery (verify.mjs --full): the
+ *                                                # gate before tagging a release, or a re-check
  *
  * EVIDENCE RULE (learned 2026-08-31, cost two lost promotes): a promote started from inside
  * a Kelpi pane is a child of the pane it will destroy — when the session hosting it is cut
@@ -30,6 +51,8 @@
  *
  * Test-mode flags (used by the sandbox proof; not for real use):
  *   --app <path> --run-dir <dir> --relaunch-cmd <shell line> --daemon-pattern <pgrep pattern>
+ *   --state-dir <dir>   where last-promote.json and the restarter's files go, instead of the
+ *                       real daemon's state dir
  */
 
 import { execFileSync, execSync, spawn } from 'node:child_process';
@@ -37,6 +60,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+
+import { classifyRunning, refusal, restarterScript } from './ui-audit/lib/promote-plan.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(here, '..');
@@ -54,6 +79,7 @@ const runDir =
     value('--run-dir') ?? path.join(os.homedir(), 'Library', 'Application Support', 'kelpid', 'run');
 const dryRun = has('--dry-run');
 const noPackage = has('--no-package');
+const gateOnly = has('--gate-only');
 const relaunchCmd = value('--relaunch-cmd') ?? `open "${appPath}"`;
 // PATH-ANCHORED by default: a generic "kelpid.js start" would also match sandbox daemons and —
 // in test invocations — the real one. The pattern must name the bundle whose daemon we own.
@@ -65,7 +91,7 @@ const log = (line) => console.log(`[self-upgrade] ${line}`);
 
 // ── promote evidence (must outlive the pane this script kills) ──────────────────────
 
-const stateDir = path.join(os.homedir(), 'Library', 'Application Support', 'kelpid');
+const stateDir = value('--state-dir') ?? path.join(os.homedir(), 'Library', 'Application Support', 'kelpid');
 const statusFile = path.join(stateDir, 'last-promote.json');
 const stamp = new Date().toISOString().replace(/[:.]/g, '-');
 const promoteLog = process.env.KELPI_PROMOTE_LOG;
@@ -124,6 +150,96 @@ if (has('--detach')) {
     log(`follow: tail -f "${detachedLog}"`);
     process.exit(0);
 }
+
+// ── --gate-only: the battery and nothing else ───────────────────────────────────────
+// --gate-only is the battery and nothing else: the gate a release install's update goes through
+// before its tag is pushed (publishing the release is that install's promote, not this script),
+// or a re-check of a tree. Its verdict lands in the status file as gate-passed / gate-failed,
+// never as anything a promote writes.
+
+if (gateOnly) {
+    if (dryRun) {
+        log('dry run: would run the full battery (scripts/verify.mjs --full) and stop there; nothing is packaged or promoted.');
+        process.exit(0);
+    }
+    log('running the full battery only (scripts/verify.mjs --full); nothing is packaged or promoted…');
+    writeStatus('gate-running', { gateOnly: true });
+    try {
+        execSync(`"${process.execPath}" scripts/verify.mjs --full`, { cwd: repoRoot, stdio: 'inherit' });
+    } catch (error) {
+        writeStatus('gate-failed', { gateOnly: true, error: String(error?.message ?? error) });
+        console.error('[self-upgrade] the battery FAILED; the log has the failing check.');
+        process.exit(1);
+    }
+    writeStatus('gate-passed', { gateOnly: true });
+    log('the battery passed. Nothing was packaged or promoted (--gate-only).');
+    process.exit(0);
+}
+
+// ── who is running ──────────────────────────────────────────────────────────────────
+// Read twice: once before the battery, so a promote that can only be refused is refused before
+// twenty minutes of battery and a repackage, and again just before the restart, since the
+// machine has had all that time to change.
+
+// Pre-rename bundles this repo may still be running: a promote has to stop the app/daemon it
+// is replacing even when that pair was launched under an old name: the Nex-branded bundle
+// (product rename), or this checkout's previous directory (`new_nex`, before it moved to
+// `kelpi`), whose path lives on in the running processes' argv after the directory itself is
+// renamed. ONLY this checkout's own out/ bundles: /Applications/Nex.app may be the Swift
+// original, which this script must never touch (same anchoring rule as `daemonPattern`).
+const previousCheckout = path.join(path.dirname(repoRoot), 'new_nex', 'packages', 'shell', 'out');
+const legacyAppPaths = [
+    path.join(repoRoot, 'packages', 'shell', 'out', 'Nex-darwin-arm64', 'Nex.app'),
+    path.join(previousCheckout, 'Kelpi-darwin-arm64', 'Kelpi.app'),
+    path.join(previousCheckout, 'Nex-darwin-arm64', 'Nex.app')
+].filter((candidate) => candidate !== appPath);
+
+/**
+ * This bundle's running app and daemon pids, and any OTHER packaged Kelpi (`foreign`).
+ *
+ * ps, not pgrep: macOS pgrep -f silently fails to match long argv strings (measured: the
+ * running daemon's ~200-char command line matches `ps | grep` and not `pgrep -f`, even with a
+ * short pattern). A matcher that can silently return nothing is exactly what this script
+ * cannot be built on, which is also why a ps FAILURE aborts the promote instead of reading
+ * as "nothing is running": the process table on a busy machine exceeds Node's default 1MB
+ * maxBuffer (Chromium helpers carry multi-KB argvs), and the ENOBUFS that throws turned one
+ * full promote into a no-op relaunch beside the still-live pair (measured, 2026-08-30).
+ *
+ * `start --foreground` filters out transient CLI invocations running through the same bundle.
+ * The legacy match is directory-anchored (not entry-file-anchored) so it sees both daemon
+ * entry names, `nexd.js` and `kelpid.js`.
+ */
+function survey() {
+    let psTable;
+    try {
+        psTable = execFileSync('ps', ['-axo', 'pid=,command='], {
+            encoding: 'utf8',
+            maxBuffer: 64 * 1024 * 1024
+        });
+    } catch (error) {
+        console.error(`[self-upgrade] ps failed, refusing to promote blind: ${String(error?.message ?? error)}`);
+        process.exit(1);
+    }
+    return classifyRunning({ psTable, appPath, legacyAppPaths, daemonPattern, selfPid: process.pid });
+}
+
+/**
+ * Nothing of this bundle's to stop, or another Kelpi beside it: a relaunch and a health check could
+ * then only "pass" against a daemon this promote never touched (2026-12-01). Refuse, say how that
+ * install is updated, and record the refusal where a promote's verdict always goes.
+ */
+function refuseUnlessPromotable(running, when) {
+    const refused = refusal(running, { appPath });
+    if (refused === null) return;
+    if (running.foreign.length > 0) {
+        log(`other Kelpi pids: ${running.foreign.map((entry) => `${entry.pid} (${entry.kind}, ${entry.bundle ?? 'unknown bundle'})`).join(', ')}`);
+    }
+    for (const line of refused.lines) console.error(`[self-upgrade] ${line}`);
+    writeStatus('refused', { reason: refused.reason, when, appPath, appPids: running.appPids, daemonPids: running.daemonPids, foreign: running.foreign });
+    process.exit(2);
+}
+
+refuseUnlessPromotable(survey(), 'before the battery');
 
 // ── 0. the battery ──────────────────────────────────────────────────────────────────
 // A promote is the moment the owner receives the build, so it is the moment the FULL
@@ -184,59 +300,8 @@ if (appPath.endsWith('.app')) {
 
 // ── 3. find the running pair ────────────────────────────────────────────────────────
 
-// ps, not pgrep: macOS pgrep -f silently fails to match long argv strings (measured — the
-// running daemon's ~200-char command line matches `ps | grep` and not `pgrep -f`, even with a
-// short pattern). A matcher that can silently return nothing is exactly what this script
-// cannot be built on — which is also why a ps FAILURE aborts the promote instead of reading
-// as "nothing is running": the process table on a busy machine exceeds Node's default 1MB
-// maxBuffer (Chromium helpers carry multi-KB argvs), and the ENOBUFS that throws turned one
-// full promote into a no-op relaunch beside the still-live pair (measured, 2026-08-30).
-const psTable = (() => {
-    try {
-        return execFileSync('ps', ['-axo', 'pid=,command='], {
-            encoding: 'utf8',
-            maxBuffer: 64 * 1024 * 1024
-        });
-    } catch (error) {
-        console.error(`[self-upgrade] ps failed — refusing to promote blind: ${String(error?.message ?? error)}`);
-        process.exit(1);
-    }
-})();
-const psMatch = (pattern, alsoRequire) =>
-    psTable
-        .split('\n')
-        .map((line) => line.trim())
-        .filter((line) => line.includes(pattern) && (alsoRequire === undefined || line.includes(alsoRequire)))
-        .map((line) => Number(line.split(/\s+/)[0]))
-        .filter((pid) => Number.isFinite(pid) && pid !== process.pid);
-// Pre-rename bundles this repo may still be running: a promote has to stop the app/daemon it
-// is replacing even when that pair was launched under an old name — the Nex-branded bundle
-// (product rename), or this checkout's previous directory (`new_nex`, before it moved to
-// `kelpi`), whose path lives on in the running processes' argv after the directory itself is
-// renamed. ONLY this checkout's own out/ bundles — /Applications/Nex.app may be the Swift
-// original, which this script must never touch (same anchoring rule as `daemonPattern`).
-const previousCheckout = path.join(path.dirname(repoRoot), 'new_nex', 'packages', 'shell', 'out');
-const legacyAppPaths = [
-    path.join(repoRoot, 'packages', 'shell', 'out', 'Nex-darwin-arm64', 'Nex.app'),
-    path.join(previousCheckout, 'Kelpi-darwin-arm64', 'Kelpi.app'),
-    path.join(previousCheckout, 'Nex-darwin-arm64', 'Nex.app')
-].filter((candidate) => candidate !== appPath);
-
-const appPids = appPath.endsWith('.app')
-    ? [
-          ...psMatch(`${appPath}/Contents/MacOS/`),
-          ...legacyAppPaths.flatMap((legacy) => psMatch(`${legacy}/Contents/MacOS/`))
-      ]
-    : [];
-// `start --foreground` filters out transient CLI invocations running through the same bundle.
-// The legacy match is directory-anchored (not entry-file-anchored) so it sees both daemon
-// entry names, `nexd.js` and `kelpid.js`.
-const daemonPids = [
-    ...psMatch(daemonPattern, 'start --foreground'),
-    ...legacyAppPaths.flatMap((legacy) =>
-        psMatch(`${legacy}/Contents/Resources/daemon/`, 'start --foreground')
-    )
-];
+const running = survey();
+const { appPids, daemonPids } = running;
 
 /**
  * Daemons that advertise `handoff` in their pid record hand their terminals to the terminal host
@@ -267,6 +332,7 @@ const handoff = handoffPids();
 
 log(`running app pids: ${appPids.join(', ') || '(none)'}`);
 log(`running daemon pids: ${daemonPids.map((pid) => (handoff.has(pid) ? `${pid} (hands off)` : String(pid))).join(', ') || '(none)'}`);
+refuseUnlessPromotable(running, 'before the restart');
 const insideKelpi = process.env.KELPI_PANE_ID !== undefined || process.env.NEX_PANE_ID !== undefined;
 if (insideKelpi && daemonPids.length > 0 && daemonPids.every((pid) => handoff.has(pid))) {
     log(`invoked from INSIDE a Kelpi pane (${process.env.KELPI_PANE_ID ?? process.env.NEX_PANE_ID}): the daemon hands its`);
@@ -290,47 +356,9 @@ const logFile = path.join(stateDir, `restarter-${stamp}.log`);
 const script = path.join(stateDir, `restarter-${stamp}.sh`);
 fs.mkdirSync(stateDir, { recursive: true });
 
-// A handoff can wait up to 10 s for a restore in progress before it checkpoints, so it gets 30 s.
-const waitGone = (pid, ticks = 30) => `
-i=0; while kill -0 ${pid} 2>/dev/null && [ $i -lt ${ticks} ]; do sleep 0.5; i=$((i+1)); done
-kill -0 ${pid} 2>/dev/null && kill -9 ${pid} 2>/dev/null`;
-const stopDaemon = (pid) =>
-    handoff.has(pid)
-        ? `echo "restarter: handing off daemon ${pid}"; kill -USR2 ${pid} 2>/dev/null${waitGone(pid, 60)}`
-        : `echo "restarter: stopping daemon ${pid}"; kill -TERM ${pid} 2>/dev/null${waitGone(pid)}`;
-
 fs.writeFileSync(
     script,
-    `#!/bin/sh
-# kelpi self-upgrade restarter (${stamp}) — detached so it survives the daemon it kills.
-exec > "${logFile}" 2>&1
-echo "restarter: starting ($(date))"
-sleep 1
-${appPids.map((pid) => `echo "restarter: stopping app ${pid}"; kill -TERM ${pid} 2>/dev/null${waitGone(pid)}`).join('\n')}
-${daemonPids.map(stopDaemon).join('\n')}
-echo "restarter: relaunching"
-${relaunchCmd}
-echo "restarter: waiting for the daemon"
-i=0
-# The port file is daemon-v<PROTOCOL>.port and the protocol number moves with the wire
-# (v1 → v2 on 2026-09-09): a restarter that names one version polls a stale file from the
-# daemon it just killed and reports restart-failed under a healthy app. Try every version
-# present; only a live daemon answers /healthz, so a stale file cannot pass.
-while [ $i -lt 60 ]; do
-  for PORT_FILE in "${runDir}"/daemon-v*.port; do
-  PORT=$(cat "$PORT_FILE" 2>/dev/null)
-  if [ -n "$PORT" ] && curl -s -m 2 "http://127.0.0.1:$PORT/healthz" >/dev/null 2>&1; then
-    echo "restarter: daemon healthy on port $PORT via $(basename "$PORT_FILE") ($(date))"
-    printf '{\\n  "phase": "promoted",\\n  "port": %s,\\n  "updatedAt": "%s",\\n  "log": ${JSON.stringify(promoteLog ?? logFile)},\\n  "restarterLog": ${JSON.stringify(logFile)}\\n}\\n' "$PORT" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > ${JSON.stringify(statusFile)}
-    exit 0
-  fi
-  done
-  sleep 1; i=$((i+1))
-done
-echo "restarter: TIMED OUT waiting for health — check manually"
-printf '{\\n  "phase": "restart-failed",\\n  "updatedAt": "%s",\\n  "log": ${JSON.stringify(promoteLog ?? logFile)},\\n  "restarterLog": ${JSON.stringify(logFile)}\\n}\\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > ${JSON.stringify(statusFile)}
-exit 1
-`,
+    restarterScript({ stamp, logFile, statusFile, runDir, appPids, daemonPids, handoff, relaunchCmd, daemonPattern, promoteLog }),
     { mode: 0o755 }
 );
 

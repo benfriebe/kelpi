@@ -323,7 +323,7 @@ it('cancels the actual plugin-dev helper through the real scenario runner before
     const server = net.createServer(socket => socket.on('data', () => socket.end(JSON.stringify({ok:true,result:{daemonID:'private-fixture',capabilities:['plugin-dev']}}) + '\n')));
     await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
     const driverURL = url(path.join(lib, 'driver.mjs'));
-    const driver = write('driver', `export {recorder,WINDOW_PLACEMENTS} from ${JSON.stringify(driverURL + '?real')};
+    const driver = write('driver', `export {recorder,pressesInFront,WINDOW_PLACEMENTS} from ${JSON.stringify(driverURL + '?real')};
         export async function boot({window}) { return {
             page:{eval:async()=>{throw new Error('no DOM');}}, rendererErrors:{finish:()=>{}},
             sandbox:{env:{PATH:process.env.PATH},home:${JSON.stringify(temp)},controlPort:${server.address().port},base:'private fixture'},

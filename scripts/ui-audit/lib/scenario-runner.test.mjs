@@ -24,7 +24,7 @@ it('records boot errors on their own instances, drains shared intervals once, an
             import { EventEmitter } from 'node:events';
             import fs from 'node:fs';
             import { watchRendererErrors } from ${JSON.stringify(watcher)};
-            export { recorder, WINDOW_PLACEMENTS } from ${JSON.stringify(driver + '?real')};
+            export { recorder, pressesInFront, WINDOW_PLACEMENTS } from ${JSON.stringify(driver + '?real')};
             let count = 0;
             let lane;
             export async function boot({ window }) {

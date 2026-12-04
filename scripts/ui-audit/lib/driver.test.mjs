@@ -39,7 +39,7 @@ vi.mock('node:net', () => ({ default: { createConnection: () => {
     return socket;
 } } }));
 
-import { boot, bringWindowForward } from './driver.mjs';
+import { boot, bringWindowForward, pressesInFront } from './driver.mjs';
 
 beforeEach(() => {
     state.order = [];
@@ -219,5 +219,90 @@ describe('bringWindowForward puts the shipped window in front before a host-page
         expect(notes).toHaveLength(1);
         expect(notes[0]).toMatch(/never heard "active"/);
         expect(page.listening()).toBe(0);
+    });
+});
+
+describe('pressesInFront routes every primary press of a scenario through bringWindowForward (#339)', () => {
+    /** A CDP page whose input methods record what reached them, after what the harness was asked. */
+    const recordingPage = (log) => {
+        const input = (name) => vi.fn(async (...args) => {
+            log.push(`${name}${typeof args[0] === 'string' ? ` ${args[0]}` : ''}`);
+        });
+        return {
+            click: input('click'), clickAt: input('clickAt'), mouse: input('mouse'), drag: input('drag'),
+            tap: input('tap'), longPress: input('longPress'), swipe: input('swipe'), touch: input('touch'),
+            rightClick: input('rightClick'), key: input('key'),
+            eval: vi.fn(async () => true), send: vi.fn(async () => {}), on: () => () => {}
+        };
+    };
+    const shipped = { lines: ['harness-window: placement=default'] };
+    const lane = { lines: ['harness-window: placement=hidden backgroundThrottling=false opacity=0 clickThrough=true focusable=false'] };
+
+    it('hands a lane, or a run with no harness, the page as it is', () => {
+        const page = recordingPage([]);
+        const harness = { window: vi.fn(), focus: vi.fn() };
+        expect(pressesInFront(page, harness, lane)).toBe(page);
+        expect(pressesInFront(page, null, shipped)).toBe(page);
+        expect(harness.window).not.toHaveBeenCalled();
+    });
+
+    it('asks about the window before each primary press, and before nothing else', async () => {
+        const log = [];
+        const page = recordingPage(log);
+        const harness = { window: vi.fn(async () => { log.push('window?'); return { focused: true }; }), focus: vi.fn() };
+        const routed = pressesInFront(page, harness, shipped);
+
+        await routed.click('#chip');
+        await routed.clickAt(1, 2);
+        await routed.mouse('mousePressed', 1, 2, { button: 'left' });
+        await routed.drag(1, 2, 3, 4);
+        await routed.tap('#row');
+        await routed.longPress({ x: 1, y: 2 });
+        await routed.swipe('#row', { x: 9, y: 9 });
+        await routed.touch('touchStart', [{ x: 1, y: 2 }]);
+        expect(log).toEqual([
+            'window?', 'click #chip', 'window?', 'clickAt', 'window?', 'mouse mousePressed', 'window?', 'drag',
+            'window?', 'tap #row', 'window?', 'longPress', 'window?', 'swipe #row', 'window?', 'touch touchStart'
+        ]);
+
+        // A right click, a move, a release, a lifted finger and a key are never the activation click.
+        log.length = 0;
+        await routed.click('#menu', { button: 'right' });
+        await routed.clickAt(1, 2, { button: 'right' });
+        await routed.mouse('mouseMoved', 1, 2, { button: 'none', buttons: 0 });
+        await routed.mouse('mouseReleased', 1, 2);
+        await routed.touch('touchEnd', []);
+        await routed.rightClick('#menu');
+        await routed.key('KeyF');
+        expect(log).toEqual(['click #menu', 'clickAt', 'mouse mouseMoved', 'mouse mouseReleased', 'touch touchEnd', 'rightClick #menu', 'key KeyF']);
+        expect(harness.focus).not.toHaveBeenCalled();
+        // Everything else is the page's own.
+        expect(await routed.eval('1')).toBe(true);
+    });
+
+    it('brings a background window forward before the press, and names the control in the note', async () => {
+        const log = [];
+        const notes = [];
+        const page = recordingPage(log);
+        const listeners = [];
+        page.on = (method, listener) => {
+            listeners.push(listener);
+            return () => listeners.splice(listeners.indexOf(listener), 1);
+        };
+        const harness = {
+            window: vi.fn(async () => ({ focused: false })),
+            focus: vi.fn(async () => {
+                log.push('focus');
+                for (const listener of [...listeners]) listener({ response: { opcode: 1, payloadData: JSON.stringify({ type: 'shell-activation', active: true }) } });
+                return { focused: true };
+            })
+        };
+        const routed = pressesInFront(page, harness, shipped, { note: (message) => notes.push(message) });
+        await routed.click('[data-testid="take-size-control"]', { what: 'the take-size-control chip' });
+        expect(log).toEqual(['focus', 'click [data-testid="take-size-control"]']);
+        expect(notes).toHaveLength(1);
+        expect(notes[0]).toMatch(/^the take-size-control chip: the window was in the background/);
+        await routed.clickAt(10.4, 20.6);
+        expect(notes[1]).toMatch(/^the press at \(10, 21\): /);
     });
 });

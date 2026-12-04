@@ -1764,8 +1764,8 @@ export function KeyBar({
     // ── B3: the Ctrl panel ──────────────────────────────────────────────────────────
     //
     // A long press on Ctrl opens it; a choice, a tap outside it and the system back gesture close
-    // it. Back is a history entry, the same mechanism `phone/sheet-history.ts` uses for the phone's
-    // sheets (one entry pushed on open, popped by back or by our own close), restated here rather
+    // it. Back is a history entry, the same mechanism `phone/nav-history.ts` uses for the phone's
+    // stack (one entry pushed per level, popped by back or by our own close), restated here rather
     // than imported because `terminal/` sits below `phone/` and must not reach up into it. The entry
     // carries its own marker ({@link KEY_PANEL_HISTORY_STATE}) and no URL, so a shell that routes
     // on history state reads the entry under it as the screen it is on.

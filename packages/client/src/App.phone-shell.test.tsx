@@ -464,11 +464,38 @@ function openPhoneSettings(): void {
     tap('phone-workspaces-settings');
 }
 
-/** A traversal of ours lands a task later; a person's next gesture comes after it, so a test's must too. */
+/**
+ * How many history traversals jsdom has queued and not yet run. jsdom runs `history.go()` and
+ * `back()` on its own clock, as two nested `setTimeout(0)` tasks before the popstate
+ * (`SessionHistory.traverseByDelta`), and keeps each pending task's id in this set.
+ */
+function traversalsInFlight(): number {
+    const queue = (window as unknown as { _sessionHistory?: { _historyTraversalQueue?: ReadonlySet<unknown> } })._sessionHistory?._historyTraversalQueue;
+    if (queue === undefined) throw new Error("jsdom's history traversal queue is gone: settleHistory can no longer see a traversal land");
+    return queue.size;
+}
+
+/**
+ * A traversal of ours lands a task later; a person's next gesture comes after it, so a test's
+ * must too. This waits for the traversal itself, not for a span of time. A fixed 10 ms (all this
+ * used to be) loses the race on a loaded machine: an event loop stalled past it finds the 10 ms
+ * and jsdom's FIRST hop both due, runs them in one pass, and the test reads the screen before the
+ * second hop's popstate; a later back then lands on a traversal still in flight and is taken for
+ * the person going back. So after the floor, it waits hop by hop until jsdom has nothing queued:
+ * a `setTimeout(0)` of ours runs after every one queued before it, and React is flushed after
+ * each, so the shell's own answer to a popstate (a `go()` of its own) is waited for too. The 10 ms
+ * stays as a floor for the checks that something did NOT happen in the meantime.
+ */
 async function settleHistory(): Promise<void> {
     await act(async () => {
         await new Promise((resolve) => setTimeout(resolve, 10));
     });
+    for (let hops = 0; traversalsInFlight() > 0; hops += 1) {
+        if (hops >= 100) throw new Error('a history traversal never landed');
+        await act(async () => {
+            await new Promise((resolve) => setTimeout(resolve, 0));
+        });
+    }
 }
 
 afterEach(async () => {
@@ -479,8 +506,9 @@ afterEach(async () => {
     resetPhoneKeyBarModeForTests();
     // A test that played a software keyboard (C7's published mode) leaves none behind.
     delete document.documentElement.dataset['keyboardViewport'];
-    // Let a traversal the shell started land before the next test's shell is listening.
-    await new Promise((resolve) => setTimeout(resolve, 10));
+    // Let a traversal the shell started land before the next test's shell is listening: one still
+    // in flight would land on that shell, which would take it for the person going back.
+    await settleHistory();
 });
 
 describe('toasts on a phone (the integration)', () => {

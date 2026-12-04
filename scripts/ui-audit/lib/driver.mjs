@@ -307,6 +307,11 @@ export async function shellReportedActiveSince(shell, mark, { ceilingMs = 10_000
     }, { ceilingMs });
 }
 
+/** Whether the shell built a keyless lane window: its placement line says `focusable=false`. */
+function laneShell(shell) {
+    return Array.isArray(shell?.lines) && shell.lines.some((line) => line.includes('focusable=false'));
+}
+
 /**
  * #339 in the shipped window: bring the run's own window forward before a press the page has to act on.
  *
@@ -342,7 +347,7 @@ export async function shellReportedActiveSince(shell, mark, { ceilingMs = 10_000
  */
 export async function bringWindowForward(page, harness, shell, { what = 'the press', note = () => {}, ceilingMs = 3_000 } = {}) {
     if (harness === null || harness === undefined) return 'no-harness';
-    if (shell?.lines.some((line) => line.includes('focusable=false'))) return 'lane';
+    if (laneShell(shell)) return 'lane';
     const before = await harness.window();
     if (before?.focused !== false) return 'active';
     let heard = false;
@@ -372,6 +377,69 @@ export async function bringWindowForward(page, harness, shell, { what = 'the pre
     } finally {
         off();
     }
+}
+
+/**
+ * `page` with every press into the host page routed through `bringWindowForward` first. This is
+ * what `scripts/scenario.mjs` hands each scenario as `t.page`.
+ *
+ * A scenario presses host-page controls all through a run: its own steps, the driver's helpers
+ * (`clickPaneHeader`, `focusPaneBody`, `clickMenuItem`, ...) and the cleanup that puts the window
+ * back on the workspace it found. In the shipped window any one of them can be the press the
+ * activation click takes once the window has gone to the background (#339, measured above). So the
+ * routing lives here, under every press of every scenario, the helpers' and a new scenario's
+ * included, rather than at call sites that have to know. The presses routed are the ones the rule
+ * can take, a PRIMARY press: a left click (`click`, `clickAt`, the `mousePressed` of `mouse`,
+ * `drag`) and the start of a touch (`tap`, `longPress`, `swipe`, `touch`). A right click, a
+ * release, a move and a key are never taken, and pass straight through. `click` reads an optional
+ * `what` from its options for the note, which the CDP click ignores.
+ *
+ * In a lane, and without a harness, the page comes back as it was: a keyless lane window reports
+ * itself active, so nothing there is ever taken and nothing is added to a run.
+ */
+export function pressesInFront(page, harness, shell, { note = () => {} } = {}) {
+    if (harness === null || harness === undefined || laneShell(shell)) return page;
+    const front = (what) => bringWindowForward(page, harness, shell, { what, note });
+    const at = (x, y) => `the press at (${String(Math.round(x))}, ${String(Math.round(y))})`;
+    const on = (target) => (typeof target === 'string' ? `the press on ${target}` : at(target?.x ?? 0, target?.y ?? 0));
+    const primary = (options) => (options?.button ?? 'left') === 'left';
+    const routed = {
+        async click(selector, options = {}) {
+            if (primary(options)) await front(options.what ?? on(selector));
+            return await page.click(selector, options);
+        },
+        async clickAt(x, y, options = {}) {
+            if (primary(options)) await front(at(x, y));
+            return await page.clickAt(x, y, options);
+        },
+        async mouse(type, x, y, options = {}) {
+            if (type === 'mousePressed' && primary(options)) await front(at(x, y));
+            return await page.mouse(type, x, y, options);
+        },
+        async drag(fromX, fromY, toX, toY, options = {}) {
+            if (primary(options)) await front(at(fromX, fromY));
+            return await page.drag(fromX, fromY, toX, toY, options);
+        },
+        async tap(target, options) {
+            await front(on(target));
+            return await page.tap(target, options);
+        },
+        async longPress(target, options) {
+            await front(on(target));
+            return await page.longPress(target, options);
+        },
+        async swipe(from, to, options) {
+            await front(on(from));
+            return await page.swipe(from, to, options);
+        },
+        async touch(type, points, options) {
+            if (type === 'touchStart') await front(on(points?.[0]));
+            return await page.touch(type, points, options);
+        }
+    };
+    return new Proxy(page, {
+        get: (target, property, receiver) => (Object.hasOwn(routed, property) ? routed[property] : Reflect.get(target, property, receiver))
+    });
 }
 
 /** Poll a page expression until it is truthy. */

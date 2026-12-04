@@ -20,7 +20,9 @@
  * See ui-audit/README.md for the measurements and for what `onscreen`/`offscreen` cost.
  *
  * A scenario is an ES module whose default export is `async (t) => {}` receiving:
- *   t.page      the CDP page (lib/cdp.mjs): eval, waitFor, click, key, type, box, screenshot
+ *   t.page      the CDP page (lib/cdp.mjs): eval, waitFor, click, key, type, box, screenshot.
+ *               In the shipped window each press into the host page first brings a background
+ *               window forward (`driver.mjs` ▸ `pressesInFront`, #339); a lane's page is the raw one
  *   t.harness   the shell channel: menu, menuClick, press, counters, armDialog, window, focus, blur
  *   t.cli       the sandbox's kelpi CLI (boot only): run(args, {env}), ok(args) -> stdout
  *   t.sandbox   paths and ports (boot only): configPath, root, base, controlPort, debugPort
@@ -381,7 +383,10 @@ for (const file of files) {
     try {
         if (importError !== null) throw importError;
         await mod.default({
-            page: instance.page,
+            // Every press into the host page brings a background shipped window forward first, so
+            // the activation click (#339) never takes a scenario's press; a lane gets the page as
+            // it is (`driver.mjs` ▸ `pressesInFront`).
+            page: driver.pressesInFront(instance.page, instance.harness, instance.shell ?? null, { note: (message) => rec.note(message) }),
             harness: instance.harness,
             cli: instance.cli,
             sandbox: instance.sandbox,

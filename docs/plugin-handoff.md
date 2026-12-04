@@ -283,7 +283,12 @@ synchronization. The last battery on `main` itself is the `225ef73` integration 
 
 ### Promoting a build
 
-Only when the user asks. The promote flow that produced the running build was:
+Only when the user asks, and only for a **checkout-launched** app: one running from a checkout's
+`packages/shell/out/Kelpi-darwin-arm64/Kelpi.app`. A **release install** in `/Applications`
+updates itself from GitHub releases, so publishing a release is its promote, and
+`scripts/self-upgrade.mjs` refuses to run beside it (`--gate-only` runs the battery alone). It
+also refuses when nothing from the bundle it would restart is running. The promote flow that
+produced the running build was:
 
 1. Package from a clean worktree at `main`, with the battery already green on that tree (the
    2026-09-24 promote of `058c8f4` skipped this at the owner's request). Packaging is the daemon,
@@ -310,8 +315,9 @@ node scripts/self-upgrade.mjs --detach --no-package --skip-verify \
    itself outside the pane, the app and daemon it is about to kill, and the pane's session
    resumes on the other side.
 4. Read the verdict from `~/Library/Application Support/kelpid/last-promote.json`. `"phase":
-   "promoted"` with a fresh `updatedAt` is the success case; the same file names the promote
-   and restarter logs to read when it is not. The packaged daemon's stdio goes to `/dev/null`,
+   "promoted"` with a fresh `updatedAt` and a `daemonPid` is the success case: the restarter
+   writes it only when a NEW daemon of that bundle answers. `"refused"` names why nothing was
+   touched; otherwise the same file names the promote and restarter logs to read. The packaged daemon's stdio goes to `/dev/null`,
    so those logs and `kelpid.js status` are the only account of what it did.
 
 ## Starter message for a new session

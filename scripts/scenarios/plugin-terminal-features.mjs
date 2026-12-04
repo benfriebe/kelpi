@@ -104,12 +104,11 @@ export default async function ({ page, cli, sandbox, rec, d, harness, shell, sle
      * then takes the next host-page press as the click that brings it forward, and presses nothing.
      * The take-size-control chip below is where that bit: its press vanished and the check failed on
      * `main` as on the phone branch. `bringWindowForward` (driver.mjs) has the measurement; it does
-     * nothing in a lane. Presses into Terminal Lab's own frame (`focus`, `point`) need none of this.
+     * nothing in a lane. The runner now routes every press of every scenario through it
+     * (`driver.mjs` ▸ `pressesInFront`), so this only names the control for the note it leaves.
+     * Presses into Terminal Lab's own frame (`focus`, `point`) never needed it.
      */
-    const press = async (selector, what) => {
-        await d.bringWindowForward(page, harness, shell, { what, note: message => rec.note(message) });
-        return page.click(selector);
-    };
+    const press = (selector, what) => page.click(selector, { what });
     /**
      * The focus state the two clipboard chords need, recorded and repaired: `driver.mjs`.
      *

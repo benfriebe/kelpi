@@ -184,6 +184,11 @@ const INPUT_BOX_LINES = 4;
 const MESSAGE_BULLET = /^⏺\s+/;
 /** Claude Code's turn summary under its last message ("✻ Crunched for 11s · done 10:44 AM"). */
 const TURN_SUMMARY = /^✻\s/;
+/**
+ * A message line that stands on a line of its own, never the wrapped end of the one above it: a
+ * list item (`- `, `* `, `+ `, `• `, `◦ `, `▪ `, `‣ `, `1. `, `2) `) or a heading (`## `).
+ */
+const STRUCTURAL_LINE = /^(?:[-*+•◦▪‣]|\d{1,3}[.)]|#{1,6})\s/;
 
 /**
  * The screen without the agent's furniture at its foot. Claude Code ends its screen with an input
@@ -209,28 +214,34 @@ function withoutAgentChrome(lines: readonly string[]): string[] {
 
 /**
  * The last few non-empty lines, for a prompt this file does not recognise. When the screen ends
- * in a Claude Code message (`⏺ …`), that whole message instead, its lines rejoined where the pane
- * wrapped them and its paragraphs kept apart, so a card shows the agent's last words and not the
- * last two rows of them.
+ * in a Claude Code message (`⏺ …`), that whole message instead, so a card shows the agent's last
+ * words and not the last two rows of them. The pane's soft wraps are rejoined into one line, while
+ * a paragraph, a list item and a heading (`STRUCTURAL_LINE`) each keep a line of their own: a list
+ * reads "- package.json" over "- README.md", never "- package.json - README.md". A list item that
+ * wrapped is rejoined like prose, whether the pane hung its tail under the item's text or not.
  */
 function tail(screenLines: readonly string[]): string {
     const lines = withoutAgentChrome(screenLines);
     let start = lines.length - 1;
     while (start >= 0 && !MESSAGE_BULLET.test((lines[start] ?? '').trim())) start -= 1;
     if (start >= 0 && MESSAGE_BULLET.test((lines[start] ?? '').trim())) {
-        const paragraphs: string[][] = [[]];
+        const kept: string[] = [];
+        // Whether the next plain line is the wrapped rest of the last one kept: not after a blank.
+        let wrapping = false;
         for (const line of lines.slice(start)) {
             const text = line.trim().replace(MESSAGE_BULLET, '');
             if (text.length === 0) {
-                if ((paragraphs[paragraphs.length - 1] ?? []).length > 0) paragraphs.push([]);
+                wrapping = false;
                 continue;
             }
-            paragraphs[paragraphs.length - 1]?.push(text);
+            if (wrapping && !STRUCTURAL_LINE.test(text)) {
+                kept[kept.length - 1] = `${kept[kept.length - 1] ?? ''} ${text}`;
+                continue;
+            }
+            kept.push(text);
+            wrapping = true;
         }
-        return paragraphs
-            .filter((paragraph) => paragraph.length > 0)
-            .map((paragraph) => paragraph.join(' '))
-            .join('\n');
+        return kept.join('\n');
     }
     return lines
         .filter((line) => line.trim().length > 0 && !isRule(line))

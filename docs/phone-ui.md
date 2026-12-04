@@ -1106,6 +1106,71 @@ pane's actions ([above](#reading-the-pane-find-copy-select)).
   left the keyboard, so the shell steps its chrome aside), `opening` (`find` or `select`, read once
   as the view mounts), `onDone`; test seams `pollMs`, `storage`, `copyText`.
 
+## Chat parts
+
+`phone/chat/`: the parts of the Chat view (phase 2, kelpi-docs `mobile-ui-rebuild/phase2/
+CHAT-VIEW.md`, task T3), which draws an agent's transcript as a conversation. Built and tested
+against invented items; nothing mounts them in the shell yet (T5 does, with `transcript-window` and
+`transcript-follow`), and nothing in the directory talks to a daemon.
+
+- **The model** is `chat/model.ts`, a field-for-field mirror of CHAT-VIEW.md §2.1 until task T1's
+  types land in `@kelpi/core` (`core/src/transcript/`), when it becomes a re-export. Two things
+  §2.1 leaves open are guesses, marked there: `PeerItem` has `from` and `text` (the union names it
+  without fields), and a cursor is a string.
+- **Grouping** is `chat/layout.ts`'s `layoutChat`, a pure function from the flat items to rows
+  (§2.3). An earlier finished turn folds to its prompt, "Worked 9m · 14 steps", the agent's last
+  text and the files it changed; the fold holds every tool, thinking item and intermediate text.
+  The newest turn is brief: its last three tool rows under "N earlier steps: read grazing.js, …",
+  then the working row while the pane works, or "Worked 1m 52s · 5 steps" and the files once it has
+  finished (as the mockup's newest turn reads). Opening a Worked fold draws the whole turn with the
+  fold under the prompt and the files it read and changed as cards (04-file-cards). Prompts,
+  notices and other agents' messages never fold. The tool the window names as `pending` is drawn
+  last as the amber card (§5.4), and a running tool at the very end becomes the working row's line.
+  Every row's key is its item's id (or `worked:<turn>`, `earlier:<turn>`, `files:<turn>`), so an
+  update replaces one row in place.
+- **The parts** (§5.2): `PromptBubble` (images above the text, the dashed queued bubble, a slash
+  command's chip, a `!` line), `PeerBubble`, `AgentText`, `ThinkingRow` (C7: one closed row,
+  "Thought for 12s", opening to the text when there is any), `ToolRow` (the kind's icon, the
+  summary with its object strong, the fact on the right: "4 passed", "+2 −1", "exit 1 · 12s",
+  "lines 40 to 82"; a spinner and a live timer while running; a failure's first error line under it
+  without opening; opened, the command and the output's first 12 and last 4 lines, then "Show all
+  240 lines", C3), `DiffBlock` (one line number in the gutter, the old side's for a removed line,
+  as the mockups draw it; washes; each hunk scrolling sideways; the newest diff of the newest turn
+  open; 40 lines then "Show all 212 lines", in place when the window holds every line),
+  `ImageTile` (a fixed box at the image's aspect, at most 240 pt, lazy and async, a button for the
+  viewer), `FileCard` (Read, Edited or New, the folder and the facts; a new file is highlighted
+  with Open), `FilesStrip`, `FoldRow`, `NoticeRow`, `WorkingRow` ("Running npm run lint · 12s",
+  "Writing…" or "Working · 2m", with Watch in Terminal) and `PendingCard`. A tap that leaves the
+  chat (a file, an image, Show all past the window, a subagent, Terminal, a link) is a callback in
+  `ChatActions`, which T5 and T6 fill in; the defaults do nothing that needs a daemon.
+- **The agent's text** arrives as the daemon's HTML (the preview's renderer with raw HTML escaped,
+  §5.2). The chat is the app's own page, so it is never inserted with `innerHTML`: `markdown.tsx`
+  parses it into an inert document and rebuilds it from the element contract of
+  content-panes.md §3.3, as the update sheet's release notes are rebuilt (`chrome/release-notes.tsx`):
+  headings, lists, task lists (marks, never controls), tables and code blocks scrolling sideways in
+  regions of their own, inline code as chips, links (http(s) and mailto only) opening outside the
+  app, images as links that are never fetched, and nothing else. The daemon's escaping and this
+  rebuild are two independent defences.
+- **The list** is `ChatList`. It keeps the folds' open state per key for as long as it is mounted
+  (`initialOpen` restores one), gives every row `content-visibility: auto` with a height guess by
+  kind, and mounts only a bounded run of rows (`chat/mount.ts`: the newest 200, 200 more each time
+  the reader reaches the top, never more than 1,000, remembered by row key so a fold or a new page
+  moves nothing out of the window), so a 5,000-item session is a few hundred DOM rows (§5.7). It
+  sets `overflow-anchor: none` and keeps the reader's place itself (`chat/keep-place.ts`): at the
+  end it stays at the end, a row taking its real height above the reader is compensated, a page
+  mounted above and a fold opened keep their row where it was, and only the reader's own scrolling
+  (never the echo of the list's) decides whether they are at the end.
+- **Speech** (§5.6): the list is a `log` region with `aria-live="off"`, and a separate status line
+  announces a turn ending ("Claude finished: Added the label to each paddock.") and a new wait,
+  nothing else (`chat/announce.ts`). Every row, fold, chip and thumbnail is a button with a name
+  ("Edited grazing.js, 2 lines added, 1 removed. Show the diff."), folds carry `aria-expanded`,
+  diff lines carry hidden "added" and "removed", images have alt text from their source and size.
+- **Type and colour**: every size is relative to `--kelpi-chat-text` (15 px; `textSize` on the
+  list, which T8's A− and A+ will set), and every colour is a mix of the chrome tokens and
+  `phone/style.ts` in `chat/style.ts`, so both presets work. Monospace text has ligatures off, as
+  the Text view's does. Targets are 44 pt even where a part is drawn shorter (a 36 pt row gives
+  the difference back with a negative margin).
+
 ## Wide panes
 
 PTY geometry follows one client at a time (terminal-surface.md §5.1). When another client owns it
@@ -1145,6 +1210,15 @@ running, open:
 - `&phone-lab=text` for the Text view alone;
 - `&focus=1` to focus the composer, so its accessory row shows;
 - `&fault=refuse` or `&fault=timeout` to make the lab's `pane-send` fail, to see the failure states.
+
+`phone/chat/lab/` is the chat lab, the same kind of page for the Chat view's parts. It talks to no
+daemon (the items are `chat/fixtures.ts`'s invented "paddock" conversations), so it needs no
+token. Open `/src/phone/chat/lab/index.html?form=phone&chat-lab=<scene>`, where the scene is one
+of the mockups' (`01-claude-chat`, `02-image-inline`, `04-file-cards`, `06-permission-tray`,
+`08-codex-chat`), `parts` (one of every part) or `long` (5,000 items, `&count=` for more); add
+`&theme=light` for the light preset and `&size=21` for a larger Chat text size. The header is the
+shell's own; the lab's controls sit where the dock will be, with a strip that names what a tap
+outside the chat would have opened.
 
 ### The key bar
 
@@ -1296,7 +1370,14 @@ touch `PhoneShell.tsx`:
   page's and the worker's spellings together and `pwa/sw.test.ts` pinning the push handler's
   order (shown first, counted after). The key bar's bytes are measured against the real engine in
   `terminal/KeyBar.test.tsx`, and its gestures, sets and Ctrl panel in
-  `terminal/KeyBar.gestures.test.tsx`.
+  `terminal/KeyBar.gestures.test.tsx`. The chat's parts test beside their files in `chat/`: the
+  rules as pure functions (`layout.test.ts` for the grouping and the keys, `tool-facts.test.ts` for
+  the summaries' emphasis, the facts, the C3 head and tail and the error line, `diff.test.ts` for
+  the numbering and the 40-line cap, `mount.test.ts` for the long list's window,
+  `announce.test.ts`, `keep-place.test.ts`), `markdown.test.tsx` for the HTML rebuild's edge cases
+  and hostile input, `ChatList.test.tsx` and `parts.test.tsx` for the parts in place (5,000 items
+  among them), and `a11y.test.tsx`, axe-style checks written out (names, nesting, alt text,
+  `aria-expanded`, ids, roles, keyboard-reachable scrolling, 44 pt targets) over every lab scene.
 - Real browser: the UI audit's phone lane (`phone-shell`, `phone-view-toggle`, `phone-landing`,
   `phone-keyboard-inset`, `phone-key-bar*`) and the phone halves of the plugin scenarios.
   `phoneShowLayout` (in `audit.mjs`) reaches the grid the way a person does, and `phoneToRoot` and

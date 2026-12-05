@@ -231,6 +231,7 @@ describe('paging back (§5.3)', () => {
             c.text(`Answer ${String(turn)}`, `<p>Answer ${String(turn)}</p>`);
         }
         transport.set(PANE, { agent: 'claude', items: c.items });
+        const asked = vi.spyOn(transport, 'window');
         draw(transport);
         await settle();
         expect(screen.queryByText('Turn 3')).toBeNull();
@@ -241,13 +242,14 @@ describe('paging back (§5.3)', () => {
         expect(screen.getByText('Loading earlier…')).toBeTruthy();
         release();
         await settle();
+        // T8: a page back asks for the wire's twenty turns (items still capped at 200), so these
+        // three short turns come in one page, down to the start.
         expect(screen.getByText('Turn 2')).toBeTruthy();
-        fireEvent.click(screen.getByRole('button', { name: 'Load earlier' }));
-        await settle();
         expect(screen.getByText('Turn 1')).toBeTruthy();
         expect(screen.getByText('Start of the conversation')).toBeTruthy();
         const before = transport.requests.filter((request) => request.method === 'window').map((request) => request.before ?? null);
-        expect(before).toEqual([null, 'o:1:6', 'o:1:2']);
+        expect(before).toEqual([null, 'o:1:6']);
+        expect(asked.mock.calls.map(([request]) => request.limit ?? null)).toEqual([null, 20]);
         // In order, first to last.
         const prompts = Array.from(document.querySelectorAll('[data-chat-part="prompt"]')).map((node) => node.textContent?.replace('You said: ', ''));
         expect(prompts).toEqual(['Turn 1', 'Turn 2', 'Turn 3', 'Turn 4', 'Turn 5']);

@@ -23,7 +23,9 @@
  * resolves late is unfollowed at once.
  */
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
+
+import { TRANSCRIPT_WIRE_LIMITS } from '@kelpi/protocol';
 
 import { fullPartKey, type FullPart, type ShowAllItem, type ShowAllPart } from './actions';
 import { EMPTY_FEED, feedAppended, feedFailed, feedGone, feedPaged, feedPaging, feedResetting, feedWindow, type ChatFeed } from './feed';
@@ -35,7 +37,19 @@ export const CHAT_FEED_CACHE_SIZE = 4;
 /** How often a transcript that is not there yet is looked for again. */
 export const CHAT_MISSING_RETRY_MS = 4_000;
 
+/**
+ * Turns asked for per page back (T8's performance pass): the wire's most (`TRANSCRIPT_WIRE_LIMITS
+ * .maxTurns`), with the daemon still capping a page at 200 items. The first window stays §3.2's two
+ * turns, so a pane opens on as little as it can. Paging two turns at a time made a conversation of
+ * short turns (a peer's message is a turn of its own) one round trip per handful of rows: 5,200
+ * items took some 400 pages and 36 s to read back at 4x CPU throttling. Twenty turns fill a page
+ * of short turns and change nothing for long ones, which reach the 200-item cap first.
+ */
+export const CHAT_PAGE_TURNS = TRANSCRIPT_WIRE_LIMITS.maxTurns;
+
 const cache = new Map<string, ChatFeed>();
+/** Who reads a kept feed as it changes (`useCachedChatFeed`), per key. */
+const watchers = new Map<string, Set<() => void>>();
 
 function remember(key: string, feed: ChatFeed): void {
     cache.delete(key);
@@ -45,11 +59,41 @@ function remember(key: string, feed: ChatFeed): void {
         if (oldest === undefined) break;
         cache.delete(oldest);
     }
+    for (const watcher of [...(watchers.get(key) ?? [])]) watcher();
 }
 
-/** The feed this page last held for a pane (`host/pane`, with a thread past `main`), if any. */
+/** The feed this page last held for a pane (`host/pane`, with `#thread` past `main`), if any. */
 export function cachedChatFeed(key: string): ChatFeed | undefined {
     return cache.get(key);
+}
+
+/** Told whenever the feed kept under `key` changes. */
+export function watchChatFeed(key: string, watcher: () => void): () => void {
+    let set = watchers.get(key);
+    if (set === undefined) {
+        set = new Set();
+        watchers.set(key, set);
+    }
+    set.add(watcher);
+    return () => {
+        const held = watchers.get(key);
+        held?.delete(watcher);
+        if (held?.size === 0) watchers.delete(key);
+    };
+}
+
+/**
+ * The feed kept under `key`, as it changes, for a screen that shows something of a chat it does not
+ * draw: a subagent's chat reads its parent's Agent row from the pane's chat mounted under it (T8).
+ * Undefined while no view has held one.
+ */
+export function useCachedChatFeed(key: string | null): ChatFeed | undefined {
+    const subscribe = useCallback((onChange: () => void) => (key === null ? () => undefined : watchChatFeed(key, onChange)), [key]);
+    return useSyncExternalStore(
+        subscribe,
+        () => (key === null ? undefined : cache.get(key)),
+        () => undefined
+    );
 }
 
 /** Forget every kept feed (tests). */
@@ -227,7 +271,7 @@ export function useChatFeed(options: UseChatFeedOptions): ChatFeedHandle {
         if (held.status !== 'ready' || held.older === null || held.paging === 'loading') return;
         const before = held.older;
         setFeed((feed) => feedPaging(feed, 'loading'));
-        transport.window({ paneID, thread, before }).then(
+        transport.window({ paneID, thread, before, limit: CHAT_PAGE_TURNS }).then(
             (window) => {
                 // A reset or a newer page since: this page is not the one before any more.
                 if (feedRef.current.older !== before) return;

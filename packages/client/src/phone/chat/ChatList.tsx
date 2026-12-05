@@ -31,7 +31,16 @@
  *   - **Speech.** The list is a `log` region whose own changes are not announced; a separate
  *     status line announces a turn ending and a new wait, and nothing else (§5.6, `announce.ts`).
  *   - **Size.** One variable, `--kelpi-chat-text`, sets the type of every part (§5.6's Chat text
- *     size; A− and A+ are T8's).
+ *     size). A pinch on the list changes it live and hands the size it ends on to the view
+ *     (`onPinchTextSize`), which keeps it for the phone (`text-size.ts`).
+ *   - **Find** (T8, `find.ts`). The view searches the items; the list brings the current match on
+ *     screen: it opens the fold that holds it and the row itself when the match is in its output,
+ *     mounts the run around it, scrolls it to the middle, and rings the row. The words are marked
+ *     with the CSS Custom Highlight API where the browser has it (Safari 17.2, Chrome 105), so the
+ *     rows' DOM is never touched; the ring alone says where it is anywhere else.
+ *   - **Select text** (T8). While the view selects, every word of the list can be pressed and
+ *     selected, and a tap opens and closes nothing, so a press that starts a selection on a row
+ *     never also unfolds it.
  */
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactElement, type ReactNode } from 'react';
@@ -41,13 +50,15 @@ import { ChatActionsProvider, ChatFullPartsProvider, useChatActions, useFullPart
 import { chatAnnouncement, type AnnounceMemory } from './announce';
 import { ChatClockProvider, createTickingClock, fixedClock, type ChatClock } from './clock';
 import { agentWord, type ChatAgent } from './format';
-import { layoutChat, ROW_HEIGHT_GUESS, type ChatRow } from './layout';
+import { revealFor, type ChatFindMatch } from './find';
+import { foldsToReveal, layoutChat, rowKeyForItem, ROW_HEIGHT_GUESS, type ChatRow } from './layout';
 import { AgentText } from './markdown';
 import { clearRoom, firstVisibleRow, holdRow, readerScrolled, restoreRow, rowWithKey, scrollListTo, settleRoom, useKeepPlace, type ListRoom, type RowAnchor, type ScrollPlace } from './keep-place';
-import { INITIAL_MOUNT, MOUNT_LIMITS, mountRange, pageEarlier, pageLater, type MountLimits, type MountState } from './mount';
+import { INITIAL_MOUNT, MOUNT_LIMITS, mountAround, mountRange, pageEarlier, pageLater, type MountLimits, type MountState } from './mount';
 import { DurationLine, FilesStrip, FoldRow, NoticeRow, PeerBubble, PendingCard, PromptBubble, SendingBubble, ThinkingRow, WorkingRow } from './parts';
 import type { ChatSend } from './sends';
 import { CHAT_MOTION_CSS, CHAT_TEXT_PX, CHAT_TEXT_VAR, chatFont, chatStyle } from './style';
+import { clampChatTextSize } from './text-size';
 import { ToolRow } from './ToolRow';
 
 /** §5.3: within this distance of the end, new rows keep the list at the end. */
@@ -83,6 +94,12 @@ export interface ChatListProps {
     /** The chat's text size in px (§5.6), 15 by default. */
     readonly textSize?: number;
     readonly mountLimits?: MountLimits;
+    /** Find in Chat: the query to mark, and the match to bring on screen (each step a new `seq`). */
+    readonly find?: ChatListFind | null;
+    /** Select text: words selectable everywhere, and taps that open nothing. */
+    readonly selecting?: boolean;
+    /** A pinch on the list ended on this text size (px); live while it moves. */
+    readonly onPinchTextSize?: ((size: number) => void) | undefined;
     /**
      * Folds and rows open when the list mounts, by key (`worked:<turn>`, `earlier:<turn>`, an
      * item's id, `detail:<id>`): a view coming back to a pane restores what was open (T5), and the
@@ -90,6 +107,57 @@ export interface ChatListProps {
      */
     readonly initialOpen?: ReadonlyMap<string, boolean>;
     readonly testID?: string;
+}
+
+export interface ChatListFind {
+    readonly query: string;
+    readonly match: ChatFindMatch | null;
+    /** Moves on with every step and new query, so the same match can be brought back on screen. */
+    readonly seq: number;
+}
+
+/** The names of the two highlights Find sets (`::highlight(…)` in `CHAT_FIND_CSS`). */
+const FIND_HIGHLIGHT = 'kelpi-chat-find';
+const FIND_CURRENT_HIGHLIGHT = 'kelpi-chat-find-current';
+const CHAT_FIND_CSS = `::highlight(${FIND_HIGHLIGHT}){background-color:${chatStyle.findMark};color:inherit}::highlight(${FIND_CURRENT_HIGHLIGHT}){background-color:${chatStyle.findCurrent};color:${chatStyle.findCurrentText}}`;
+
+interface HighlightRegistry {
+    set(name: string, highlight: unknown): void;
+    delete(name: string): void;
+}
+
+/** The page's highlight registry and constructor, where the browser has them. */
+function highlightApi(): { readonly registry: HighlightRegistry; readonly Highlight: new (...ranges: Range[]) => unknown } | null {
+    const css = (globalThis as { CSS?: { highlights?: HighlightRegistry } }).CSS;
+    const Highlight = (globalThis as { Highlight?: new (...ranges: Range[]) => unknown }).Highlight;
+    if (css?.highlights === undefined || Highlight === undefined) return null;
+    return { registry: css.highlights, Highlight };
+}
+
+/** Every case-insensitive occurrence of `needle` in the text under `root`, as ranges, in order. */
+function textRanges(root: Element, needle: string): Range[] {
+    const doc = root.ownerDocument;
+    const walker = doc.createTreeWalker(root, 4 /* NodeFilter.SHOW_TEXT */);
+    const ranges: Range[] = [];
+    for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+        const text = (node.nodeValue ?? '').toLowerCase();
+        let at = text.indexOf(needle);
+        while (at !== -1) {
+            const range = doc.createRange();
+            range.setStart(node, at);
+            range.setEnd(node, at + needle.length);
+            ranges.push(range);
+            at = text.indexOf(needle, at + needle.length);
+        }
+    }
+    return ranges;
+}
+
+function touchDistance(touches: { readonly length: number; readonly [index: number]: { clientX: number; clientY: number } | undefined }): number {
+    const a = touches[0];
+    const b = touches[1];
+    if (a === undefined || b === undefined) return 0;
+    return Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY);
 }
 
 const SHARED_CLOCK = createTickingClock();
@@ -132,7 +200,12 @@ export function ChatList(props: ChatListProps): ReactElement {
         anchor.current = { key: row.dataset['rowKey'] ?? '', top: row.getBoundingClientRect().top - element.getBoundingClientRect().top };
     }, []);
 
+    const selecting = props.selecting === true;
+    const selectingRef = useRef(selecting);
+    selectingRef.current = selecting;
     const onToggle = useCallback((key: string, next: boolean) => {
+        // Select text: a press that starts a selection on a row never also unfolds it.
+        if (selectingRef.current) return;
         noteAnchor(key.startsWith('detail:') ? key.slice('detail:'.length) : key);
         setOpen((current) => {
             const copy = new Map(current);
@@ -203,6 +276,108 @@ export function ChatList(props: ChatListProps): ReactElement {
     }, [rows, range.start, range.end, sends, bottomInset]);
 
     noteHeights.current = useKeepPlace(scroller, place, mounted, visible, room);
+
+    /*
+     * Find (T8): the current match on screen. First what holds it opens (its turn's fold, the row
+     * itself for an output or a diff, a notice's detail); then, once a layout has drawn it, the run
+     * around it is mounted and it is scrolled to the middle. The reader's place is then the match.
+     */
+    const find = props.find ?? null;
+    const reveal = useRef<{ readonly item: string; readonly seq: number; waiting: boolean } | null>(null);
+    const revealedSeq = useRef<number | null>(null);
+    useLayoutEffect(() => {
+        if (find === null || find.match === null || find.seq === revealedSeq.current) return;
+        revealedSeq.current = find.seq;
+        const match = find.match;
+        const folds = foldsToReveal({ items: props.items, pending, running, folds: open }, match.item) ?? [];
+        const opens = [...folds];
+        const needs = revealFor(match.part);
+        if (needs === 'open') opens.push(match.item);
+        if (needs === 'detail') opens.push(`detail:${match.item}`);
+        const missing = opens.filter((key) => open.get(key) !== true);
+        reveal.current = { item: match.item, seq: find.seq, waiting: missing.length > 0 };
+        if (missing.length > 0) {
+            setOpen((current) => {
+                const copy = new Map(current);
+                for (const key of missing) copy.set(key, true);
+                onOpenChange.current?.(copy);
+                return copy;
+            });
+        }
+    });
+    useLayoutEffect(() => {
+        const target = reveal.current;
+        const element = scroller.current;
+        if (target === null || element === null) return;
+        const key = rowKeyForItem(rows, target.item);
+        const index = key === null ? -1 : keys.indexOf(key);
+        if (index < 0) {
+            // What holds it opens in this very commit; the next layout draws it.
+            if (target.waiting) target.waiting = false;
+            else reveal.current = null;
+            return;
+        }
+        if (index < range.start || index >= range.end) {
+            setMount(mountAround(keys, index, limits));
+            return;
+        }
+        const row = rowWithKey(element, key as string);
+        if (row === null) return;
+        reveal.current = null;
+        clearRoom(room.current);
+        place.current.atEnd = false;
+        const box = element.getBoundingClientRect();
+        const rect = row.getBoundingClientRect();
+        const middle = rect.top - box.top + element.scrollTop - Math.max(0, (element.clientHeight - Math.min(rect.height, element.clientHeight)) / 2);
+        scrollListTo(element, place.current, Math.max(0, middle));
+        visible.current = firstVisibleRow(element);
+    });
+    const currentRow = find === null || find.match === null ? null : rowKeyForItem(rows, find.match.item);
+
+    // Find (T8): mark every occurrence on screen, the current one apart.
+    const findQuery = find === null ? '' : find.query.trim().toLowerCase();
+    const findMatch = find?.match ?? null;
+    useEffect(() => {
+        const api = highlightApi();
+        const element = scroller.current;
+        if (api === null || element === null) return;
+        if (findQuery === '') {
+            api.registry.delete(FIND_HIGHLIGHT);
+            api.registry.delete(FIND_CURRENT_HIGHLIGHT);
+            return;
+        }
+        const all = textRanges(element, findQuery);
+        let current: Range | undefined;
+        if (findMatch !== null && currentRow !== null) {
+            const row = rowWithKey(element, currentRow);
+            const inRow = row === null ? [] : textRanges(row, findQuery);
+            current = inRow[Math.min(findMatch.occurrence, inRow.length - 1)];
+        }
+        const others = current === undefined ? all : all.filter((range) => !(range.startContainer === current.startContainer && range.startOffset === current.startOffset));
+        api.registry.set(FIND_HIGHLIGHT, new api.Highlight(...others));
+        if (current !== undefined) api.registry.set(FIND_CURRENT_HIGHLIGHT, new api.Highlight(current));
+        else api.registry.delete(FIND_CURRENT_HIGHLIGHT);
+    }, [findQuery, findMatch, currentRow, rows, range.start, range.end, open]);
+    useEffect(
+        () => () => {
+            const api = highlightApi();
+            api?.registry.delete(FIND_HIGHLIGHT);
+            api?.registry.delete(FIND_CURRENT_HIGHLIGHT);
+        },
+        []
+    );
+
+    /*
+     * Text size (T8, §5.6): two fingers pinching the list scale its type live, from the size it had
+     * when they landed, and the size they end on is handed to the view to keep. One finger is the
+     * list's own scroll; `touch-action: pan-y` keeps the browser from zooming the page instead.
+     */
+    const [pinchSize, setPinchSize] = useState<number | null>(null);
+    const pinch = useRef<{ readonly distance: number; readonly size: number; last: number } | null>(null);
+    const onPinchTextSize = useRef(props.onPinchTextSize);
+    onPinchTextSize.current = props.onPinchTextSize;
+    const baseSize = props.textSize ?? CHAT_TEXT_PX;
+    const shownSize = pinchSize ?? baseSize;
 
     // Reaching the top mounts the page above; a button does the same where there is no observer.
     const topSentinel = useRef<HTMLDivElement | null>(null);
@@ -281,17 +456,20 @@ export function ChatList(props: ChatListProps): ReactElement {
     }, [props.items, pending, props.agent]);
 
     const style = {
-        [CHAT_TEXT_VAR]: `${String(props.textSize ?? CHAT_TEXT_PX)}px`,
+        [CHAT_TEXT_VAR]: `${String(shownSize)}px`,
         overflowAnchor: 'none',
         WebkitOverflowScrolling: 'touch',
+        touchAction: props.onPinchTextSize === undefined ? undefined : 'pan-y',
         color: chatStyle.text
     } as CSSProperties;
+    const selectStyle: CSSProperties | undefined = selecting ? ({ userSelect: 'text', WebkitUserSelect: 'text', WebkitTouchCallout: 'default' } as CSSProperties) : undefined;
 
     return (
         <ChatActionsProvider actions={props.actions}>
             <ChatFullPartsProvider parts={props.fullParts}>
             <ChatClockProvider clock={clock}>
                 <style>{CHAT_MOTION_CSS}</style>
+                {find === null ? null : <style>{CHAT_FIND_CSS}</style>}
                 <div className="relative h-full min-h-0">
                 <div
                     ref={scroller}
@@ -300,8 +478,34 @@ export function ChatList(props: ChatListProps): ReactElement {
                     data-rows={rows.length}
                     data-mounted-start={range.start}
                     data-mounted-end={range.end}
+                    data-text-size={shownSize}
+                    data-selecting={selecting ? 'true' : undefined}
                     className="h-full min-h-0 overflow-x-hidden overflow-y-auto overscroll-contain"
                     style={style}
+                    onTouchStart={(event) => {
+                        if (onPinchTextSize.current === undefined || event.touches.length !== 2) return;
+                        const distance = touchDistance(event.touches);
+                        if (distance > 0) pinch.current = { distance, size: shownSize, last: shownSize };
+                    }}
+                    onTouchMove={(event) => {
+                        const held = pinch.current;
+                        if (held === null || event.touches.length !== 2) return;
+                        const next = clampChatTextSize(held.size * (touchDistance(event.touches) / held.distance));
+                        if (next === held.last) return;
+                        held.last = next;
+                        setPinchSize(next);
+                    }}
+                    onTouchEnd={(event) => {
+                        const held = pinch.current;
+                        if (held === null || event.touches.length >= 2) return;
+                        pinch.current = null;
+                        if (held.last !== held.size) onPinchTextSize.current?.(held.last);
+                        setPinchSize(null);
+                    }}
+                    onTouchCancel={() => {
+                        pinch.current = null;
+                        setPinchSize(null);
+                    }}
                     onScroll={(event) => {
                         const element = event.currentTarget;
                         // The reader's scroll notes their place; the list's own echo keeps the row it held.
@@ -318,6 +522,7 @@ export function ChatList(props: ChatListProps): ReactElement {
                         aria-label={`Chat with ${agentWord(props.agent)}`}
                         // The padding is keep-place.ts's LIST_PAD_PX, and where the list makes room.
                         className="flex min-h-full flex-col gap-[9px] px-[14px] pt-[10px] pb-[10px]"
+                        style={selectStyle}
                     >
                         <div aria-hidden data-list-spacer className="mt-auto" />
                         {range.start > 0 ? (
@@ -349,7 +554,7 @@ export function ChatList(props: ChatListProps): ReactElement {
                             </div>
                         ) : null}
                         {mounted.map((row, index) => (
-                            <ChatRowFrame key={row.key} row={row}>
+                            <ChatRowFrame key={row.key} row={row} current={row.key === currentRow}>
                                 {/* The dock's unconfirmed messages go before a trailing working row. */}
                                 {index === mounted.length - 1 && row.kind === 'working' && range.end === rows.length ? <SendBubbles sends={sends} /> : null}
                                 <ChatRowView row={row} agent={props.agent} open={open} onToggle={onToggle} workingSince={props.workingSince ?? null} />
@@ -392,13 +597,20 @@ export function ChatList(props: ChatListProps): ReactElement {
 
 const NO_SENDS: readonly ChatSend[] = [];
 
-function ChatRowFrame(props: { readonly row: ChatRow; readonly children: ReactNode }): ReactElement {
+function ChatRowFrame(props: { readonly row: ChatRow; readonly current: boolean; readonly children: ReactNode }): ReactElement {
     return (
         <div
             data-row-key={props.row.key}
             data-row-kind={props.row.kind}
+            data-find-current={props.current ? 'true' : undefined}
             className="flex min-w-0 flex-col"
-            style={{ contentVisibility: 'auto', containIntrinsicSize: `auto ${String(ROW_HEIGHT_GUESS[props.row.kind])}px` } as CSSProperties}
+            style={
+                {
+                    contentVisibility: 'auto',
+                    containIntrinsicSize: `auto ${String(ROW_HEIGHT_GUESS[props.row.kind])}px`,
+                    ...(props.current ? { borderRadius: 10, boxShadow: `0 0 0 2px ${chatStyle.findRing}` } : {})
+                } as CSSProperties
+            }
         >
             {props.children}
         </div>

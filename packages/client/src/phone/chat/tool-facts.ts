@@ -266,11 +266,13 @@ function doneFact(item: ToolItem): ToolFact | null {
             return { kind: 'text', text: matches ? plural(lines, 'match', 'matches') : plural(lines, 'file'), tone: 'plain' };
         }
         case 'agent': {
+            // §5.2: "Agent: Explore the rotation code · Explore · 41 steps · 2m".
             const steps = item.subagent?.steps ?? null;
-            const words = [steps === null ? null : plural(steps, 'step'), item.durationMs === null ? null : formatDuration(item.durationMs)].filter(
+            const words = [subagentType(item), steps === null ? null : plural(steps, 'step'), item.durationMs === null ? null : formatDuration(item.durationMs)].filter(
                 (word): word is string => word !== null
             );
-            return words.length === 0 ? null : { kind: 'text', text: words.join(' · '), tone: 'plain' };
+            if (words.length === 0) return failed ? { kind: 'text', text: 'failed', tone: 'error' } : null;
+            return { kind: 'text', text: words.join(' · '), tone: failed ? 'error' : 'plain' };
         }
         case 'fetch':
         case 'question':
@@ -278,6 +280,29 @@ function doneFact(item: ToolItem): ToolFact | null {
         case 'other':
             return failed ? { kind: 'text', text: 'failed', tone: 'error' } : null;
     }
+}
+
+/** Subagent types that say nothing a row's summary does not ("Agent: …" already says it is one). */
+const GENERIC_SUBAGENT_TYPES: ReadonlySet<string> = new Set(['general-purpose', 'subagent', 'agent', 'default']);
+
+/** The subagent's kind as a row shows it ("Explore"), or null when it is the generic one. */
+export function subagentType(item: Pick<ToolItem, 'subagent'>): string | null {
+    const type = item.subagent?.type.trim() ?? '';
+    return type === '' || GENERIC_SUBAGENT_TYPES.has(type.toLowerCase()) ? null : type;
+}
+
+/**
+ * What a finished subagent reported, as one line under its row (§5.2, T8: "the parent row shows the
+ * subagent's summary and status"): the first line of its result that says something. Null while it
+ * runs, when it failed (the error line says why), and when it reported nothing.
+ */
+export function subagentReport(item: ToolItem): string | null {
+    if (item.tool !== 'agent' || item.status !== 'ok' || item.output === undefined) return null;
+    for (const raw of item.output.head.split('\n')) {
+        const line = raw.replace(/^[#>*\-\s]+/, '').trim();
+        if (line !== '' && !/^[`~]{3}/.test(line)) return line.length > 200 ? `${line.slice(0, 199)}…` : line;
+    }
+    return null;
 }
 
 // ── Icons and words ──────────────────────────────────────────────────────────────────────
@@ -346,8 +371,19 @@ export function toolKindWord(item: Pick<ToolItem, 'tool' | 'name'>): string {
 /** What opening a row shows, for its name and for whether it opens at all. */
 export type ToolOpens = 'diff' | 'output' | 'input' | 'subagent' | null;
 
+/**
+ * The thread a subagent row opens: the one its result named, or (T8) for Claude's Agent call still
+ * running, the call's own id, which the daemon resolves through the subagent's `.meta.json`
+ * (`daemon/src/transcripts/threads.ts`). Null when the row opens no chat.
+ */
+export function subagentThread(item: ToolItem): string | null {
+    if (item.subagent !== undefined) return item.subagent.thread;
+    if (item.tool === 'agent' && (item.name === 'Agent' || item.name === 'Task') && (item.status === 'running' || item.status === 'pending-permission') && /^[A-Za-z0-9_-]{1,64}$/.test(item.id)) return item.id;
+    return null;
+}
+
 export function toolOpens(item: ToolItem): ToolOpens {
-    if (item.subagent !== undefined) return 'subagent';
+    if (subagentThread(item) !== null) return 'subagent';
     if (item.diff !== undefined) return 'diff';
     if (item.output !== undefined && (item.output.head !== '' || item.output.tail !== null)) return 'output';
     if (item.command !== undefined && item.command !== '') return 'input';

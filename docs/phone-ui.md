@@ -61,8 +61,11 @@ one sheet, always on top, with at most one picker over that sheet.
   pane, not the session.
 - **Chat and Terminal are places, not entries** ([Chat](#chat)): the header's toggle switches
   between them and pushes nothing, so Back from either leaves the session. What Chat opens on top
-  of itself is an entry: the image viewer (`lightbox`, naming the pane whose chat opened it), so
-  the system's Back closes the picture and leaves the chat where it was.
+  of itself is an entry: the image viewer (`lightbox`, naming the chat that opened it: the pane's
+  `host/pane`, or a subagent's `host/pane#thread`), so the system's Back closes the picture and
+  leaves the chat where it was; and a subagent's chat (`chat-thread`, T8), one entry per level, so
+  Back returns to the chat that opened it. Both go when the session shows another pane or leaves
+  Chat.
 - **Text view.** The same: an entry right above the session, opened from the pane's actions (Find…,
   Select text), so Back returns to the terminal. It names the pane it reads and ends when the
   session shows another, and it is never remembered ([Reading the
@@ -207,9 +210,10 @@ while its host's link stays up: a host that says hello again starts afresh.
 
 **The gap.** Events are live. One sent before this page connected is gone, and the daemon keeps no
 history of them, so a turn that ended before the phone looked has no `lastAssistantMessage` on the
-phone: its kind is read off the screen and its Finished card shows the screen's last lines instead.
-Closing it needs the daemon to keep the last event per pane (or the Chat view's transcript read,
-D3).
+phone: its kind is read off the screen. Its Finished card's words come from the agent's transcript
+instead (C10, phase 2 task T8, `inbox/transcript-reply.ts`): one `transcript-window` of the newest
+turn, and its last agent text; only a pane with no transcript, or one with no reply in reach,
+falls back to the screen's last lines.
 
 ### Counts, order and how long
 
@@ -247,9 +251,11 @@ visible.
     prompt's default filled); any other question is the same row with Open.
   - **error**: the agent's message, and Open.
 - **Finished** (`inbox/FinishedCard.tsx`): the agent's last message clamped to three lines (the
-  Stop's `lastAssistantMessage`, else the screen's last lines), how long it worked when the phone
-  saw the Stop, and a "Reply to Claude" field-button that opens the session with the composer
-  focused.
+  Stop's `lastAssistantMessage`; when this page heard no Stop with words, the transcript's last
+  agent text, C10, one `transcript-window` of the newest turn per pane and run, paging back at most
+  twice; else the screen's last lines; `data-excerpt-source` says `agent`, `transcript` or
+  `screen`), how long it worked when the phone saw the Stop, and a "Reply to Claude" field-button
+  that opens the session with the composer focused.
 - **Working**: a row per running pane with a breathing dot (still under reduced motion), its task
   (`naming.ts`) and how long it has run.
 - **All clear** when nothing needs the person; with nothing finished or working either, the five
@@ -1032,9 +1038,9 @@ or shell, and for no other kind:
 
 **The view toggle came back with Chat in phase 2** ([Chat](#chat)): Chat is a place you stay, so
 an agent pane with a transcript has a Chat and Terminal toggle again, and Text stays a mode of the
-pane's actions over either place. Over Chat, Find… and Select text open the Text view of the
-terminal's screen as before (it reads with `pane-capture`, so it mounts no terminal under Chat
-either); Copy last output copies the agent's last reply instead.
+pane's actions over the terminal. Over Chat the three act on the chat itself (T8, §5.1): Find…
+searches the chat's items, Copy last output copies the agent's last reply, and Select text makes
+the chat's own words selectable ([Chat](#chat)); none of them mounts a terminal.
 
 ## The Text view
 
@@ -1150,9 +1156,12 @@ the session uses them.
 - **Raw keys go through Terminal.** ⌨, the tray's Keys and a tap on the terminal show the terminal
   in raw mode without changing the remembered place (the toggle says Terminal meanwhile); Done
   goes back to Chat. From Chat the engine is not mounted when ⌨ is tapped, so its textarea does
-  not exist inside the tap: the terminal attaches and its engine takes the caret as it opens, which
-  raises a keyboard where the platform allows a focus after the tap (not iOS); the key bar's Show,
-  or a tap on the terminal, raises it otherwise.
+  not exist inside the tap, and iOS raises a keyboard only for a focus made inside one. So the tap
+  focuses a hidden text field of the shell's own (`session/keyboard-proxy.tsx`, T8), which raises
+  the keyboard, and the field hands the caret to the engine's textarea as soon as the pane's
+  renderer registers (iOS keeps a keyboard up while focus moves between text fields); anything
+  typed meanwhile follows as a paste, and with no engine within 4 s the field lets go. Where the
+  engine is already there, the caret goes straight to it. To be confirmed on an iPhone.
 - **"Watch in Terminal"** (C8, the working row's link, and the empty states' Show the terminal)
   shows the terminal for this visit to the pane, without changing what is remembered.
 - **Reading** (`chat/use-chat-feed.ts`, `chat/feed.ts`): `transcript-window`, then
@@ -1211,6 +1220,49 @@ the session uses them.
   it; it is let go when the session shows another pane. The arrow keys and hidden Previous and
   Next buttons do what a swipe does; reduced motion turns off the easing.
 - **Copy last output** in Chat copies the agent's last reply, inside the tap.
+- **Find in Chat** (T8, `chat/find.ts`). Find… in ⋯ opens a Find bar under the chat, its field
+  focused inside the tap. It searches what the phone holds: prompts, the agent's text as the
+  reader sees it (its rendered HTML as text, so `**word**` is found by "word"), thinking with
+  words, each tool's folded line, its command, its loaded output (or all of it once Show all
+  fetched it), a loaded diff's lines, notices and their detail, and other agents' messages,
+  case-insensitively, counting every occurrence ("3 of 17"). It starts on the newest match; ⌃ and
+  ⌄ (and Return, Shift-Return) step round the ends. The list brings the match on screen: it opens
+  the fold that holds it (a turn's Worked fold, the newest turn's earlier steps) and the row itself
+  for an output, a command, a diff or thinking, mounts the run around it, scrolls it to the middle
+  and rings it; the words are marked with the CSS Custom Highlight API where the browser has it,
+  so the rows' DOM is never touched. "Earlier" pages back, a page at a time, until the part read
+  holds an older match or the conversation starts. Done or Escape closes it.
+- **Select text over Chat** (T8). Select text in ⋯ makes every word of the chat selectable with
+  the system's handles, and stops taps opening folds, rows, pictures or subagents while it lasts;
+  a bar under the chat offers Copy all (the loaded chat as plain text, `chat/plain-text.ts`: who
+  said what, each tool as its line, thinking left out) and Done.
+- **Text size** (§5.6, T8, `chat/text-size.ts`). Chat's own, kept on the phone as
+  `kelpi.phone.chat-size` the way the terminal's pinch size is (one number for the phone, read
+  through `useSyncExternalStore`, another window's change arriving by the `storage` event):
+  "Chat text size" in ⋯ steps it with A− and A+ without closing the sheet, and two fingers on the
+  chat pinch it live, kept when they lift (`touch-action: pan-y` keeps the browser from zooming
+  the page). Steps from 12 px to 30 px, 200% of the default 15; every part scales from
+  `--kelpi-chat-text`.
+- **Subagent chats** (§5.2 "Subagents", T8, `chat/PhoneChatThreadScreen.tsx`). An Agent row whose
+  subagent's thread is known (Claude's Agent call once its result names its agent id; Codex's
+  `spawn_agent` from its `SubAgentActivity`) says the subagent's kind, steps and time on the right
+  ("Explore · 41 steps · 2m"), the first line of its report under it once it finished, and its
+  chevron pushes that subagent's chat: the `chat-thread` entry, over the whole session. It is the
+  same view with the subagent's `thread` on every verb (`transcript-window`, `-follow`, `-item`,
+  the image route; the daemon finds the file beside the pane's transcript, T4), read only (no
+  dock, no bubbles of the dock's, no waiting card), under a header that says "Explore · subagent"
+  and the parent row's summary and status, live from the pane's chat as it follows ("Working ·
+  1m 12s", "Finished · 3 steps · 1m 35s", "Failed", "Stopped"). The pane's chat stays mounted and
+  following under it, so ‹ (or the system's Back) returns to it exactly where it was. A running
+  Claude subagent opens too: the parent's file names its agent only in the result, so the row
+  asks for the thread by its Agent call id (`toolu_…`), which the daemon resolves through the
+  subagent's `agent-<id>.meta.json` (`toolUseId`) in the session's own `subagents` folder. An older
+  Codex child, which names its parent only in `source.subagent.thread_spawn`, is accepted too.
+- **Notices** (§5.2): centred, dim and small ("Context compacted · 182k to 31k tokens" with Show
+  summary, "New conversation" between rules, "Stopped by you", a background task's line); an API
+  error in red; a slash command as a chip; an away summary as a card titled "While you were away"
+  whose body is the recap, a long one cut with Show more. Another agent's message is a left bubble
+  with its name.
 - **The wire** is one file, `chat/ws-transport.ts`, typed by `@kelpi/protocol`'s `transcript.ts`
   (socket-handlers.md §15): `TranscriptWindowReply`, `TranscriptFollowReply`,
   `TranscriptAppendedMessage` and `TranscriptItemReply` over T1's `ChatItem` and `Diff`, the verbs
@@ -1238,10 +1290,12 @@ the session uses them.
   through T1's normaliser (`t1-claude`, `t1-codex`, kept as `chat/lab/t1-scenes.json` and checked
   against the normaliser by `chat/t1-scenes.test.ts`); `&chat-lab-live=1` replays the last turn a
   step a second.
-- **Not yet** (later tasks, hooks in `ChatActions`): file cards opening viewers (`onOpenFile`, T6,
-  C5), the image pane (`onOpenImagePane`), attachments and the composer's `+` (T7), a subagent's
-  chat (`onOpenSubagent`, T8), Find over the chat's own items (today Find… reads the terminal's
-  screen), the text size's A− and A+ (T8).
+- **Paging** asks the daemon for the wire's twenty turns a page (`CHAT_PAGE_TURNS`; items still
+  capped at 200), the first window two. Two at a time made a chat of short turns (a peer's
+  message is a turn of its own) one round trip per handful of rows. The audit's `phone-chat-perf`
+  records the costs under CDP CPU throttling 4x: a 5,200-item chat and a 100 MB transcript.
+- **Not yet** (other tasks, hooks in `ChatActions`): file cards opening viewers (`onOpenFile`, T6,
+  C5), the image pane (`onOpenImagePane`), attachments and the composer's `+` (T7).
 
 ## Chat parts
 

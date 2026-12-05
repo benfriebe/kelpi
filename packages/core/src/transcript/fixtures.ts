@@ -904,6 +904,333 @@ export class CodexRolloutBuilder {
         return callId;
     }
 
+    // The older format, T8: the shapes of the structural survey's rollouts without items (0.110
+    // to 0.147, review threads to 0.153, subagent threads before 0.150), and the oldest
+    // releases' `shell` and `local_shell_call`. No older record has an `ordinal`, so build these
+    // with `{ ordinals: false }`.
+
+    private callId(): string {
+        return `call_${this.seed}${hex(++this.counter, 20)}`;
+    }
+
+    /**
+     * An older subagent thread's `session_meta`: no `session_id` and no top-level
+     * `parent_thread_id`, the parent named only in `source.subagent.thread_spawn`.
+     */
+    legacySubagentMeta(parentThreadId: string, nickname: string, role: string | null = null): this {
+        return this.record('session_meta', {
+            id: this.threadId,
+            timestamp: new Date(this.clock).toISOString(),
+            cwd: this.cwd,
+            originator: 'codex-tui',
+            cli_version: this.version,
+            source: { subagent: { thread_spawn: { parent_thread_id: parentThreadId, depth: 1, agent_nickname: nickname, agent_role: role } } },
+            model_provider: 'openai',
+            base_instructions: { text: filler(512, 'instruction') },
+            git: { branch: 'main' }
+        });
+    }
+
+    /** Context Codex injects as user messages for the model: AGENTS.md and the environment. */
+    legacyInjected(): this {
+        this.record('response_item', { type: 'message', role: 'user', content: [{ type: 'input_text', text: '# AGENTS.md instructions for /Users/drover/paddock-map\n\n<INSTRUCTIONS>\nKeep the gates shut.\n</INSTRUCTIONS>' }] });
+        return this.record('response_item', { type: 'message', role: 'user', content: [{ type: 'input_text', text: '<environment_context>\n  <cwd>/Users/drover/paddock-map</cwd>\n</environment_context>' }] });
+    }
+
+    /** Your prompt as the older files write it: the model's copy first, then the `user_message` event. */
+    legacyPrompt(text: string): this {
+        this.tick(500);
+        this.record('response_item', { type: 'message', role: 'user', content: [{ type: 'input_text', text }] });
+        return this.record('event_msg', { type: 'user_message', message: text, images: [], local_images: [], text_elements: [] });
+    }
+
+    /** The oldest files' prompt: a `response_item` user message and nothing else. */
+    legacyResponsePrompt(text: string, images: readonly Uint8Array[] = []): this {
+        this.tick(500);
+        return this.record('response_item', {
+            type: 'message',
+            role: 'user',
+            content: [{ type: 'input_text', text }, ...images.map((png) => ({ type: 'input_image', image_url: `data:image/png;base64,${b64(png)}` }))]
+        });
+    }
+
+    /**
+     * A reply: the `agent_message` event with its `response_item` twin after it (as nearly
+     * always), before it, or with none (some subagent replies).
+     */
+    legacyAgentMessage(text: string, options: { readonly phase?: 'commentary' | 'final_answer'; readonly twin?: 'after' | 'before' | 'none' } = {}): this {
+        this.tick(800);
+        const phase = options.phase ?? 'commentary';
+        const twin = options.twin ?? 'after';
+        if (twin === 'before') this.legacyResponseMessage(text, phase);
+        this.record('event_msg', { type: 'agent_message', message: text, phase, memory_citation: null });
+        if (twin === 'after') this.legacyResponseMessage(text, phase);
+        return this;
+    }
+
+    /** A `response_item` assistant message with no id and no event beside it (the oldest files). */
+    legacyResponseMessage(text: string, phase: 'commentary' | 'final_answer' = 'commentary'): this {
+        return this.record('response_item', { type: 'message', role: 'assistant', content: [{ type: 'output_text', text }], phase });
+    }
+
+    /** A `reasoning` record with no id. Its summary was empty in every older file surveyed. */
+    legacyReasoning(summary: readonly string[] = []): this {
+        this.tick(1500);
+        return this.record('response_item', { type: 'reasoning', summary: summary.map((text) => ({ type: 'summary_text', text })), content: null, encrypted_content: filler(200, 'enc') });
+    }
+
+    /** A unified-exec result: its header of labelled lines, then `Output:` and the text. */
+    private execResult(output: string, ms: number, exit: { readonly exitCode: number } | { readonly session: number }, command?: string): string {
+        const lines: string[] = [];
+        if (command !== undefined) lines.push(`Command: ${command}`);
+        lines.push(`Chunk ID: ${hex(this.counter * 7919, 6)}`);
+        lines.push(`Wall time: ${(ms / 1000).toFixed(4)} seconds`);
+        lines.push('exitCode' in exit ? `Process exited with code ${exit.exitCode}` : `Process running with session ID ${exit.session}`);
+        lines.push(`Original token count: ${Math.ceil(output.length / 4)}`);
+        lines.push('Output:');
+        return `${lines.join('\n')}\n${output}`;
+    }
+
+    /**
+     * An `exec_command` call and its output. Its `exec_command_end` (with `parsed_cmd`) comes
+     * before the output, after it, or not at all (0.130 on, and every subagent thread).
+     */
+    legacyExecCommand(
+        cmd: string,
+        output: string,
+        options: { readonly exitCode?: number; readonly parsed?: readonly Record<string, unknown>[]; readonly end?: 'before' | 'after' | 'none'; readonly durationMs?: number; readonly commandHeader?: boolean } = {}
+    ): string {
+        this.tick(300);
+        const callId = this.callId();
+        const exitCode = options.exitCode ?? 0;
+        const ms = options.durationMs ?? 900;
+        const end = options.end ?? 'before';
+        this.record('response_item', { type: 'function_call', name: 'exec_command', arguments: JSON.stringify({ cmd, workdir: this.cwd, yield_time_ms: 10000, max_output_tokens: 6000 }), call_id: callId });
+        this.tick(ms);
+        const ended = (): void => {
+            this.record('event_msg', {
+                type: 'exec_command_end',
+                call_id: callId,
+                process_id: String(5000 + this.counter),
+                turn_id: this.turnId,
+                command: ['/bin/zsh', '-lc', cmd],
+                cwd: this.cwd,
+                parsed_cmd: options.parsed ?? [{ type: 'unknown', cmd }],
+                source: 'unified_exec_startup',
+                stdout: output,
+                stderr: '',
+                aggregated_output: output,
+                exit_code: exitCode,
+                duration: { secs: Math.floor(ms / 1000), nanos: (ms % 1000) * 1e6 },
+                formatted_output: output,
+                status: exitCode === 0 ? 'completed' : 'failed'
+            });
+        };
+        if (end === 'before') ended();
+        this.record('response_item', { type: 'function_call_output', call_id: callId, output: this.execResult(output, ms, { exitCode }, options.commandHeader === true ? cmd : undefined) });
+        if (end === 'after') ended();
+        return callId;
+    }
+
+    /** An `exec_command` still running when it answers: its session is polled by `write_stdin`. */
+    legacyRunningExec(cmd: string, firstOutput: string): { readonly callId: string; readonly session: number } {
+        this.tick(300);
+        const callId = this.callId();
+        const session = 70_000 + this.counter;
+        this.record('response_item', { type: 'function_call', name: 'exec_command', arguments: JSON.stringify({ cmd, workdir: this.cwd, yield_time_ms: 10000, max_output_tokens: 6000 }), call_id: callId });
+        this.tick(10_000);
+        this.record('response_item', { type: 'function_call_output', call_id: callId, output: this.execResult(firstOutput, 10_000, { session }) });
+        return { callId, session };
+    }
+
+    /** A `write_stdin` poll of a running session: still running (`exitCode` null) or ended. */
+    legacyWriteStdin(session: number, output: string, exitCode: number | null = null): string {
+        this.tick(300);
+        const callId = this.callId();
+        this.record('response_item', { type: 'function_call', name: 'write_stdin', arguments: JSON.stringify({ session_id: session, chars: '', yield_time_ms: 30000, max_output_tokens: 6000 }), call_id: callId });
+        this.tick(5000);
+        this.record('response_item', { type: 'function_call_output', call_id: callId, output: this.execResult(output, 5000, exitCode === null ? { session } : { exitCode }) });
+        return callId;
+    }
+
+    /** The oldest `shell` call: argv `command`, its output a JSON string with `metadata`. */
+    legacyShellCall(command: readonly string[], output: string, exitCode = 0, seconds = 0.4): string {
+        this.tick(300);
+        const callId = this.callId();
+        this.record('response_item', { type: 'function_call', name: 'shell', arguments: JSON.stringify({ command, workdir: this.cwd, timeout_ms: 120000 }), call_id: callId });
+        this.tick(Math.round(seconds * 1000));
+        this.record('response_item', { type: 'function_call_output', call_id: callId, output: JSON.stringify({ output, metadata: { exit_code: exitCode, duration_seconds: seconds } }) });
+        return callId;
+    }
+
+    /** The oldest `local_shell_call`: argv in `action.command`, its output as a function's. */
+    legacyLocalShellCall(command: readonly string[], output: string, exitCode = 0, seconds = 0.6): string {
+        this.tick(300);
+        const callId = this.callId();
+        this.record('response_item', { type: 'local_shell_call', id: this.id('lsh'), call_id: callId, status: 'completed', action: { type: 'exec', command, timeout_ms: 120000, working_directory: this.cwd, env: null, user: null } });
+        this.tick(Math.round(seconds * 1000));
+        this.record('response_item', { type: 'function_call_output', call_id: callId, output: JSON.stringify({ output, metadata: { exit_code: exitCode, duration_seconds: seconds } }) });
+        return callId;
+    }
+
+    /** The oldest releases' patch: `apply_patch` run through the `shell` tool. */
+    legacyShellApplyPatch(patch: string, exitCode = 0): string {
+        this.tick(300);
+        const callId = this.callId();
+        this.record('response_item', { type: 'function_call', name: 'shell', arguments: JSON.stringify({ command: ['apply_patch', patch], workdir: this.cwd }), call_id: callId });
+        this.tick(200);
+        this.record('response_item', { type: 'function_call_output', call_id: callId, output: JSON.stringify({ output: exitCode === 0 ? 'Done!' : 'Failed to find the lines to replace', metadata: { exit_code: exitCode, duration_seconds: 0.2 } }) });
+        return callId;
+    }
+
+    /**
+     * An `apply_patch` custom tool call, its `patch_apply_end` (whose `changes` are keyed by
+     * path in any order) and its output, as JSON with `metadata` or as `Exit code` text.
+     */
+    legacyApplyPatchEnd(patch: string, changes: Record<string, Record<string, unknown>>, options: { readonly success?: boolean; readonly output?: 'json' | 'text'; readonly end?: boolean } = {}): string {
+        this.tick(300);
+        const callId = this.callId();
+        const success = options.success ?? true;
+        this.record('response_item', { type: 'custom_tool_call', status: 'completed', call_id: callId, name: 'apply_patch', input: patch });
+        this.tick(400);
+        if (options.end !== false) {
+            this.record('event_msg', { type: 'patch_apply_end', call_id: callId, turn_id: this.turnId, stdout: success ? 'Success.' : '', stderr: success ? '' : 'The patch did not apply.', success, changes, status: success ? 'completed' : 'failed' });
+        }
+        const said = success ? 'Success. Updated the following files:\nM src/grazing.js' : 'The patch did not apply.';
+        const exitCode = success ? 0 : 1;
+        const output = options.output === 'text' ? `Exit code: ${exitCode}\nWall time: 0.1 seconds\nOutput:\n${said}` : JSON.stringify({ output: said, metadata: { exit_code: exitCode, duration_seconds: 0.1 } });
+        this.record('response_item', { type: 'custom_tool_call_output', call_id: callId, output });
+        return callId;
+    }
+
+    /** An MCP call: named bare with its server in `namespace`, an `mcp_tool_call_end`, the output. */
+    legacyMcpCall(server: string, tool: string, args: Record<string, unknown>, text: string, isError = false): string {
+        this.tick(300);
+        const callId = this.callId();
+        this.record('response_item', { type: 'function_call', name: tool, namespace: `mcp__${server}__`, arguments: JSON.stringify(args), call_id: callId });
+        this.tick(700);
+        this.record('event_msg', { type: 'mcp_tool_call_end', call_id: callId, invocation: { server, tool, arguments: args }, duration: { secs: 0, nanos: 700_000_000 }, result: { Ok: { content: [{ type: 'text', text }], isError } } });
+        this.record('response_item', { type: 'function_call_output', call_id: callId, output: `Wall time: 0.7000 seconds\nOutput:\n${text}` });
+        return callId;
+    }
+
+    /** A web search: the `web_search_end` event, then the `web_search_call`, sharing no id. */
+    legacyWebSearch(action: { readonly type: 'search'; readonly query: string } | { readonly type: 'open_page'; readonly url: string }): this {
+        this.tick(1500);
+        this.record('event_msg', { type: 'web_search_end', call_id: `ws_${this.seed}${hex(++this.counter, 20)}`, query: action.type === 'search' ? action.query : '', action });
+        return this.record('response_item', { type: 'web_search_call', status: 'completed', action });
+    }
+
+    /** `view_image`: the call, a `view_image_tool_call` event naming the file, the picture as output. */
+    legacyViewImage(path: string, png: Uint8Array): string {
+        this.tick(300);
+        const callId = this.callId();
+        this.record('response_item', { type: 'function_call', name: 'view_image', arguments: JSON.stringify({ path }), call_id: callId });
+        this.tick(100);
+        this.record('event_msg', { type: 'view_image_tool_call', call_id: callId, path });
+        this.record('response_item', { type: 'function_call_output', call_id: callId, output: [{ type: 'input_image', image_url: `data:image/png;base64,${b64(png)}`, detail: 'auto' }] });
+        return callId;
+    }
+
+    /**
+     * `spawn_agent` as the older parents write it: the call (`agent_type`, `message`), a
+     * `collab_agent_spawn_end` naming the new thread, then the output `{agent_id, nickname}`.
+     */
+    legacySpawnAgent(message: string, agentType: string | null = 'explorer', nickname = 'Kelpie', options: { readonly end?: boolean } = {}): { readonly callId: string; readonly thread: string } {
+        this.tick(400);
+        const callId = this.callId();
+        const thread = `${seedHex(`${this.seed}sub`)}-${hex(this.counter, 4)}-7000-8000-${hex(this.counter, 12)}`;
+        this.record('response_item', { type: 'function_call', name: 'spawn_agent', arguments: JSON.stringify(agentType === null ? { message } : { agent_type: agentType, message }), call_id: callId });
+        this.tick(800);
+        if (options.end !== false) {
+            this.record('event_msg', {
+                type: 'collab_agent_spawn_end',
+                call_id: callId,
+                sender_thread_id: this.threadId,
+                new_thread_id: thread,
+                new_agent_nickname: nickname,
+                new_agent_role: agentType,
+                prompt: message,
+                model: 'gpt-5',
+                reasoning_effort: 'medium',
+                status: 'pending_init'
+            });
+        }
+        this.record('response_item', { type: 'function_call_output', call_id: callId, output: JSON.stringify({ agent_id: thread, nickname }) });
+        return { callId, thread };
+    }
+
+    /** A `spawn_agent` Codex refused: a plain-text answer and no end event. */
+    legacySpawnRefused(message: string): string {
+        this.tick(400);
+        const callId = this.callId();
+        this.record('response_item', { type: 'function_call', name: 'spawn_agent', arguments: JSON.stringify({ fork_context: true, agent_type: 'explorer', message }), call_id: callId });
+        this.tick(100);
+        this.record('response_item', { type: 'function_call_output', call_id: callId, output: 'Spawn refused: the paddock already has its helpers.\nTry again later.' });
+        return callId;
+    }
+
+    /** `wait_agent`, its `collab_waiting_end`, its output `{status, timed_out}`. */
+    legacyWaitAgent(threads: readonly string[]): string {
+        this.tick(400);
+        const callId = this.callId();
+        this.record('response_item', { type: 'function_call', name: 'wait_agent', arguments: JSON.stringify({ targets: threads, timeout_ms: 30000 }), call_id: callId });
+        this.tick(5000);
+        const statuses = Object.fromEntries(threads.map((t) => [t, { completed: 'The north gate latch is loose.' }]));
+        this.record('event_msg', { type: 'collab_waiting_end', call_id: callId, sender_thread_id: this.threadId, agent_statuses: threads.map((t) => ({ thread_id: t, agent_nickname: 'Kelpie', agent_role: 'explorer', status: { completed: 'The north gate latch is loose.' } })), statuses });
+        this.record('response_item', { type: 'function_call_output', call_id: callId, output: JSON.stringify({ status: statuses, timed_out: false }) });
+        return callId;
+    }
+
+    /** `close_agent`, its `collab_close_end`, its output `{previous_status}`. */
+    legacyCloseAgent(thread: string): string {
+        this.tick(400);
+        const callId = this.callId();
+        this.record('response_item', { type: 'function_call', name: 'close_agent', arguments: JSON.stringify({ target: thread }), call_id: callId });
+        this.tick(200);
+        this.record('event_msg', { type: 'collab_close_end', call_id: callId, sender_thread_id: this.threadId, receiver_thread_id: thread, receiver_agent_nickname: 'Kelpie', receiver_agent_role: 'explorer', status: { completed: 'Done.' } });
+        this.record('response_item', { type: 'function_call_output', call_id: callId, output: JSON.stringify({ previous_status: { completed: 'Done.' } }) });
+        return callId;
+    }
+
+    /** An `exec` script in a file without items (review threads): the call and its text output. */
+    legacyExecScript(output: string): string {
+        this.tick(300);
+        const callId = this.callId();
+        this.record('response_item', { type: 'custom_tool_call', id: this.id('ctc'), status: 'completed', call_id: callId, name: 'exec', input: 'const r = await tools.exec_command({ cmd: "git diff" });' });
+        this.tick(1200);
+        this.record('response_item', { type: 'custom_tool_call_output', call_id: callId, output: [{ type: 'input_text', text: output }] });
+        return callId;
+    }
+
+    legacyEnteredReview(): this {
+        this.tick(200);
+        return this.record('event_msg', { type: 'entered_review_mode', target: { type: 'uncommittedChanges' }, user_facing_hint: 'current changes' });
+    }
+
+    legacyExitedReview(): this {
+        this.tick(4000);
+        return this.record('event_msg', { type: 'exited_review_mode', review_output: { findings: [], overall_correctness: 'patch is correct', overall_explanation: 'The gates close.', overall_confidence_score: 0.8 } });
+    }
+
+    /** A turn the API failed. */
+    legacyError(message: string): this {
+        this.tick(300);
+        return this.record('event_msg', { type: 'error', message });
+    }
+
+    /** A broken stream Codex retries. */
+    legacyStreamError(message: string): this {
+        this.tick(300);
+        return this.record('event_msg', { type: 'stream_error', message });
+    }
+
+    /** An older `turn_aborted`, with its duration, for a reason (`interrupted` when you stopped it). */
+    legacyTurnAborted(reason = 'interrupted'): this {
+        this.tick(400);
+        return this.record('event_msg', { type: 'turn_aborted', turn_id: this.turnId, reason, completed_at: Math.floor(this.clock / 1000), duration_ms: this.clock - this.turnStartedAt });
+    }
+
     toString(): string {
         return this.lines.length === 0 ? '' : `${this.lines.join('\n')}\n`;
     }
@@ -1103,6 +1430,134 @@ export function codexScenario(): CodexRolloutBuilder {
     x.taskStarted();
     x.userMessage('Delete the old map');
     x.fileChange({ [`${ROOT}/old-map.js`]: { type: 'delete', content: 'export const map = 1;\n' } }, 'declined');
+    return x;
+}
+
+/** The patch the older scenarios apply, in Codex's patch grammar. */
+export const GRAZING_APPLY_PATCH = [
+    '*** Begin Patch',
+    '*** Update File: src/grazing.js',
+    '@@',
+    ' function feedOnOffer(paddock) {',
+    '-  return paddock.feed;',
+    '+  const label = paddock.name;',
+    '+  return { feed: paddock.feed, label };',
+    ' }',
+    '*** Add File: docs/rotation.md',
+    '+# Rotation',
+    '+',
+    '+North, then south.',
+    '*** End Patch'
+].join('\n');
+
+/**
+ * `patch_apply_end.changes` for `GRAZING_APPLY_PATCH`, keyed by path in the other order (a
+ * map, so the order is not the patch's), with the real line numbers the patch lacks.
+ */
+export const GRAZING_PATCH_CHANGES: Record<string, Record<string, unknown>> = {
+    [`${ROOT}/docs/rotation.md`]: { type: 'add', content: '# Rotation\n\nNorth, then south.\n' },
+    [`${ROOT}/src/grazing.js`]: {
+        type: 'update',
+        unified_diff: '@@ -40,3 +40,4 @@\n function feedOnOffer(paddock) {\n-  return paddock.feed;\n+  const label = paddock.name;\n+  return { feed: paddock.feed, label };\n }\n',
+        move_path: null
+    }
+};
+
+/**
+ * One older Codex rollout (0.122, no items, no ordinals) holding every older shape the survey
+ * found at least once, in an order a real session could have.
+ */
+export function codexLegacyScenario(): CodexRolloutBuilder {
+    const x = new CodexRolloutBuilder({ seed: 'o', version: '0.122.0', ordinals: false });
+    const png = paddockPng(64, 40);
+    x.sessionMeta();
+
+    // Turn 1: a read and a search from parsed_cmd, a failing test, a command polled to its end,
+    // a patch, an MCP call, the web, an image.
+    x.taskStarted();
+    x.legacyPrompt('Label each paddock on the grazing map');
+    x.legacyReasoning();
+    x.legacyAgentMessage('I will read the grazing code first.');
+    x.legacyExecCommand("sed -n '40,82p' src/grazing.js", outputLines(43, 'grazing'), {
+        parsed: [{ type: 'read', cmd: "sed -n '40,82p' src/grazing.js", name: 'grazing.js', path: 'src/grazing.js' }]
+    });
+    x.legacyExecCommand('rg -n feedOnOffer src', 'src/grazing.js:40:function feedOnOffer', {
+        parsed: [{ type: 'search', cmd: 'rg -n feedOnOffer src', query: 'feedOnOffer', path: 'src' }],
+        end: 'after'
+    });
+    x.legacyExecCommand('npm test', `${outputLines(20, 'test')}\nnot ok 21 - south paddock`, { exitCode: 1, end: 'none', durationMs: 12_000, commandHeader: true });
+    const build = x.legacyRunningExec('npm run build', 'building north paddock\n');
+    x.legacyWriteStdin(build.session, 'building south paddock\n');
+    x.legacyWriteStdin(build.session, 'built 2 paddocks\n', 0);
+    x.legacyApplyPatchEnd(GRAZING_APPLY_PATCH, GRAZING_PATCH_CHANGES);
+    x.legacyMcpCall('paddock_maps', 'get_layer', { layer: 'fences' }, 'Fence layer: 14 posts');
+    x.legacyWebSearch({ type: 'search', query: 'electric fence tensioner' });
+    x.legacyWebSearch({ type: 'open_page', url: 'https://www.example.org/fencing' });
+    x.legacyViewImage(`${ROOT}/assets/map-labels.png`, png);
+    x.legacyAgentMessage('Added the labels. One test fails on the south paddock.', { phase: 'final_answer' });
+    x.taskComplete('Added the labels.');
+
+    // Turn 2: a helper, a refused helper, a wait and a close, a review, retries, an interrupt.
+    x.taskStarted();
+    x.legacyPrompt('Ask a helper to check the gates, then review');
+    const helper = x.legacySpawnAgent('Check the north gate latch');
+    x.legacySpawnRefused('Check the south gate latch');
+    x.legacyWaitAgent([helper.thread]);
+    x.legacyCloseAgent(helper.thread);
+    x.legacyEnteredReview();
+    x.legacyExitedReview();
+    x.legacyStreamError('Reconnecting... 1/5');
+    x.legacyStreamError('Reconnecting... 2/5');
+    x.legacyAgentMessage('The north gate latch is loose.', { twin: 'before' });
+    x.legacyRunningExec('npm run watch', 'watching paddocks\n');
+    x.legacyTurnAborted();
+
+    // Turn 3: the API fails it.
+    x.taskStarted();
+    x.legacyPrompt('Publish the map');
+    x.legacyError('unexpected status 500: the paddock server is down');
+    x.taskComplete('');
+    return x;
+}
+
+/**
+ * An older subagent thread (thread_spawn, 0.130: no items, no `exec_command_end`), the child a
+ * parent's `legacySpawnAgent` row opens. Pass that row's thread as `threadId`.
+ */
+export function codexLegacySubagentScenario(parentThreadId: string, threadId?: string): CodexRolloutBuilder {
+    const x = new CodexRolloutBuilder({ seed: 's', version: '0.130.0', ordinals: false, ...(threadId !== undefined ? { threadId } : {}) });
+    x.legacySubagentMeta(parentThreadId, 'Kelpie', 'explorer');
+    x.taskStarted();
+    x.legacyPrompt('Check the north gate latch');
+    x.legacyReasoning();
+    x.legacyAgentMessage('Reading the gate code.');
+    x.legacyExecCommand('rg -n latch src', 'src/gates.js:12:  latch: "north"', { end: 'none' });
+    x.legacyExecCommand("sed -n '1,40p' src/gates.js", outputLines(40, 'gate'), { end: 'none' });
+    x.legacyAgentMessage('The latch spring is worn.', { twin: 'none' });
+    x.legacyAgentMessage('The north gate latch is loose.', { phase: 'final_answer' });
+    x.taskComplete('The north gate latch is loose.');
+    return x;
+}
+
+/**
+ * The oldest rollouts: no `event_msg` at all, so no `task_started`; a prompt is a
+ * `response_item` user message and starts its turn. `shell` and `local_shell_call` answer in
+ * JSON, and a patch runs through the shell.
+ */
+export function codexOldestScenario(): CodexRolloutBuilder {
+    const x = new CodexRolloutBuilder({ seed: 'v', version: '0.20.0', ordinals: false });
+    x.sessionMeta();
+    x.legacyInjected();
+    x.legacyResponsePrompt('Label each paddock on the grazing map', [paddockPng(32, 20)]);
+    x.legacyReasoning(['Find where paddocks are drawn.']);
+    x.legacyShellCall(['bash', '-lc', 'cat src/grazing.js'], outputLines(30, 'grazing'));
+    x.legacyLocalShellCall(['bash', '-lc', 'npm test'], 'not ok 1 - south paddock', 1);
+    x.legacyShellApplyPatch(GRAZING_APPLY_PATCH);
+    x.legacyResponseMessage('Added the labels.', 'final_answer');
+    x.legacyInjected();
+    x.legacyResponsePrompt('Now list the fences');
+    x.legacyShellCall(['bash', '-lc', 'ls fences'], 'north.js\nsouth.js');
+    x.legacyResponseMessage('Two fence files.', 'final_answer');
     return x;
 }
 

@@ -133,7 +133,18 @@ export const chatStyle = {
     pillText: phoneStyle.onAccent,
     pillShadow: phoneStyle.shadow,
     /** A message still on its way from the dock (§5.4): the bubble, quieter. */
-    sendingBubble: mix(tokens.accent, 18, BG)
+    sendingBubble: mix(tokens.accent, 18, BG),
+    /**
+     * Find in Chat (T8), as the Text view marks its matches: every occurrence washed with the
+     * accent, the current one filled with it, and its row ringed.
+     */
+    findMark: mix(tokens.accent, 30, 'transparent'),
+    findCurrent: phoneStyle.accentFill,
+    findCurrentText: phoneStyle.onAccent,
+    findRing: mix(tokens.accent, 70, BG),
+    /** The strips under the chat (Find, Select text), as the Text view's: sunken, with a well per button. */
+    barFill: phoneStyle.sunken,
+    barButton: phoneStyle.well
 } as const;
 
 /**

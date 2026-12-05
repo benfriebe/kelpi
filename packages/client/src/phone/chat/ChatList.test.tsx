@@ -202,7 +202,7 @@ describe('ChatList: the parts in place', () => {
         // Thinking, opened, shows its text.
         expect(view.getByRole('button', { name: 'Thought for 12s' }).getAttribute('aria-expanded')).toBe('true');
         // A subagent row pushes its chat rather than opening.
-        expect(view.getByRole('button', { name: /^Agent: Explore the rotation code, 41 steps · 2m\. Open the subagent's chat\.$/ }).getAttribute('aria-expanded')).toBeNull();
+        expect(view.getByRole('button', { name: /^Agent: Explore the rotation code, Explore · 41 steps · 2m\. Open the subagent's chat\.$/ }).getAttribute('aria-expanded')).toBeNull();
     });
 
     it('scales every part with the Chat text size (§5.6)', () => {

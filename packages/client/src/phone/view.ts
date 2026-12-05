@@ -43,6 +43,7 @@ import {
     navPicker,
     navScreen,
     navSheet,
+    navChatThread,
     navLightboxPane,
     navTextPane,
     navTruncated,
@@ -56,7 +57,9 @@ import {
     navWithoutPicker,
     navWithoutSheet,
     navWithoutText,
+    navWithChatThread,
     navWithLightbox,
+    navWithoutChatThreads,
     navWithoutLightbox,
     rootNav,
     SESSION_ENTRY,
@@ -138,6 +141,8 @@ export interface PhoneView {
     readonly textPane: string | null;
     /** The pane (`host/pane`) whose chat has its image viewer open (phase 2), or null. */
     readonly lightboxPane: string | null;
+    /** The subagent chat on screen over the session's Chat (phase 2, T8), or null. */
+    readonly chatThread: { readonly pane: string; readonly thread: string; readonly item: string } | null;
     readonly shownPaneID: string | null;
     readonly remote: PhoneRemoteSelection | null;
     selectRemote(selection: PhoneRemoteSelection | null): void;
@@ -163,6 +168,10 @@ export interface PhoneView {
     /** Chat's image viewer over `pane` (`host/pane`), one history entry, and closing it. */
     openLightbox(pane: string): void;
     closeLightbox(): void;
+    /** A subagent's chat over `pane`'s (`host/pane`) Chat, from its Agent row `item`; Back closes it. */
+    openChatThread(pane: string, thread: string, item: string): void;
+    /** Every subagent chat goes (the pane changed under them, or Chat went). */
+    closeChatThreads(): void;
     openSettings(): void;
 }
 
@@ -270,12 +279,22 @@ export function usePhoneView(options: UsePhoneViewOptions): PhoneView {
     const closeText = useCallback((): void => setNav(navWithoutText), []);
     const openLightbox = useCallback((pane: string): void => setNav((current) => navWithLightbox(current, pane)), []);
     const closeLightbox = useCallback((): void => setNav(navWithoutLightbox), []);
+    const openChatThread = useCallback((pane: string, thread: string, item: string): void => setNav((current) => navWithChatThread(current, pane, thread, item)), []);
+    const closeChatThreads = useCallback((): void => setNav(navWithoutChatThreads), []);
     const openSettings = useCallback((): void => setNav(navWithSettings), []);
 
     const shownPaneID = useMemo(() => resolveShownPane(focusedPaneID, paneOrder), [focusedPaneID, paneOrder]);
     const mode: PhoneViewMode = navInLayout(nav) ? 'layout' : 'pane';
     const textPane = navTextPane(nav);
     const lightboxPane = navLightboxPane(nav);
+    const threadEntry = navChatThread(nav);
+    const threadPane = threadEntry?.pane ?? null;
+    const threadID = threadEntry?.thread ?? null;
+    const threadItem = threadEntry?.item ?? null;
+    const chatThread = useMemo(
+        () => (threadPane === null || threadID === null || threadItem === null ? null : { pane: threadPane, thread: threadID, item: threadItem }),
+        [threadPane, threadID, threadItem]
+    );
 
     return useMemo(
         () => ({
@@ -288,6 +307,7 @@ export function usePhoneView(options: UsePhoneViewOptions): PhoneView {
             mode,
             textPane,
             lightboxPane,
+            chatThread,
             shownPaneID,
             remote,
             selectRemote: setRemote,
@@ -305,6 +325,8 @@ export function usePhoneView(options: UsePhoneViewOptions): PhoneView {
             closeText,
             openLightbox,
             closeLightbox,
+            openChatThread,
+            closeChatThreads,
             openSettings
         }),
         [
@@ -313,6 +335,7 @@ export function usePhoneView(options: UsePhoneViewOptions): PhoneView {
             mode,
             textPane,
             lightboxPane,
+            chatThread,
             shownPaneID,
             remote,
             selectRoot,
@@ -329,6 +352,8 @@ export function usePhoneView(options: UsePhoneViewOptions): PhoneView {
             closeText,
             openLightbox,
             closeLightbox,
+            openChatThread,
+            closeChatThreads,
             openSettings
         ]
     );

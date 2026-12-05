@@ -14,7 +14,11 @@ import { noteWaiting, resetWaitingClock, usePhoneAttention, type PhoneAttentionI
 import { usePhoneFleet } from '../fleet';
 import type { PhoneHostModel } from '../model';
 import { forgetPrompts, resetPrompts } from '../prompt-capture';
-import { fakeHost, type FakeWorkspace } from '../testing-hosts';
+import { createFakeChatTransport } from '../chat/fake-transport';
+import { Conversation } from '../chat/fixtures';
+import type { ChatTransport } from '../chat/transport';
+import { fakeHost, type FakePane, type FakeWorkspace } from '../testing-hosts';
+import { resetTranscriptReplies } from './transcript-reply';
 import { PhoneInbox, type PhoneOpenOptions } from './PhoneInbox';
 import { PHONE_INBOX_SEEN_KEY } from './seen';
 
@@ -95,6 +99,7 @@ function Harness(props: {
     readonly storage: StorageLike;
     readonly onOpen: (opened: Opened) => void;
     readonly onOpenWorkspace?: ((hostKey: string, workspaceID: string) => void) | undefined;
+    readonly chatTransport?: ChatTransport | undefined;
 }): ReactElement {
     const fleet = usePhoneFleet(props.hosts);
     const attention = usePhoneAttention(fleet);
@@ -111,20 +116,25 @@ function Harness(props: {
             onOpenItem={(item, options) => props.onOpen({ item, options })}
             onOpenWorkspace={props.onOpenWorkspace ?? (() => undefined)}
             onRetryHost={() => undefined}
+            chatTransport={props.chatTransport === undefined ? undefined : () => props.chatTransport as ChatTransport}
         />
     );
 }
 
-function setup(hosts: readonly TestHost[], options: { readonly storage?: StorageLike & { map: Map<string, string> }; readonly onOpenWorkspace?: (hostKey: string, workspaceID: string) => void } = {}) {
+function setup(
+    hosts: readonly TestHost[],
+    options: { readonly storage?: StorageLike & { map: Map<string, string> }; readonly onOpenWorkspace?: (hostKey: string, workspaceID: string) => void; readonly chatTransport?: ChatTransport } = {}
+) {
     const storage = options.storage ?? memoryStorage();
     const opened: Opened[] = [];
     const models = hosts.map((entry) => entry.host);
-    const view = render(<Harness hosts={models} storage={storage} onOpen={(entry) => opened.push(entry)} onOpenWorkspace={options.onOpenWorkspace} />);
+    const view = render(<Harness hosts={models} storage={storage} onOpen={(entry) => opened.push(entry)} onOpenWorkspace={options.onOpenWorkspace} chatTransport={options.chatTransport} />);
     return { storage, opened, view };
 }
 
 afterEach(() => {
     cleanup();
+    resetTranscriptReplies();
     resetPrompts();
     resetAgentSignals();
     resetWaitingClock();
@@ -326,6 +336,35 @@ describe('Finished', () => {
         const card = screen.getByTestId('phone-finished-card-p-flaky');
         expect(card.getAttribute('data-excerpt-source')).toBe('screen');
         expect(within(card).getByTestId('phone-finished-excerpt-p-flaky').textContent).toBe('Want me to open a PR?');
+    });
+
+    it('C10: reads the last words from the transcript when no Stop was heard, before the screen', async () => {
+        const transport = createFakeChatTransport();
+        const c = new Conversation();
+        c.prompt('Find the flake');
+        c.tool({ tool: 'shell', name: 'Bash', summary: 'Ran npm test' });
+        c.text('Found it: the rotation tests build their mobs from **Date.now()**.', '<p>Found it.</p>');
+        c.end(30_000, 1);
+        transport.set('p-flaky', { agent: 'claude', items: c.items });
+        const origin = testHost('origin', [{ ...FLAKY, panes: [{ ...(FLAKY.panes[0] as FakePane), transcript: 'claude' }] }]);
+        origin.screens.set('p-flaky', FINISHED_SCREEN);
+        setup([origin], { chatTransport: transport });
+        await waitFor(() => expect(screen.getByTestId('phone-finished-card-p-flaky').getAttribute('data-excerpt-source')).toBe('transcript'));
+        expect(screen.getByTestId('phone-finished-excerpt-p-flaky').textContent).toBe('Found it: the rotation tests build their mobs from **Date.now()**.');
+        expect(transport.requests.filter((request) => request.method === 'window' && request.paneID === 'p-flaky')).toHaveLength(1);
+        expect(transport.requests.some((request) => request.method === 'follow')).toBe(false);
+    });
+
+    it('C10: keeps the screen excerpt for a pane whose transcript has no reply, or that has no transcript', async () => {
+        const transport = createFakeChatTransport();
+        const c = new Conversation();
+        c.prompt('Find the flake');
+        transport.set('p-flaky', { agent: 'claude', items: c.items });
+        const origin = testHost('origin', [{ ...FLAKY, panes: [{ ...(FLAKY.panes[0] as FakePane), transcript: 'claude' }] }]);
+        origin.screens.set('p-flaky', FINISHED_SCREEN);
+        setup([origin], { chatTransport: transport });
+        await waitFor(() => expect(screen.getByTestId('phone-finished-excerpt-p-flaky').textContent).toBe('Want me to open a PR?'));
+        expect(screen.getByTestId('phone-finished-card-p-flaky').getAttribute('data-excerpt-source')).toBe('screen');
     });
 
     it('marks a card seen on a swipe left, offers Undo, and remembers it on the phone until the pane runs again', async () => {

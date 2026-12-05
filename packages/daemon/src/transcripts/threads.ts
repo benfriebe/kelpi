@@ -11,6 +11,17 @@
  *     symlinks resolved it is inside that `subagents` folder and still named for the thread, it
  *     is a regular file opened without following a link, and its first record is a Claude record
  *     of that agent (`agentId`) and session (`sessionId`) wherever it says.
+ *
+ *     A subagent that is still RUNNING has no agent id in the parent's file yet: the Agent call's
+ *     result names it only when the subagent ends. Beside each subagent's file Claude Code writes
+ *     `agent-<agent id>.meta.json`, whose `toolUseId` is the parent's Agent call (929 of 938 such
+ *     files on the machine surveyed, structure only). So a thread may also be named by that call
+ *     id (`toolu_…`, T8: a running Agent row opens its chat while it works): the meta files of
+ *     THIS session's `subagents` folder are read (64 KiB each at most, one listing cached by the
+ *     folder's mtime), the one naming the call gives the agent id, and that agent's file is then
+ *     checked exactly as above. A call id no meta file names is no transcript.
+ *   - (Codex, continued) an older child names its parent only in
+ *     `source.subagent.thread_spawn.parent_thread_id`, which counts the same.
  *   - **Codex** writes each subagent thread to a rollout of its own, found by its id under the
  *     pane's profile's `sessions` folder by the same lookup the locator uses (every result has
  *     passed `checkTranscriptPath`). Being a Codex session is not enough: its `session_meta` must
@@ -71,8 +82,72 @@ function firstRecord(fd: number, size: number): unknown {
     }
 }
 
-function claudeThread(main: PaneTranscript, thread: string): PaneTranscript | null {
+/** A meta file is a few hundred bytes; anything past this is not one. */
+const META_FILE_BYTES = 64 * 1024;
+/** A session with more subagents than this is read no further for a call id. */
+const META_FILES_MAX = 4000;
+const AGENT_ID = /^[A-Za-z0-9_-]{1,64}$/;
+
+/** Each subagents folder's call-id-to-agent map, as of the folder's mtime. */
+const toolUseMaps = new Map<string, { readonly mtimeMs: number; readonly byToolUse: ReadonlyMap<string, string> }>();
+
+/** The agent id whose `.meta.json` names `toolUseID` as its parent call, in `folder`, or null. */
+function agentForToolUse(folder: string, toolUseID: string): string | null {
+    let mtimeMs: number;
+    let names: string[];
+    try {
+        mtimeMs = fs.statSync(folder).mtimeMs;
+        const held = toolUseMaps.get(folder);
+        if (held !== undefined && held.mtimeMs === mtimeMs) return held.byToolUse.get(toolUseID) ?? null;
+        names = fs.readdirSync(folder);
+    } catch {
+        return null;
+    }
+    const byToolUse = new Map<string, string>();
+    let read = 0;
+    for (const name of names) {
+        if (!name.startsWith('agent-') || !name.endsWith('.meta.json')) continue;
+        const agentID = name.slice('agent-'.length, -'.meta.json'.length);
+        if (!AGENT_ID.test(agentID)) continue;
+        if ((read += 1) > META_FILES_MAX) break;
+        const opened = openRegular(join(folder, name));
+        if (opened === null) continue;
+        try {
+            if (opened.stat.size > META_FILE_BYTES) continue;
+            const buffer = Buffer.alloc(opened.stat.size);
+            fs.readSync(opened.fd, buffer, 0, buffer.length, 0);
+            const meta: unknown = JSON.parse(buffer.toString('utf8'));
+            const toolUse = isRecord(meta) ? meta['toolUseId'] : undefined;
+            if (typeof toolUse === 'string' && toolUse !== '') byToolUse.set(toolUse, agentID);
+        } catch {
+            // Not a meta file this reader understands: skipped.
+        } finally {
+            fs.closeSync(opened.fd);
+        }
+    }
+    toolUseMaps.set(folder, { mtimeMs, byToolUse });
+    if (toolUseMaps.size > 64) {
+        const oldest = toolUseMaps.keys().next().value;
+        if (oldest !== undefined) toolUseMaps.delete(oldest);
+    }
+    return byToolUse.get(toolUseID) ?? null;
+}
+
+function claudeThread(main: PaneTranscript, requested: string): PaneTranscript | null {
     const folder = join(dirname(main.path), main.sessionID, 'subagents');
+    let thread = requested;
+    if (!fs.existsSync(join(folder, `agent-${thread}.jsonl`))) {
+        // A running subagent, named by the parent's Agent call (see the file comment).
+        let folderReal: string;
+        try {
+            folderReal = fs.realpathSync(folder);
+        } catch {
+            return null;
+        }
+        const agentID = agentForToolUse(folderReal, requested);
+        if (agentID === null) return null;
+        thread = agentID;
+    }
     const name = `agent-${thread}.jsonl`;
     let folderReal: string;
     let real: string;
@@ -116,7 +191,12 @@ async function codexThread(main: PaneTranscript, thread: string, root: string | 
         const record = await readRecordAt(handle, 0, META_READ_BYTES);
         const payload = isRecord(record) ? record['payload'] : undefined;
         if (!isRecord(record) || record['type'] !== 'session_meta' || !isRecord(payload)) return null;
-        const linked = payload['session_id'] === main.sessionID || payload['parent_thread_id'] === main.sessionID;
+        // Older children (before about 0.140, T8's survey) carry neither: their parent is only in
+        // `source.subagent.thread_spawn.parent_thread_id`.
+        const source = payload['source'];
+        const spawn = isRecord(source) && isRecord(source['subagent']) ? source['subagent']['thread_spawn'] : undefined;
+        const spawnedBy = isRecord(spawn) ? spawn['parent_thread_id'] : undefined;
+        const linked = payload['session_id'] === main.sessionID || payload['parent_thread_id'] === main.sessionID || spawnedBy === main.sessionID;
         if (!linked || payload['id'] === main.sessionID) return null;
         return { agent: 'codex', sessionID: thread, path: found.path, dev: stat.dev, ino: stat.ino, size: stat.size };
     } finally {

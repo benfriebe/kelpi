@@ -35,6 +35,7 @@ export async function loadChatFixtures(outDir, repoRoot) {
                 contents: [
                     `export * from ${JSON.stringify(path.join(repoRoot, 'packages/core/src/transcript/fixtures.ts'))};`,
                     `export { createNormaliser } from ${JSON.stringify(path.join(repoRoot, 'packages/core/src/transcript/index.ts'))};`,
+                    `export { readTranscriptWindow } from ${JSON.stringify(path.join(repoRoot, 'packages/core/src/transcript/file.ts'))};`,
                     `export { WS_PROTOCOL_VERSION, TRANSCRIPT_COMMANDS } from ${JSON.stringify(path.join(repoRoot, 'packages/protocol/src/index.ts'))};`
                 ].join('\n'),
                 resolveDir: repoRoot,
@@ -57,9 +58,16 @@ export function claudeTranscriptFile(home, cwd, sessionID) {
     return path.join(home, '.claude', 'projects', cwd.replace(/[^A-Za-z0-9]/g, '-'), `${sessionID}.jsonl`);
 }
 
-/** How many distinct items the normaliser makes of these lines (what the phone can be sent). */
+/**
+ * How many distinct items the normaliser makes of these lines (what the phone can be sent).
+ *
+ * With no cap on the items the reducer holds: its default (`TRANSCRIPT_LIMITS.reducerItems`,
+ * 5,000) bounds a FOLLOWER's memory and forgets the oldest items past it, so counting through it
+ * said "5,000" for phone-chat-long's 5,200-item fixture while the phone, paging back through every
+ * window, rightly held all 5,200 (T8's look at that loose end).
+ */
 export function countItems(fixtures, lines) {
-    const reducer = fixtures.createNormaliser('claude', {});
+    const reducer = fixtures.createNormaliser('claude', { maxItems: Number.POSITIVE_INFINITY });
     let offset = 0;
     const ids = new Set();
     for (const line of lines) {

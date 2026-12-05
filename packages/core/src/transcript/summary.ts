@@ -150,6 +150,8 @@ export function toolSummary(facts: SummaryFacts, running: boolean): string {
             // Codex's coordination calls are not a task of their own; they say what they did.
             if (facts.name === 'wait_agent') return running ? 'Waiting for agents' : 'Waited for agents';
             if (facts.name === 'list_agents') return running ? 'Listing agents' : 'Listed agents';
+            // Older releases close each agent they spawned; its target is a thread id, not a name.
+            if (facts.name === 'close_agent') return running ? 'Closing an agent' : 'Closed an agent';
             if ((facts.name === 'send_message' || facts.name === 'followup_task') && facts.subject !== undefined) {
                 return `${running ? 'Messaging' : 'Messaged'} ${facts.subject}`;
             }

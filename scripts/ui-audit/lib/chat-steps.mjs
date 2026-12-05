@@ -1,6 +1,7 @@
 /**
  * The phone lane's Chat steps (phone UI phase 2, CHAT-VIEW.md §5 and §6, wave 2 integration):
- * `phone-chat`, `phone-chat-tray` and `phone-chat-long`, built by `buildFlows` (`audit.mjs`) from
+ * `phone-chat`, `phone-chat-tray`, `phone-chat-long`, and T8's `phone-chat-threads` and
+ * `phone-chat-perf`, built by `buildFlows` (`audit.mjs`) from
  * here so the 2 MB harness grows by one import.
  *
  * Every step drives the REAL daemon and the real phone shell in the audit's own window, emulated
@@ -30,6 +31,8 @@ const MAC = { cols: 150, rows: 40 };
 /** `SIZE_RELEASE_GRACE_MS` in `packages/daemon/src/ws/sync.ts`: how long an owner that shows no terminal keeps size control. */
 const SIZE_RELEASE_GRACE_MS = 2000;
 const AGENT_VIEW_KEY = 'kelpi.phone.agent-view';
+/** T8: this phone's Chat text size (`phone/chat/text-size.ts`). */
+const CHAT_SIZE_KEY = 'kelpi.phone.chat-size';
 
 /**
  * @param ctx      `{ page, runtime, cli, sandbox, repoRoot }` from `buildFlows`
@@ -873,7 +876,7 @@ export function chatFlows(ctx, helpers) {
                     await hook(paneID, 'stop', { session_id: sessionID, transcript_path: file, hook_event_name: 'Stop' });
 
                     await view.eval(
-                        `(() => { window.__chatLongTasks = []; try { new PerformanceObserver((list) => { for (const entry of list.getEntries()) window.__chatLongTasks.push(Math.round(entry.duration)); }).observe({ type: 'longtask', buffered: false }); } catch {} return true; })()`
+                        `(() => { window.__chatLongTasks = []; try { window.__chatLongTasksProbe = new PerformanceObserver((list) => { for (const entry of list.getEntries()) window.__chatLongTasks?.push(Math.round(entry.duration)); }); window.__chatLongTasksProbe.observe({ type: 'longtask', buffered: false }); } catch {} return true; })()`
                     );
                     const openedAt = Date.now();
                     await openPhoneOn(view, paneID);
@@ -977,9 +980,11 @@ export function chatFlows(ctx, helpers) {
                         `paged ${String(samples.length)} times: items ${String(last.items)}, rows ${String(last.rows)}, mounted ${String(last.mounted)} (max ${String(maxMounted)}); per page p50 ${String(pageMs[Math.floor(pageMs.length / 2)] ?? 0)} ms, p95 ${String(pageMs[Math.floor(pageMs.length * 0.95)] ?? 0)} ms`
                     );
                     await recorder.shot(view, 'phone-chat-long-start');
+                    // Exactly the transcript's items: none lost and none drawn twice across the pages
+                    // (T8: the count was capped at the reducer's 5,000 before, and the check allowed slack).
                     recorder.check(
-                        'paging back reaches the start of the conversation with every item read',
-                        reachedStart && last.items >= total - 5 && last.start === 'start',
+                        'paging back reaches the start of the conversation with every item read, each once',
+                        reachedStart && last.items === total && last.start === 'start',
                         `start=${String(reachedStart)} items=${String(last.items)} of ${String(total)}`
                     );
                     recorder.check(
@@ -1051,11 +1056,488 @@ export function chatFlows(ctx, helpers) {
                         `long tasks over the whole step: ${String(longTasks.length)}, worst ${String(longTasks.length === 0 ? 0 : Math.max(...longTasks))} ms (a hidden window under load; recorded, not asserted)`
                     );
                 } finally {
-                    await view.eval(`(() => { delete window.__chatLongTasks; return true; })()`).catch(() => {});
+                    await view.eval(`(() => { window.__chatLongTasksProbe?.disconnect(); delete window.__chatLongTasksProbe; delete window.__chatLongTasks; return true; })()`).catch(() => {});
+                    await release(view, recorder, held);
+                }
+            }
+        },
+
+        /**
+         * T8: a subagent's chat pushed and popped, Find in Chat, the chat's text size, and C10's
+         * Finished card from the transcript.
+         */
+        {
+            id: 'phone-chat-threads',
+            expect:
+                'A finished Agent row (Claude\'s Agent call whose result names its agent id) says the subagent\'s kind, steps and time, and its chevron pushes that subagent\'s chat as one history entry: read only (no dock), titled "Explore · subagent", read from `subagents/agent-<id>.jsonl` beside the session through every verb\'s `thread`. Back returns to the pane\'s chat, which stayed mounted and following under it, with the row the reader tapped where it was. Find… from ⋯ opens the chat\'s own Find bar with its field focused, and a query found only in an earlier, folded turn\'s command output opens that fold and that row, scrolls the row into view, rings it and marks the words. A+ twice in ⋯ makes the chat\'s text 17 px, kept on the phone as `kelpi.phone.chat-size`, and a chat mounted afresh (Terminal and back) opens at 17 px. C10: with the pane\'s Stop heard without the agent\'s words, the Inbox\'s Finished card shows the transcript\'s last reply, not the screen.',
+            async run(recorder) {
+                const view = viewOf();
+                const fixtures = await loadChatFixtures(sandbox.root, repoRoot);
+                const held = await provision(view, 'phone-chat-threads');
+                const { paneID } = held;
+                const sizeBefore = await view.eval(`(() => { try { return localStorage.getItem(${JSON.stringify(CHAT_SIZE_KEY)}); } catch { return null; } })()`);
+                try {
+                    // ── the session: a folded turn with a fence check, then a turn that ran a subagent ──
+                    const sessionID = '7a8b9c0d-1e2f-4a3b-8c4d-5e6f7a8b9c0d';
+                    const agentID = 'a7f3c2e1b9d84f60';
+                    const cwd = '/work/paddock-map';
+                    const c = new fixtures.ClaudeTranscriptBuilder({ seed: 'audit-threads', sessionId: sessionID, cwd });
+                    c.title('Fence survey');
+                    c.prompt('Check every fence');
+                    const check = c.reply([{ type: 'tool_use', name: 'Bash', input: { command: 'fence-check --all', description: 'Check the fences' } }]);
+                    c.results([{ toolId: check.toolIds[0], content: 'north gate: loose wire\nsouth fence ok', toolUseResult: fixtures.claudeResults.bash('north gate: loose wire\nsouth fence ok\n') }]);
+                    c.reply([{ type: 'text', text: 'One loose wire.' }]);
+                    c.turnDuration(20_000, 1);
+                    c.prompt('Explore the rotation code');
+                    const spawn = c.reply([{ type: 'tool_use', name: 'Agent', input: { description: 'Explore the rotation code', prompt: 'Find where rotation is decided', subagent_type: 'Explore' } }]);
+                    c.results([{ toolId: spawn.toolIds[0], content: [{ type: 'text', text: 'Rotation is decided in grazing.js.' }], toolUseResult: fixtures.claudeResults.agent(agentID, 3, 95_000) }]);
+                    const lastWords = 'The scout found where rotation is decided.';
+                    c.reply([{ type: 'text', text: lastWords }]);
+                    c.turnDuration(100_000, 1);
+                    const file = await startSession(recorder, paneID, sessionID, cwd, c.lines);
+                    // The subagent's own transcript, beside the session, as Claude Code keeps it.
+                    const sub = new fixtures.ClaudeTranscriptBuilder({ seed: 'audit-scout', sessionId: sessionID, cwd, agentId: agentID });
+                    sub.prompt('Find where rotation is decided');
+                    const grep = sub.reply([{ type: 'tool_use', name: 'Grep', input: { pattern: 'rotate', path: 'src' } }]);
+                    sub.results([{ toolId: grep.toolIds[0], content: 'src/grazing.js:12:function rotate()' }]);
+                    const scoutWords = 'Rotation is decided in grazing.js, in rotate().';
+                    sub.reply([{ type: 'text', text: scoutWords }]);
+                    const subFile = path.join(path.dirname(file), sessionID, 'subagents', `agent-${agentID}.jsonl`);
+                    fs.mkdirSync(path.dirname(subFile), { recursive: true });
+                    fs.writeFileSync(subFile, `${sub.lines.join('\n')}\n`);
+                    // C10's case: a Stop that carries no words of the agent's.
+                    await hook(paneID, 'stop', { session_id: sessionID, transcript_path: file, hook_event_name: 'Stop' });
+
+                    await openPhoneOn(view, paneID);
+                    const agentRow = `[data-testid="phone-chat-list"] [data-row-key=${JSON.stringify(spawn.toolIds[0])}]`;
+                    await view.waitFor(`document.querySelector(${JSON.stringify(`${agentRow} button`)}) !== null`, { timeoutMs: 10_000, label: 'the Agent row' });
+                    const row = JSON.parse(
+                        String(
+                            await view.eval(
+                                `(() => {
+                                    const row = document.querySelector(${JSON.stringify(agentRow)});
+                                    const list = document.querySelector('[data-testid="phone-chat-list"]');
+                                    list.__t8 = 'kept';
+                                    return JSON.stringify({ label: row.querySelector('button')?.getAttribute('aria-label') ?? '', report: row.querySelector('[data-chat-part="subagent-report"]')?.textContent ?? null, top: Math.round((row.getBoundingClientRect().top - list.getBoundingClientRect().top) * 10) / 10, depth: history.state?.['kelpi.phone.nav'] ?? null });
+                                })()`
+                            )
+                        )
+                    );
+                    recorder.note(`the Agent row: ${JSON.stringify(row)}`);
+                    recorder.check(
+                        "the parent's Agent row says the subagent's kind, steps and time, with its report under it",
+                        /^Agent: Explore the rotation code, Explore · 3 steps · 1m 35s\. Open the subagent's chat\.$/.test(row.label) && row.report === 'Rotation is decided in grazing.js.',
+                        JSON.stringify(row)
+                    );
+
+                    // ── push the subagent's chat, and come back ─────────────────────────────
+                    await view.tap(`${agentRow} button`);
+                    const thread = `[data-testid="phone-chat-thread"][data-thread="${agentID}"]`;
+                    const pushed = await view
+                        .waitFor(`(() => { const t = document.querySelector(${JSON.stringify(thread)}); return t !== null && (t.querySelector('[data-testid="phone-chat-list"]')?.textContent ?? '').includes(${JSON.stringify(scoutWords)}); })()`, {
+                            timeoutMs: 10_000,
+                            label: "the subagent's chat"
+                        })
+                        .then(() => true, () => false);
+                    const inThread = JSON.parse(
+                        String(
+                            await view.eval(
+                                `JSON.stringify({ title: document.querySelector('[data-testid="phone-chat-thread-title"]')?.textContent ?? '', status: document.querySelector('[data-testid="phone-chat-thread-status"]')?.textContent ?? '', dock: document.querySelector(${JSON.stringify(`${thread} [data-testid="phone-dock"]`)}) !== null, depth: history.state?.['kelpi.phone.nav'] ?? null })`
+                            )
+                        )
+                    );
+                    recorder.note(`the subagent's chat: ${JSON.stringify(inThread)}`);
+                    await recorder.shot(view, 'phone-chat-threads-subagent');
+                    recorder.check(
+                        "the Agent row pushes the subagent's chat, read from its own transcript: one history entry, titled for it, with no dock",
+                        pushed && inThread.title === 'Explore · subagent' && inThread.status.startsWith('Finished · 3 steps') && inThread.dock === false && inThread.depth === row.depth + 1,
+                        JSON.stringify(inThread)
+                    );
+                    await view.eval('history.back()');
+                    const back = await view
+                        .waitFor(`document.querySelector('[data-testid="phone-chat-thread"]') === null`, { timeoutMs: 8000, label: 'the subagent chat to go' })
+                        .then(() => true, () => false);
+                    await sleep(300);
+                    const after = JSON.parse(
+                        String(
+                            await view.eval(
+                                `(() => {
+                                    const row = document.querySelector(${JSON.stringify(agentRow)});
+                                    const list = document.querySelector('[data-testid="phone-chat-list"]');
+                                    return JSON.stringify({ kept: list?.__t8 === 'kept', top: row === null ? null : Math.round((row.getBoundingClientRect().top - list.getBoundingClientRect().top) * 10) / 10, depth: history.state?.['kelpi.phone.nav'] ?? null, view: document.querySelector('[data-testid="phone-session"]')?.getAttribute('data-session-view') ?? null });
+                                })()`
+                            )
+                        )
+                    );
+                    recorder.check(
+                        "Back returns to the pane's chat, which stayed mounted under it, with the tapped row where it was (within 2 px)",
+                        back && after.view === 'chat' && after.kept && after.top !== null && Math.abs(after.top - row.top) <= 2 && after.depth === row.depth,
+                        JSON.stringify(after)
+                    );
+
+                    // ── Find in Chat ─────────────────────────────────────────────────────────
+                    await view.tap('[data-testid="phone-more"]');
+                    await view.waitFor(`document.querySelector('[data-testid="phone-menu-find"]') !== null`, { timeoutMs: 5000, label: 'the pane actions' });
+                    await view.tap('[data-testid="phone-menu-find"]');
+                    const focused = await view
+                        .waitFor(`document.activeElement?.getAttribute('data-testid') === 'phone-chat-find-field'`, { timeoutMs: 5000, label: "Find's field focused" })
+                        .then(() => true, () => false);
+                    await view.type('north gate');
+                    const found = await view
+                        .waitFor(`document.querySelector('[data-testid="phone-chat-find-count"]')?.textContent === '1 of 1' && document.querySelector('[data-find-current="true"]') !== null`, { timeoutMs: 8000, label: 'the match' })
+                        .then(() => true, () => false);
+                    await sleep(400);
+                    const match = JSON.parse(
+                        String(
+                            await view.eval(
+                                `(() => {
+                                    const list = document.querySelector('[data-testid="phone-chat-list"]');
+                                    const row = document.querySelector('[data-find-current="true"]');
+                                    const box = list.getBoundingClientRect();
+                                    const r = row === null ? null : row.getBoundingClientRect();
+                                    return JSON.stringify({
+                                        key: row?.getAttribute('data-row-key') ?? null,
+                                        output: row?.querySelector('[data-chat-part="output"]')?.textContent ?? '',
+                                        onScreen: r !== null && r.top >= box.top - 1 && r.bottom <= box.bottom + 1,
+                                        marked: typeof CSS !== 'undefined' && CSS.highlights !== undefined ? CSS.highlights.has('kelpi-chat-find-current') : null
+                                    });
+                                })()`
+                            )
+                        )
+                    );
+                    recorder.note(`find: focused=${String(focused)} ${JSON.stringify(match)}`);
+                    await recorder.shot(view, 'phone-chat-threads-find');
+                    recorder.check(
+                        "Find… opens the chat's own Find bar with its field focused, and a match in an earlier turn's folded output is opened, scrolled on screen, ringed and marked",
+                        focused && found && match.key === check.toolIds[0] && match.output.includes('north gate: loose wire') && match.onScreen && match.marked !== false,
+                        JSON.stringify(match)
+                    );
+                    await view.tap('[data-testid="phone-chat-find-done"]');
+                    await view.waitFor(`document.querySelector('[data-testid="phone-chat-find"]') === null`, { timeoutMs: 5000, label: 'Find to close' }).catch(() => {});
+
+                    // ── the chat's text size ─────────────────────────────────────────────────
+                    await view.tap('[data-testid="phone-more"]');
+                    await view.waitFor(`document.querySelector('[data-testid="phone-menu-chat-text-size-up"]') !== null`, { timeoutMs: 5000, label: 'the text size row' });
+                    await view.tap('[data-testid="phone-menu-chat-text-size-up"]');
+                    await view.tap('[data-testid="phone-menu-chat-text-size-up"]');
+                    await sleep(200);
+                    const sized = JSON.parse(
+                        String(
+                            await view.eval(
+                                `JSON.stringify({ value: document.querySelector('[data-testid="phone-menu-chat-text-size-value"]')?.textContent ?? '', list: document.querySelector('[data-testid="phone-chat-list"]')?.getAttribute('data-text-size') ?? null, stored: localStorage.getItem(${JSON.stringify(CHAT_SIZE_KEY)}) })`
+                            )
+                        )
+                    );
+                    await recorder.shot(view, 'phone-chat-threads-text-size');
+                    await view.tap('[data-testid="phone-menu-close"]');
+                    await view.waitFor(`document.querySelector('[data-testid="phone-menu-chat-text-size-up"]') === null`, { timeoutMs: 5000, label: 'the sheet to close' }).catch(() => {});
+                    // Mounted afresh: Terminal, then Chat again.
+                    await view.tap('[data-testid="phone-place-terminal"]');
+                    await view.waitFor(`document.querySelector('[data-testid="phone-session"]')?.getAttribute('data-session-view') === 'terminal'`, { timeoutMs: 8000, label: 'Terminal' });
+                    await view.tap('[data-testid="phone-place-chat"]');
+                    await view.waitFor(`document.querySelector('[data-testid="phone-chat-list"]') !== null`, { timeoutMs: 8000, label: 'Chat again' });
+                    const remounted = String(await view.eval(`document.querySelector('[data-testid="phone-chat-list"]')?.getAttribute('data-text-size') ?? ''`));
+                    recorder.check(
+                        "A+ twice in ⋯ makes the chat's text 17 px, kept on the phone, and a chat mounted afresh opens at it",
+                        sized.value === '17 px' && sized.list === '17' && sized.stored === '17' && remounted === '17',
+                        `${JSON.stringify(sized)} remounted=${remounted}`
+                    );
+
+                    // ── C10: the Inbox's Finished card, from the transcript ─────────────────
+                    await view.tap('[data-testid="phone-back"]');
+                    await view.waitFor(`document.querySelector('[data-testid="phone-root"]') !== null`, { timeoutMs: 8000, label: 'a root' });
+                    if (String(await view.eval(`document.querySelector('[data-testid="phone-root"]')?.getAttribute('data-phone-root') ?? ''`)) !== 'inbox') {
+                        await view.tap('[data-testid="phone-root-inbox"]');
+                    }
+                    const card = await view
+                        .waitFor(
+                            `(() => { const card = document.querySelector('[data-testid="phone-finished-card-${paneID}"]'); return card !== null && card.getAttribute('data-excerpt-source') === 'transcript' ? JSON.stringify({ source: card.getAttribute('data-excerpt-source'), text: document.querySelector('[data-testid="phone-finished-excerpt-${paneID}"]')?.textContent ?? '' }) : ''; })()`,
+                            { timeoutMs: 10_000, label: "the Finished card's words from the transcript" }
+                        )
+                        .catch(() => '');
+                    const cardInfo = card === '' ? JSON.parse(String(await view.eval(`JSON.stringify({ source: document.querySelector('[data-testid="phone-finished-card-${paneID}"]')?.getAttribute('data-excerpt-source') ?? null, text: document.querySelector('[data-testid="phone-finished-excerpt-${paneID}"]')?.textContent ?? null })`))) : JSON.parse(String(card));
+                    await recorder.shot(view, 'phone-chat-threads-inbox');
+                    recorder.check(
+                        "C10: with no words of the agent's heard in its Stop, the Finished card shows the transcript's last reply",
+                        cardInfo.source === 'transcript' && cardInfo.text === lastWords,
+                        JSON.stringify(cardInfo)
+                    );
+                } finally {
+                    await view
+                        .eval(
+                            `(() => { try { ${sizeBefore === null ? `localStorage.removeItem(${JSON.stringify(CHAT_SIZE_KEY)})` : `localStorage.setItem(${JSON.stringify(CHAT_SIZE_KEY)}, ${JSON.stringify(sizeBefore)})`}; return 'ok'; } catch (error) { return String(error); } })()`
+                        )
+                        .catch(() => {});
+                    await release(view, recorder, held);
+                }
+            }
+        },
+
+        /**
+         * T8: the long-session performance pass (§5.7), recorded under a mid-range phone profile.
+         */
+        {
+            id: 'phone-chat-perf',
+            expect:
+                'Under CDP CPU throttling 4x (a mid-range phone), a 5,200-item chat opens on its newest window, pages back, takes a live append, finds across what it holds and changes its text size within a phone\'s budget, and a 100 MB transcript\'s newest window is read by the daemon and drawn by the phone the same way. Every number is in `phone-chat-perf.json`; the checks are budgets with room, so a slow machine is not a failure and a regression of several times is.',
+            async run(recorder) {
+                const view = viewOf();
+                const fixtures = await loadChatFixtures(sandbox.root, repoRoot);
+                const held = await provision(view, 'phone-chat-perf');
+                const { paneID } = held;
+                let second = null;
+                const report = { throttle: 4 };
+                const metrics = async () => Object.fromEntries((await view.send('Performance.getMetrics')).metrics.map((m) => [m.name, m.value]));
+                const cost = (a, b) => ({
+                    taskMs: Math.round((b.TaskDuration - a.TaskDuration) * 1000),
+                    scriptMs: Math.round((b.ScriptDuration - a.ScriptDuration) * 1000),
+                    layoutMs: Math.round((b.LayoutDuration - a.LayoutDuration) * 1000),
+                    styleMs: Math.round((b.RecalcStyleDuration - a.RecalcStyleDuration) * 1000)
+                });
+                const measure = async (label, act, until, timeoutMs = 30_000) => {
+                    const before = await metrics();
+                    const t0 = Date.now();
+                    await act();
+                    const ok = await view.waitFor(until, { timeoutMs, label }).then(() => true, () => false);
+                    const ms = Date.now() - t0;
+                    const after = await metrics();
+                    return { ok, ms, ...cost(before, after), heapMB: Math.round(after.JSHeapUsedSize / 1e5) / 10 };
+                };
+                const pct = (values, p) => {
+                    const sorted = [...values].sort((a, b) => a - b);
+                    return sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * p))] ?? 0;
+                };
+                try {
+                    await view.send('Performance.enable').catch(() => {});
+                    // ── 5,200 items, phone-chat-long's fixture ─────────────────────────────
+                    const sessionID = '9c0d1e2f-3a4b-4c5d-8e6f-7a8b9c0d1e2f';
+                    const cwd = '/work/paddock-map';
+                    const c = new fixtures.ClaudeTranscriptBuilder({ seed: 'audit-perf', sessionId: sessionID, cwd });
+                    c.title('A long day on the paddock map');
+                    let turns = 0;
+                    const turn = () => {
+                        turns += 1;
+                        c.prompt(`Tidy paddock ${String(turns)}`);
+                        for (let note = 1; note <= 4; note += 1) c.peer('scout', `Paddock ${String(turns)}, note ${String(note)}: the fence is fine.`);
+                        for (let step = 1; step <= 15; step += 1) {
+                            const run = c.reply([{ type: 'tool_use', name: 'Bash', input: { command: `grep -c grass paddock-${String(turns)}-${String(step)}.txt` } }]);
+                            c.results([{ toolId: run.toolIds[0], content: String(step), toolUseResult: fixtures.claudeResults.bash(`${String(step)}\n`) }]);
+                        }
+                        c.reply([{ type: 'text', text: `Paddock ${String(turns)} tidied.` }]);
+                        c.turnDuration(30_000, 16);
+                    };
+                    while (countItems(fixtures, c.lines) < 5000) for (let i = 0; i < 20; i += 1) turn();
+                    report.items = countItems(fixtures, c.lines);
+                    const file = await startSession(recorder, paneID, sessionID, cwd, c.lines);
+                    await hook(paneID, 'stop', { session_id: sessionID, transcript_path: file, hook_event_name: 'Stop' });
+                    await view.eval(
+                        `(() => { window.__chatPerfTasks = []; try { window.__chatPerfTasksProbe = new PerformanceObserver((list) => { for (const entry of list.getEntries()) window.__chatPerfTasks?.push(Math.round(entry.duration)); }); window.__chatPerfTasksProbe.observe({ type: 'longtask', buffered: false }); } catch {} return true; })()`
+                    );
+                    await view.send('Emulation.setCPUThrottlingRate', { rate: 4 });
+                    report.open = await measure('the long chat, open', () => openPhoneOn(view, paneID), `document.querySelectorAll('[data-testid="phone-chat-list"] [data-row-key]').length > 0`);
+                    await sleep(500);
+                    // Paging back, a screen at a time.
+                    const pages = [];
+                    for (let page = 0; page < 8; page += 1) {
+                        const items = Number(await view.eval(`Number(document.querySelector('[data-testid="phone-chat-view"]')?.getAttribute('data-chat-items') ?? 0)`));
+                        const start = Number(await view.eval(`Number(document.querySelector('[data-testid="phone-chat-list"]')?.getAttribute('data-mounted-start') ?? 0)`));
+                        const sample = await measure(
+                            `page ${String(page)}`,
+                            () => view.eval(`(() => { document.querySelector('[data-testid="phone-chat-list"]').scrollTop = 0; return true; })()`),
+                            `(() => { const chat = document.querySelector('[data-testid="phone-chat-view"]'); const list = document.querySelector('[data-testid="phone-chat-list"]'); return (Number(chat.getAttribute('data-chat-items')) !== ${String(items)} || Number(list.getAttribute('data-mounted-start')) !== ${String(start)}) && document.querySelector('[data-testid="phone-chat-start"][data-start="loading"]') === null; })()`,
+                            10_000
+                        );
+                        pages.push(sample);
+                        await sleep(150);
+                    }
+                    report.pages = pages;
+                    // A live append at the end.
+                    await view.eval(`(() => { const list = document.querySelector('[data-testid="phone-chat-list"]'); list.scrollTop = list.scrollHeight; return true; })()`);
+                    report.append = await measure(
+                        'a live append',
+                        async () => {
+                            const mark = c.lines.length;
+                            c.prompt('One more paddock');
+                            c.reply([{ type: 'text', text: 'The very last paddock is tidy.' }]);
+                            c.turnDuration(5_000, 1);
+                            append(file, c.lines.slice(mark));
+                        },
+                        `(document.querySelector('[data-testid="phone-chat-list"]')?.textContent ?? '').includes('The very last paddock is tidy.')`
+                    );
+                    // Find across what is held: a word in every reply, then steps back through it.
+                    await view.tap('[data-testid="phone-more"]');
+                    await view.waitFor(`document.querySelector('[data-testid="phone-menu-find"]') !== null`, { timeoutMs: 5000, label: 'the pane actions' });
+                    await view.tap('[data-testid="phone-menu-find"]');
+                    await view.waitFor(`document.activeElement?.getAttribute('data-testid') === 'phone-chat-find-field'`, { timeoutMs: 5000, label: "Find's field" }).catch(() => {});
+                    report.find = await measure('find "tidied"', () => view.type('tidied', { perKeyMs: 0 }), `/ of /.test(document.querySelector('[data-testid="phone-chat-find-count"]')?.textContent ?? '')`);
+                    const steps = [];
+                    for (let at = 0; at < 6; at += 1) {
+                        const was = String(await view.eval(`document.querySelector('[data-testid="phone-chat-find-count"]')?.textContent ?? ''`));
+                        steps.push(await measure(`find step ${String(at)}`, () => view.tap('[data-testid="phone-chat-find-previous"]'), `(document.querySelector('[data-testid="phone-chat-find-count"]')?.textContent ?? '') !== ${JSON.stringify(was)} && document.querySelector('[data-find-current="true"]') !== null`, 10_000));
+                    }
+                    report.findSteps = steps;
+                    report.findCount = String(await view.eval(`document.querySelector('[data-testid="phone-chat-find-count"]')?.textContent ?? ''`));
+                    await view.tap('[data-testid="phone-chat-find-done"]');
+                    // The text size, A+ in ⋯.
+                    await view.tap('[data-testid="phone-more"]');
+                    await view.waitFor(`document.querySelector('[data-testid="phone-menu-chat-text-size-up"]') !== null`, { timeoutMs: 5000, label: 'the text size row' });
+                    report.textSize = await measure('A+', () => view.tap('[data-testid="phone-menu-chat-text-size-up"]'), `document.querySelector('[data-testid="phone-chat-list"]')?.getAttribute('data-text-size') === '16'`);
+                    await view.tap('[data-testid="phone-menu-chat-text-size-down"]');
+                    await view.tap('[data-testid="phone-menu-close"]');
+                    report.mounted = Number(await view.eval(`document.querySelectorAll('[data-testid="phone-chat-list"] [data-row-key]').length`));
+
+                    // ── the whole conversation held: every page read, up to 1,000 rows mounted ──
+                    const allStart = Date.now();
+                    for (let page = 0; page < 400 && Date.now() - allStart < 180_000; page += 1) {
+                        const state = JSON.parse(
+                            String(
+                                await view.eval(
+                                    `(() => { const list = document.querySelector('[data-testid="phone-chat-list"]'); list.scrollTop = 0; return JSON.stringify({ start: document.querySelector('[data-testid="phone-chat-start"][data-start="start"]') !== null, mounted: Number(list.getAttribute('data-mounted-start')) }); })()`
+                                )
+                            )
+                        );
+                        if (state.start && state.mounted === 0) break;
+                        await sleep(120);
+                    }
+                    const held5200 = JSON.parse(
+                        String(
+                            await view.eval(
+                                `JSON.stringify({ items: Number(document.querySelector('[data-testid="phone-chat-view"]')?.getAttribute('data-chat-items') ?? 0), rows: Number(document.querySelector('[data-testid="phone-chat-list"]')?.getAttribute('data-rows') ?? 0), mounted: document.querySelectorAll('[data-testid="phone-chat-list"] [data-row-key]').length })`
+                            )
+                        )
+                    );
+                    report.full = { ...held5200, pagedInMs: Date.now() - allStart };
+                    // A+ with the most rows mounted.
+                    await view.eval(`(() => { const list = document.querySelector('[data-testid="phone-chat-list"]'); list.scrollTop = 0; return true; })()`);
+                    await sleep(300);
+                    report.full.mountedForSize = Number(await view.eval(`document.querySelectorAll('[data-testid="phone-chat-list"] [data-row-key]').length`));
+                    await view.tap('[data-testid="phone-more"]');
+                    await view.waitFor(`document.querySelector('[data-testid="phone-menu-chat-text-size-up"]') !== null`, { timeoutMs: 5000, label: 'the text size row' });
+                    report.full.textSize = await measure('A+ over the most rows mounted', () => view.tap('[data-testid="phone-menu-chat-text-size-up"]'), `document.querySelector('[data-testid="phone-chat-list"]')?.getAttribute('data-text-size') === '16'`);
+                    await view.tap('[data-testid="phone-menu-chat-text-size-down"]');
+                    await view.tap('[data-testid="phone-menu-close"]');
+                    // An append while the reader is at the top of 5,200 items: the pill, nothing moved.
+                    report.full.append = await measure(
+                        'an append to 5,200 held items',
+                        async () => {
+                            const mark = c.lines.length;
+                            c.prompt('And one after that');
+                            c.reply([{ type: 'text', text: 'That one is tidy as well.' }]);
+                            c.turnDuration(4_000, 1);
+                            append(file, c.lines.slice(mark));
+                        },
+                        `document.querySelector('[data-testid="phone-chat-new"]') !== null`
+                    );
+                    // Find over all of them, then a step that lands at the far end.
+                    await view.tap('[data-testid="phone-more"]');
+                    await view.waitFor(`document.querySelector('[data-testid="phone-menu-find"]') !== null`, { timeoutMs: 5000, label: 'the pane actions' });
+                    await view.tap('[data-testid="phone-menu-find"]');
+                    await view.waitFor(`document.activeElement?.getAttribute('data-testid') === 'phone-chat-find-field'`, { timeoutMs: 5000, label: "Find's field" }).catch(() => {});
+                    report.full.find = await measure('find "fence" in 5,200 items', () => view.type('fence', { perKeyMs: 0 }), `/ of /.test(document.querySelector('[data-testid="phone-chat-find-count"]')?.textContent ?? '')`);
+                    report.full.findCount = String(await view.eval(`document.querySelector('[data-testid="phone-chat-find-count"]')?.textContent ?? ''`));
+                    const farFrom = String(await view.eval(`document.querySelector('[data-testid="phone-chat-find-count"]')?.textContent ?? ''`));
+                    report.full.findWrap = await measure(
+                        'a find step round to the other end',
+                        () => view.tap('[data-testid="phone-chat-find-next"]'),
+                        `(document.querySelector('[data-testid="phone-chat-find-count"]')?.textContent ?? '') !== ${JSON.stringify(farFrom)} && document.querySelector('[data-find-current="true"]') !== null`,
+                        10_000
+                    );
+                    await view.tap('[data-testid="phone-chat-find-done"]');
+                    report.longTasks = JSON.parse(String(await view.eval(`JSON.stringify(window.__chatPerfTasks ?? [])`)));
+
+                    // ── a 100 MB transcript, in a pane of its own ─────────────────────────
+                    await view.send('Emulation.setCPUThrottlingRate', { rate: 1 });
+                    await clearPhoneEmulation(view).catch(() => {});
+                    const created = await cli.json(['pane', 'create', '--workspace', held.roster.workspace, '--json']);
+                    second = String(created.pane_id ?? created.id ?? '');
+                    await view.waitFor(`document.querySelector('[data-testid="pane-body-${second}"]') !== null`, { timeoutMs: 10_000, label: 'the second pane' });
+                    const bigSession = new fixtures.ClaudeTranscriptBuilder({ seed: 'L0' }).sessionId;
+                    const bigCwd = '/Users/drover/paddock-map';
+                    const bigFile = claudeTranscriptFile(sandbox.home, bigCwd, bigSession);
+                    fs.mkdirSync(path.dirname(bigFile), { recursive: true });
+                    const written = await fixtures.writeLargeClaudeTranscript(bigFile, 100 * 1024 * 1024);
+                    report.big = { bytes: written.bytes, turns: written.turns };
+                    const nodeRead = [];
+                    for (let at = 0; at < 3; at += 1) {
+                        const t0 = performance.now();
+                        const read = await fixtures.readTranscriptWindow(bigFile, 'claude', {});
+                        nodeRead.push(Math.round((performance.now() - t0) * 10) / 10);
+                        if (at === 0) report.big.windowItems = read.ok ? read.window.items.length : null;
+                    }
+                    report.big.daemonWindowMs = nodeRead;
+                    const started = await hook(second, 'session-start', { session_id: bigSession, transcript_path: bigFile, cwd: bigCwd, hook_event_name: 'SessionStart', source: 'resume' });
+                    recorder.check('the sandbox CLI named the 100 MB transcript to the second pane', started.code === 0, started.stderr || started.stdout);
+                    await hook(second, 'stop', { session_id: bigSession, transcript_path: bigFile, hook_event_name: 'Stop' });
+                    await view.send('Emulation.setCPUThrottlingRate', { rate: 4 });
+                    report.big.open = await measure(
+                        'the 100 MB transcript, open',
+                        () => openPhoneOn(view, second),
+                        `(document.querySelector('[data-testid="phone-session-chat-view"][data-pane-id="${second}"] [data-testid="phone-chat-list"]')?.textContent ?? '').includes(${JSON.stringify(`Paddock ${String(written.turns - 1)} is labelled.`)})`
+                    );
+                    const bigPages = [];
+                    for (let page = 0; page < 4; page += 1) {
+                        const items = Number(await view.eval(`Number(document.querySelector('[data-testid="phone-chat-view"]')?.getAttribute('data-chat-items') ?? 0)`));
+                        bigPages.push(
+                            await measure(
+                                `100 MB page ${String(page)}`,
+                                () => view.eval(`(() => { document.querySelector('[data-testid="phone-chat-list"]').scrollTop = 0; return true; })()`),
+                                `Number(document.querySelector('[data-testid="phone-chat-view"]')?.getAttribute('data-chat-items') ?? 0) > ${String(items)} && document.querySelector('[data-testid="phone-chat-start"][data-start="loading"]') === null`,
+                                10_000
+                            )
+                        );
+                        await sleep(150);
+                    }
+                    report.big.pages = bigPages;
+                    await view.send('Emulation.setCPUThrottlingRate', { rate: 1 });
+
+                    // ── what it says ───────────────────────────────────────────────────────
+                    recorder.artifact('phone-chat-perf.json', JSON.stringify(report, null, 2));
+                    const pageMs = pages.map((sample) => sample.ms);
+                    const stepMs = steps.map((sample) => sample.ms);
+                    recorder.note(
+                        `4x: ${String(report.items)} items; open ${String(report.open.ms)} ms (task ${String(report.open.taskMs)}, script ${String(report.open.scriptMs)}); page p50 ${String(pct(pageMs, 0.5))} p95 ${String(pct(pageMs, 0.95))} ms; append ${String(report.append.ms)} ms; find ${String(report.find.ms)} ms (${report.findCount}); find step p50 ${String(pct(stepMs, 0.5))} ms; A+ ${String(report.textSize.ms)} ms; mounted ${String(report.mounted)}; heap ${String(report.textSize.heapMB)} MB; long tasks ${String(report.longTasks.length)} (worst ${String(Math.max(0, ...report.longTasks))} ms)`
+                    );
+                    recorder.note(
+                        `5,200 held (${String(report.full.items)} items, ${String(report.full.rows)} rows, ${String(report.full.mounted)} mounted, paged in ${String(report.full.pagedInMs)} ms): append ${String(report.full.append.ms)} ms (task ${String(report.full.append.taskMs)}, script ${String(report.full.append.scriptMs)}); find ${String(report.full.find.ms)} ms (task ${String(report.full.find.taskMs)}, ${report.full.findCount}); a step round the ends ${String(report.full.findWrap.ms)} ms (task ${String(report.full.findWrap.taskMs)}); A+ over ${String(report.full.mountedForSize)} mounted ${String(report.full.textSize.ms)} ms (task ${String(report.full.textSize.taskMs)}, layout ${String(report.full.textSize.layoutMs)}); heap ${String(report.full.textSize.heapMB)} MB`
+                    );
+                    recorder.note(
+                        `100 MB (${String(report.big.bytes)} bytes, ${String(report.big.turns)} turns): node window ${JSON.stringify(report.big.daemonWindowMs)} ms for ${String(report.big.windowItems)} items; phone open ${String(report.big.open.ms)} ms (task ${String(report.big.open.taskMs)}); pages ${JSON.stringify(bigPages.map((sample) => sample.ms))} ms`
+                    );
+                    recorder.check(
+                        'at 4x, the 5,200-item chat opens, pages, appends, finds and resizes within a phone\'s budget (open under 4 s, a page p95 under 2.5 s, an append under 3 s, a find under 2 s, a find step under 1.5 s, A+ under 1.5 s)',
+                        report.open.ok && report.open.ms < 4000 && pages.every((sample) => sample.ok) && pct(pageMs, 0.95) < 2500 && report.append.ok && report.append.ms < 3000 && report.find.ok && report.find.ms < 2000 && steps.every((sample) => sample.ok) && pct(stepMs, 0.95) < 1500 && report.textSize.ok && report.textSize.ms < 1500,
+                        JSON.stringify({ open: report.open, pageMs, append: report.append.ms, find: report.find.ms, stepMs, textSize: report.textSize.ms })
+                    );
+                    recorder.check(
+                        'with all 5,200 items held at 4x: an append under 2 s, a find under 2.5 s, a step round to the far end under 2.5 s, A+ over the most rows mounted under 2.5 s, and never more than 1,000 rows mounted',
+                        report.full.items >= 5200 &&
+                            report.full.mounted <= 1000 &&
+                            report.full.append.ok &&
+                            report.full.append.ms < 2000 &&
+                            report.full.find.ok &&
+                            report.full.find.ms < 2500 &&
+                            report.full.findWrap.ok &&
+                            report.full.findWrap.ms < 2500 &&
+                            report.full.textSize.ok &&
+                            report.full.textSize.ms < 2500,
+                        JSON.stringify(report.full)
+                    );
+                    recorder.check(
+                        "a 100 MB transcript's newest window is read in under 200 ms and drawn by the phone at 4x in under 4 s, and its pages come in under 2.5 s",
+                        Math.min(...report.big.daemonWindowMs) < 200 && report.big.open.ok && report.big.open.ms < 4000 && bigPages.every((sample) => sample.ok && sample.ms < 2500),
+                        JSON.stringify(report.big)
+                    );
+                } finally {
+                    await view.send('Emulation.setCPUThrottlingRate', { rate: 1 }).catch(() => {});
+                    await view.eval(`(() => { window.__chatPerfTasksProbe?.disconnect(); delete window.__chatPerfTasksProbe; delete window.__chatPerfTasks; return true; })()`).catch(() => {});
+                    if (second !== null) {
+                        await clearPhoneEmulation(view).catch(() => {});
+                        await cli.run(['pane', 'close', '--target', second]).catch(() => {});
+                        await view.waitFor(`document.querySelector('[data-testid="pane-body-${second}"]') === null`, { timeoutMs: 10_000, label: 'the second pane to close' }).catch(() => {});
+                    }
                     await release(view, recorder, held);
                 }
             }
         }
     ];
 }
-

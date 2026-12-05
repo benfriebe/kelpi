@@ -234,16 +234,30 @@ describe('C6: the terminal is detached while Chat shows', () => {
         expect(h.sent().slice(after).filter((message) => message['paneID'] === PANE_A && (message['type'] === 'attach-pane' || message['type'] === 'resize-pane'))).toEqual([]);
     });
 
-    it('keeps it detached under a Text view opened over Chat', async () => {
+    it('Select text over Chat selects the chat\'s own words, and keeps the terminal detached (T8)', async () => {
         const h = setup();
         await settle();
         fireEvent.click(screen.getByTestId('phone-more'));
         fireEvent.click(screen.getByRole('button', { name: /^Select text/ }));
         await settle();
-        expect(viewOf()).toBe('text');
+        // The chat itself, not a capture of the terminal's screen.
+        expect(viewOf()).toBe('chat');
+        expect(screen.getByTestId('phone-chat-select')).toBeTruthy();
+        expect(screen.getByTestId('phone-chat-list').getAttribute('data-selecting')).toBe('true');
         expect(ptyFor(h, PANE_A)).toEqual([]);
-        // Back from the Text view lands on the chat, its place.
-        expect(screen.getByTestId('phone-back').getAttribute('aria-label') ?? '').toMatch(/chat/i);
+        fireEvent.click(screen.getByTestId('phone-chat-select-done'));
+        expect(screen.queryByTestId('phone-chat-select')).toBeNull();
+    });
+
+    it('Find… over Chat opens the chat\'s own Find bar, its field focused inside the tap (T8)', async () => {
+        const h = setup();
+        await settle();
+        fireEvent.click(screen.getByTestId('phone-more'));
+        fireEvent.click(screen.getByRole('button', { name: /^Find…/ }));
+        expect(viewOf()).toBe('chat');
+        const field = screen.getByTestId('phone-chat-find-field');
+        expect(document.activeElement).toBe(field);
+        expect(ptyFor(h, PANE_A)).toEqual([]);
     });
 
     it("raw keys go through Terminal: ⌨ attaches and types raw, Done comes back to Chat and detaches", async () => {
@@ -368,5 +382,90 @@ describe("what Chat opens and sends", () => {
         expect(h.transport.followers(PANE_A)).toBe(0);
         expect(h.transport.followers(PANE_B)).toBe(1);
         expect(ptyFor(h, PANE_B)).toEqual([]);
+    });
+});
+
+describe('T8: subagent chats, Find and text size in the shell', () => {
+    function withSubagent(h: Harness): void {
+        const c = new Conversation(Date.UTC(2026, 11, 8, 9), 'parent');
+        c.prompt('Explore the rotation code');
+        c.tool({
+            tool: 'agent',
+            name: 'Agent',
+            summary: 'Agent: Explore the rotation code',
+            durationMs: 90_000,
+            subagent: { thread: 'a1b2c3', type: 'Explore', steps: 2 },
+            output: { head: 'Rotation is decided in grazing.js.', tail: null, lines: 1, exitCode: null, more: false }
+        });
+        c.text('The subagent found it.', '<p>The subagent found it.</p>');
+        c.end(100_000, 1);
+        h.transport.set(PANE_A, { agent: 'claude', items: c.items });
+        const child = new Conversation(Date.UTC(2026, 11, 8, 9), 'child');
+        child.prompt('Find where rotation is decided');
+        child.tool({ tool: 'read', name: 'Read', summary: 'Read grazing.js' });
+        child.text('Rotation is decided in grazing.js.', '<p>Rotation is decided in grazing.js.</p>');
+        h.transport.set(PANE_A, { agent: 'claude', items: child.items }, 'a1b2c3');
+    }
+
+    it("pushes a subagent's chat as one history entry, read only, and Back returns to the chat where it was", async () => {
+        const h = setup();
+        withSubagent(h);
+        await settle();
+        const depth = navHistoryDepth(window.history.state);
+        fireEvent.click(screen.getByRole('button', { name: /^Agent: Explore the rotation code/ }));
+        await settle();
+        const thread = screen.getByTestId('phone-chat-thread');
+        expect(thread.getAttribute('data-thread')).toBe('a1b2c3');
+        expect(within(thread).getByTestId('phone-chat-thread-title').textContent).toBe('Explore · subagent');
+        expect(within(thread).getByText('Find where rotation is decided')).toBeTruthy();
+        expect(navHistoryDepth(window.history.state)).toBe(depth + 1);
+        expect(h.transport.followers(PANE_A, 'a1b2c3')).toBe(1);
+        // The pane's own chat stays followed under it, and still no terminal (C6).
+        expect(h.transport.followers(PANE_A)).toBe(1);
+        expect(ptyFor(h, PANE_A)).toEqual([]);
+        act(() => {
+            window.history.back();
+        });
+        await settle();
+        expect(screen.queryByTestId('phone-chat-thread')).toBeNull();
+        expect(viewOf()).toBe('chat');
+        expect(navHistoryDepth(window.history.state)).toBe(depth);
+        expect(h.transport.followers(PANE_A, 'a1b2c3')).toBe(0);
+        // Its own ‹ goes back the same way.
+        fireEvent.click(screen.getByRole('button', { name: /^Agent: Explore the rotation code/ }));
+        await settle();
+        fireEvent.click(screen.getByTestId('phone-chat-thread-back'));
+        await settle();
+        expect(screen.queryByTestId('phone-chat-thread')).toBeNull();
+        expect(navHistoryDepth(window.history.state)).toBe(depth);
+    });
+
+    it('⌨ from Chat takes the caret inside the tap with the keyboard proxy, and Done lets it go (iOS)', async () => {
+        setup();
+        await settle();
+        fireEvent.click(screen.getByTestId('phone-composer-keys'));
+        // Inside the tap, with no engine input yet (Chat mounted none, C6): the shell's hidden text
+        // field has the caret, which is what lets iOS raise its keyboard. The hand-off to the
+        // engine's input is `session/keyboard-proxy.test.tsx`'s (this fake engine opens none).
+        expect(document.activeElement).toBe(screen.getByTestId('phone-keyboard-proxy'));
+        expect(screen.getByTestId('phone-content').getAttribute('data-phone-typing')).toBe('raw');
+        await waitFor(() => expect(document.querySelector('[data-terminal-key="done"]')).not.toBeNull());
+        fireEvent.click(document.querySelector('[data-terminal-key="done"]') as HTMLElement);
+        expect(document.activeElement).not.toBe(screen.getByTestId('phone-keyboard-proxy'));
+    });
+
+    it('steps the chat text size with A− and A+ in ⋯, keeps it on the phone, and keeps the sheet open', async () => {
+        setup();
+        await settle();
+        expect(screen.getByTestId('phone-chat-list').getAttribute('data-text-size')).toBe('15');
+        fireEvent.click(screen.getByTestId('phone-more'));
+        fireEvent.click(screen.getByTestId('phone-menu-chat-text-size-up'));
+        fireEvent.click(screen.getByTestId('phone-menu-chat-text-size-up'));
+        expect(screen.getByTestId('phone-menu-chat-text-size-value').textContent).toBe('17 px');
+        expect(screen.getByTestId('phone-chat-list').getAttribute('data-text-size')).toBe('17');
+        expect(localStorage.getItem('kelpi.phone.chat-size')).toBe('17');
+        fireEvent.click(screen.getByTestId('phone-menu-chat-text-size-down'));
+        expect(localStorage.getItem('kelpi.phone.chat-size')).toBe('16');
+        localStorage.removeItem('kelpi.phone.chat-size');
     });
 });

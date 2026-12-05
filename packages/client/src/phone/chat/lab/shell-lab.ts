@@ -26,7 +26,7 @@ import { CHAT_SCENES } from '../fixtures';
 import { labImageSource } from './images';
 import t1ScenesText from './t1-scenes.json?raw';
 
-function sceneFor(name: string): FakeTranscriptInit & { readonly agent: TranscriptAgent } {
+function sceneFor(name: string): FakeTranscriptInit & { readonly agent: TranscriptAgent; readonly threads?: Readonly<Record<string, readonly ChatItem[]>> } {
     if (name === 't1-claude' || name === 't1-codex') {
         const items = (JSON.parse(t1ScenesText) as Record<'claude' | 'codex', ChatItem[]>)[name === 't1-claude' ? 'claude' : 'codex'];
         return { agent: name === 't1-claude' ? 'claude' : 'codex', title: null, items, pending: null };
@@ -36,7 +36,8 @@ function sceneFor(name: string): FakeTranscriptInit & { readonly agent: Transcri
     // The scene's clock moved to now, so a running row's timer and the viewer's times read as live.
     const shift = Date.now() - scene.now;
     const items = scene.items.map((item) => ({ ...item, at: item.at + shift }));
-    return { agent: scene.agent, title: scene.title, items, pending: scene.pending };
+    const threads = scene.threads === undefined ? undefined : Object.fromEntries(Object.entries(scene.threads).map(([thread, held]) => [thread, held.map((item) => ({ ...item, at: item.at + shift }))]));
+    return { agent: scene.agent, title: scene.title, items, pending: scene.pending, ...(threads === undefined ? {} : { threads }) };
 }
 
 export function chatLabForShell(search: string): PhoneChatLab {
@@ -48,6 +49,8 @@ export function chatLabForShell(search: string): PhoneChatLab {
     const seed = (paneID: string): void => {
         if (seeded.has(paneID)) return;
         seeded.add(paneID);
+        // T8: a scene's subagents, each its own thread of the pane.
+        for (const [thread, items] of Object.entries(scene.threads ?? {})) transport.set(paneID, { agent: scene.agent, title: null, items: [...items], pending: null }, thread);
         if (!live) {
             transport.set(paneID, scene);
             return;

@@ -16,6 +16,8 @@ export interface FakePane {
     readonly agentStartedAt?: number | null;
     /** Epoch SECONDS, as the daemon keeps it. */
     readonly lastActivityAt?: number;
+    /** Whose transcript the daemon found (phase 2); absent, none. */
+    readonly transcript?: 'claude' | 'codex' | null;
 }
 
 export interface FakeWorkspace {
@@ -64,6 +66,7 @@ function workspaceRecord(workspace: FakeWorkspace): Record<string, unknown> {
             agentProfileName: null,
             agentStartedAt: pane.agentStartedAt ?? null,
             backgroundTaskCount: 0,
+            ...(pane.transcript === undefined ? {} : { transcript: pane.transcript }),
             ...(pane.lastActivityAt === undefined ? {} : { lastActivityAt: pane.lastActivityAt })
         })),
         layout: workspace.panes[0] === undefined ? null : { kind: 'leaf', paneID: workspace.panes[0].id }

@@ -27,7 +27,7 @@ import { fileKind, plural } from './format';
 import { ChatGlyph, ChatSpinner } from './glyphs';
 import { Delta, FileCard, ImageTile } from './media';
 import { CHAT_MONO_STYLE, chatFont, chatStyle } from './style';
-import { firstErrorLine, outputView, summaryParts, toolFact, toolIcon, toolOpens, toolRowLabel, type ToolFact } from './tool-facts';
+import { firstErrorLine, outputView, subagentReport, summaryParts, toolFact, toolIcon, toolOpens, toolRowLabel, type ToolFact } from './tool-facts';
 
 export interface ToolRowProps {
     readonly item: ToolItem;
@@ -67,6 +67,7 @@ function ToolLine(props: ToolRowProps): ReactElement {
     const opens = toolOpens(item);
     const failed = item.status === 'error';
     const error = firstErrorLine(item);
+    const report = error === null ? subagentReport(item) : null;
     const fact = toolFact(item, item.at);
     const tile = tileColours(item);
     const content = (
@@ -125,6 +126,13 @@ function ToolLine(props: ToolRowProps): ReactElement {
             {error === null ? null : (
                 <span aria-hidden className="mb-[2px] truncate" style={{ marginLeft: HANG, ...CHAT_MONO_STYLE, fontSize: chatFont(11.5), color: chatStyle.errorLine }}>
                     {error}
+                </span>
+            )}
+            {report === null ? null : (
+                // T8: what the subagent reported, under its row, so a finished one says how it went
+                // without opening its chat.
+                <span data-chat-part="subagent-report" className="mb-[2px] truncate" style={{ marginLeft: HANG, fontSize: chatFont(12.5), color: chatStyle.secondary }}>
+                    {report}
                 </span>
             )}
         </>

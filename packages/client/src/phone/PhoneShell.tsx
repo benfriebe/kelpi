@@ -56,6 +56,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, use
 import { createPortal, flushSync } from 'react-dom';
 import { useStore } from 'zustand';
 
+import type { ToolItem } from '@kelpi/core/transcript';
 import { groupIDForWorkspace, layoutPaneOrder, sidebarWorkspaceOrder, type WorkspaceState } from '@kelpi/daemon/store';
 import type { RunningServiceEntry, RunningStopResult } from '@kelpi/protocol';
 
@@ -90,6 +91,10 @@ import {
 import { noteWaiting, usePhoneAttention, waitingSince, type PhoneAttentionItem } from './attention';
 import { usePhoneAppBadge } from './badge';
 import { lastReply } from './chat/feed';
+import { PhoneChatThreadScreen } from './chat/PhoneChatThreadScreen';
+import { CHAT_TEXT_PX } from './chat/style';
+import { subagentThread } from './chat/tool-facts';
+import { CHAT_TEXT_MAX, CHAT_TEXT_MIN, stepChatTextSize, useChatTextSize, writeChatTextSize } from './chat/text-size';
 import { beginChatSend, settleChatSend } from './chat/sends';
 import type { ChatTransport } from './chat/transport';
 import { cachedChatFeed } from './chat/use-chat-feed';
@@ -107,6 +112,7 @@ import { paneTypeGlyph } from './parts';
 import { PhoneBottomBar } from './PhoneBottomBar';
 import { PhoneHostSheet } from './PhoneHostSheet';
 import { PhoneMenuSheet, type PhoneMenuItem } from './PhoneMenuSheet';
+import { chatThreadKey } from './nav';
 import { PhonePromptSheet } from './PhonePromptSheet';
 import { useWaitingPrompt } from './PhoneReplies';
 import { PhoneRemoteWorkspace, remoteShownPane } from './PhoneRemoteWorkspace';
@@ -118,6 +124,7 @@ import { sendPushTests, turnPushOff, unregisterPushHost, useHostsDocumentVisibil
 import type { QrCamera } from './qr-camera';
 import type { PhoneComposerSending } from './session/PhoneComposer';
 import { PhoneDock } from './session/PhoneDock';
+import { KeyboardProxyField, useKeyboardProxy } from './session/keyboard-proxy';
 import { PhoneKeyboardSpacer } from './session/PhoneKeyboardSpacer';
 import {
     PHONE_TYPING_ATTR,
@@ -759,19 +766,46 @@ export function PhoneShell(props: PhoneShellProps): ReactElement {
     }, [copyRuntime, copyPaneID, props.runtime, copyChatKey, copyAgentName]);
 
     /*
+     * T8 - over Chat, the three reading actions act on the chat (§5.1): Find… opens the chat's own
+     * Find bar with its field focused inside the tap (`flushSync`, as the Text view's does), Select
+     * text makes the chat's words selectable, and the chat's text size steps with A− and A+ here
+     * (§5.6) or a pinch on the chat, kept on the phone (`chat/text-size.ts`).
+     */
+    const [chatFindRequest, setChatFindRequest] = useState(0);
+    const [chatSelectRequest, setChatSelectRequest] = useState(0);
+    const openChatFind = useCallback((): void => flushSync(() => setChatFindRequest((count) => count + 1)), []);
+    const openChatSelect = useCallback((): void => setChatSelectRequest((count) => count + 1), []);
+    const chatTextSize = useChatTextSize();
+
+    /*
      * The pane's actions: the verbs that make sense with a thumb and one pane on screen. Sync input
      * and the command palette are the desktop's and stay there (the palette is still a keyboard
      * chord away, which is how a hardware keyboard on a tablet reaches it).
      */
     const menuItems = useMemo<readonly PhoneMenuItem[]>(() => {
         const items: PhoneMenuItem[] = [];
-        if (textPaneKey !== null) {
+        if (chatOn) {
+            items.push({ id: 'find', label: 'Find…', glyph: 'search', detail: 'Search this chat', onSelect: openChatFind });
+            items.push({ id: 'copy-output', label: 'Copy last output', glyph: 'clipboard', detail: `${copyAgentName}'s last reply`, onSelect: copyLastOutput });
+            items.push({ id: 'select-text', label: 'Select text', glyph: 'text-cursor', detail: "Select and copy the chat's words", onSelect: openChatSelect });
+            items.push({
+                id: 'chat-text-size',
+                label: 'Chat text size',
+                glyph: 'sliders',
+                value: chatTextSize === CHAT_TEXT_PX ? `${String(chatTextSize)} px, the default` : `${String(chatTextSize)} px`,
+                onSelect: () => undefined,
+                stepper: {
+                    down: { label: 'Smaller chat text', words: 'A−', disabled: chatTextSize <= CHAT_TEXT_MIN, onPress: () => writeChatTextSize(stepChatTextSize(chatTextSize, -1)) },
+                    up: { label: 'Larger chat text', words: 'A+', disabled: chatTextSize >= CHAT_TEXT_MAX, onPress: () => writeChatTextSize(stepChatTextSize(chatTextSize, 1)) }
+                }
+            });
+        } else if (textPaneKey !== null) {
             items.push({ id: 'find', label: 'Find…', glyph: 'search', detail: "Search this pane's output", onSelect: () => openTextView('find') });
             items.push({ id: 'copy-output', label: 'Copy last output', glyph: 'clipboard', detail: 'What the last command printed, or the screen', onSelect: copyLastOutput });
             items.push({ id: 'select-text', label: 'Select text', glyph: 'text-cursor', detail: 'The pane as plain text, to select and copy', onSelect: () => openTextView('select') });
         }
         // §5.1: an agent pane with no transcript offers no Chat, and says why.
-        if (inSession && chatMissingTranscript(shownPane)) {
+        if (inSession && !chatOn && chatMissingTranscript(chatPane)) {
             items.push({ id: 'chat-needs-hooks', label: "Chat needs Kelpi's hooks", glyph: 'bubble', detail: 'No transcript was found for this agent', disabled: true, onSelect: () => undefined });
         }
         if (workspace !== null && inSession) {
@@ -818,7 +852,7 @@ export function PhoneShell(props: PhoneShellProps): ReactElement {
         items.push({ id: 'settings', label: 'Settings', glyph: 'gear', detail: 'Hosts, notifications, all settings', onSelect: view.openSettings });
         if (shownPane !== null && inSession) items.push({ id: 'close-pane', label: 'Close pane', danger: true, onSelect: () => verbs.closePane(shownPane.id) });
         return items;
-    }, [workspace, shownPane, verbs, tabActions, inSession, sizeOwnedElsewhere, props.runtime, takeSizeControlLabel, workspaceServices, servicesHere, openSheet, view.openSettings, textPaneKey, openTextView, copyLastOutput]);
+    }, [workspace, shownPane, verbs, tabActions, inSession, sizeOwnedElsewhere, props.runtime, takeSizeControlLabel, workspaceServices, servicesHere, openSheet, view.openSettings, textPaneKey, openTextView, copyLastOutput, chatOn, openChatFind, openChatSelect, chatTextSize, copyAgentName, chatPane]);
 
     // ── the one mounted pane body (B8) ──────────────────────────────────────────────
 
@@ -1369,6 +1403,12 @@ export function PhoneShell(props: PhoneShellProps): ReactElement {
      * iOS raises the keyboard inside the gesture.
      */
     const keysPaneID = shownPane?.id ?? null;
+    /*
+     * T8 - from Chat there is no engine to take the caret inside the tap (C6 mounts none), so the
+     * keyboard proxy (`session/keyboard-proxy.tsx`) takes it, which is what lets iOS raise the
+     * keyboard, and hands it to the engine as soon as the pane's renderer is up.
+     */
+    const keyboardProxy = useKeyboardProxy();
     const enterRawMode = useCallback((): void => {
         if (keysPaneID === null) return;
         flushSync(() => {
@@ -1376,13 +1416,14 @@ export function PhoneShell(props: PhoneShellProps): ReactElement {
             setTypingMode('raw');
             setComposerFocused(false);
         });
-        paneHandle(keysPaneID)?.showKeyboard();
-    }, [keysPaneID, textOn, closeText, setTypingMode]);
+        keyboardProxy.raise(keysPaneID);
+    }, [keysPaneID, textOn, closeText, setTypingMode, keyboardProxy]);
     /** Done: the engine lets go (the keyboard goes down with it) and the composer is back. */
     const exitRawMode = useCallback((): void => {
+        keyboardProxy.cancel();
         if (keysPaneID !== null) paneHandle(keysPaneID)?.hideKeyboard();
         setTypingMode('compose');
-    }, [keysPaneID, setTypingMode]);
+    }, [keysPaneID, setTypingMode, keyboardProxy]);
     /*
      * Phase 2 - the header's toggle: the place is remembered for the agent kind (C1), raw keys end
      * (Chat has nothing to type into: the composer is the way to type there), and a Text view over
@@ -1402,14 +1443,40 @@ export function PhoneShell(props: PhoneShellProps): ReactElement {
     }, [shownPaneKey]);
     const lightboxPane = view.lightboxPane;
     const closeLightbox = view.closeLightbox;
-    // The image viewer belongs to the chat that opened it: another pane, or no Chat, lets it go.
+    // The image viewer belongs to the chat that opened it (the pane's, or one of its subagents'):
+    // another pane, or no Chat, lets it go.
     useEffect(() => {
-        if (lightboxPane !== null && shownPaneKey !== null && (lightboxPane !== shownPaneKey || !chatOn)) closeLightbox();
+        if (lightboxPane === null || shownPaneKey === null) return;
+        if ((lightboxPane !== shownPaneKey && !lightboxPane.startsWith(`${shownPaneKey}#`)) || !chatOn) closeLightbox();
     }, [lightboxPane, shownPaneKey, chatOn, closeLightbox]);
     const openLightbox = view.openLightbox;
     const chatOpenLightbox = useCallback((): void => {
         if (shownPaneKey !== null) openLightbox(shownPaneKey);
     }, [openLightbox, shownPaneKey]);
+    /*
+     * T8 - a subagent's chat (§5.2 "Subagents"), pushed over the pane's Chat by its Agent row, one
+     * level of the stack so Back returns to the chat where it was. It belongs to the pane's Chat:
+     * another pane, or leaving Chat, lets every subagent chat go.
+     */
+    const chatThread = view.chatThread;
+    const closeChatThreads = view.closeChatThreads;
+    useEffect(() => {
+        if (chatThread === null || shownPaneKey === null) return;
+        if (chatThread.pane !== shownPaneKey || !chatOn) closeChatThreads();
+    }, [chatThread, shownPaneKey, chatOn, closeChatThreads]);
+    const openChatThread = view.openChatThread;
+    const chatOpenSubagent = useCallback(
+        (item: ToolItem): void => {
+            const thread = subagentThread(item);
+            if (shownPaneKey !== null && thread !== null) openChatThread(shownPaneKey, thread, item.id);
+        },
+        [openChatThread, shownPaneKey]
+    );
+    const chatActions = useMemo(() => ({ onOpenSubagent: chatOpenSubagent }), [chatOpenSubagent]);
+    const threadLightboxKey = chatThread === null ? null : chatThreadKey(chatThread.pane, chatThread.thread);
+    const threadOpenLightbox = useCallback((): void => {
+        if (threadLightboxKey !== null) openLightbox(threadLightboxKey);
+    }, [openLightbox, threadLightboxKey]);
     /** How far the prompt tray rises over the content box: Chat keeps that much room at its end (§5.4). */
     const [trayCover, setTrayCover] = useState(0);
     /*
@@ -1672,11 +1739,43 @@ export function PhoneShell(props: PhoneShellProps): ReactElement {
                         onOpenLightbox: chatOpenLightbox,
                         onCloseLightbox: closeLightbox,
                         onWatchTerminal: watchInTerminal,
-                        onTitle: onChatTitle
+                        onTitle: onChatTitle,
+                        actions: chatActions,
+                        findRequest: chatFindRequest,
+                        selectRequest: chatSelectRequest,
+                        onInputFocusChange: setViewInputFocused
                     }}
                 />
             </div>
         ) : null;
+
+    /*
+     * T8 - the subagent's chat on top, over the whole session (its header, the chat, the dock and the
+     * toolbar): read only, so no dock of its own, and its own ‹ is the stack's back. The pane's chat
+     * stays mounted and following under it.
+     */
+    const threadScreen =
+        chatThread === null || !chatOn || chatAgent === null || chatTransport === null || onScreenHost === null || shownPane === null || chatThread.pane !== shownPaneKey ? null : (
+            <div className="fixed inset-0 z-30 flex flex-col" style={{ paddingLeft: PHONE_SAFE_AREA.left, paddingRight: PHONE_SAFE_AREA.right }}>
+                <PhoneChatThreadScreen
+                    key={`${chatThread.pane}#${chatThread.thread}`}
+                    transport={chatTransport}
+                    hostKey={onScreenHost.key}
+                    paneID={shownPane.id}
+                    thread={chatThread.thread}
+                    item={chatThread.item}
+                    agent={chatAgent}
+                    paneRunning={shownPane.status === 'running'}
+                    backLabel={shownName?.name ?? 'Chat'}
+                    onBack={view.back}
+                    lightboxOpen={lightboxPane === threadLightboxKey}
+                    onOpenLightbox={threadOpenLightbox}
+                    onCloseLightbox={closeLightbox}
+                    onWatchTerminal={watchInTerminal}
+                    actions={chatActions}
+                />
+            </div>
+        );
 
     const backTo = view.root === 'inbox' ? 'Inbox' : 'Workspaces';
     const session = !inSession ? null : (
@@ -1791,6 +1890,7 @@ export function PhoneShell(props: PhoneShellProps): ReactElement {
                     onNext={goNext}
                 />
             )}
+            <KeyboardProxyField proxy={keyboardProxy} />
             {/* The home indicator's inset, in the toolbar's own colour; the keyboard's height while
                 a field in the chrome has it (B2). */}
             {chromeKeyboard ? (
@@ -1808,6 +1908,7 @@ export function PhoneShell(props: PhoneShellProps): ReactElement {
                     fleet={fleet}
                     attention={attention}
                     bucket={props.bucket}
+                    chatTransport={chatTransportFactory}
                     onOpenItem={openItem}
                     onOpenWorkspace={(hostKey, workspaceID) => onSelectWorkspace({ host: hostKey, workspaceID })}
                     onRetryHost={retryHost}
@@ -1854,6 +1955,7 @@ export function PhoneShell(props: PhoneShellProps): ReactElement {
             style={{ ...phoneThemeVars(props.bucket), paddingLeft: PHONE_SAFE_AREA.left, paddingRight: PHONE_SAFE_AREA.right }}
         >
             {session}
+            {threadScreen}
             {root}
             {props.ready ? null : <ConnectionSplash runtime={props.runtime} state={props.state} target={props.target} />}
 

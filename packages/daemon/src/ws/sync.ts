@@ -1682,11 +1682,55 @@ export function createSyncHub(options: SyncHubOptions): SyncHub {
      * behaviour users already know), taken explicitly with `take-size-control`, and handed to
      * the most recent remaining UI when the owner disconnects. Non-owner geometry reports are
      * CACHED, never applied — a takeover applies the taker's cache in one step.
+     *
+     * The owner sizes the panes it RENDERS (has a cached geometry for). A pane the owner does not
+     * render follows the most recent other ready client that does (`paneSizer`), so a pane is
+     * never held at the grid of a window that is not showing it. Phone Chat (C6) is the case that
+     * made this a rule: a phone that took the pane for Terminal and went back to Chat detaches it,
+     * and the pane goes back to the Mac's grid at once instead of keeping the phone's.
      */
     let sizeOwnerID: string | null = null;
     const broadcastSizeControl = (): void => {
         for (const session of sessions) {
             if (session.ready) session.send({ type: 'size-control', ownerClientID: sizeOwnerID });
+        }
+    };
+    /** The session whose geometry a pane follows: the owner while it renders the pane, else the most recent other ready session that does. */
+    const paneSizer = (paneID: string): SessionImpl | null => {
+        let latest: SessionImpl | null = null;
+        for (const session of sessions) {
+            if (!session.ready || !session.rendersPane(paneID)) continue;
+            if (session.clientID === sizeOwnerID) return session;
+            latest = session;
+        }
+        return latest;
+    };
+    /** Every pane some ready session renders, with the session it follows. */
+    const paneSizers = (): Map<string, SessionImpl> => {
+        const sizers = new Map<string, SessionImpl>();
+        for (const session of sessions) {
+            if (!session.ready) continue;
+            for (const paneID of session.renderedPanes()) {
+                if (sizers.has(paneID)) continue;
+                const sizer = paneSizer(paneID);
+                if (sizer !== null) sizers.set(paneID, sizer);
+            }
+        }
+        return sizers;
+    };
+    /**
+     * Run a change to who owns sizing or who renders what, then put every pane whose sizer
+     * changed at its new sizer's cached geometry. `applied` names a session the change already
+     * applied in full (a takeover's `applyCachedSizes`, an attach that carries its own size).
+     */
+    const handOffSizes = (change: () => SessionImpl | null | void): void => {
+        const before = paneSizers();
+        applyChangedSizers(before, change() ?? null);
+    };
+    const applyChangedSizers = (before: ReadonlyMap<string, SessionImpl>, applied: SessionImpl | null): void => {
+        for (const [paneID, sizer] of paneSizers()) {
+            if (sizer === before.get(paneID) || sizer === applied) continue;
+            sizer.applyCachedSize(paneID);
         }
     };
     /**
@@ -1921,12 +1965,18 @@ export function createSyncHub(options: SyncHubOptions): SyncHub {
             return sizeOwnerID === this.clientID;
         }
 
-        /** Become the size owner and re-apply this client's cached geometry everywhere. */
+        /**
+         * Become the size owner and re-apply this client's cached geometry everywhere. A pane the
+         * old owner rendered and this client does not passes to its most recent other renderer.
+         */
         private takeSizeControl(): void {
-            const already = this.ownsSize();
-            sizeOwnerID = this.clientID;
-            if (!already) broadcastSizeControl();
-            this.applyCachedSizes();
+            handOffSizes(() => {
+                const already = this.ownsSize();
+                sizeOwnerID = this.clientID;
+                if (!already) broadcastSizeControl();
+                this.applyCachedSizes();
+                return this;
+            });
         }
 
         applyCachedSizes(): void {
@@ -1934,6 +1984,26 @@ export function createSyncHub(options: SyncHubOptions): SyncHub {
             for (const [paneID, size] of this.paneSizes) {
                 this.panes.resize(paneID, size.cols, size.rows);
             }
+        }
+
+        /** Put one pane at this client's cached geometry for it (it became the pane's sizer). */
+        applyCachedSize(paneID: string): void {
+            const size = this.paneSizes.get(paneID);
+            if (size !== undefined) this.panes?.resize(paneID, size.cols, size.rows);
+        }
+
+        /** Does this client render the pane (it reported a geometry for it and has not detached)? */
+        rendersPane(paneID: string): boolean {
+            return this.paneSizes.has(paneID);
+        }
+
+        renderedPanes(): Iterable<string> {
+            return this.paneSizes.keys();
+        }
+
+        /** Does this pane's PTY follow this client's geometry (`paneSizer`)? */
+        private sizesPane(paneID: string): boolean {
+            return paneSizer(paneID) === this;
         }
 
         constructor(
@@ -2011,9 +2081,17 @@ export function createSyncHub(options: SyncHubOptions): SyncHub {
                     const paneID = text(parsed['paneID']);
                     if (paneID !== undefined) {
                         this.panes?.detach(paneID);
-                        // The size cache mirrors what this client RENDERS: a takeover must
-                        // apply its live layout, not a measurement from a workspace it left.
-                        this.paneSizes.delete(paneID);
+                        /*
+                         * The size cache mirrors what this client RENDERS: a takeover must
+                         * apply its live layout, not a measurement from a workspace it left.
+                         * And a pane this client was sizing goes to the next client that
+                         * renders it, at that client's cached grid (C6: a phone back in Chat
+                         * gives the Mac its pane's size back), rather than staying at the grid
+                         * of a view nobody is looking at.
+                         */
+                        handOffSizes(() => {
+                            this.paneSizes.delete(paneID);
+                        });
                     }
                     return;
                 }
@@ -2029,13 +2107,14 @@ export function createSyncHub(options: SyncHubOptions): SyncHub {
                     const previous = this.paneSizes.get(paneID);
                     this.paneSizes.set(paneID, { cols, rows });
                     // No owner (the previous one left without a successor): the first client
-                    // to breathe geometry claims. Otherwise only the owner's reports land —
-                    // a non-owner's are cached above for its eventual takeover.
+                    // to breathe geometry claims. Otherwise only the pane's sizer's reports land
+                    // (the owner's, or for a pane the owner does not render, its most recent
+                    // renderer's) — anyone else's are cached above for an eventual takeover.
                     if (sizeOwnerID === null) {
                         sizeOwnerID = this.clientID;
                         broadcastSizeControl();
                     }
-                    if (this.ownsSize()) this.panes?.resize(paneID, cols, rows);
+                    if (this.sizesPane(paneID)) this.panes?.resize(paneID, cols, rows);
                     else if (forced || previous?.cols !== cols || previous?.rows !== rows) {
                         /*
                          * Its own renderer still resized. A fresh snapshot clears any local
@@ -2163,6 +2242,8 @@ export function createSyncHub(options: SyncHubOptions): SyncHub {
         close(): void {
             options.plugins?.releaseClient?.(this.clientID);
             if (this.disposed) return;
+            // Who sized which pane while this connection still counted (see the hand-off below).
+            const sizersBefore = paneSizers();
             this.disposed = true;
             this.ready = false;
             this.clearHelloTimer();
@@ -2240,8 +2321,8 @@ export function createSyncHub(options: SyncHubOptions): SyncHub {
             // reported any geometry, and that UI's cached layout applies at once — panes must
             // not stay frozen at a window that no longer exists. No candidate = no owner; the
             // next geometry report claims (see `resize-pane`).
+            let successor: SessionImpl | null = null;
             if (sizeOwnerID === this.clientID) {
-                let successor: SessionImpl | null = null;
                 for (const session of sessions) {
                     if (session.ready && session.paneSizes.size > 0) successor = session;
                 }
@@ -2249,6 +2330,8 @@ export function createSyncHub(options: SyncHubOptions): SyncHub {
                 broadcastSizeControl();
                 successor?.applyCachedSizes();
             }
+            // …and every other pane this connection was sizing goes to its next renderer.
+            applyChangedSizers(sizersBefore, successor);
         }
 
         // ── web-pane host (M6) ──────────────────────────────────────────────
@@ -2692,22 +2775,27 @@ export function createSyncHub(options: SyncHubOptions): SyncHub {
             const cols = count(message['cols']);
             const rows = count(message['rows']);
             const size = cols !== undefined && rows !== undefined ? { cols, rows } : undefined;
-            if (size !== undefined) this.paneSizes.set(paneID, size);
-            // The once-per-connection implicit claim (terminal-surface.md §5.1): a UI's FIRST attach takes size
-            // control — a freshly opened window sizes the panes, exactly the last-connected
-            // behaviour that always held. LATER attaches (workspace switches remounting
-            // panes) respect whoever owns; ownership only moves again explicitly
-            // (`take-size-control`) or on the owner's disconnect.
-            if (!this.claimedSizeOnAttach) {
-                this.claimedSizeOnAttach = true;
-                const already = this.ownsSize();
-                sizeOwnerID = this.clientID;
-                if (!already) broadcastSizeControl();
-            }
+            handOffSizes(() => {
+                if (size !== undefined) this.paneSizes.set(paneID, size);
+                // The once-per-connection implicit claim (terminal-surface.md §5.1): a UI's FIRST attach takes size
+                // control — a freshly opened window sizes the panes, exactly the last-connected
+                // behaviour that always held. LATER attaches (workspace switches remounting
+                // panes) respect whoever owns; ownership only moves again explicitly
+                // (`take-size-control`) or on the owner's disconnect.
+                if (!this.claimedSizeOnAttach) {
+                    this.claimedSizeOnAttach = true;
+                    const already = this.ownsSize();
+                    sizeOwnerID = this.clientID;
+                    if (!already) broadcastSizeControl();
+                }
+                // What this client now sizes, the attach below applies.
+                return this;
+            });
             try {
-                // A non-owner attaches at the pane's CURRENT geometry: its measured size is
-                // cached above, never applied — the replay it gets matches what the owner set.
-                const result = this.panes.attach(paneID, this.ownsSize() ? size : undefined);
+                // A client that does not size the pane (the owner renders it, or a more recent
+                // client does) attaches at the pane's CURRENT geometry: its measured size is
+                // cached above, never applied — the replay it gets matches what the sizer set.
+                const result = this.panes.attach(paneID, this.sizesPane(paneID) ? size : undefined);
                 if (result instanceof Promise) result.catch((error: unknown) => report(error, `attach-pane ${paneID}`));
             } catch (error) {
                 report(error, `attach-pane ${paneID}`);

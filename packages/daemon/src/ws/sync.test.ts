@@ -1811,6 +1811,114 @@ describe('size control (terminal-surface.md §5.1)', () => {
         expect(controlMessages(c.transport)).toEqual([c.session.clientID]);
         expect(c.resizes).toEqual([{ paneID: f.paneID, cols: 90, rows: 30 }]);
     });
+
+    describe('a pane the owner stops rendering goes back to a client that renders it (C6)', () => {
+        /** Every PTY resize any client's bridge made, in order: the PTY has one size whoever asks. */
+        const ptyResizes = (...clients: ReadonlyArray<{ resizes: BridgeLog['resizes'] }>) => clients.flatMap((client) => client.resizes);
+
+        it("the phone's detach on the way back to Chat puts the pane at the Mac's grid at once", () => {
+            const f = fixture();
+            // The Mac sizes the pane; then a phone opens it in Terminal, and its first attach claims.
+            const mac = connectWithBridge(f);
+            send(mac.session, { type: 'attach-pane', paneID: f.paneID, cols: 160, rows: 48 });
+            const phone = connectWithBridge(f);
+            send(phone.session, { type: 'attach-pane', paneID: f.paneID, cols: 44, rows: 30 });
+            expect(controlMessages(mac.transport).at(-1)).toBe(phone.session.clientID);
+            expect(phone.attaches).toEqual([{ paneID: f.paneID, size: { cols: 44, rows: 30 } }]);
+
+            // Back to Chat: the phone detaches, and the pane returns to the Mac's cached grid.
+            send(phone.session, { type: 'detach-pane', paneID: f.paneID });
+            expect(mac.resizes).toEqual([{ paneID: f.paneID, cols: 160, rows: 48 }]);
+            expect(phone.resizes).toEqual([]);
+            // Ownership stays where it was: the hand-off is per pane, and no broadcast goes out.
+            expect(controlMessages(mac.transport).at(-1)).toBe(phone.session.clientID);
+
+            // While the phone reads Chat, the Mac's own reports for that pane apply.
+            send(mac.session, { type: 'resize-pane', paneID: f.paneID, cols: 150, rows: 46 });
+            expect(mac.resizes.at(-1)).toEqual({ paneID: f.paneID, cols: 150, rows: 46 });
+            expect(mac.replays).toEqual([]);
+
+            // Terminal again: the phone (still the owner) renders the pane, so its size applies.
+            send(phone.session, { type: 'attach-pane', paneID: f.paneID, cols: 44, rows: 30 });
+            expect(phone.attaches.at(-1)).toEqual({ paneID: f.paneID, size: { cols: 44, rows: 30 } });
+            // …and the Mac is a non-owner again: cached and re-seeded, never applied.
+            send(mac.session, { type: 'resize-pane', paneID: f.paneID, cols: 140, rows: 44 });
+            expect(mac.resizes).toHaveLength(2);
+            expect(mac.replays).toEqual([f.paneID]);
+        });
+
+        it("a phone that never attached (Chat shown first) leaves the Mac's pane alone", () => {
+            const f = fixture();
+            const mac = connectWithBridge(f);
+            send(mac.session, { type: 'attach-pane', paneID: f.paneID, cols: 160, rows: 48 });
+            const phone = connectWithBridge(f);
+            // Chat mounts no engine: no attach, no geometry, so nothing moves and nobody claims.
+            send(phone.session, { type: 'detach-pane', paneID: f.paneID });
+            expect(ptyResizes(mac, phone)).toEqual([]);
+            expect(controlMessages(phone.transport)).toEqual([mac.session.clientID]);
+        });
+
+        it("a pane nobody else renders keeps the phone's grid (there is no other window to fit)", () => {
+            const f = fixture();
+            const phone = connectWithBridge(f);
+            send(phone.session, { type: 'attach-pane', paneID: f.paneID, cols: 44, rows: 30 });
+            send(phone.session, { type: 'detach-pane', paneID: f.paneID });
+            expect(phone.resizes).toEqual([]);
+        });
+
+        it('a pane the owner never rendered follows the most recent client that renders it', () => {
+            const f = fixture();
+            // Every first attach claims, so each client claims once on a pane of its own; the
+            // phone claims last and owns sizing, and it never shows f.paneID.
+            const mac = connectWithBridge(f);
+            send(mac.session, { type: 'attach-pane', paneID: 'pane-b', cols: 80, rows: 48 });
+            const browser = connectWithBridge(f);
+            send(browser.session, { type: 'attach-pane', paneID: 'pane-c', cols: 100, rows: 30 });
+            const phone = connectWithBridge(f);
+            send(phone.session, { type: 'attach-pane', paneID: 'other-pane', cols: 44, rows: 30 });
+            expect(controlMessages(mac.transport).at(-1)).toBe(phone.session.clientID);
+
+            // The Mac opens a pane the owner is not showing: its own grid applies as it attaches.
+            send(mac.session, { type: 'attach-pane', paneID: f.paneID, cols: 160, rows: 48 });
+            expect(mac.attaches.at(-1)).toEqual({ paneID: f.paneID, size: { cols: 160, rows: 48 } });
+            // A more recent client that renders it too sizes it while it does…
+            send(browser.session, { type: 'attach-pane', paneID: f.paneID, cols: 100, rows: 30 });
+            expect(browser.attaches.at(-1)).toEqual({ paneID: f.paneID, size: { cols: 100, rows: 30 } });
+            send(mac.session, { type: 'resize-pane', paneID: f.paneID, cols: 161, rows: 48 });
+            expect(mac.resizes).toEqual([]);
+            expect(mac.replays).toEqual([f.paneID]);
+            // …and when it lets go, the pane is back at the Mac's latest cached grid.
+            send(browser.session, { type: 'detach-pane', paneID: f.paneID });
+            expect(mac.resizes).toEqual([{ paneID: f.paneID, cols: 161, rows: 48 }]);
+            // A client going away hands its panes on the same way.
+            send(browser.session, { type: 'attach-pane', paneID: f.paneID, cols: 100, rows: 30 });
+            browser.session.close();
+            expect(mac.resizes.at(-1)).toEqual({ paneID: f.paneID, cols: 161, rows: 48 });
+            expect(mac.resizes).toHaveLength(2);
+            expect(controlMessages(mac.transport).at(-1)).toBe(phone.session.clientID);
+        });
+
+        it("taking size control hands the old owner's other panes to their own renderers", () => {
+            const f = fixture();
+            const mac = connectWithBridge(f);
+            send(mac.session, { type: 'attach-pane', paneID: f.paneID, cols: 160, rows: 48 });
+            send(mac.session, { type: 'attach-pane', paneID: 'pane-b', cols: 80, rows: 48 });
+            const phone = connectWithBridge(f);
+            send(phone.session, { type: 'attach-pane', paneID: 'pane-b', cols: 44, rows: 30 });
+            const viewer = connectWithBridge(f);
+            send(viewer.session, { type: 'attach-pane', paneID: f.paneID, cols: 120, rows: 40 });
+            // The viewer's first attach claimed; the Mac takes control back, then a third takes it.
+            send(mac.session, { type: 'take-size-control' });
+            const before = ptyResizes(mac, phone, viewer).length;
+            send(phone.session, { type: 'take-size-control' });
+            // The phone's cache applies (pane-b), and f.paneID, which the phone does not render,
+            // follows its most recent renderer, the viewer, rather than staying at the Mac's grid.
+            expect(ptyResizes(mac, phone, viewer).slice(before)).toEqual([
+                { paneID: 'pane-b', cols: 44, rows: 30 },
+                { paneID: f.paneID, cols: 120, rows: 40 }
+            ]);
+        });
+    });
 });
 
 describe('plugin revision management — owner-only', () => {

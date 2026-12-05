@@ -1213,10 +1213,12 @@ export interface WsWebViewFocusMessage {
 
 /**
  * Broadcast whenever size control moves (terminal-surface.md §5.1): a client's first
- * `attach-pane` claimed it, a `take-size-control` took it, or the owner disconnected and it
- * transferred. Each client compares `ownerClientID` against its own welcome `clientID`; a
- * non-owner shows the take-back affordance, the owner (and a client with no owner known)
- * shows nothing. Null = no owner right now (nothing attached anywhere).
+ * `attach-pane` claimed it (or its first attach after it let go, below), a `take-size-control`
+ * took it, the owner disconnected and it transferred, or the owner let go after showing no pane
+ * for 2 s (the daemon's `SIZE_RELEASE_GRACE_MS`; a phone back in Chat) and it passed to the most
+ * recent other client that shows one. Each client compares `ownerClientID` against its own welcome
+ * `clientID`; a non-owner shows the take-back affordance, the owner (and a client with no owner
+ * known) shows nothing. Null = no owner right now: no client shows a pane.
  */
 export interface WsSizeControlMessage {
     readonly type: 'size-control';

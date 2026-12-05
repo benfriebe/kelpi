@@ -94,6 +94,7 @@ import { beginChatSend, settleChatSend } from './chat/sends';
 import type { ChatTransport } from './chat/transport';
 import { cachedChatFeed } from './chat/use-chat-feed';
 import { chatTransportFor } from './chat/ws-transport';
+import { viewerHostFor, type ViewerHost } from './viewer/viewer-host';
 import { PhoneCreateSheet, defaultAgentKind, type PhoneCreateIntent } from './create';
 import { usePhoneFleet } from './fleet';
 import { originHostName, usePhoneHosts } from './hosts';
@@ -1410,6 +1411,16 @@ export function PhoneShell(props: PhoneShellProps): ReactElement {
     const chatOpenLightbox = useCallback((): void => {
         if (shownPaneKey !== null) openLightbox(shownPaneKey);
     }, [openLightbox, shownPaneKey]);
+    // T6, the file viewer: like the image viewer it belongs to the chat that opened it.
+    const viewerPane = view.viewerPane;
+    const closeViewer = view.closeViewer;
+    useEffect(() => {
+        if (viewerPane !== null && shownPaneKey !== null && (viewerPane !== shownPaneKey || !chatOn)) closeViewer();
+    }, [viewerPane, shownPaneKey, chatOn, closeViewer]);
+    const openViewer = view.openViewer;
+    const chatOpenViewer = useCallback((): void => {
+        if (shownPaneKey !== null) openViewer(shownPaneKey);
+    }, [openViewer, shownPaneKey]);
     /** How far the prompt tray rises over the content box: Chat keeps that much room at its end (§5.4). */
     const [trayCover, setTrayCover] = useState(0);
     /*
@@ -1446,6 +1457,12 @@ export function PhoneShell(props: PhoneShellProps): ReactElement {
     const transcriptTitle = !chatOn || shownPaneKey === null ? null : chatTitle !== null && chatTitle.pane === shownPaneKey ? chatTitle.title : (cachedChatFeed(shownPaneKey)?.title ?? null);
     const sessionHeading = shownName !== null && transcriptTitle !== null && transcriptTitle.trim().length > 0 ? `${shownName.name} · ${transcriptTitle.trim()}` : paneHeading;
     const chatTransportFactory = props.chatLab?.transport ?? props.chatTransport;
+    // T6: the file viewer speaks to the pane's own host too (`viewer/viewer-host.ts`); the chat lab
+    // has no daemon, so no files.
+    const chatFiles = useMemo<ViewerHost | null>(
+        () => (onScreenHost === null || chatAgent === null || props.chatLab !== undefined ? null : viewerHostFor(onScreenHost.runtime)),
+        [onScreenHost, chatAgent, props.chatLab]
+    );
     const chatTransport = useMemo<ChatTransport | null>(
         () => (onScreenHost === null || chatAgent === null ? null : (chatTransportFactory?.(onScreenHost) ?? chatTransportFor(onScreenHost.runtime))),
         [onScreenHost, chatAgent, chatTransportFactory]
@@ -1671,6 +1688,10 @@ export function PhoneShell(props: PhoneShellProps): ReactElement {
                         lightboxOpen: lightboxPane === shownPaneKey,
                         onOpenLightbox: chatOpenLightbox,
                         onCloseLightbox: closeLightbox,
+                        files: chatFiles,
+                        viewerOpen: viewerPane === shownPaneKey,
+                        onOpenViewer: chatOpenViewer,
+                        onCloseViewer: closeViewer,
                         onWatchTerminal: watchInTerminal,
                         onTitle: onChatTitle
                     }}

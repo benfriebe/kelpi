@@ -18,6 +18,10 @@
  *                           to the terminal, not to the root
  *               `lightbox`  Chat's image viewer over the session (phase 2, CHAT-VIEW.md §5.1): an
  *                           entry so Back closes the picture and leaves the chat where it was
+ *               `viewer`    Chat's file viewer over the session (phase 2 T6, §5.2): a file card's
+ *                           file, or a picture's image pane, pushed over the chat ("‹ Chat"); an
+ *                           entry so Back closes it, as the image viewer's does. It takes the image
+ *                           viewer's place when "Image pane" opens it, so Back lands on the chat
  *               `settings`  the phone's Settings screen
  *               `sheet`     a sheet over whatever is under it; at most one, always on top
  *               `picker`    a chip's choices, drawn as a sheet of their own over the sheet that
@@ -51,6 +55,8 @@ export type PhoneNavEntry =
     | { readonly kind: 'text'; readonly pane: string }
     /** The Chat's image viewer, over the pane (`host/pane`) whose chat opened it (CHAT-VIEW.md §5.1). */
     | { readonly kind: 'lightbox'; readonly pane: string }
+    /** The Chat's file viewer (T6), over the pane (`host/pane`) whose chat opened it. */
+    | { readonly kind: 'viewer'; readonly pane: string }
     | { readonly kind: 'settings' }
     | { readonly kind: 'sheet'; readonly sheet: string }
     /** `picker` names the chip whose choices are open (a React id): only that chip draws them. */
@@ -262,6 +268,34 @@ export function navWithLightbox(nav: PhoneNav, pane: string): PhoneNav {
 /** The viewer closed: it and anything above it go. */
 export function navWithoutLightbox(nav: PhoneNav): PhoneNav {
     const at = nav.stack.findIndex((entry) => entry.kind === 'lightbox');
+    if (at < 0) return nav;
+    return { root: nav.root, stack: nav.stack.slice(0, at) };
+}
+
+/** The pane whose chat has its file viewer open (`host/pane`); else null. */
+export function navViewerPane(nav: PhoneNav): string | null {
+    for (const entry of nav.stack) {
+        if (entry.kind === 'viewer') return entry.pane;
+    }
+    return null;
+}
+
+/**
+ * Chat's file viewer (T6, CHAT-VIEW.md §5.2), one level over the chat like the image viewer. Opened
+ * from the image viewer ("Image pane") it takes that one's place, so Back goes to the chat, as the
+ * viewer's "‹ Chat" says. A no-op with no session, or when it is already the top.
+ */
+export function navWithViewer(nav: PhoneNav, pane: string): PhoneNav {
+    if (!navInSession(nav)) return nav;
+    const top = nav.stack[nav.stack.length - 1];
+    if (top?.kind === 'viewer' && top.pane === pane) return nav;
+    const under = withoutTopSheet(nav.stack).filter((entry) => entry.kind !== 'lightbox' && entry.kind !== 'viewer');
+    return { root: nav.root, stack: [...under, { kind: 'viewer', pane }] };
+}
+
+/** The file viewer closed: it and anything above it go. */
+export function navWithoutViewer(nav: PhoneNav): PhoneNav {
+    const at = nav.stack.findIndex((entry) => entry.kind === 'viewer');
     if (at < 0) return nav;
     return { root: nav.root, stack: nav.stack.slice(0, at) };
 }

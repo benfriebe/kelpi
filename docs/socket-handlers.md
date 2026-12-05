@@ -1968,6 +1968,74 @@ came. The `kelpi` CLI absolutises before it sends, so this chain only affects ra
 clients and the shell's `open-file` forward, which would otherwise resolve against the
 daemon's own cwd.
 
+#### 8.1.1 `open` from a paired device
+
+Who may open what, by the session the `open` arrives on:
+
+| Caller | Session | What it may open |
+|---|---|---|
+| The Mac's windows (⌘O, a drop, a markdown link), the browser with the owner token | WebSocket, owner token | Any path, as above. Unchanged. |
+| The `kelpi` CLI (`kelpi open`, `kelpi md`), agents' hooks, the shell's Finder forward | Control socket (same user on the same machine) | Any path, as above. Unchanged. |
+| A plugin's command API (`command`) | WebSocket, the plugin's internal session | Any path, as above: plugins are fully trusted code with the daemon account's access (plugins.md, Execution and recovery), and their `files.read` already reads any path. Unchanged. |
+| A paired device: the phone's "Open on the Mac", a phone's tap on a picture in a markdown pane, and any window or browser that connected with a token minted by pairing (`kelpid pair`, Settings ▸ Remote) | WebSocket, a paired-device token (`kd_…`) | Only what the phone's file viewer could open (§15.9): the rules below. |
+
+A paired device's `open` is checked in `ws/sync.ts` (`pairedOpen`) before it reaches the
+handler above, by `TranscriptChannel.checkOpen` (`transcripts/service.ts`) over the viewer's own
+rules (`checkOpenFile`, `transcripts/file-rules.ts`). Before this check (Kelpi 0.4.0 and earlier)
+a paired device could open any path on the Mac beside any pane, and then read it through the
+`content-*` verbs, since the pane it opened is an ordinary pane in the layout.
+
+1. **Routed as the handler routes it** (`resolveOpenTarget`, `handlers/app/files.ts`): the
+   caller's pane when `pane_id` names a visible one, else the active workspace. The pane it is
+   **judged by** is that caller pane, else the workspace's focused pane. A relative `path` (a
+   markdown pane's `![](map.png)`) is joined onto that pane's folder exactly as above, and the
+   result is what is checked; a `~` path or one with nowhere to resolve against stays relative
+   and is refused by rule 2. With no workspace to open it in, the handler drops it as it drops
+   everyone's, and the reply is the usual `{ok: true}`.
+2. **Plain.** Absolute with no `.`, `..` or empty segment and no NUL (`bad-request`, `"open: path
+   must be a plain absolute path, with no . or .. in it"`). A `..` in a relative path is resolved
+   by the join in rule 1 and the result is judged like any other path, so it can climb only as far
+   as the roots below allow.
+3. **Not a secret** as named: §15.9's list (`not-allowed`, `"Kelpi does not open <name> from a
+   paired device: <why>."`).
+4. **Named or inside.** The judging pane's session named it (§15.9 rule 3: a Read, Write or Edit
+   path, a Codex file change or image view) in the thread the request names (`thread`, `"main"` by
+   default, or a subagent's id; anything else is `bad-request`, `"open: thread must be 'main' or a
+   subagent id"`), or its real path lies inside one of that pane's workspace roots (the
+   workspace's repositories and worktrees and the pane's working directory, links resolved, never
+   `/` or the home folder itself). A pane with no agent or no transcript names nothing, so only
+   the roots count. Otherwise `not-allowed`, `"<name> is not a file this session named or one in
+   its workspace."`, said before the disk is asked whether the file exists.
+5. **Not a secret** as resolved, so a link cannot launder one.
+6. **A regular file** after links, not followed again (`no-file`: `"<name> is not there any
+   more."`, `"<name> is not a regular file."`).
+
+There is no size cap and no sniffing: the Mac's own pane shows the file, so a file too large or
+not text enough for the phone still opens on the Mac, which is what the viewer tells the person to
+do. **One exception to rule 3:** the image viewer's copy of a transcript's picture
+(`transcript-images/<sha256>.<png|jpg|gif|webp>` beside the database, §15.9) sits in Kelpi's own
+data folder, which the secret list refuses; exactly such a copy, a regular file and not a link
+(`ViewerPanes.isCachedPicture`), is allowed, so "Open on the Mac" from an image viewer works.
+
+Allowed, the message is dispatched as sent with `path` set to the **real path** that was checked,
+so the Mac opens the file that was judged (a link swapped afterwards does not change it), and the
+reply is `{ok: true}` as for any fire-and-forget verb. Refused, nothing is dispatched and the reply
+is `{ok: false, error, code}` in §15.2's codes (`bad-request`, `not-allowed`, `no-file`; `failed`
+for a daemon composed without the transcript service, `"opening files on this host is not
+available to a paired device"`, or a check that threw). A session that closes while its open is
+being checked opens nothing.
+
+What the check does not do: the pane the Mac opens is an ordinary pane that reads its file by path
+each time, as every markdown, csv and image pane does, so the check holds at the moment of
+opening. The trust model is §15.9's: a paired device already holds the owner's shells, so this is
+defence in depth that keeps a phone, or a lost one before it is revoked, from putting a credential
+on screen through `open`.
+
+Tests: `ws/paired-open.test.ts` (each rule, the owner's and a plugin's sessions unchanged),
+`transcripts/file-rules.test.ts` (`checkOpenFile`), and
+`packages/client/src/phone/viewer/viewer-host.daemon.test.ts` (a paired phone's "Open on the Mac"
+against a booted daemon).
+
 ### 8.2 `diff` → openDiff(repoPath, targetPath?, paneID?, focus?)
 
 Same routing shape: with a known `paneID`, open the diff pane in its workspace, split beside
@@ -2286,7 +2354,8 @@ confirmed: true, waitMs: 0 })` without awaiting it, and the reply carries `stopp
 Fire-and-forget (no reply ever): agent lifecycle events, `pane-move` (directional),
 `pane-move-to-workspace`, `workspace-move`, `workspace-profile`, `group-create`,
 `group-rename`, `group-delete`, `group-move`, `open`, `diff`, `layout-cycle`,
-`layout-select`.
+`layout-select`. Over the WebSocket every one of them is acknowledged `{ok: true}`, and a paired
+device's `open` may instead be refused `{ok: false, error, code}` (§8.1.1).
 
 ---
 
@@ -2359,7 +2428,8 @@ Every refusal is `{ok: false, error: <sentence>, code: <code>}`, the codes being
 `TRANSCRIPT_ERROR_CODES`: `bad-request`, `not-allowed`, `no-transcript`, `bad-cursor`,
 `replaced`, `stale`, `unknown-item`, `no-detail`, `too-many`, `no-file`, `too-large`, `closed`,
 `failed` (the three before `failed` are `transcript-file`'s and `viewer-seen`'s, §15.9 and
-§15.10). A client acts on the code and may show the sentence.
+§15.10). A client acts on the code and may show the sentence. A paired device's `open` (§8.1.1)
+refuses in the same style and codes (`bad-request`, `not-allowed`, `no-file`, `failed`).
 
 **Cursors** (`before`, `after`, `older`, `newer`) are opaque strings the daemon wrote, at most
 128 characters: `<dev>:<inode>:<birth ms>@<byte offset>`. One that does not parse or is not at
@@ -2587,7 +2657,9 @@ Neither or both is `"transcript-file requires path or image (one of them)"`, `ba
 pane must have a transcript (§15.2's `no-transcript` sentences), because what the session named
 is read from it.
 
-**What a path must be** (`transcripts/file-rules.ts`, CHAT-VIEW.md §4 rule 4), in this order:
+**What a path must be** (`transcripts/file-rules.ts`, CHAT-VIEW.md §4 rule 4), in this order.
+Rules 1 to 4 are also what a paired device's `open` must pass (§8.1.1), so "Open on the Mac"
+reaches no further than the viewer does:
 
 1. **Plain.** Absolute with no `.`, `..` or empty segment: exactly the shape the reader writes, so
    a path that needed normalising is not one the transcript named (`bad-request`,
@@ -2700,9 +2772,14 @@ viewers are not available", code: "failed"}` on a daemon composed without them; 
 than them answers `unknown command`, which the phone reads as "Viewing files needs a newer Kelpi
 on this Mac".
 
-"Open on the Mac" on the phone is the `open` verb (§8.1) with the agent pane as `pane_id` and
-`focus: false`: it DOES put a pane on the Mac, beside the agent and in the background, because the
-person asked for it. Nothing else in this section changes what the Mac shows.
+"Open on the Mac" on the phone is the `open` verb (§8.1) with the agent pane as `pane_id`,
+`focus: false`, the path as the transcript names it (a picture's copy for the image viewer) and,
+for a subagent's file, that subagent's `thread`: it DOES put a pane on the Mac, beside the agent
+and in the background, because the person asked for it. From a paired phone the daemon holds it
+to the viewer's rules (§8.1.1), so it opens every file the viewer could, the ones too large or
+not text enough for the phone included, and nothing else. The phone turns the button off when
+the viewer was refused the file (`not-allowed`), and shows any other refusal as "Couldn't open it
+on the Mac: <the daemon's sentence>". Nothing else in this section changes what the Mac shows.
 
 | Command | Success payload keys (beyond `ok:true`) |
 |---|---|

@@ -19,7 +19,9 @@
  * and opens the file again when the link comes back or the daemon says the pane is gone.
  *
  * "Open on the Mac" is the one thing here that changes the Mac: the existing `open` verb, beside the
- * agent's pane, in the background. It is the person's explicit choice.
+ * agent's pane, in the background. It is the person's explicit choice. From a paired phone the
+ * daemon allows it for exactly the files this viewer may open (socket-handlers.md §8.1.1): it is off
+ * when the viewer was refused a file (`not-allowed`), and any other refusal shows as a notice.
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement, type ReactNode } from 'react';
@@ -212,11 +214,19 @@ export function PhoneFileViewer(props: PhoneFileViewerProps): ReactElement {
     }, [notice]);
 
     const path = shown.state === 'ready' ? shown.opened.path : target.kind === 'file' ? target.file.path : null;
+    /*
+     * What "Open on the Mac" names: a file as the transcript names it (the daemon resolves its
+     * links and opens what it checked), a picture by its copy. The daemon holds a phone's open to
+     * the viewer's own rules (socket-handlers.md §8.1.1), so a file the viewer was not allowed to
+     * show cannot go to the Mac either, and the button says so by being off.
+     */
+    const macPath = target.kind === 'file' ? target.file.path : shown.state === 'ready' ? shown.opened.path : null;
+    const macRefused = shown.state === 'error' && shown.error.code === 'not-allowed';
     const [opening, setOpening] = useState(false);
     const openOnMac = useCallback((): void => {
-        if (path === null || opening) return;
+        if (macPath === null || macRefused || opening) return;
         setOpening(true);
-        host.openOnMac(path, agentPaneID).then(
+        host.openOnMac(macPath, agentPaneID, thread).then(
             () => {
                 setOpening(false);
                 setNotice('Opened on the Mac, beside the agent.');
@@ -226,7 +236,7 @@ export function PhoneFileViewer(props: PhoneFileViewerProps): ReactElement {
                 setNotice(error instanceof Error ? `Couldn't open it on the Mac: ${error.message}` : "Couldn't open it on the Mac.");
             }
         );
-    }, [host, path, agentPaneID, opening]);
+    }, [host, macPath, macRefused, agentPaneID, thread, opening]);
 
     const copyPath = (): void => {
         setMenu(false);
@@ -304,7 +314,7 @@ export function PhoneFileViewer(props: PhoneFileViewerProps): ReactElement {
                 <button
                     type="button"
                     data-testid="phone-file-viewer-mac"
-                    disabled={path === null || opening}
+                    disabled={macPath === null || macRefused || opening}
                     className="flex h-[44px] shrink-0 items-center gap-[7px] rounded-[22px] border px-[14px] text-[14.5px] font-semibold disabled:opacity-50"
                     style={{ borderColor: tokens.divider, color: tokens.textPrimary }}
                     onClick={openOnMac}

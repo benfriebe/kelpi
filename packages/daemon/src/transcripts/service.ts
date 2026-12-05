@@ -70,7 +70,7 @@ import path from 'node:path';
 
 import type { DomainEvent, KelpiStore, Pane, WorkspaceState } from '../store/index.js';
 import { findPaneAnywhere, workspaceByID } from '../store/index.js';
-import { checkViewerFile, type SecretRules } from './file-rules.js';
+import { checkOpenFile, checkViewerFile, isPlainAbsolutePath, type OpenFileCheck, type SecretRules } from './file-rules.js';
 import { DEFAULT_FOLLOW_TIMING, Follower, openChecked, type FollowListener, type FollowTiming, type FollowerHost, type WatchFile } from './follower.js';
 import { ItemIndex, type IndexedItem } from './item-index.js';
 import type { PaneTranscript, TranscriptLocator } from './locator.js';
@@ -138,6 +138,25 @@ export interface TranscriptChannel {
      * client id) holds; or a picture of the transcript, copied, in an image viewer pane.
      */
     file(request: TranscriptFileRequest, owner: string): Promise<JsonObject>;
+    /**
+     * May a paired device's `open` put `path` on the Mac (socket-handlers.md §8.1.1)? The same
+     * rules as `file` (`checkOpenFile`), judged against `paneID` (its session's names in `thread`,
+     * its working directory) and the workspace's roots, or a picture the viewer copied out of a
+     * transcript. Answers the real path the Mac should open.
+     */
+    checkOpen(request: OpenCheckRequest): Promise<OpenFileCheck>;
+}
+
+/** What `open` from a paired device is judged against (`TranscriptChannel.checkOpen`). */
+export interface OpenCheckRequest {
+    /** The workspace the open lands in. */
+    readonly workspaceID: string;
+    /** The pane it is judged by: the caller's, else the workspace's focused pane; null for none. */
+    readonly paneID: string | null;
+    /** Absolute once the caller's pane resolved a relative one (`resolveOpenTarget`). */
+    readonly path: string;
+    /** Which of the pane's threads named it: `main` or a subagent's id (already checked). */
+    readonly thread: string;
 }
 
 export interface TranscriptService extends TranscriptChannel {
@@ -174,12 +193,12 @@ function workspaceRoot(workspace: WorkspaceState | null, pane: Pane): string | n
  * The folders a phone may open any file in (`transcript-file`, CHAT-VIEW.md §4 rule 4): the
  * workspace's repositories and worktrees, and the directory the pane works in.
  */
-function workspaceRootsOf(workspace: WorkspaceState | null, pane: Pane): string[] {
+function workspaceRootsOf(workspace: WorkspaceState | null, pane: Pane | null): string[] {
     const roots: string[] = [];
     for (const association of workspace?.repoAssociations ?? []) {
         if (association.worktreePath !== '') roots.push(association.worktreePath);
     }
-    if (pane.workingDirectory !== '') roots.push(pane.workingDirectory);
+    if (pane !== null && pane.workingDirectory !== '') roots.push(pane.workingDirectory);
     return roots;
 }
 
@@ -395,16 +414,39 @@ export function createTranscriptService(options: TranscriptServiceOptions): Tran
      * What a phone may never be shown (`./file-rules.ts`): the home folder's secrets, every agent
      * config folder this host's profiles name (outside their transcripts), Kelpi's own folders.
      */
-    const secretRules = (pane: Pane, workspace: WorkspaceState | null): SecretRules => {
+    const secretRules = (pane: Pane | null, workspace: WorkspaceState | null): SecretRules => {
         const agentConfigDirs = new Set<string>();
         const profiles = options.profiles();
-        const names: (string | null)[] = [null, pane.agentProfileName ?? null, workspace?.profileName ?? null, ...profiles.map((profile) => profile.name)];
+        const names: (string | null)[] = [null, pane?.agentProfileName ?? null, workspace?.profileName ?? null, ...profiles.map((profile) => profile.name)];
         for (const profileName of names) {
             const roots = transcriptRoots({ home: options.home, env: options.env, profiles, profileName });
             if (roots.claude !== null) agentConfigDirs.add(path.dirname(roots.claude));
             if (roots.codex !== null) agentConfigDirs.add(path.dirname(roots.codex));
         }
         return { home: options.home, agentConfigDirs: [...agentConfigDirs], kelpiDirs: options.kelpiDirs ?? [] };
+    };
+
+    /**
+     * "Did this thread's session name `candidate`?" over its opened file: the index, the live
+     * follower, else paging back for it within the scan cap, as an item is.
+     */
+    const namedIn = (key: string, handle: FileHandle, file: PaneTranscript, root: string | null, identity: string) => async (candidate: string): Promise<boolean> => {
+        if (index.names(identity, candidate)) return true;
+        const follower = followers.get(key);
+        if (follower !== undefined && follower.identity === identity && follower.normaliser.paths.has(candidate)) return true;
+        // Forgotten (a restart, a long session): page back for it, as an item is.
+        let before: string | null = null;
+        let scanned = 0;
+        for (let page = 0; page < ITEM_SEARCH_PAGES && scanned < TRANSCRIPT_LIMITS.scanBytes; page += 1) {
+            const read = await readWindowFromHandle(handle, file.agent, { ...normaliserFor(root), before });
+            if (!read.ok) return false;
+            scanned += Math.max(1, read.end - read.start);
+            index.notePaths(identity, read.normaliser.paths);
+            if (read.normaliser.paths.has(candidate)) return true;
+            if (read.window.older === null) return false;
+            before = read.window.older;
+        }
+        return false;
     };
 
     return {
@@ -557,25 +599,7 @@ export function createTranscriptService(options: TranscriptServiceOptions): Tran
                     });
                 }
 
-                const identity = fileIdentity(await handle.stat());
-                const named = async (candidate: string): Promise<boolean> => {
-                    if (index.names(identity, candidate)) return true;
-                    const follower = followers.get(key);
-                    if (follower !== undefined && follower.identity === identity && follower.normaliser.paths.has(candidate)) return true;
-                    // Forgotten (a restart, a long session): page back for it, as an item is.
-                    let before: string | null = null;
-                    let scanned = 0;
-                    for (let page = 0; page < ITEM_SEARCH_PAGES && scanned < TRANSCRIPT_LIMITS.scanBytes; page += 1) {
-                        const read = await readWindowFromHandle(handle, file.agent, { ...normaliserFor(root), before });
-                        if (!read.ok) return false;
-                        scanned += Math.max(1, read.end - read.start);
-                        index.notePaths(identity, read.normaliser.paths);
-                        if (read.normaliser.paths.has(candidate)) return true;
-                        if (read.window.older === null) return false;
-                        before = read.window.older;
-                    }
-                    return false;
-                };
+                const named = namedIn(key, handle, file, root, fileIdentity(await handle.stat()));
                 const checked = await checkViewerFile({ path: request.source.path, named, roots, rules: secretRules(location.pane, workspace) });
                 if (!checked.ok) return transcriptFailure(checked.code, checked.error);
                 const fields = {
@@ -596,6 +620,32 @@ export function createTranscriptService(options: TranscriptServiceOptions): Tran
                 });
                 return answer({ ...fields, viewer_pane: { pane_id: viewer.pane.id, type: viewerPaneType(checked.viewer), file_path: checked.real } });
             });
+        },
+
+        async checkOpen(request) {
+            // The image viewer's "Image pane": its copy of a transcript's picture, in Kelpi's own
+            // data folder, which the secret list would refuse. Only that exact file, never a link.
+            if (isPlainAbsolutePath(request.path) && options.viewers !== undefined && (await options.viewers.isCachedPicture(request.path))) {
+                return { ok: true, real: request.path };
+            }
+            const state = store.getState();
+            const workspace = workspaceByID(state, request.workspaceID);
+            const location = request.paneID === null ? null : findPaneAnywhere(state, request.paneID);
+            const pane = location !== null && location.workspaceID === request.workspaceID ? location.pane : null;
+            const check = (named: (file: string) => Promise<boolean>): Promise<OpenFileCheck> =>
+                checkOpenFile({ path: request.path, named, roots: workspaceRootsOf(workspace, pane), rules: secretRules(pane, workspace) });
+            const unnamed = async (): Promise<boolean> => false;
+            // A pane with no agent, or no transcript (yet), names nothing: the workspace rule alone.
+            if (pane === null || pane.type !== 'shell' || pane.agentKind === null || pane.agentSessionID === null) return check(unnamed);
+            const resolved = await resolve(pane.id, request.thread);
+            if (!resolved.ok) return check(unnamed);
+            const handle = await openChecked(resolved.file);
+            if (handle === null) return check(unnamed);
+            try {
+                return await check(namedIn(`${pane.id}\0${request.thread}`, handle, resolved.file, resolved.root, fileIdentity(await handle.stat())));
+            } finally {
+                await handle.close();
+            }
         },
 
         get followers() {

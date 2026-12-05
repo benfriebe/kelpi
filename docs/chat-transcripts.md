@@ -25,6 +25,7 @@ Source files (TypeScript, `packages/core/src/transcript/`):
 - `summary.ts`, `preview.ts`, `diff.ts`, `facts.ts`: folded summaries, output previews, diffs,
   questions and result counts.
 - `images.ts`: image references and their resolution (§6).
+- `detail.ts`: one item's whole output, input, diff or text, for `transcript-item` (§11).
 - `cursor.ts`, `limits.ts`: cursors and the caps.
 - `file.ts`: reading from disk, Node only, `@kelpi/core/transcript/file` (§7).
 - `fixtures.ts`: synthetic transcripts for tests and scenarios, Node only,
@@ -241,6 +242,9 @@ turn that forces the walk back for its turn id, in about 80 ms.
 most 2 KB, 400 diff lines per file, 256 KB and 5,000 lines for `transcript-item`. Reading
 details are there too with their reasons: 256 KB chunks, a 512-byte prefix, a 256 MB turn
 search, 5,000 items held by a long-lived reducer, 64 KB read of a `compacted` line.
+The daemon adds the wire's own caps (`TRANSCRIPT_WIRE_LIMITS`, `@kelpi/protocol`): `limit` turns
+at most 20, 32 follows per connection, an image served at most 20 MB decoded and its thumbnail at
+most 640 px on its long edge, and a 200 MB thumbnail cache (socket-handlers.md §15).
 
 ## 9. Fixtures
 
@@ -261,4 +265,46 @@ row of `CHAT-VIEW.md` §2.4 and §2.5; `file.test.ts` covers windows, paging bac
 add up to the whole file, cursors, truncated and oversized lines, budgets and caps, and a
 follower fed the same file in random-sized pieces that must end equal to a window of it;
 `pieces.test.ts` the classifier, summaries, previews, diffs, tallies, images and cursors;
-`perf.test.ts` the 150 MB gate (skip it with `KELPI_SKIP_TRANSCRIPT_PERF=1`).
+`perf.test.ts` the 150 MB gate (skip it with `KELPI_SKIP_TRANSCRIPT_PERF=1`); `detail.test.ts`
+each part of `transcript-item` for both agents. The daemon's side is tested in
+`packages/daemon/src/transcripts/*.test.ts`, `ws/transcripts.test.ts`, `boot/compose-chat.test.ts`
+and the `chat-transcript` scenario.
+
+## 11. The daemon side (phone Chat T4)
+
+The daemon serves this model to phones through the WebSocket verbs of socket-handlers.md §15
+(`packages/daemon/src/transcripts/service.ts`), and uses this module as follows.
+
+- **Windows** are `readWindowFromHandle` on a handle the daemon opened itself, without following
+  a link and compared by device and inode to the file the locator just re-checked, with
+  `renderMarkdown` set to the daemon's `renderChatMarkdown` (the release notes' rules: raw HTML
+  escaped, http(s) links only; a markdown image becomes a link to it, never an `<img>`) and
+  `root` set to the pane's repository or worktree when it works inside one.
+- **Following** does not use `TranscriptTail`. The daemon's follower (`follower.ts`) holds the
+  reducer of a window of the file, as `TranscriptTail.fromWindow` would, and reads the appended
+  bytes itself with `feedRange`, so each read opens the file with `O_NOFOLLOW | O_NONBLOCK` (a
+  symlink swapped in is a reset, a FIFO named like the file cannot hang a read) and checks its
+  identity before feeding a byte. One follower serves every connection following the file.
+- **Catching up** a connection whose cursor lies behind the follower uses `sourcesOf`: the gap
+  is exactly the items with a source line at or after the cursor, which includes a tool whose
+  result landed after it and a turn closed by a later prompt. A cursor from before what the
+  follower holds is caught up by a one-off reducer (the window ending at the cursor, fed up to the
+  follower's position), within one window's 16 MB budget.
+- **`transcript-item`** reads again the lines that built the item (`sourcesOf`, remembered per
+  file identity for every item sent, else found by paging back within 16 MB) and hands their
+  parsed records to `itemDetail(agent, detailSubject(item), records, part)` (`detail.ts`):
+  `output` (Claude's `tool_result`, Bash's `stdout` and `stderr`, a `!` line's output; Codex's
+  `CommandExecution.aggregated_output`, a call's output, `exec_command_end`), `input` (the call's
+  input or arguments, a command line), `diff` (`structuredPatch`, a created file's content, the
+  call's strings; a `FileChange`, `patch_apply_end` or `apply_patch` file by its `:<n>` index)
+  and `text` (a reply's text blocks merged as the adapter merges them, a thinking block, a
+  compaction summary). Text is capped at `detailBytes` (256 KB, `truncated`), diffs at
+  `detailDiffLines` (5,000, `more`), and `originalFile` is never read. `detailSubject` is the few
+  hundred bytes of an item that this needs, so the daemon keeps it instead of the item.
+- **Images** are `parseImageRef`, `readRecordAt` (one line at a line start, at most 8 MB) and
+  `locateImage`; only an inline picture is served, its type taken from `sniffImage` on the
+  decoded bytes. A `file` location (a Codex `local_images` path) names a file outside the
+  transcript and is not served.
+- **`pending`** goes to the phone as the file says it, in windows and in every
+  `transcript-appended`; the phone draws it as awaiting permission only while the pane is
+  `waitingForInput`, so the reducer never has to set `pending-permission`.

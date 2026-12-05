@@ -116,6 +116,8 @@ export {
     type RefStep
 } from './images.js';
 
+export { detailSubject, itemDetail, type DetailPart, type DetailRecord, type DetailSubject, type ItemDetail } from './detail.js';
+
 export { decodeCursor, encodeCursor, fileIdentity, type CursorParts, type StatIdentity } from './cursor.js';
 
 export { plainMarkdownHtml, viewerFor } from './text.js';

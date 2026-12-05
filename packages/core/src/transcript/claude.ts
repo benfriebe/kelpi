@@ -78,7 +78,7 @@ function leadingTag(text: string): string | null {
 }
 
 /** A `message.content` as plain text: a string, or its text blocks joined. */
-function contentText(content: unknown): string {
+export function contentText(content: unknown): string {
     if (typeof content === 'string') return content;
     const parts: string[] = [];
     for (const block of arr(content)) {

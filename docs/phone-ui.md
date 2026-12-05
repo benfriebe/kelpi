@@ -16,7 +16,7 @@ UI rebuild's `DESIGN.md` (kelpi-docs, `mobile-ui-rebuild/`); this page says what
 | Session (pushed) | One pane: the 48 pt header (the pane's glyph and name in words, its status in words and colour, for an agent pane with a transcript the Chat and Terminal toggle, ⋯ for the pane's actions, which start with Find…, Copy last output and Select text), the content (the live terminal, with the wide-pane banner when it is sized for another window; or the agent's Chat, [below](#chat); or the Text view while Find… or Select text has it open, [below](#reading-the-pane-find-copy-select)), the dock (the composer, and the prompt tray over it while a prompt waits; in raw mode the key bar with Done instead, [below](#one-way-to-type)), and the 52 pt toolbar (Back, the switcher pill showing the group on a small line above the workspace, which a sideways swipe flips to the previous or next workspace, Next) | `PhoneShell.tsx`, `session/` |
 | Layout grid | The session's workspace as its `PaneGrid`, from the switcher's Show layout, with Done to go back to one pane (DESIGN.md D2) | `PhoneShell.tsx`, `session/PhoneSessionHeader.tsx` |
 | Image viewer (pushed) | A chat's pictures full screen on black, with Share, Copy and Image pane ([Chat](#chat)) | `chat/Lightbox.tsx` |
-| File viewer (pushed) | A file the chat names (a file card, a diff's header, a Files changed chip, Image pane), drawn by the desktop's own bodies over a viewer pane the Mac never sees, with Open on the Mac ([below](#the-file-viewer)) | `viewer/PhoneFileViewer.tsx` |
+| File viewer (pushed) | A file the chat names (a file step's row, a new file's card, a diff's header, a Files changed chip, Image pane), drawn by the desktop's own bodies over a viewer pane the Mac never sees, with Open on the Mac ([below](#the-file-viewer)) | `viewer/PhoneFileViewer.tsx` |
 | Subagent chat (pushed) | A subagent's chat from its Agent row, read only, under "Explore · subagent" and its status ([Chat](#chat)) | `chat/PhoneChatThreadScreen.tsx` |
 | Settings (pushed) | Hosts (a dot and a status line per host, Retry where it applies, a tap for the host's sheet; Scan a Mac's code, Paste a link), Notifications (push on or off, "When an agent finishes", each host's registration, Send a test), Terminal on this phone (the phone's text size, the key bar's Auto, Always or Never), More (All settings, Appearance, About). See [Settings](#settings) | `settings/` |
 | A host (sheet) | From a host's row in Settings: its status, address (Copy, without the token), kind, push state and Kelpi version; Remove (a second tap) for a host this phone added | `settings/PhoneHostDetailSheet.tsx` |
@@ -1426,10 +1426,10 @@ the session uses them.
   focused inside the tap. It searches what the phone holds: prompts, the agent's text as the
   reader sees it (its rendered HTML as text, so `**word**` is found by "word"), thinking with
   words, each tool's folded line, its command, its loaded output (or all of it once Show all
-  fetched it), a loaded diff's lines, notices and their detail, other agents' messages, and the names of the files a turn changed,
+  fetched it; not a file row's, whose tap opens the file instead of showing them), a loaded diff's lines, notices and their detail, other agents' messages, and the names of the files a turn changed,
   case-insensitively, counting every occurrence ("3 of 17"). It starts on the newest match; ⌃ and
   ⌄ (and Return, Shift-Return) step round the ends. The list brings the match on screen: it opens
-  the fold that holds it (a turn's Worked fold, the newest turn's earlier steps) and the row itself
+  the fold that holds it (a turn's one fold, which the newest turn's "N earlier steps" shares) and the row itself
   for an output, a command, a diff or thinking (or a turn's "+N more" or its commands list for a file behind them), mounts the run around it, scrolls it to the middle
   and rings it; the words are marked with the CSS Custom Highlight API where the browser has it,
   so the rows' DOM is never touched. "Earlier" pages back, a page at a time, until the part read
@@ -1491,7 +1491,7 @@ the session uses them.
   makes every agent pane show that scene through the fake transport (`chat/lab/shell-lab.ts`,
   loaded by `main.tsx` behind `import.meta.env.DEV`, so a production build carries none of it).
   The scenes are the chat lab's (`01-claude-chat`, `02-image-inline`, `04-file-cards`,
-  `06-permission-tray`, `08-codex-chat`, `parts`, `long`) and T1's own synthetic transcripts
+  `06-permission-tray`, `08-codex-chat`, `parts`, `long`, `read-turn`) and T1's own synthetic transcripts
   through T1's normaliser (`t1-claude`, `t1-codex`, kept as `chat/lab/t1-scenes.json` and checked
   against the normaliser by `chat/t1-scenes.test.ts`); `&chat-lab-live=1` replays the last turn a
   step a second.
@@ -1502,10 +1502,10 @@ Phase 2 T6 (CHAT-VIEW.md §3.4, §5.2, C5; mockup `05-file-viewer`; `phone/viewe
 chat names, shown on the phone with the components every client already has, in a pane the Mac
 never sees.
 
-- **What opens it.** A file card (a Read, or a Write that created a file; an Edit's card opens its
-  diff, and the diff's header opens the file), a "Files changed" chip, and the image viewer's
-  "Image pane". `PhoneChatView` holds what is open (its `files` prop is the host's
-  `viewer/viewer-host.ts`; with none, as in the lab or on a host from before, the cards open
+- **What opens it.** A file step's row (a Read, or a Write or Edit whose diff never came; an Edit's
+  row opens its diff, and the diff's header opens the file at the change), a new file's card, a
+  "Files changed" chip, and the image viewer's "Image pane". `PhoneChatView` holds what is open (its `files` prop is the host's
+  `viewer/viewer-host.ts`; with none, as in the lab or on a host from before, the rows and cards open
   nothing and "Image pane" is not offered) and the shell holds that it is open: the stack's
   `viewer` entry, naming the chat that opened it (the pane's, or a subagent's, whose `thread` the
   request carries), let go when the session shows another pane or leaves Chat.
@@ -1570,12 +1570,12 @@ never sees.
   file is told once and then refused, and the caption says it could not be reloaded.
 - **Tests.** `viewer/PhoneFileViewer.test.tsx` (the screen against a fake host, the phone type,
   the line, Find and Go to row focused inside the tap, the table's header row),
-  `viewer/chat-files.test.tsx` (the cards, the chip and Image pane wired to it, a diff's header
+  `viewer/chat-files.test.tsx` (a Read's row, a new file's card, the chip and Image pane wired to it, a diff's header
   opening at its change, the stack's entry), `viewer/viewer-host.daemon.test.ts` (the adapter and
   the content verbs against a booted daemon: the Mac's state and the client's mirror never change;
   a rewritten picture reaches the phone that opened it and not the Mac),
   `content/editor-viewer.test.tsx` (`revealLine`, `renderFindBar`), `content/csv/CsvGrid.test.tsx`
-  (the quiet line, `goToRow`), and the audit's `phone-chat-files` step (a card opens the markdown
+  (the quiet line, `goToRow`), and the audit's `phone-chat-files` step (the doc's Read row opens the markdown
   viewer in the real shell in phone type, Back and the system's back close it, a table has no
   desktop bar, a diff's header opens the code at its change, Find finds, an image refreshes, and
   the Mac is told nothing).
@@ -1597,10 +1597,18 @@ says how the session mounts them; the parts themselves fetch nothing.
   The newest turn is brief: its last three tool rows under "N earlier steps: read grazing.js, …",
   then the working row while the pane works, or "Worked 1m 52s · 5 steps" and the files once it has
   finished (as the mockup's newest turn reads). Opening an earlier turn's Worked fold draws the
-  whole turn under it, the files it read and changed as cards (04-file-cards). The newest turn's
-  Worked fold holds what "N earlier steps" holds: opened, those steps are drawn where they belong
-  (cards where they are files, and no "N earlier steps" row, so no step is drawn twice), and the
-  Worked row stays at the turn's end, where it was tapped. A fold with nothing in it is not a fold:
+  whole turn under it. The newest turn's "N earlier steps" and its Worked row are two handles on
+  one fold, kept under `worked:<turn>` (so it stays open when the turn becomes an earlier one; a
+  state kept under the old `earlier:<turn>` is still read as open until a tap writes the turn's
+  own key): a tap on either opens or closes the same steps where they belong, under "N earlier
+  steps", which stays as the head of what it holds and, open, says only "N earlier steps" (its
+  list of summaries goes, since the steps themselves show); the Worked row stays at the turn's end
+  with its chevron in step, and no step is drawn twice. The row a person taps, either one, is the
+  row held in place (`holdRow`). **A step looks the same whether a fold is open or closed** (the
+  owner's report of 2026-12-05: opening Worked turned the rows above it into cards): opening a
+  fold only adds the steps it held, and every row already drawn keeps its glyph, size, words and
+  order, the "Files changed" strip under it too (its heading is for a screen reader, open or
+  closed). A fold with nothing in it is not a fold:
   a turn with nothing to unfold, and a newest turn with nothing hidden (three tools or fewer), says
   how long it took in a quiet line where its Worked row would be ("Worked 6s", `DurationLine`): no
   chevron, not a button, no step count, and no row ever says "0 steps". Prompts,
@@ -1631,9 +1639,9 @@ says how the session mounts them; the parts themselves fetch nothing.
     `files-commands:<turn-end id>`.
   - **An older daemon** sends every file in `filesChanged`, so they are all edited chips, capped,
     with no counts but their diffs'.
-  - **The same rules everywhere.** The strip under an opened Worked fold is the same strip,
-    headed. Its file cards say "Edited" with no count for an Edit or Write whose diff never came,
-    not "Read". Find reads each file's name and opens "+N more" or the commands list for a match
+  - **The same rules everywhere.** The strip under an opened Worked fold is the same strip, drawn
+    the same. An Edit or Write whose diff never came is a file row that says "Edited a.js" with
+    no count, and opens the file. Find reads each file's name and opens "+N more" or the commands list for a match
     behind it. Copy all ends the turn with "Files changed: PLAN.md (+14), grazing.js (+3 −1),
     rotation.md (new), and 60 files changed by commands". The Inbox's Finished card lists no files.
 - **The parts** (§5.2): `PromptBubble` (images above the text, the dashed queued bubble, a slash
@@ -1642,12 +1650,15 @@ says how the session mounts them; the parts themselves fetch nothing.
   summary with its object strong, the fact on the right: "4 passed", "+2 −1", "exit 1 · 12s",
   "lines 40 to 82"; a spinner and a live timer while running; a failure's first error line under it
   without opening; opened, the command and the output's first 12 and last 4 lines, then "Show all
-  240 lines", C3), `DiffBlock` (one line number in the gutter, the old side's for a removed line,
+  240 lines", C3; a file step, CHAT-VIEW.md "File cards", is the same row with its file's kind as
+  its icon in the kind's colours, doc blue, table green, code violet, image ochre, and one with no
+  diff to show, a Read or a change whose diff never came, opens the file in the viewer with a ›,
+  at a partial Read's first line), `DiffBlock` (one line number in the gutter, the old side's for a removed line,
   as the mockups draw it; washes; each hunk scrolling sideways; the newest diff of the newest turn
   open; 40 lines then "Show all 212 lines", in place when the window holds every line),
   `ImageTile` (a fixed box at the image's aspect, at most 240 pt, lazy and async, a button for the
-  viewer), `FileCard` (Read, Edited or New, the folder and the facts; a new file is highlighted
-  with Open), `FilesStrip`, `FoldRow`, `DurationLine`, `NoticeRow`, `WorkingRow` ("Running npm run lint · 12s",
+  viewer), `FileCard` (a new file that is not the open diff, and wherever else a card is drawn: the
+  folder and the facts, highlighted with Open; never a step a fold opened), `FilesStrip`, `FoldRow`, `DurationLine`, `NoticeRow`, `WorkingRow` ("Running npm run lint · 12s",
   "Writing…" or "Working · 2m", with Watch in Terminal) and `PendingCard`. A tap that leaves the
   chat (a file, an image, Show all past the window, a subagent, Terminal, a link) is a callback in
   `ChatActions`, which T5 and T6 fill in; the defaults do nothing that needs a daemon.
@@ -1730,7 +1741,8 @@ running, open:
 daemon (the items are `chat/fixtures.ts`'s invented "paddock" conversations), so it needs no
 token. Open `/src/phone/chat/lab/index.html?form=phone&chat-lab=<scene>`, where the scene is one
 of the mockups' (`01-claude-chat`, `02-image-inline`, `04-file-cards`, `06-permission-tray`,
-`08-codex-chat`), `parts` (one of every part) or `long` (5,000 items, `&count=` for more); add
+`08-codex-chat`), `parts` (one of every part), `long` (5,000 items, `&count=` for more) or
+`read-turn` (a turn that only read, the shape of the owner's report of a fold that restyled its steps); add
 `&theme=light` for the light preset and `&size=21` for a larger Chat text size. The header is the
 shell's own; the lab's controls sit where the dock will be, with a strip that names what a tap
 outside the chat would have opened.
@@ -1960,7 +1972,7 @@ touch `PhoneShell.tsx`:
   scenarios. The Chat steps write SYNTHETIC transcripts (T1's fixture builders) into the audit
   sandbox's own `~/.claude/projects/`, send the hooks through the sandbox CLI, and stand a raw
   second client in for the Mac: `phone-chat` drives C1, the header's title, the window, the
-  thumbnail on the route, Show all, paging, a live append, the image viewer and Back, the folds held in place, a merge turn's "Files changed" (three edited chips with their lines, no "+0", the 60 files of a synthetic `bashEditDiff` as one "60 files changed by commands" chip whose list opens and closes in place), and C6 both
+  thumbnail on the route, Show all, paging, a live append, the image viewer and Back, the folds held in place (the newest turn's two handles one fold, and every step that showed keeping its glyph, height and words as it opens and closes), a merge turn's "Files changed" (three edited chips with their lines, no "+0", the 60 files of a synthetic `bashEditDiff` as one "60 files changed by commands" chip whose list opens and closes in place), and C6 both
   ways (no attach in Chat, attach on Terminal, the Mac's grid back on the way back);
   `phone-chat-tray` the amber card above the real tray only while the pane waits on a permission
   menu drawn on its screen; `phone-chat-attach` a synthetic photo picked into the composer,
@@ -1971,7 +1983,7 @@ touch `PhoneShell.tsx`:
   reader's row held through every page; `phone-chat-threads` a subagent's chat pushed and Back,
   Find in Chat to a folded match, the text size, and C10's Finished card from the transcript;
   `phone-chat-perf` the long session's costs under CPU throttling, written to
-  `phone-chat-perf.json`; `phone-chat-files` a file card's markdown viewer, Back both ways, and
+  `phone-chat-perf.json`; `phone-chat-files` the file steps as rows with their kinds' icons, a doc's Read row to its markdown viewer, Back both ways, and
   the Mac told nothing ([The file viewer](#the-file-viewer)).
   `phoneShowLayout` (in `audit.mjs`) reaches the grid the way a person does, and `phoneToRoot` and
   `phoneRevealWorkspace` in `scripts/ui-audit/lib/workbench.mjs` take a scenario back to a root and

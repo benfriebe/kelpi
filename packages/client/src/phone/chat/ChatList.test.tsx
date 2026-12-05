@@ -3,7 +3,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ChatItem } from '@kelpi/core/transcript';
 
 import { ChatList } from './ChatList';
-import { claudeChatScene, codexChatScene, Conversation, fileCardsScene, longConversation, partsScene, permissionScene, type ChatScene } from './fixtures';
+import { claudeChatScene, codexChatScene, Conversation, fileCardsScene, longConversation, partsScene, permissionScene, readTurnScene, type ChatScene } from './fixtures';
+import { earlierFoldKey, workedFoldKey } from './layout';
 
 afterEach(cleanup);
 
@@ -51,10 +52,11 @@ describe('ChatList: the parts in place', () => {
         fireEvent.click(first);
         const reopened = view.getAllByRole('button', { name: /^Worked 6m/ })[0] as HTMLElement;
         expect(reopened.getAttribute('aria-expanded')).toBe('true');
-        // Opened, the turn's files are cards.
-        expect(view.getByRole('button', { name: /^map\.js in src\/, read/ })).toBeTruthy();
+        // Opened, the turn's steps are the rows they are anywhere: a Read is a file row.
+        expect(view.getByRole('button', { name: 'Read map.js, src/. Open the file.' })).toBeTruthy();
+        expect(view.container.querySelectorAll('[data-chat-part="file-card"]')).toHaveLength(1);
         fireEvent.click(reopened);
-        expect(view.queryByRole('button', { name: /^map\.js in src\/, read/ })).toBeNull();
+        expect(view.queryByRole('button', { name: 'Read map.js, src/. Open the file.' })).toBeNull();
     });
 
     it('draws no fold for a turn with nothing in it: "Worked 6s" is a quiet line, not a button, and never "0 steps"', () => {
@@ -87,15 +89,83 @@ describe('ChatList: the parts in place', () => {
         expect(after.slice(-2)).toEqual(['fold', 'files']);
         expect(before.slice(-2)).toEqual(['fold', 'files']);
         expect(view.getAllByRole('button', { name: /^Worked 1m 52s/ })[0]?.getAttribute('aria-expanded')).toBe('true');
-        // No "N earlier steps" while the Worked fold shows them, and no row twice.
-        expect(view.container.querySelectorAll('[data-chat-part="fold"][data-variant="earlier"]')).toHaveLength(0);
+        // "N earlier steps" stays, the head of what it holds, open with it; no row twice.
+        const earlier = view.container.querySelector<HTMLElement>('[data-chat-part="fold"][data-variant="earlier"]');
+        expect(earlier?.getAttribute('aria-expanded')).toBe('true');
+        expect(earlier?.textContent).toBe('2 earlier steps');
         const keys = Array.from(view.container.querySelectorAll<HTMLElement>('[data-row-key]')).map((row) => row.dataset['rowKey']);
         expect(new Set(keys).size).toBe(keys.length);
-        for (const summary of ['grazing.js in src/, read', 'Searched for', 'grazing.test.js in test/, edited']) {
+        for (const summary of ['Read grazing.js', 'Searched for', 'Edited grazing.test.js']) {
             expect(view.getAllByRole('button', { name: new RegExp(`^${summary}`) })).toHaveLength(1);
         }
         fireEvent.click(view.getAllByRole('button', { name: /^Worked 1m 52s/ })[0] as HTMLElement);
         expect(rowKinds(view.container)).toEqual(before);
+    });
+
+    it('keeps one open state for the newest turn\'s two handles: either opens and closes the same steps, and the other follows', () => {
+        const scene = readTurnScene();
+        const view = drawScene(scene);
+        const handle = (variant: 'earlier' | 'worked') => view.container.querySelector(`[data-chat-part="fold"][data-variant="${variant}"]`) as HTMLElement;
+        const reads = () => Array.from(view.container.querySelectorAll('[data-chat-part="tool"]')).length;
+        /** Each step on screen: its key, its glyph and its words, as a person sees it. */
+        const steps = () =>
+            Array.from(view.container.querySelectorAll<HTMLElement>('[data-row-kind="tool"], [data-row-kind="thinking"]')).map((row) => ({
+                key: row.dataset['rowKey'],
+                glyph: row.querySelector('[data-glyph]')?.getAttribute('data-glyph'),
+                text: row.textContent,
+                card: row.querySelector('[data-chat-part="file-card"]') !== null
+            }));
+        const closed = steps();
+        expect(reads()).toBe(3);
+        expect(closed.filter((step) => step.glyph === 'code')).toHaveLength(3);
+        expect(handle('earlier').textContent).toBe('4 earlier steps: list tracked files in the repo, read README.md, read package.json, read grazing.js');
+        for (const [open, close] of [
+            ['earlier', 'worked'],
+            ['worked', 'earlier'],
+            ['earlier', 'earlier'],
+            ['worked', 'worked']
+        ] as const) {
+            fireEvent.click(handle(open));
+            expect([handle('earlier').getAttribute('aria-expanded'), handle('worked').getAttribute('aria-expanded')]).toEqual(['true', 'true']);
+            expect(handle('earlier').textContent).toBe('4 earlier steps');
+            expect(reads()).toBe(7);
+            // What showed before is drawn as it was: the same glyph and words, in the same order, no card.
+            const opened = steps();
+            expect(opened.filter((step) => closed.some((was) => was.key === step.key))).toEqual(closed);
+            expect(opened.some((step) => step.card)).toBe(false);
+            fireEvent.click(handle(close));
+            expect([handle('earlier').getAttribute('aria-expanded'), handle('worked').getAttribute('aria-expanded')]).toEqual(['false', 'false']);
+            expect(steps()).toEqual(closed);
+        }
+    });
+
+    it('reads a fold state kept under the old "earlier" key as its turn\'s one fold', () => {
+        const scene = readTurnScene();
+        const turn = scene.items[0]?.turn ?? '';
+        const onOpenChange = vi.fn();
+        const view = drawScene(scene, { initialOpen: new Map([[earlierFoldKey(turn), true]]), onOpenChange });
+        const worked = view.container.querySelector('[data-chat-part="fold"][data-variant="worked"]') as HTMLElement;
+        expect(worked.getAttribute('aria-expanded')).toBe('true');
+        expect(view.container.querySelectorAll('[data-chat-part="tool"]')).toHaveLength(7);
+        fireEvent.click(worked);
+        expect(view.container.querySelectorAll('[data-chat-part="tool"]')).toHaveLength(3);
+        expect((onOpenChange.mock.calls.at(-1)?.[0] as ReadonlyMap<string, boolean>).get(workedFoldKey(turn))).toBe(false);
+    });
+
+    it("Find opens a closed fold to bring a hidden step on screen: the newest turn's, both handles with it, and an earlier turn's", () => {
+        const scene = readTurnScene();
+        const readme = scene.items.find((item) => item.kind === 'tool' && item.summary === 'Read README.md') as ChatItem;
+        const find = { query: 'README', match: { item: readme.id, part: 'summary' as const, occurrence: 0 }, seq: 1 };
+        const view = drawScene(scene, { find });
+        expect(view.container.querySelector(`[data-row-key="${readme.id}"]`)).not.toBeNull();
+        expect(Array.from(view.container.querySelectorAll('[data-chat-part="fold"]')).map((fold) => fold.getAttribute('aria-expanded'))).toEqual(['true', 'true']);
+        cleanup();
+        // An earlier turn: the same steps once a prompt follows them.
+        const next = new Conversation(scene.now, 'next');
+        next.prompt('Thanks');
+        const later = render(<ChatList items={[...scene.items, ...next.items]} agent="claude" now={scene.now} find={find} />);
+        expect(later.container.querySelector(`[data-row-key="${readme.id}"]`)).not.toBeNull();
+        expect(later.container.querySelector('[data-chat-part="fold"][data-variant="worked"]')?.getAttribute('aria-expanded')).toBe('true');
     });
 
     it('opens a tool row to its output: the command, the head, the gap, the tail and Show all (C3)', () => {
@@ -124,28 +194,34 @@ describe('ChatList: the parts in place', () => {
 
     it('caps a long diff at 40 lines and shows all of it in place', () => {
         const view = drawScene(partsScene());
-        const card = view.getByRole('button', { name: /^feed-table\.js in src\/, edited/ });
-        const diff = card.closest('[data-chat-part="tool"]')?.querySelector('[data-chat-part="diff"]') as HTMLElement;
+        const row = view.getByRole('button', { name: /^Edited feed-table\.js/ });
+        const diff = row.closest('[data-chat-part="tool"]')?.querySelector('[data-chat-part="diff"]') as HTMLElement;
         expect(diff.querySelectorAll('[data-sign]')).toHaveLength(40);
         fireEvent.click(within(diff).getByRole('button', { name: 'Show all 212 lines' }));
         expect(diff.querySelectorAll('[data-sign]')).toHaveLength(212);
         expect(within(diff).queryByRole('button', { name: /Show all/ })).toBeNull();
     });
 
-    it('draws the file cards of an opened turn, and opens a file from them', () => {
+    it("draws an opened turn's file steps as rows that open the file, a new file as its card, and an Edit opening its diff", () => {
         const onOpenFile = vi.fn();
         const view = drawScene(fileCardsScene(), { actions: { onOpenFile } });
+        // One card, the new file (not the open diff); every other file step is a row.
         const cards = Array.from(view.container.querySelectorAll<HTMLElement>('[data-chat-part="file-card"]'));
-        expect(cards.map((card) => card.dataset['action'])).toEqual(['read', 'edit', 'new']);
-        expect(cards[0]?.textContent).toContain('data/ · Read · 24 rows');
-        expect(cards[2]?.textContent).toContain('docs/ · New · 42 lines');
-        fireEvent.click(cards[2] as HTMLElement);
-        expect(onOpenFile).toHaveBeenCalledWith(expect.objectContaining({ display: 'docs/rotation.md' }));
-        // An edit card opens its diff in place.
-        expect(cards[1]?.getAttribute('aria-expanded')).toBe('false');
-        fireEvent.click(cards[1] as HTMLElement);
+        expect(cards.map((card) => card.dataset['action'])).toEqual(['new']);
+        expect(cards[0]?.textContent).toContain('docs/ · New · 42 lines');
+        fireEvent.click(cards[0] as HTMLElement);
+        expect(onOpenFile).toHaveBeenLastCalledWith(expect.objectContaining({ display: 'docs/rotation.md' }));
+        // The table's Read: its kind's glyph, and a tap opens it.
+        const read = view.getByRole('button', { name: 'Read paddocks.csv, data/. Open the file.' });
+        expect(read.querySelector('[data-glyph]')?.getAttribute('data-glyph')).toBe('table');
+        fireEvent.click(read);
+        expect(onOpenFile).toHaveBeenLastCalledWith(expect.objectContaining({ display: 'data/paddocks.csv' }));
+        // The Edit is the newest diff, open (C3); a tap closes it.
+        const edit = view.getByRole('button', { name: /^Edited rotation\.js, 12 lines added, 4 removed\. Hide the diff\.$/ });
         expect(view.container.querySelectorAll('[data-chat-part="diff"]')).toHaveLength(1);
-        // The Files changed strip is labelled and opens files too.
+        fireEvent.click(edit);
+        expect(view.container.querySelectorAll('[data-chat-part="diff"]')).toHaveLength(0);
+        // The Files changed strip opens files too.
         const strip = view.getByRole('list', { name: 'Files changed' });
         fireEvent.click(within(strip).getByRole('button', { name: /^rotation\.js/ }));
         expect(onOpenFile).toHaveBeenLastCalledWith(expect.objectContaining({ display: 'src/rotation.js' }));

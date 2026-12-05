@@ -254,6 +254,54 @@ export function chatFlows(ctx, helpers) {
         );
 
     /**
+     * The step rows of the turn that ends in the Worked row `workedKey` (its tool and thinking rows
+     * on screen, between its prompt and that row), each with its glyph, its height and its words, and
+     * whether it is a file card: what must not change when either of the turn's handles opens or
+     * closes its fold (the owner's report of 2026-12-05, "tapping the 'worked 15s' makes all the
+     * icons above the messages change").
+     */
+    const readSteps = async (view, workedKey) =>
+        JSON.parse(
+            String(
+                await view.eval(
+                    `(() => {
+                        const rows = Array.from(document.querySelectorAll('[data-testid="phone-chat-list"] [data-row-key]'));
+                        const end = rows.findIndex((row) => row.getAttribute('data-row-key') === ${JSON.stringify(workedKey)});
+                        let start = end;
+                        while (start > 0 && rows[start].getAttribute('data-row-kind') !== 'prompt') start -= 1;
+                        const steps = end < 0 ? [] : rows.slice(start, end).filter((row) => ['tool', 'thinking'].includes(row.getAttribute('data-row-kind') ?? ''));
+                        return JSON.stringify(steps.map((row) => ({
+                            key: row.getAttribute('data-row-key'),
+                            glyph: row.querySelector('[data-glyph]')?.getAttribute('data-glyph') ?? null,
+                            height: Math.round(row.getBoundingClientRect().height * 10) / 10,
+                            text: (row.textContent ?? '').trim(),
+                            card: row.querySelector('[data-chat-part="file-card"]') !== null
+                        })));
+                    })()`
+                )
+            )
+        );
+
+    /**
+     * The steps that showed before a fold moved, as they are after: each still there, in the same
+     * order among them, with the same glyph and words, within half a pixel of its height, and none a
+     * card. Null when they are; else what differs, in words.
+     */
+    const stepsChanged = (before, after) => {
+        const kept = after.filter((step) => before.some((was) => was.key === step.key));
+        if (kept.length !== before.length) return `${String(before.length - kept.length)} of ${String(before.length)} gone`;
+        for (const [index, was] of before.entries()) {
+            const now = kept[index];
+            if (now.key !== was.key) return `order: ${String(now.key)} where ${String(was.key)} was`;
+            if (now.glyph !== was.glyph) return `${String(was.key)}: glyph ${String(was.glyph)} became ${String(now.glyph)}`;
+            if (now.text !== was.text) return `${String(was.key)}: "${was.text}" became "${now.text}"`;
+            if (Math.abs(now.height - was.height) > 0.5) return `${String(was.key)}: ${String(was.height)} px became ${String(now.height)} px`;
+        }
+        const card = after.find((step) => step.card);
+        return card === undefined ? null : `${String(card.key)} is a card`;
+    };
+
+    /**
      * Tap a fold, by its row key, as a person does, and measure its row's screen top on every
      * frame from just before the tap until well after it settles (§5.3: the row you tap never
      * moves). `worst` is the furthest it was from where it started on any frame; `moved` is
@@ -383,7 +431,7 @@ export function chatFlows(ctx, helpers) {
         {
             id: 'phone-chat',
             expect:
-                'An agent pane whose hooks named its transcript opens on the phone in CHAT (C1), with the header saying the agent and the transcript\'s title ("Claude · Round grazing days down") and the toggle on Chat. The window renders the newest turns; the pasted picture is a thumbnail loaded through `/transcript-assets/c/<credential>/…?size=thumb` (never the token); paging back loads the earlier turns down to "Start of the conversation" without moving the reader; a command\'s row opens on its first lines and Show all fetches the whole output with `transcript-item`; the agent\'s appends arrive live; a tap on the picture opens the image viewer with the full picture, and Back closes it into Chat. A turn that did no steps ends in a quiet "Worked 6s" line, not a fold, and nothing says "0 steps"; the newest turn\'s Worked fold, its "3 earlier steps" and an earlier turn\'s Worked fold each open and close in place, the tapped row moving 1 px or less on every frame, and the opened newest turn draws each of its six steps once above its Worked row. A SYNTHETIC turn that merged 60 files through Bash (its `bashEditDiff`) and made three edits ends in a "Files changed" strip of three chips with their real lines (PLAN.md +14, grazing.js +3 −1, rotation.md new), no "+0" anywhere, and the 60 as one quieter chip, last, "60 files changed by commands", whose tap lists them in place and closes again, the chip moving 1 px or less on every frame. C6: while Chat shows the phone sends NO attach-pane and NO resize for the pane and the Mac\'s 150x40 grid holds; Terminal attaches it; after the phone takes size control the PTY is the phone\'s; and going back to Chat detaches it and puts the pane back at the Mac\'s 150x40 at once; once the phone has shown no terminal for the 2 s grace, size control itself is the Mac\'s again (the Mac client\'s last `size-control` names the Mac, so it has no take-back chip; terminal-surface.md §5.1). The choice is remembered per agent kind.',
+                'An agent pane whose hooks named its transcript opens on the phone in CHAT (C1), with the header saying the agent and the transcript\'s title ("Claude · Round grazing days down") and the toggle on Chat. The window renders the newest turns; the pasted picture is a thumbnail loaded through `/transcript-assets/c/<credential>/…?size=thumb` (never the token); paging back loads the earlier turns down to "Start of the conversation" without moving the reader; a command\'s row opens on its first lines and Show all fetches the whole output with `transcript-item`; the agent\'s appends arrive live; a tap on the picture opens the image viewer with the full picture, and Back closes it into Chat. A turn that did no steps ends in a quiet "Worked 6s" line, not a fold, and nothing says "0 steps"; the newest turn\'s Worked fold, its "3 earlier steps" and an earlier turn\'s Worked fold each open and close in place, the tapped row moving 1 px or less on every frame, and the opened newest turn draws each of its six steps once above its Worked row, under its "3 earlier steps", which is the same fold: a tap on either opens and closes both, and open it says only "3 earlier steps". Every step row that showed before a handle is tapped keeps its glyph (a Read its file\'s kind), its height and its words after the fold opens and after it closes again, and none is ever a file card (the owner\'s report: opening Worked turned the steps above it into cards). A SYNTHETIC turn that merged 60 files through Bash (its `bashEditDiff`) and made three edits ends in a "Files changed" strip of three chips with their real lines (PLAN.md +14, grazing.js +3 −1, rotation.md new), no "+0" anywhere, and the 60 as one quieter chip, last, "60 files changed by commands", whose tap lists them in place and closes again, the chip moving 1 px or less on every frame. C6: while Chat shows the phone sends NO attach-pane and NO resize for the pane and the Mac\'s 150x40 grid holds; Terminal attaches it; after the phone takes size control the PTY is the phone\'s; and going back to Chat detaches it and puts the pane back at the Mac\'s 150x40 at once; once the phone has shown no terminal for the 2 s grace, size control itself is the Mac\'s again (the Mac client\'s last `size-control` names the Mac, so it has no take-back chip; terminal-surface.md §5.1). The choice is remembered per agent kind.',
             async run(recorder) {
                 const view = viewOf();
                 const fixtures = await loadChatFixtures(sandbox.root, repoRoot);
@@ -642,7 +690,9 @@ export function chatFlows(ctx, helpers) {
                     recorder.note(`Worked rows: ${JSON.stringify(worked)}`);
                     const newest = worked.at(-1) ?? null;
                     const earlierWorked = worked.filter((row) => row.kind === 'fold').at(-2) ?? null;
+                    const stepsClosed = newest === null ? [] : await readSteps(view, newest.key);
                     const newestOpen = newest === null ? null : await tapFoldMeasured(view, newest.key, 'the newest turn\'s Worked fold to open');
+                    const stepsWorkedOpen = newest === null ? [] : await readSteps(view, newest.key);
                     const openedTurn = JSON.parse(
                         String(
                             await view.eval(
@@ -653,27 +703,67 @@ export function chatFlows(ctx, helpers) {
                                     let start = end;
                                     while (start > 0 && rows[start].getAttribute('data-row-kind') !== 'prompt') start -= 1;
                                     const kinds = end < 0 ? [] : rows.slice(start, end + 1).map((row) => row.getAttribute('data-row-kind'));
-                                    return JSON.stringify({ kinds, unique: new Set(keys).size === keys.length, earlier: keys.some((key) => key.startsWith('earlier:')) });
+                                    const head = rows.find((row) => (row.getAttribute('data-row-key') ?? '').startsWith('earlier:'))?.querySelector('button[data-chat-part="fold"]') ?? null;
+                                    return JSON.stringify({
+                                        kinds,
+                                        unique: new Set(keys).size === keys.length,
+                                        earlier: head !== null,
+                                        earlierOpen: head?.getAttribute('aria-expanded') ?? null,
+                                        earlierText: (head?.textContent ?? '').trim()
+                                    });
                                 })()`
                             )
                         )
                     );
                     await recorder.shot(view, 'phone-chat-worked-open');
                     const newestClose = newest === null ? null : await tapFoldMeasured(view, newest.key, 'the newest turn\'s Worked fold to close');
+                    const stepsWorkedClosed = newest === null ? [] : await readSteps(view, newest.key);
                     recorder.note(`newest Worked fold: ${newestOpen === null ? 'none' : tapWords(newestOpen)}; ${newestClose === null ? 'none' : tapWords(newestClose)}; opened rows ${JSON.stringify(openedTurn)}`);
+                    recorder.note(`the newest turn's steps on screen, closed: ${JSON.stringify(stepsClosed.map(({ key, glyph, height }) => ({ key, glyph, height })))}`);
+                    const workedOpenChange = stepsChanged(stepsClosed, stepsWorkedOpen);
+                    const workedCloseChange = stepsChanged(stepsClosed, stepsWorkedClosed);
+                    recorder.check(
+                        'every step row that showed keeps its glyph, its height and its words when Worked opens, and again when it closes; none is a card, and a Read shows its file\'s kind',
+                        stepsClosed.length === 3 &&
+                            stepsClosed.filter((step) => step.glyph === 'code').length === 1 &&
+                            workedOpenChange === null &&
+                            workedCloseChange === null &&
+                            stepsWorkedOpen.length === 6 &&
+                            JSON.stringify(stepsWorkedClosed) === JSON.stringify(stepsClosed),
+                        `closed ${String(stepsClosed.length)} [${stepsClosed.map((step) => `${String(step.glyph)} ${String(step.height)}px`).join(', ')}], opened ${String(stepsWorkedOpen.length)}: ${workedOpenChange ?? 'unchanged'}; closed again ${String(stepsWorkedClosed.length)}: ${workedCloseChange ?? 'unchanged'}`
+                    );
                     recorder.check(
                         'the newest turn\'s Worked fold opens and closes in place: its row moves 1 px or less on every frame, both ways',
                         newest?.kind === 'fold' && newestOpen !== null && newestClose !== null && heldInPlace(newestOpen) && heldInPlace(newestClose),
                         newestOpen === null || newestClose === null ? `no fold: ${JSON.stringify(newest)}` : `${tapWords(newestOpen)}; ${tapWords(newestClose)}`
                     );
                     recorder.check(
-                        'opened, the newest turn draws its six steps above its Worked row, each once, with no "N earlier steps" row',
-                        openedTurn.kinds.filter((kind) => kind === 'tool').length === 6 && openedTurn.kinds.at(-1) === 'fold' && openedTurn.unique && !openedTurn.earlier,
+                        'opened, the newest turn draws its six steps above its Worked row, each once, under its "3 earlier steps", which opened with it and names no steps',
+                        openedTurn.kinds.filter((kind) => kind === 'tool').length === 6 &&
+                            openedTurn.kinds.at(-1) === 'fold' &&
+                            openedTurn.kinds[1] === 'fold' &&
+                            openedTurn.unique &&
+                            openedTurn.earlier &&
+                            openedTurn.earlierOpen === 'true' &&
+                            openedTurn.earlierText === '3 earlier steps',
                         JSON.stringify(openedTurn)
                     );
                     const earlierSteps = String(await view.eval(`document.querySelector('[data-testid="phone-chat-list"] [data-row-key^="earlier:"]')?.getAttribute('data-row-key') ?? ''`));
+                    const workedExpanded = async () => String(await view.eval(`document.querySelector('[data-testid="phone-chat-list"] [data-row-key=${JSON.stringify(newest?.key ?? '')}] button[data-chat-part="fold"]')?.getAttribute('aria-expanded') ?? ''`));
+                    const stepsBefore = newest === null ? [] : await readSteps(view, newest.key);
                     const stepsOpen = earlierSteps === '' ? null : await tapFoldMeasured(view, earlierSteps, '"3 earlier steps" to open');
+                    const workedWithOpen = await workedExpanded();
+                    const stepsEarlierOpen = newest === null ? [] : await readSteps(view, newest.key);
                     const stepsClose = earlierSteps === '' ? null : await tapFoldMeasured(view, earlierSteps, '"3 earlier steps" to close');
+                    const workedWithClose = await workedExpanded();
+                    const stepsEarlierClosed = newest === null ? [] : await readSteps(view, newest.key);
+                    const earlierOpenChange = stepsChanged(stepsBefore, stepsEarlierOpen);
+                    const earlierCloseChange = stepsChanged(stepsBefore, stepsEarlierClosed);
+                    recorder.check(
+                        '"3 earlier steps" and Worked are one fold: opening the steps by "3 earlier steps" turns Worked\'s chevron down, closing them turns it back, and every step that showed keeps its glyph, height and words both ways',
+                        workedWithOpen === 'true' && workedWithClose === 'false' && stepsEarlierOpen.length === 6 && earlierOpenChange === null && earlierCloseChange === null && JSON.stringify(stepsEarlierClosed) === JSON.stringify(stepsBefore),
+                        `Worked aria-expanded: ${workedWithOpen} after opening, ${workedWithClose} after closing; steps opened: ${earlierOpenChange ?? 'unchanged'}; closed again: ${earlierCloseChange ?? 'unchanged'}`
+                    );
                     recorder.note(`"N earlier steps": ${stepsOpen === null ? 'none' : tapWords(stepsOpen)}; ${stepsClose === null ? 'none' : tapWords(stepsClose)}`);
                     recorder.check(
                         'the newest turn\'s "3 earlier steps" opens and closes in place: its row moves 1 px or less on every frame',
@@ -689,7 +779,10 @@ export function chatFlows(ctx, helpers) {
                         earlierOpen !== null && earlierClose !== null && heldInPlace(earlierOpen) && heldInPlace(earlierClose),
                         earlierOpen === null || earlierClose === null ? `no earlier fold: ${JSON.stringify(worked)}` : `${tapWords(earlierOpen)}; ${tapWords(earlierClose)}`
                     );
-                    recorder.artifact('phone-chat-folds.json', JSON.stringify({ quiet, worked, newestOpen, newestClose, openedTurn, stepsOpen, stepsClose, earlierOpen, earlierClose }, null, 2));
+                    recorder.artifact(
+                        'phone-chat-folds.json',
+                        JSON.stringify({ quiet, worked, newestOpen, newestClose, openedTurn, stepsClosed, stepsWorkedOpen, stepsWorkedClosed, stepsOpen, stepsClose, workedWithOpen, workedWithClose, earlierOpen, earlierClose }, null, 2)
+                    );
 
                     // ── "Files changed" (the owner's report): a `git merge` through Bash changed 60 files, and three edits ──
                     // SYNTHETIC: the merge's bashEditDiff names 60 invented paths, the first five with hunks.
@@ -2176,7 +2269,7 @@ export function chatFlows(ctx, helpers) {
         },
 
         /**
-         * T6, the file viewer (CHAT-VIEW.md §3.4, §5.2, C5): a file card opens the file in a
+         * T6, the file viewer (CHAT-VIEW.md §3.4, §5.2, C5): a file step's row opens the file in a
          * viewer pane the Mac never sees, Back returns, and the Mac's roster and layout are as
          * they were. And its polish: the markdown in phone type, a table with no desktop status
          * bar, code opened at the line the chat named, Find, and a picture that follows its file.
@@ -2184,7 +2277,7 @@ export function chatFlows(ctx, helpers) {
         {
             id: 'phone-chat-files',
             expect:
-                'A finished turn whose agent wrote a markdown file shows it as a file card (inside the turn\'s Worked fold) and as a "Files changed" chip. A tap on the card pushes the file viewer over Chat ("‹ Chat", the file\'s name, "docs · written by Claude", "Markdown preview · read only" and "Open on the Mac" in the foot) showing the file through the existing markdown preview, read from a VIEWER PANE that `transcript-file` opened for the phone outside every layout: the phone sends one `transcript-file` naming the path the transcript holds. The preview is set in the phone\'s type, measured inside its frame: 15 px text, a 22 px title with no rule, 17 px heads, 13.5 px tables, 16 by 18 px of padding. Back closes it into Chat and sends `viewer-close`; the chip opens it again, and the system\'s back gesture (one history entry) closes it too. The table the agent read shows the grid with none of the desktop\'s status bar (no size, Undo, Redo, Header or Go to row field), and its ⋯ has "First row is a header", ticked, and Go to row…. The code the agent read from line 40 opens there from the Read\'s card, and from the Edit\'s diff header at the change (line 63), each under three whole lines of context, its number marked and on screen. Find… from ⋯ opens a bar whose 16 px field holds the caret, finds "graze" ("1 of 9"), steps to "2 of 9" with the match selected, and Done closes it. The picture the agent read, opened by its path, follows the file: rewritten in place at 128 × 80, the daemon tells this phone (`image-changed` for its viewer pane) and the image pane shows the new one. Throughout, the Mac (a second client of the daemon) is told nothing about the viewer panes, the picture\'s change included: no message names them, no layout or focus change arrives, and the CLI\'s pane roster is exactly what it was.',
+                'A finished turn whose agent read a markdown plan and then rewrote it shows its steps as file rows, each with its file\'s kind for its icon (the doc, the table, the code, the picture), never as cards (the owner\'s report of 2026-12-05), and the doc as a "Files changed" chip. A tap on the doc\'s Read row (inside the turn\'s fold) pushes the file viewer over Chat ("‹ Chat", the file\'s name, "docs · written by Claude", "Markdown preview · read only" and "Open on the Mac" in the foot) showing the file through the existing markdown preview, read from a VIEWER PANE that `transcript-file` opened for the phone outside every layout: the phone sends one `transcript-file` naming the path the transcript holds. The preview is set in the phone\'s type, measured inside its frame: 15 px text, a 22 px title with no rule, 17 px heads, 13.5 px tables, 16 by 18 px of padding. Back closes it into Chat and sends `viewer-close`; the chip opens it again, and the system\'s back gesture (one history entry) closes it too. The table the agent read, opened from its Read row, shows the grid with none of the desktop\'s status bar (no size, Undo, Redo, Header or Go to row field), and its ⋯ has "First row is a header", ticked, and Go to row…. The code the agent read from line 40 opens there from the Read\'s row, and from the Edit\'s diff header at the change (line 63), each under three whole lines of context, its number marked and on screen. Find… from ⋯ opens a bar whose 16 px field holds the caret, finds "graze" ("1 of 9"), steps to "2 of 9" with the match selected, and Done closes it. The picture the agent read, opened by its path from its Read row, follows the file: rewritten in place at 128 × 80, the daemon tells this phone (`image-changed` for its viewer pane) and the image pane shows the new one. Throughout, the Mac (a second client of the daemon) is told nothing about the viewer panes, the picture\'s change included: no message names them, no layout or focus change arrives, and the CLI\'s pane roster is exactly what it was.',
             async run(recorder) {
                 const view = viewOf();
                 const fixtures = await loadChatFixtures(sandbox.root, repoRoot);
@@ -2221,9 +2314,13 @@ export function chatFlows(ctx, helpers) {
                     const sessionID = '6a7b8c9d-0e1f-4a2b-8c3d-4e5f6a7b8c9d';
                     const c = new fixtures.ClaudeTranscriptBuilder({ seed: 'audit-files', sessionId: sessionID, cwd: work });
                     c.title('Rotation plan doc');
-                    c.prompt("Write up next week's rotation plan as a doc. Keep it short.");
-                    // Four steps, so the finished turn folds the first under its Worked row (the
-                    // newest turn shows its last three as rows); opened, its files are cards.
+                    c.prompt("Update the rotation plan doc for next week. Keep it short.");
+                    // Eight steps, so the finished turn folds the first five ("5 earlier steps") and
+                    // shows its last three as rows; opened, every file step is a row that opens its
+                    // file, as it is closed. First the plan as it was (SYNTHETIC, last week's).
+                    const OLD_PLAN = ['# Rotation plan, week of 8 Dec', '', 'Two mobs over five paddocks.'];
+                    const readDoc = c.reply([{ type: 'tool_use', name: 'Read', input: { file_path: doc } }]);
+                    c.results([{ toolId: readDoc.toolIds[0], content: OLD_PLAN.join('\n'), toolUseResult: fixtures.claudeResults.readText(doc, 1, OLD_PLAN.length, OLD_PLAN.length) }]);
                     const csv = path.join(work, 'data', 'paddocks.csv');
                     fs.mkdirSync(path.dirname(csv), { recursive: true });
                     fs.writeFileSync(csv, 'paddock,mob,days\nCreek,B,8\nHill,A,3\nNorth,A,12\n');
@@ -2232,7 +2329,7 @@ export function chatFlows(ctx, helpers) {
                     const grep = c.reply([{ type: 'tool_use', name: 'Grep', input: { pattern: 'nextMove' } }]);
                     c.results([{ toolId: grep.toolIds[0], content: 'src/rotation.js\nsrc/plan.js' }]);
                     // Code the agent read part of (lines 40 to 59) and edited at line 63: the viewer
-                    // opens it at the Read's first line from the card, at the change from the diff.
+                    // opens it at the Read's first line from its row, at the change from the diff.
                     const code = path.join(work, 'src', 'rotation.js');
                     const CHANGED = '    return Math.min(30, Math.floor(left / mob.demand));';
                     const codeLines = Array.from({ length: 90 }, (_unused, index) => {
@@ -2270,12 +2367,23 @@ export function chatFlows(ctx, helpers) {
                             toolUseResult: fixtures.claudeResults.readImage(firstShot)
                         }
                     ]);
+                    // The plan rewritten over last week's: the newest diff, so it opens (C3), and the
+                    // doc's provenance is "written" (the last thing the agent did to it).
+                    const bodyLines = body.replace(/\n$/, '').split('\n');
                     const write = c.reply([{ type: 'tool_use', name: 'Write', input: { file_path: doc, content: body } }]);
-                    c.results([{ toolId: write.toolIds[0], content: `File created successfully at: ${doc}`, toolUseResult: fixtures.claudeResults.writeCreate(doc, body) }]);
+                    c.results([
+                        {
+                            toolId: write.toolIds[0],
+                            content: `The file ${doc} has been updated successfully.`,
+                            toolUseResult: fixtures.claudeResults.writeUpdate(doc, body, [
+                                { oldStart: 1, oldLines: OLD_PLAN.length, newStart: 1, newLines: bodyLines.length, lines: [...OLD_PLAN.map((line) => `-${line}`), ...bodyLines.map((line) => `+${line}`)] }
+                            ])
+                        }
+                    ]);
                     const tests = c.reply([{ type: 'tool_use', name: 'Bash', input: { command: 'npm test', description: 'Run the tests' } }]);
                     c.results([{ toolId: tests.toolIds[0], content: 'Tests  12 passed (12)', toolUseResult: fixtures.claudeResults.bash('Tests  12 passed (12)\n') }]);
                     c.reply([{ type: 'text', text: 'The plan is in docs/rotation.md: three mobs, and North comes back on the 19th.' }]);
-                    c.turnDuration(190_000, 7);
+                    c.turnDuration(190_000, 8);
                     const file = await startSession(recorder, paneID, sessionID, work, c.lines);
                     await hook(paneID, 'stop', { session_id: sessionID, transcript_path: file, hook_event_name: 'Stop' });
 
@@ -2315,18 +2423,46 @@ export function chatFlows(ctx, helpers) {
                     await openPhoneOn(view, paneID);
                     const macMark = mac.messages().length;
 
-                    // ── the card, inside the turn's Worked fold ─────────────────────────────
+                    // ── the doc's Read row, inside the turn's fold ─────────────────────────────
                     const fold = '[data-testid="phone-chat-list"] [data-row-key^="worked:"] button[data-chat-part="fold"]';
+                    /** A step's row by its summary, and what a tap on it does (`data-opens`: the file, or its diff). */
+                    const rowFor = (summary, opens) => `[data-testid="phone-chat-list"] [data-chat-part="tool"] button[data-opens="${opens}"][aria-label^=${JSON.stringify(`${summary},`)}]`;
                     await view.waitFor(`document.querySelector('${fold}') !== null`, { timeoutMs: 8000, label: "the turn's Worked fold" });
                     await view.eval(`document.querySelector('${fold}')?.scrollIntoView({ block: 'center' })`);
                     await sleep(250);
                     await view.tap(fold);
-                    const card = '[data-testid="phone-chat-list"] [data-chat-part="file-card"][data-action="new"]';
-                    await view.waitFor(`document.querySelector('${card}') !== null`, { timeoutMs: 8000, label: "the new file's card" });
-                    await view.eval(`document.querySelector('${card}')?.scrollIntoView({ block: 'center' })`);
+                    const docRow = rowFor('Read rotation.md', 'file');
+                    await view.waitFor(`document.querySelector(${JSON.stringify(docRow)}) !== null`, { timeoutMs: 8000, label: "the doc's Read row" });
+                    await view.eval(`document.querySelector(${JSON.stringify(docRow)})?.scrollIntoView({ block: 'center' })`);
                     await sleep(250);
-                    await recorder.shot(view, 'phone-chat-files-card');
-                    await view.tap(card);
+                    await recorder.shot(view, 'phone-chat-files-rows');
+                    // Every file step is a row with its file's kind for its icon, and none is a card.
+                    const fileRows = JSON.parse(
+                        String(
+                            await view.eval(
+                                `JSON.stringify({
+                                    rows: Array.from(document.querySelectorAll('[data-testid="phone-chat-list"] [data-chat-part="tool"] button[data-opens]')).map((button) => [
+                                        (button.getAttribute('aria-label') ?? '').split(',')[0],
+                                        button.getAttribute('data-opens'),
+                                        button.querySelector('[data-glyph]')?.getAttribute('data-glyph') ?? null
+                                    ]),
+                                    cards: document.querySelectorAll('[data-testid="phone-chat-list"] [data-chat-part="file-card"]').length
+                                })`
+                            )
+                        )
+                    );
+                    const glyphOf = (summary) => fileRows.rows.find((row) => row[0] === summary) ?? null;
+                    recorder.check(
+                        "the turn's file steps are rows with their file's kind for an icon (the doc, the table, the code, the picture), a Read's tap opens its file, and none is a card",
+                        JSON.stringify(glyphOf('Read rotation.md')) === JSON.stringify(['Read rotation.md', 'file', 'doc']) &&
+                            JSON.stringify(glyphOf('Read paddocks.csv')) === JSON.stringify(['Read paddocks.csv', 'file', 'table']) &&
+                            JSON.stringify(glyphOf('Read rotation.js')) === JSON.stringify(['Read rotation.js', 'file', 'code']) &&
+                            JSON.stringify(glyphOf('Edited rotation.js')) === JSON.stringify(['Edited rotation.js', 'diff', 'code']) &&
+                            JSON.stringify(glyphOf('Read map.png')) === JSON.stringify(['Read map.png', 'file', 'image']) &&
+                            fileRows.cards === 0,
+                        JSON.stringify(fileRows)
+                    );
+                    await view.tap(docRow);
                     const readViewer = async () =>
                         JSON.parse(
                             String(
@@ -2362,7 +2498,7 @@ export function chatFlows(ctx, helpers) {
                     recorder.note(`viewer: ${JSON.stringify(shown)}; sent: ${JSON.stringify(sent)}`);
                     await recorder.shot(view, 'phone-chat-files-viewer');
                     recorder.check(
-                        'a tap on the file card pushes the file viewer over Chat with the markdown preview of the file the agent wrote',
+                        "a tap on the doc's Read row pushes the file viewer over Chat with the markdown preview of the file the agent wrote",
                         shown.open && shown.state === 'ready' && shown.viewer === 'markdown' && shown.framed && shown.pane !== '',
                         JSON.stringify(shown)
                     );
@@ -2449,7 +2585,7 @@ export function chatFlows(ctx, helpers) {
                     await sleep(400);
 
                     // ── the viewer polish: a table, code at its line, Find, a picture that follows ──
-                    /** The turn's Worked fold open, so its steps are drawn as cards. */
+                    /** The turn's fold open, so the steps it holds are drawn (as the rows they are anywhere). */
                     const foldOpen = async () => {
                         const expanded = await view.eval(`document.querySelector('${fold}')?.getAttribute('aria-expanded') ?? ''`);
                         if (expanded === 'true') return;
@@ -2464,7 +2600,6 @@ export function chatFlows(ctx, helpers) {
                         await sleep(250);
                         await view.tap(selector);
                     };
-                    const cardFor = (name, action) => `[data-testid="phone-chat-list"] button[data-chat-part="file-card"][data-action="${action}"][aria-label^="${name}"]`;
                     const viewerOf = (kind, inner) =>
                         view
                             .waitFor(`document.querySelector('[data-testid="phone-file-viewer"][data-state="ready"][data-viewer="${kind}"] ${inner}') !== null`, { timeoutMs: 10_000, label: `the ${kind} viewer` })
@@ -2477,7 +2612,7 @@ export function chatFlows(ctx, helpers) {
 
                     // A table: the grid without the desktop's status bar; ⋯ has its header row and Go to row.
                     await foldOpen();
-                    await tapPart(cardFor('paddocks.csv', 'read'), 'the table card');
+                    await tapPart(rowFor('Read paddocks.csv', 'file'), "the table's Read row");
                     const gridShown = await viewerOf('csv', '[data-testid^="csv-grid-"]');
                     await sleep(500);
                     const table = JSON.parse(
@@ -2555,14 +2690,14 @@ export function chatFlows(ctx, helpers) {
                             )
                         );
 
-                    // Code from the Read's card: at the line the Read started at (its offset).
+                    // Code from the Read's row: at the line the Read started at (its offset).
                     await foldOpen();
-                    await tapPart(cardFor('rotation.js', 'read'), "the code Read's card");
+                    await tapPart(rowFor('Read rotation.js', 'file'), "the code Read's row");
                     const readShown = await viewerOf('text', 'textarea');
                     await sleep(600);
                     const fromRead = await readLine();
                     recorder.check(
-                        `code opened from a partial Read's card opens at the Read's first line (${String(CODE_READ_LINE)}) under three whole lines of context, on screen, its number marked`,
+                        `code opened from a partial Read's row opens at the Read's first line (${String(CODE_READ_LINE)}) under three whole lines of context, on screen, its number marked`,
                         readShown && fromRead.open === String(CODE_READ_LINE) && fromRead.marked === String(CODE_READ_LINE) && fromRead.onScreen && fromRead.contextOnScreen && fromRead.scrollTop > 0,
                         JSON.stringify(fromRead)
                     );
@@ -2570,7 +2705,7 @@ export function chatFlows(ctx, helpers) {
 
                     // Code from the Edit's diff header: at the change, from the hunk's line numbers.
                     await foldOpen();
-                    await tapPart(cardFor('rotation.js', 'edit'), "the Edit's card (its diff)");
+                    await tapPart(rowFor('Edited rotation.js', 'diff'), "the Edit's row (its diff)");
                     await tapPart('[data-testid="phone-chat-list"] [data-chat-part="diff"] button[aria-label^="Open rotation.js"]', "the diff's header");
                     const editShown = await viewerOf('text', 'textarea');
                     await sleep(600);
@@ -2619,7 +2754,7 @@ export function chatFlows(ctx, helpers) {
 
                     // A picture opened by its path: rewritten in place, the viewer shows the new one.
                     await foldOpen();
-                    await tapPart(cardFor('map.png', 'read'), "the picture's card");
+                    await tapPart(rowFor('Read map.png', 'file'), "the picture's Read row");
                     const imageShown = await viewerOf('image', 'img[data-testid^="image-pane-img-"]');
                     await sleep(400);
                     const readImage = async () =>

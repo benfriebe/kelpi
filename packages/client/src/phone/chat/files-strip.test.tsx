@@ -220,7 +220,7 @@ describe('the strip on screen', () => {
         expect(list.textContent).toContain('and 398 more, not listed');
     });
 
-    it('draws the same strip, headed, under an opened Worked fold, and an Edit card with no diff says Edited with no count', () => {
+    it('draws the same strip under an opened Worked fold as under a closed one, and an Edit with no diff opens its file', () => {
         const scene = mergeScene();
         const c = new Conversation(0, 'nodiff');
         c.prompt('Touch it');
@@ -231,18 +231,23 @@ describe('the strip on screen', () => {
         // A prompt after it makes it an earlier turn, folded under its prompt, opened here.
         c.prompt('Thanks');
         const turn = c.items[0]?.turn ?? '';
+        const closedView = draw({ items: [...scene.items, ...c.items] });
+        // A strip as drawn, less the ids React gives each mount.
+        const shape = (strip: Element): string => strip.outerHTML.replace(/ (?:id|aria-labelledby|aria-controls)="[^"]*"/g, '');
+        const closedStrips = Array.from(closedView.container.querySelectorAll('[data-chat-part="files"]')).map(shape);
+        cleanup();
         const view = draw({ items: [...scene.items, ...c.items] }, { initialOpen: new Map([[workedFoldKey(turn), true]]) });
+        // The Edit whose diff never came is a file row with no count; the new file is its card.
         const cards = Array.from(view.container.querySelectorAll<HTMLElement>('[data-chat-part="file-card"]'));
-        expect(cards.map((card) => [card.dataset['action'], card.textContent])).toEqual([
-            ['edit', 'a.jssrc/ · Edited'],
-            ['new', 'b.mddocs/ · New · 1 lineOpen']
-        ]);
+        expect(cards.map((card) => [card.dataset['action'], card.textContent])).toEqual([['new', 'b.mddocs/ · New · 1 lineOpen']]);
+        expect(view.getByRole('button', { name: 'Edited a.js. Open the file.' }).textContent).toBe('Edited a.js');
         const strips = view.container.querySelectorAll('[data-chat-part="files"]');
         // The merge (an earlier turn now, folded): its strip has the same three chips and the commands chip.
         expect(Array.from(strips[0]?.querySelectorAll('[data-chat-part="file-chip"]') ?? []).map((chip) => chip.textContent)).toEqual(['PLAN.md+14', 'grazing.js+3 −1', 'rotation.mdnew']);
         expect(strips[0]?.querySelector('[data-chat-part="files-commands"]')?.textContent).toBe('60 files changed by commands');
-        // The opened turn's strip is headed, and its unknown file has no count.
-        expect(strips[1]?.querySelector('h3')?.className).not.toContain('sr-only');
+        // The opened turn's strip is the closed one's (headed for a screen reader only), and its unknown file has no count.
+        expect(Array.from(strips).map(shape)).toEqual(closedStrips);
+        expect(strips[1]?.querySelector('h3')?.className).toBe('sr-only');
         expect(Array.from(strips[1]?.querySelectorAll('[data-chat-part="file-chip"]') ?? []).map((chip) => chip.textContent)).toEqual(['a.js', 'b.mdnew']);
     });
 });

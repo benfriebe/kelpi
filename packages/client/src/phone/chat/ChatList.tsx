@@ -101,9 +101,9 @@ export interface ChatListProps {
     /** A pinch on the list ended on this text size (px); live while it moves. */
     readonly onPinchTextSize?: ((size: number) => void) | undefined;
     /**
-     * Folds and rows open when the list mounts, by key (`worked:<turn>`, `earlier:<turn>`, an
-     * item's id, `detail:<id>`): a view coming back to a pane restores what was open (T5), and the
-     * lab shows an opened turn.
+     * Folds and rows open when the list mounts, by key (`worked:<turn>`, an item's id,
+     * `detail:<id>`; an `earlier:<turn>` kept from before reads as its turn's fold, `layout.ts`): a
+     * view coming back to a pane restores what was open (T5), and the lab shows an opened turn.
      */
     readonly initialOpen?: ReadonlyMap<string, boolean>;
     readonly testID?: string;
@@ -682,11 +682,11 @@ function ChatRowView(props: {
         case 'thinking':
             return <ThinkingRow item={row.item} open={open.get(row.item.id) === true} onToggle={onToggle} />;
         case 'tool':
-            return <ToolRow item={row.item} style={row.style} open={open.get(row.item.id) ?? row.defaultOpen} defaultOpen={row.defaultOpen} onToggle={onToggle} />;
+            return <ToolRow item={row.item} open={open.get(row.item.id) ?? row.defaultOpen} defaultOpen={row.defaultOpen} onToggle={onToggle} />;
         case 'notice':
             return <NoticeRow item={row.item} open={open.get(`detail:${row.item.id}`) === true} onToggle={onToggle} />;
         case 'fold':
-            return <FoldRow fold={row.fold} variant={row.variant} open={row.open} end={row.end} steps={row.steps} summaries={row.summaries} onToggle={onToggle} />;
+            return <FoldRow rowKey={row.key} fold={row.fold} variant={row.variant} open={row.open} end={row.end} steps={row.steps} summaries={row.summaries} onToggle={onToggle} />;
         case 'duration':
             return <DurationLine end={row.end} />;
         case 'files': {

@@ -41,14 +41,12 @@ function isScroller(element: Element): boolean {
     return element instanceof HTMLElement && element.dataset['testid'] === LIST;
 }
 
-/** A row's height: `ROW_PX` unless a test gives it its "real" one (`rowHeights`), or it is a file card (`cardPx`). */
+/** A row's height: `ROW_PX` unless a test gives it its "real" one (`rowHeights`). */
 const rowHeights = new WeakMap<Element, number>();
-let cardPx: number | null = null;
 
 function heightOf(row: Element): number {
     const given = rowHeights.get(row);
     if (given !== undefined) return given;
-    if (cardPx !== null && row.querySelector('[data-chat-part="file-card"]') !== null) return cardPx;
     const parts = filesParts(row);
     if (parts.length > 0) return FILES_PAD_PX + parts.length * FILE_PART_PX;
     return ROW_PX;
@@ -149,7 +147,6 @@ beforeEach(() => {
 
 afterEach(() => {
     cleanup();
-    cardPx = null;
     for (const entry of saved.splice(0).reverse()) {
         if (entry.descriptor === undefined) delete (entry.target as Record<string, unknown>)[entry.name];
         else Object.defineProperty(entry.target, entry.name, entry.descriptor);
@@ -379,27 +376,34 @@ describe('a fold the person taps stays under the finger, opening and closing (§
         expect(rowsOf(scroller).at(-1)?.getAttribute('data-row-key')).toBe(key);
         expect(tapMoves(scroller, key)).toBeLessThanOrEqual(1);
         expect(foldButton(scroller, key).getAttribute('aria-expanded')).toBe('true');
-        // Every step between the prompt and the Worked row, each once, and no "N earlier steps".
+        // Every step between the prompt and the Worked row, each once, under "N earlier steps" (open with it).
         const keys = rowsOf(scroller).map((row) => row.getAttribute('data-row-key') ?? '');
         const turnRows = rowsOf(scroller).slice(keys.indexOf(c.items.find((item) => item.kind === 'prompt' && item.text === 'Check every paddock file')?.id ?? ''));
-        expect(turnRows.map((row) => row.getAttribute('data-row-kind'))).toEqual(['prompt', 'tool', 'tool', 'tool', 'tool', 'tool', 'tool', 'text', 'fold']);
+        expect(turnRows.map((row) => row.getAttribute('data-row-kind'))).toEqual(['prompt', 'fold', 'tool', 'tool', 'tool', 'tool', 'tool', 'tool', 'text', 'fold']);
         expect(new Set(keys).size).toBe(keys.length);
-        expect(keys).not.toContain(earlierFoldKey(turnOf(c, 4)));
+        expect(foldButton(scroller, earlierFoldKey(turnOf(c, 4))).getAttribute('aria-expanded')).toBe('true');
         expect(tapMoves(scroller, key)).toBeLessThanOrEqual(1);
         expect(foldButton(scroller, key).getAttribute('aria-expanded')).toBe('false');
         expect(keys).not.toEqual(rowsOf(scroller).map((row) => row.getAttribute('data-row-key')));
     });
 
-    it('the newest turn\'s Worked fold, when its steps are drawn as taller cards a frame later', () => {
+    it('the newest turn\'s Worked fold, when what opened above it is taller than its guess a frame later', () => {
         const observer = fakeResizeObserver();
-        cardPx = 160;
         const c = workedConversation(4, 6);
         const { scroller } = list({ items: c.items });
         observer.report();
         const key = workedFoldKey(turnOf(c, 4));
-        // Opened, all six reads are cards, the three that were rows among them: held once, not twice.
-        expect(tapMoves(scroller, key, observer)).toBeLessThanOrEqual(1);
-        expect(scroller.querySelectorAll('[data-chat-part="file-card"]')).toHaveLength(6);
+        const shown = rowsOf(scroller).filter((row) => row.getAttribute('data-row-kind') === 'tool');
+        const top = topOf(scroller, key);
+        act(() => foldButton(scroller, key).click());
+        // The three reads that opened are drawn at 160 px, not the 100 they were held at.
+        const opened = c.items.filter((item) => item.kind === 'tool' && item.turn === turnOf(c, 4)).slice(0, 3);
+        for (const item of opened) rowHeights.set(rowsOf(scroller).find((row) => row.getAttribute('data-row-key') === item.id) as Element, 160);
+        observer.report();
+        expect(Math.abs(topOf(scroller, key) - top)).toBeLessThanOrEqual(1);
+        // The three that showed are the same rows, never cards, and nothing in the list is a card.
+        for (const row of shown) expect(row.isConnected).toBe(true);
+        expect(scroller.querySelectorAll('[data-chat-part="file-card"]')).toHaveLength(0);
         expect(tapMoves(scroller, key, observer)).toBeLessThanOrEqual(1);
         expect(scroller.querySelectorAll('[data-chat-part="file-card"]')).toHaveLength(0);
     });
@@ -431,6 +435,24 @@ describe('a fold the person taps stays under the finger, opening and closing (§
         expect(foldButton(scroller, key).getAttribute('aria-expanded')).toBe('true');
         expect(tapMoves(scroller, key)).toBeLessThanOrEqual(1);
         expect(foldButton(scroller, key).getAttribute('aria-expanded')).toBe('false');
+    });
+
+    it('the newest turn\'s two handles are one fold: opened by one and closed by the other, the row tapped never moves', () => {
+        const c = workedConversation(4, 6);
+        const { scroller } = list({ items: c.items });
+        const earlier = earlierFoldKey(turnOf(c, 4));
+        const worked = workedFoldKey(turnOf(c, 4));
+        readerScrollsTo(scroller, maxScroll(scroller) - 150);
+        // Open by "N earlier steps", close by Worked.
+        expect(tapMoves(scroller, earlier)).toBeLessThanOrEqual(1);
+        expect([foldButton(scroller, earlier).getAttribute('aria-expanded'), foldButton(scroller, worked).getAttribute('aria-expanded')]).toEqual(['true', 'true']);
+        expect(tapMoves(scroller, worked)).toBeLessThanOrEqual(1);
+        expect([foldButton(scroller, earlier).getAttribute('aria-expanded'), foldButton(scroller, worked).getAttribute('aria-expanded')]).toEqual(['false', 'false']);
+        // Open by Worked, close by "N earlier steps".
+        expect(tapMoves(scroller, worked)).toBeLessThanOrEqual(1);
+        expect(foldButton(scroller, earlier).getAttribute('aria-expanded')).toBe('true');
+        expect(tapMoves(scroller, earlier)).toBeLessThanOrEqual(1);
+        expect(foldButton(scroller, worked).getAttribute('aria-expanded')).toBe('false');
     });
 
     it('an earlier turn\'s Worked fold: opening and closing, the reader mid-list', () => {

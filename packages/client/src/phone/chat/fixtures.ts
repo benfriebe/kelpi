@@ -244,6 +244,9 @@ export function fileCardsScene(): ChatScene {
     const csvRows = ['paddock,ha,cover,residual', 'North,12,2650,1500', 'Creek,9,2400,1500', 'Hill,6,1900,1500'];
     c.tool({ tool: 'read', name: 'Read', summary: 'Read paddocks.csv', file: fileRef('data/paddocks.csv'), output: output(csvRows.join('\n'), { tail: 'River,18,2800,1500', lines: 25 }) });
     c.tool({ tool: 'search', name: 'Grep', summary: 'Searched for "nextMove"', output: output('src/rotation.js\nsrc/plan.js') });
+    // The new doc before the code's edit: the edit is the open diff (C3), and the doc its card (§5.2).
+    const plan = ['# Rotation, week of 15 December', '', '| Paddock | Mob | In | Days |', '| --- | --- | --- | --- |', '| North | A | Mon | 12 |'];
+    c.tool({ tool: 'write', name: 'Write', summary: 'Created rotation.md', file: fileRef('docs/rotation.md'), diff: { ...createdDiff('docs/rotation.md', plan), added: 42 } });
     c.tool({
         tool: 'edit',
         name: 'Edit',
@@ -255,8 +258,6 @@ export function fileCardsScene(): ChatScene {
             removed: 4
         }
     });
-    const plan = ['# Rotation, week of 15 December', '', '| Paddock | Mob | In | Days |', '| --- | --- | --- | --- |', '| North | A | Mon | 12 |'];
-    c.tool({ tool: 'write', name: 'Write', summary: 'Created rotation.md', file: fileRef('docs/rotation.md'), diff: { ...createdDiff('docs/rotation.md', plan), added: 42 } });
     c.tool({ tool: 'shell', name: 'Bash', summary: 'Ran npm test', command: 'npm test', durationMs: 6_200, output: output(' Test Files  4 passed (4)\n      Tests  12 passed (12)', { exitCode: 0 }) });
     c.text(
         'The plan is in **docs/rotation.md**: six paddocks, three mobs, and North comes back on the 19th. Gate rests all week because it is at the residual.',

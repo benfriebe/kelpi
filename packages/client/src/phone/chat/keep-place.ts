@@ -247,9 +247,9 @@ export function settleRoom(element: HTMLElement, place: ScrollPlace, room: ListR
  * the anchor does not move. With no anchor, the rows that start above the viewport count.
  *
  * Returns `noteHeights`: after the list has held a row through a change it made (a fold opened
- * or closed), every row's height as it is now, so a row that changed in that same change (a tool
- * row drawn as a card in an opened turn) is not counted a second time when the observer reports
- * it. `room` is let go of at the end before the end is held.
+ * or closed), every row's height as it is now, so a row that changed in that same change ("N
+ * earlier steps", whose list of summaries goes as it opens) is not counted a second time when the
+ * observer reports it. `room` is let go of at the end before the end is held.
  */
 export function useKeepPlace(
     scroller: RefObject<HTMLElement | null>,

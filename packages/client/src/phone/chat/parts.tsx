@@ -293,27 +293,35 @@ export function durationWords(end: TurnEndItem): string {
     return `Worked ${formatDuration(end.durationMs)}${outcomeWords(end)}`;
 }
 
-/** "2 earlier steps: read grazing.js, searched for "feedOnOffer"" (§2.3, the live turn's fold). */
-export function earlierWords(steps: number, summaries: readonly string[]): string {
+/**
+ * "2 earlier steps: read grazing.js, searched for "feedOnOffer"" (§2.3, the newest turn's fold).
+ * Open, the steps themselves show under it, so it says only how many ("2 earlier steps").
+ */
+export function earlierWords(steps: number, summaries: readonly string[], open = false): string {
     const head = `${plural(steps, 'earlier step')}`;
-    if (summaries.length === 0) return head;
+    if (summaries.length === 0 || open) return head;
     const named = summaries.map((summary) => summary.charAt(0).toLowerCase() + summary.slice(1));
     return `${head}: ${named.join(', ')}`;
 }
 
 export interface FoldRowProps {
+    /** The row's key: what stays under the finger when it is tapped (`holdRow`). */
+    readonly rowKey: string;
+    /** The key its open state is kept under, which the newest turn's two handles share. */
     readonly fold: string;
     readonly variant: 'worked' | 'earlier';
     readonly open: boolean;
     readonly end: TurnEndItem | null;
     readonly steps: number;
     readonly summaries: readonly string[];
-    readonly onToggle: (key: string, open: boolean) => void;
+    readonly onToggle: (key: string, open: boolean, hold?: string) => void;
 }
 
 /**
  * A fold (§5.2 "Folds"): a button with `aria-expanded`, a chevron, the words and a rule to the
- * edge. Its open state is the list's, per fold, for the phone's session.
+ * edge. Its open state is the list's, per fold, for the phone's session. The newest turn's "N
+ * earlier steps" and its Worked row are one fold (`layout.ts`): a tap on either opens or closes
+ * it, and the row tapped is the one held in place.
  */
 export const FoldRow = memo(function FoldRow(props: FoldRowProps): ReactElement {
     const worked = props.variant === 'worked' && props.end !== null ? workedWords(props.end) : null;
@@ -325,13 +333,13 @@ export const FoldRow = memo(function FoldRow(props: FoldRowProps): ReactElement 
             aria-expanded={props.open}
             className="flex min-h-[44px] w-full min-w-0 items-center gap-[7px] text-left"
             style={{ fontSize: chatFont(13), color: chatStyle.foldText, marginBlock: -6 }}
-            onClick={() => props.onToggle(props.fold, !props.open)}
+            onClick={() => props.onToggle(props.fold, !props.open, props.rowKey)}
         >
             <span aria-hidden className="flex w-[15px] shrink-0 justify-center">
                 <ChatGlyph name={props.open ? 'chevron-down' : 'chevron-right'} size={13} weight={2.2} />
             </span>
             {worked === null ? (
-                <span className="line-clamp-2 min-w-0">{earlierWords(props.steps, props.summaries)}</span>
+                <span className="line-clamp-2 min-w-0">{earlierWords(props.steps, props.summaries, props.open)}</span>
             ) : (
                 <span className="shrink-0">
                     <span className="font-semibold" style={{ color: chatStyle.foldStrong }}>
@@ -498,7 +506,8 @@ export const FilesStrip = memo(function FilesStrip(props: FilesStripProps): Reac
     const commandsKey = commandFilesKey(props.end);
     return (
         <div data-chat-part="files" className="flex flex-col gap-[6px]">
-            <h3 id={id} className={props.labelled ? 'm-0 font-bold tracking-[0.04em] uppercase' : 'sr-only'} style={{ fontSize: chatFont(11.5), color: chatStyle.dim }}>
+            {/* For a screen reader: open or closed, a turn's fold never changes how its strip looks. */}
+            <h3 id={id} className="sr-only">
                 Files changed
             </h3>
             <ul aria-labelledby={id} className="m-0 flex list-none flex-wrap gap-[6px] p-0">

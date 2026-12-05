@@ -1,6 +1,6 @@
 /**
- * The Chat view's file cards wired to the file viewer (phone Chat T6, CHAT-VIEW.md §5.2, C5): a
- * file card, a "Files changed" chip and a diff's header push the viewer over the chat with the
+ * The Chat view's files wired to the file viewer (phone Chat T6, CHAT-VIEW.md §5.2, C5): a file
+ * row (a Read), a new file's card, a "Files changed" chip and a diff's header push the viewer over the chat with the
  * file the transcript named and what the agent did to it; the image viewer's "Image pane" opens
  * the picture in it, taking the image viewer's place; with no file viewer (a host from before, the
  * lab) the cards open nothing and "Image pane" is not offered. And the stack's moves for it.
@@ -36,7 +36,7 @@ async function settle(rounds = 6): Promise<void> {
     }
 }
 
-/** The finished turn's steps are folded: open "Worked 3m 10s · 6 steps". */
+/** The finished turn's first steps are folded: open "Worked 3m 10s · 6 steps". */
 function openFold(): void {
     fireEvent.click(screen.getByRole('button', { name: /^Worked/ }));
 }
@@ -120,13 +120,13 @@ describe('file cards open the file viewer', () => {
         expect(screen.getByTestId('phone-chat-view')).toBeTruthy();
     });
 
-    it('opens a Read card and a Files changed chip too', async () => {
+    it("opens a Read's row and a Files changed chip too", async () => {
         const files = host();
         const onOpenViewer = vi.fn();
         const { rerender } = draw({ files, onOpenViewer });
         await settle();
         openFold();
-        fireEvent.click(screen.getByRole('button', { name: /^paddocks\.csv in data\/, read/ }));
+        fireEvent.click(screen.getByRole('button', { name: 'Read paddocks.csv, data/. Open the file.' }));
         rerender({ files, onOpenViewer, viewerOpen: true });
         await settle();
         expect(files.opens.at(-1)?.source).toEqual({ kind: 'path', path: '/Users/sam/paddock/data/paddocks.csv' });
@@ -140,13 +140,13 @@ describe('file cards open the file viewer', () => {
         expect(onOpenViewer).toHaveBeenCalledTimes(2);
     });
 
-    it("opens an Edit's file from its diff's header at the change, and a card or chip at the top", async () => {
+    it("opens an Edit's file from its diff's header at the change, and a chip at the top", async () => {
         const files = host();
         const onOpenViewer = vi.fn();
         const { rerender } = draw({ files, onOpenViewer });
         await settle();
-        openFold();
-        fireEvent.click(screen.getByRole('button', { name: /^rotation\.js in src\/, edited.*Show the diff\./ }));
+        // The Edit is the newest diff, open (C3): its row's tap is the diff's, its header the file's.
+        expect(screen.getByRole('button', { name: /^Edited rotation\.js, 12 lines added, 4 removed\. Hide the diff\.$/ }).getAttribute('aria-expanded')).toBe('true');
         fireEvent.click(screen.getByRole('button', { name: /^Open rotation\.js in src\/: 12 lines added, 4 removed/ }));
         rerender({ files, onOpenViewer, viewerOpen: true });
         await settle();

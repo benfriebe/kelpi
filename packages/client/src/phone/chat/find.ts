@@ -4,7 +4,8 @@
  *
  * What is searched is what the phone holds and can show: your prompts, the agent's text, thinking
  * that has words, every tool's folded line, its command, its loaded output (the 12 head and 4 tail
- * lines a window carries, or all of it once "Show all" fetched it), the lines of a loaded diff, the
+ * lines a window carries, or all of it once "Show all" fetched it; not a file row's, which opens
+ * the file instead of showing them), the lines of a loaded diff, the
  * notices with their folded detail, other agents' messages, and the names of the files a turn
  * changed (its "Files changed" strip, the ones behind "+N more" and behind the commands chip too).
  * Nothing is fetched to search: the Find bar offers "Search earlier" to page back when the loaded
@@ -26,6 +27,7 @@ import { fullPartKey } from './actions';
 import { baseName, folderOf } from './format';
 import { FILES_STRIP_CAP } from './layout';
 import { shownPromptText } from './sends';
+import { toolOpens } from './tool-facts';
 
 /**
  * Where in an item an occurrence is, which says what has to be opened to see it. A turn's end has
@@ -81,6 +83,8 @@ export function searchableParts(item: ChatItem, fullParts?: ReadonlyMap<string, 
             return item.text === null ? [] : [{ part: 'thinking', text: item.text }];
         case 'tool': {
             const parts: { part: ChatFindPart; text: string }[] = [{ part: 'summary', text: item.summary }];
+            // A file row opens its file, not its command or a preview under it: only its line shows.
+            if (toolOpens(item) === 'file') return parts;
             if (item.command !== undefined && item.command !== '') parts.push({ part: 'command', text: item.command });
             const full = fullParts?.get(fullPartKey(item.id, 'output'));
             if (full?.state === 'text') parts.push({ part: 'output', text: full.text });

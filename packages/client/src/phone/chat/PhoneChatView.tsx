@@ -124,7 +124,7 @@ export interface PhoneChatViewProps {
     readonly onWatchTerminal: () => void;
     /**
      * T6: the file viewer's daemon side (`transcript-file` on the pane's own host). Absent or null,
-     * file cards open nothing and the image viewer offers no "Image pane".
+     * file rows and cards open nothing and the image viewer offers no "Image pane".
      */
     readonly files?: ViewerHost | null | undefined;
     /** The stack holds this chat's file viewer (Back closes it). */

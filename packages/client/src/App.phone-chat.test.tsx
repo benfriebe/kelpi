@@ -457,10 +457,10 @@ describe('T8: subagent chats, Find and text size in the shell', () => {
         fireEvent.click(screen.getByRole('button', { name: /^Agent: Explore the rotation code/ }));
         await settle();
         const thread = screen.getByTestId('phone-chat-thread');
-        // An earlier turn's steps are folded; opened, the Read is a file card.
+        // An earlier turn's steps are folded; opened, the Read is a file row that opens its file.
         fireEvent.click(within(thread).getByRole('button', { name: /^Worked/ }));
         await settle();
-        fireEvent.click(within(thread).getByRole('button', { name: /^grazing\.js in src\/, read/ }));
+        fireEvent.click(within(thread).getByRole('button', { name: 'Read grazing.js, src/. Open the file.' }));
         await settle();
         const asked = h.commands('transcript-file');
         expect(asked).toHaveLength(1);

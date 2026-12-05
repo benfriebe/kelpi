@@ -35,8 +35,15 @@ function isScroller(element: Element): boolean {
     return element instanceof HTMLElement && element.dataset['testid'] === LIST;
 }
 
+/** A row's height: `ROW_PX` unless a test gives it its "real" one (`rowHeights`). */
+const rowHeights = new WeakMap<Element, number>();
+
+function heightOf(row: Element): number {
+    return rowHeights.get(row) ?? ROW_PX;
+}
+
 function contentHeight(scroller: Element): number {
-    return rowsOf(scroller).length * ROW_PX;
+    return rowsOf(scroller).reduce((sum, row) => sum + heightOf(row), 0);
 }
 
 beforeEach(() => {
@@ -64,8 +71,9 @@ beforeEach(() => {
             if (isScroller(this)) return DOMRect.fromRect({ x: 0, y: 0, width: 393, height: VIEW_PX });
             const scroller = scrollerOf(this);
             if (scroller !== null && this.hasAttribute('data-row-key')) {
-                const index = rowsOf(scroller).indexOf(this);
-                return DOMRect.fromRect({ x: 0, y: index * ROW_PX - scroller.scrollTop, width: 393, height: ROW_PX });
+                const rows = rowsOf(scroller);
+                const above = rows.slice(0, rows.indexOf(this)).reduce((sum, row) => sum + heightOf(row), 0);
+                return DOMRect.fromRect({ x: 0, y: above - scroller.scrollTop, width: 393, height: heightOf(this) });
             }
             return DOMRect.fromRect({ x: 0, y: 0, width: 0, height: 0 });
         }
@@ -187,6 +195,74 @@ describe('anchoring by hand (§5.3)', () => {
         const again = Array.from(scroller.querySelectorAll<HTMLElement>('[data-row-key]')).find((candidate) => candidate.dataset['rowKey'] === row.dataset['rowKey']) as HTMLElement;
         expect(again.getBoundingClientRect().top).toBe(top);
         expect(screen.getAllByRole('button', { name: /^Worked 1m/ })[1]?.getAttribute('aria-expanded')).toBe('true');
+    });
+});
+
+describe('a page held in place while its rows take their real heights (§5.7, the audit\'s phone-chat-long)', () => {
+    /** A ResizeObserver the test reports for, as the browser would after the next frame's layout. */
+    function fakeResizeObserver() {
+        const observed = new Set<Element>();
+        let callback: ResizeObserverCallback | null = null;
+        class FakeObserver {
+            constructor(next: ResizeObserverCallback) {
+                callback = next;
+            }
+            observe(target: Element): void {
+                observed.add(target);
+            }
+            unobserve(target: Element): void {
+                observed.delete(target);
+            }
+            disconnect(): void {
+                observed.clear();
+            }
+        }
+        patch(globalThis, 'ResizeObserver', { value: FakeObserver, writable: true });
+        return {
+            /** Every observed row, at its height now. */
+            report(): void {
+                const entries = [...observed].map((target) => ({ target, borderBoxSize: [{ blockSize: heightOf(target), inlineSize: 393 }], contentRect: { height: heightOf(target) } }));
+                act(() => callback?.(entries as unknown as ResizeObserverEntry[], {} as ResizeObserver));
+            }
+        };
+    }
+
+    it("keeps the reader's row when the page's rows near it turn out shorter than their guess", () => {
+        const observer = fakeResizeObserver();
+        const items = turns(6, 5);
+        const { scroller, rerender } = list({ items, start: 'more' });
+        observer.report();
+        readerScrollsTo(scroller, 350);
+        const row = rowsOf(scroller)[3] as HTMLElement;
+        const key = row.dataset['rowKey'];
+        const offset = row.getBoundingClientRect().top;
+        rerender({ items: [...turns(4, 1, 'old'), ...items], start: 'start' });
+        const held = () => rowsOf(scroller).find((candidate) => (candidate as HTMLElement).dataset['rowKey'] === key) as HTMLElement;
+        expect(held().getBoundingClientRect().top).toBe(offset);
+        // The next frame draws the new rows nearest the reader at their real height, and the
+        // observer's FIRST report of them says so: the guess they were held with must count.
+        const added = rowsOf(scroller).slice(0, 8);
+        for (const each of added.slice(-3)) rowHeights.set(each, 60);
+        observer.report();
+        expect(held().getBoundingClientRect().top).toBe(offset);
+    });
+
+    it('asks for the page before from a render that comes before the scroll event, and still keeps the place', () => {
+        const onLoadEarlier = vi.fn();
+        const items = turns(6, 5);
+        const { scroller, rerender } = list({ items, start: 'more', onLoadEarlier });
+        expect(scroller.scrollTop).toBe(maxScroll(scroller));
+        // The reader is near the top, but the scroll event has not run: a render gets there first.
+        scroller.scrollTop = 350;
+        rerender({ items, start: 'more', onLoadEarlier, running: true });
+        expect(onLoadEarlier).toHaveBeenCalled();
+        const row = rowsOf(scroller)[3] as HTMLElement;
+        const offset = row.getBoundingClientRect().top;
+        rerender({ items: [...turns(4, 1, 'old'), ...items], start: 'start', onLoadEarlier, running: true });
+        // Not taken to the end it had left: the row it was on is where it was.
+        const same = rowsOf(scroller).find((candidate) => (candidate as HTMLElement).dataset['rowKey'] === row.dataset['rowKey']) as HTMLElement;
+        expect(same.getBoundingClientRect().top).toBe(offset);
+        expect(scroller.scrollTop).toBeLessThan(maxScroll(scroller));
     });
 });
 

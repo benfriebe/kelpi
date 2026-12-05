@@ -40,7 +40,7 @@ import { ChatClockProvider, createTickingClock, fixedClock, type ChatClock } fro
 import { agentWord, type ChatAgent } from './format';
 import { layoutChat, ROW_HEIGHT_GUESS, type ChatRow } from './layout';
 import { AgentText } from './markdown';
-import { firstVisibleRow, readerScrolled, restoreRow, scrollListTo, useKeepPlace, type RowAnchor, type ScrollPlace } from './keep-place';
+import { firstVisibleRow, readerScrolled, restoreRow, rowWithKey, scrollListTo, useKeepPlace, type RowAnchor, type ScrollPlace } from './keep-place';
 import { INITIAL_MOUNT, MOUNT_LIMITS, mountRange, pageEarlier, pageLater, type MountLimits, type MountState } from './mount';
 import { FilesStrip, FoldRow, NoticeRow, PeerBubble, PendingCard, PromptBubble, SendingBubble, ThinkingRow, WorkingRow } from './parts';
 import type { ChatSend } from './sends';
@@ -155,14 +155,22 @@ export function ChatList(props: ChatListProps): ReactElement {
     useLayoutEffect(() => {
         const element = scroller.current;
         if (element === null) return;
+        // The reader may have moved since the list last set the scroll, with its event still to
+        // run: a render can come first. Their place now is the one to keep, not a stale end.
+        if (place.current.setByList !== null && Math.abs(element.scrollTop - place.current.setByList) > 2 && readerScrolled(element, place.current, STICK_TO_END_PX)) {
+            visible.current = firstVisibleRow(element);
+        }
         const noted = anchor.current;
+        /** The row this layout held in place, which stays the reader's place until they scroll. */
+        let held: RowAnchor | null = null;
         if (noted !== null) {
             anchor.current = null;
-            const same = Array.from(element.querySelectorAll<HTMLElement>('[data-row-key]')).find((row) => row.dataset['rowKey'] === noted.key);
-            if (same !== undefined) {
+            const same = rowWithKey(element, noted.key);
+            if (same !== null) {
                 // What follows is the reader's doing, not new output: stop holding the end.
                 place.current.atEnd = false;
                 scrollListTo(element, place.current, element.scrollTop + same.getBoundingClientRect().top - noted.top);
+                held = { key: noted.key, top: same.getBoundingClientRect().top - element.getBoundingClientRect().top };
             }
         } else if (place.current.atEnd && range.end === rows.length) {
             scrollListTo(element, place.current, element.scrollHeight);
@@ -170,11 +178,18 @@ export function ChatList(props: ChatListProps): ReactElement {
             // §5.3: anything that changed above the reader (an older page, a row's real height)
             // moves the scroll by what it moved their first visible row.
             restoreRow(element, place.current, visible.current);
+            if (rowWithKey(element, visible.current.key) !== null) held = visible.current;
         }
-        visible.current = firstVisibleRow(element);
+        /*
+         * A page mounted above is held in place with its new rows at their guessed heights, and the
+         * next frame draws those near the screen at their real ones. The row held here stays the
+         * reader's place (`useKeepPlace` then moves the scroll for every row before it that
+         * changes), rather than the first row now on screen, which is one of those new rows.
+         */
+        visible.current = held ?? firstVisibleRow(element);
     }, [rows, range.start, range.end, sends, bottomInset]);
 
-    useKeepPlace(scroller, place, mounted);
+    useKeepPlace(scroller, place, mounted, visible);
 
     // Reaching the top mounts the page above; a button does the same where there is no observer.
     const topSentinel = useRef<HTMLDivElement | null>(null);
@@ -202,7 +217,17 @@ export function ChatList(props: ChatListProps): ReactElement {
     const nearTop = useCallback((): void => {
         const element = scroller.current;
         if (element === null || start !== 'more' || range.start !== 0) return;
-        if (element.clientHeight > 0 && element.scrollTop < element.clientHeight) loadEarlier.current?.();
+        if (element.clientHeight > 0 && element.scrollTop < element.clientHeight) {
+            /*
+             * The reader is up here whether or not the scroll event that brought them has run yet:
+             * a render between a scroll and its event (a store update, a page arriving) can ask
+             * first. Settle where they are before the page is asked for, or its arrival would read
+             * a stale "at the end" and take them there. A position the list set itself keeps the
+             * place the list is holding.
+             */
+            if (readerScrolled(element, place.current, STICK_TO_END_PX) || visible.current === null) visible.current = firstVisibleRow(element);
+            loadEarlier.current?.();
+        }
     }, [start, range.start]);
     useLayoutEffect(nearTop);
 
@@ -257,12 +282,16 @@ export function ChatList(props: ChatListProps): ReactElement {
                 <div
                     ref={scroller}
                     data-testid={props.testID ?? 'phone-chat-list'}
+                    // What a long session costs the page (§5.7), for the audit's phone-chat-long: every row, and the run mounted.
+                    data-rows={rows.length}
+                    data-mounted-start={range.start}
+                    data-mounted-end={range.end}
                     className="h-full min-h-0 overflow-x-hidden overflow-y-auto overscroll-contain"
                     style={style}
                     onScroll={(event) => {
                         const element = event.currentTarget;
-                        readerScrolled(element, place.current, STICK_TO_END_PX);
-                        visible.current = firstVisibleRow(element);
+                        // The reader's scroll notes their place; the list's own echo keeps the row it held.
+                        if (readerScrolled(element, place.current, STICK_TO_END_PX) || visible.current === null) visible.current = firstVisibleRow(element);
                         if (place.current.atEnd && fresh > 0) setFresh(0);
                         nearTop();
                     }}
@@ -281,11 +310,11 @@ export function ChatList(props: ChatListProps): ReactElement {
                                 </button>
                             </div>
                         ) : start === 'loading' ? (
-                            <p className="m-0 text-center" data-testid="phone-chat-start" data-start="loading" style={{ fontSize: chatFont(12), color: chatStyle.dim }}>
+                            <p className="m-0 flex min-h-[44px] items-center justify-center" data-testid="phone-chat-start" data-start="loading" style={{ fontSize: chatFont(12), color: chatStyle.dim }}>
                                 Loading earlier…
                             </p>
                         ) : start === 'start' ? (
-                            <p className="m-0 text-center" data-testid="phone-chat-start" data-start="start" style={{ fontSize: chatFont(12), color: chatStyle.dim }}>
+                            <p className="m-0 flex min-h-[44px] items-center justify-center" data-testid="phone-chat-start" data-start="start" style={{ fontSize: chatFont(12), color: chatStyle.dim }}>
                                 Start of the conversation
                             </p>
                         ) : start === 'more' || start === 'error' ? (

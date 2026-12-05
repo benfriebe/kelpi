@@ -15,8 +15,11 @@
  *     it. The list's own moves (holding the end, putting a row back) note the position they set,
  *     and a scroll event that lands there is the list's echo, not the reader;
  *   - while at the end, any change of size keeps the end in view;
- *   - otherwise, a row ABOVE the viewport that grew or shrank moves the scroll by the same amount,
- *     so the first row the reader can see stays exactly where it was.
+ *   - otherwise, a row BEFORE the reader's place (the first row they can see, or the row the list
+ *     has just held in place, until they scroll) that grew or shrank moves the scroll by the same
+ *     amount, so that row stays exactly where it was. A new row's height is noted as it mounts,
+ *     the height a page mounted above was anchored with, so a guessed height corrected a frame
+ *     later counts.
  *
  * Changes the list makes on purpose (a page mounted above, a fold opened) are anchored by the list
  * itself; the observer only absorbs the browser's own re-measuring. Where there is no
@@ -40,11 +43,21 @@ export function scrollListTo(element: HTMLElement, place: ScrollPlace, top: numb
     place.setByList = element.scrollTop;
 }
 
-/** A scroll event: the reader's, unless it lands where the list just put it. */
-export function readerScrolled(element: HTMLElement, place: ScrollPlace, stickPx: number): void {
-    if (place.setByList !== null && Math.abs(element.scrollTop - place.setByList) < 1) return;
+/**
+ * A scroll event: the reader's, unless it lands where the list just put it. True when it was the
+ * reader's (so the row they now see first is their place), false for the list's own echo (so the
+ * row the list just held stays their place).
+ */
+export function readerScrolled(element: HTMLElement, place: ScrollPlace, stickPx: number): boolean {
+    if (place.setByList !== null && Math.abs(element.scrollTop - place.setByList) < 1) return false;
     place.setByList = null;
     place.atEnd = element.scrollHeight - element.scrollTop - element.clientHeight <= stickPx;
+    return true;
+}
+
+/** The mounted row with this key, if any. */
+export function rowWithKey(element: HTMLElement, key: string): HTMLElement | null {
+    return Array.from(element.querySelectorAll<HTMLElement>(ROW_SELECTOR)).find((row) => row.dataset['rowKey'] === key) ?? null;
 }
 
 /** A row and how far its top is below the scroller's top edge (negative: partly above it). */
@@ -93,7 +106,12 @@ export function restoreRow(element: HTMLElement, place: ScrollPlace, anchor: Row
     return true;
 }
 
-export function useKeepPlace(scroller: RefObject<HTMLElement | null>, place: RefObject<ScrollPlace>, rowsVersion: unknown): void {
+/**
+ * `anchor` is the reader's place as the list keeps it (`ChatList`'s first visible row, or the row
+ * it just held in place): a row BEFORE it that changes size moves the scroll by the change, so
+ * the anchor does not move. With no anchor, the rows that start above the viewport count.
+ */
+export function useKeepPlace(scroller: RefObject<HTMLElement | null>, place: RefObject<ScrollPlace>, rowsVersion: unknown, anchor?: RefObject<RowAnchor | null>): void {
     const observer = useRef<ResizeObserver | null>(null);
     const heights = useRef(new WeakMap<Element, number>());
 
@@ -107,7 +125,9 @@ export function useKeepPlace(scroller: RefObject<HTMLElement | null>, place: Ref
             const now = place.current;
             // The reader has moved since the list last did, even if the scroll event that says
             // so has not run yet: they have left the end.
-            if (now.atEnd && now.setByList !== null && Math.abs(element.scrollTop - now.setByList) > 2) {
+            // (Content that shrank under the end clamps the scroll too; that is still the end.)
+            const stillAtEnd = element.scrollHeight - element.scrollTop - element.clientHeight <= 2;
+            if (now.atEnd && now.setByList !== null && Math.abs(element.scrollTop - now.setByList) > 2 && !stillAtEnd) {
                 now.atEnd = false;
                 now.setByList = null;
             }
@@ -117,6 +137,8 @@ export function useKeepPlace(scroller: RefObject<HTMLElement | null>, place: Ref
                 return;
             }
             const top = element.getBoundingClientRect().top;
+            const held = anchor?.current ?? null;
+            const anchorRow = held === null ? null : rowWithKey(element, held.key);
             let shift = 0;
             for (const entry of entries) {
                 // A row the window dropped reports a size of nothing: it moved nothing on screen.
@@ -127,9 +149,21 @@ export function useKeepPlace(scroller: RefObject<HTMLElement | null>, place: Ref
                 const next = sizeOf(entry);
                 const previous = heights.current.get(entry.target);
                 heights.current.set(entry.target, next);
-                if (previous === undefined || previous === next) continue;
-                // Only a row wholly above the viewport moves what the reader sees.
-                if (entry.target.getBoundingClientRect().bottom <= top + 1) shift += next - previous;
+                // (A sub-pixel difference is the two ways of measuring one box, not a change.)
+                if (previous === undefined || Math.abs(previous - next) < 0.5) continue;
+                /*
+                 * A row BEFORE the reader's place moves it, wherever that row is: above the screen,
+                 * cut by its top edge, or on screen above the row the list just held there. After
+                 * a page mounted above, those are rows anchored at their guessed heights that the
+                 * next frame draws at their real ones (what was on screen of them was the guess's
+                 * empty box). The reader's own row, and every row after it, grow downwards and
+                 * move nothing they are reading.
+                 */
+                const before =
+                    anchorRow !== null
+                        ? entry.target !== anchorRow && (entry.target.compareDocumentPosition(anchorRow) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0
+                        : entry.target.getBoundingClientRect().top < top - 0.5;
+                if (before) shift += next - previous;
             }
             if (shift !== 0) scrollListTo(element, now, element.scrollTop + shift);
         });
@@ -140,12 +174,25 @@ export function useKeepPlace(scroller: RefObject<HTMLElement | null>, place: Ref
         };
     }, [scroller, place]);
 
-    // Every render that may have mounted rows: observe the new ones (observing twice is a no-op).
+    /*
+     * Every render that may have mounted rows: observe the new ones (observing twice is a no-op).
+     *
+     * A new row's height is noted HERE, as laid out now, rather than at its first observation.
+     * A page mounted above the reader is anchored in this same commit with every new row at its
+     * guessed height (`content-visibility: auto`: nothing has decided yet that it is near the
+     * screen), and the rows nearest the reader take their real height in the next frame, often
+     * before the observer first reports them. Taking that first report as the baseline would
+     * hide the change, and the reader would be moved by every guess that was wrong (measured in
+     * the audit's `phone-chat-long`: 325 px a page with the guesses of `layout.ts`).
+     */
     useLayoutEffect(() => {
         const resize = observer.current;
         const element = scroller.current;
         if (resize === null || element === null) return;
-        for (const row of Array.from(element.querySelectorAll(ROW_SELECTOR))) resize.observe(row);
+        for (const row of Array.from(element.querySelectorAll(ROW_SELECTOR))) {
+            if (!heights.current.has(row)) heights.current.set(row, row.getBoundingClientRect().height);
+            resize.observe(row);
+        }
     }, [scroller, rowsVersion]);
 }
 

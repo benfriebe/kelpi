@@ -22,7 +22,7 @@ import { ChatGlyph } from './glyphs';
 import type { ChangedFile } from './layout';
 import { BUBBLE_THUMB_MAX_PX, Delta, ImageTile, fileGlyph } from './media';
 import { CHAT_MONO_STYLE, chatFont, chatStyle } from './style';
-import { promptWords, type ChatSendPhoto } from './sends';
+import { shownPromptText, type ChatSendPhoto } from './sends';
 import { summaryParts, toolKindWord } from './tool-facts';
 
 // ── Your bubble ──────────────────────────────────────────────────────────────────────────
@@ -52,7 +52,7 @@ export const PromptBubble = memo(function PromptBubble(props: { readonly item: P
     const images = item.images;
     const single = images.length === 1 ? images[0] : undefined;
     // With the pictures drawn, the agents' `[Image #1]` placeholders say nothing more (§5.5).
-    const words = images.length > 0 ? promptWords(item.text) : item.text;
+    const words = shownPromptText(item);
     return (
         <div data-chat-part="prompt" data-origin={item.origin} data-queued={item.queued ?? 'no'} className="flex max-w-[82%] flex-col items-end self-end">
             <div

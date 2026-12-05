@@ -21,6 +21,7 @@ import type { ChatItem } from '@kelpi/core/transcript';
 
 import type { FullPart } from './actions';
 import { fullPartKey } from './actions';
+import { shownPromptText } from './sends';
 
 /** Where in an item an occurrence is, which says what has to be opened to see it. */
 export type ChatFindPart = 'prompt' | 'text' | 'thinking' | 'summary' | 'command' | 'output' | 'diff' | 'notice' | 'detail' | 'peer';
@@ -50,7 +51,7 @@ export function htmlText(html: string): string {
 export function searchableParts(item: ChatItem, fullParts?: ReadonlyMap<string, FullPart>): readonly { readonly part: ChatFindPart; readonly text: string }[] {
     switch (item.kind) {
         case 'prompt':
-            return [{ part: 'prompt', text: item.text }];
+            return [{ part: 'prompt', text: shownPromptText(item) }];
         case 'agent-text': {
             const full = fullParts?.get(fullPartKey(item.id, 'text'));
             return [{ part: 'text', text: full?.state === 'text' ? full.text : htmlText(item.html) }];

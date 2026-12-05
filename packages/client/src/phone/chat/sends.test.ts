@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { Conversation, image } from './fixtures';
-import { SEND_MATCH_MS, beginChatSend, chatSends, noteChatPrompts, promptWords, reconcileChatSends, reconcileSends, resetChatSends, settleChatSend, waitingSends } from './sends';
+import { SEND_MATCH_MS, beginChatSend, chatSends, noteChatPrompts, promptWords, reconcileChatSends, reconcileSends, resetChatSends, settleChatSend, shownPromptText, waitingSends } from './sends';
 
 const PANE = 'origin/p1';
 
@@ -109,6 +109,13 @@ describe('a message with photos (§5.5)', () => {
         expect(promptWords('[Image #1] [Image #12]  Which   way?')).toBe('Which way?');
         expect(promptWords('/tmp/kelpi-clipboard-images/clipboard-ab12.png see')).toBe('see');
         expect(promptWords('my image #1 is [Image] here')).toBe('my image #1 is [Image] here');
+    });
+
+    it('draws the words as typed, line breaks kept, without what attaching put in them (wave 3)', () => {
+        const pictured = { text: '[Image #1] [Image #2] Which way?\n\nThe  north one.', images: [{}, {}] };
+        expect(shownPromptText(pictured)).toBe('Which way?\n\nThe north one.');
+        // With no picture drawn, the words are left exactly as they are.
+        expect(shownPromptText({ text: 'See [Image #1]\n  there', images: [] })).toBe('See [Image #1]\n  there');
     });
 
     it('still matches a message with no photos by its exact words', () => {

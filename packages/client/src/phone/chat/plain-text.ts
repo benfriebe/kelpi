@@ -17,6 +17,7 @@
 import type { ChatItem } from '@kelpi/core/transcript';
 
 import { agentWord, type ChatAgent } from './format';
+import { shownPromptText } from './sends';
 
 export function chatPlainText(items: readonly ChatItem[], agent: ChatAgent): string {
     const blocks: string[] = [];
@@ -29,7 +30,7 @@ export function chatPlainText(items: readonly ChatItem[], agent: ChatAgent): str
         switch (item.kind) {
             case 'prompt':
                 flush();
-                blocks.push(`You: ${item.text}`);
+                blocks.push(`You: ${shownPromptText(item)}`);
                 break;
             case 'agent-text':
                 flush();

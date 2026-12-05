@@ -111,13 +111,34 @@ function same(text: string): string {
     return text.trim().replace(/\s+/g, ' ');
 }
 
+/** What attaching photos puts in a prompt's words: `[Image #N]`, and an uploaded photo's path. */
+const IMAGE_PLACEHOLDER = /\[Image #\d+\]/g;
+const UPLOADED_PHOTO = /\S*kelpi-clipboard-images\/(?:phone|clipboard)-[0-9A-Za-z-]+\.(?:jpe?g|png)/g;
+
 /**
  * A prompt's words without what attaching photos put in them: the agents' `[Image #N]`
  * placeholders, and the path of a photo the phone uploaded (`kelpi-clipboard-images/phone-…`) where
  * an agent kept it as text.
  */
 export function promptWords(text: string): string {
-    return same(text.replace(/\[Image #\d+\]/g, ' ').replace(/\S*kelpi-clipboard-images\/(?:phone|clipboard)-[0-9A-Za-z-]+\.(?:jpe?g|png)/g, ' '));
+    return same(text.replace(IMAGE_PLACEHOLDER, ' ').replace(UPLOADED_PHOTO, ' '));
+}
+
+/**
+ * A prompt's words as Chat draws them, and so as Find searches them and Copy all copies them:
+ * with its pictures drawn, without what `promptWords` sets aside, its line breaks kept
+ * (`promptWords` folds every run of white space, which matching wants and a bubble does not).
+ */
+export function shownPromptText(item: { readonly text: string; readonly images: readonly unknown[] }): string {
+    if (item.images.length === 0) return item.text;
+    return item.text
+        .replace(IMAGE_PLACEHOLDER, ' ')
+        .replace(UPLOADED_PHOTO, ' ')
+        .split('\n')
+        .map((line) => line.replace(/[ \t]+/g, ' ').trim())
+        .join('\n')
+        .replace(/\n{3,}/g, '\n\n')
+        .trim();
 }
 
 /**

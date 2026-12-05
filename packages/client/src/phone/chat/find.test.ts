@@ -8,7 +8,7 @@ import { describe, expect, it } from 'vitest';
 
 import { fullPartKey, type FullPart } from './actions';
 import { findCount, findInChat, htmlText, revealFor, searchableParts, stepFind } from './find';
-import { Conversation } from './fixtures';
+import { Conversation, image } from './fixtures';
 import { foldsToReveal, layoutChat, rowKeyForItem } from './layout';
 import { mountAround, mountRange } from './mount';
 
@@ -27,6 +27,14 @@ function chat() {
 }
 
 describe('find in chat', () => {
+    it('searches a prompt with photos as drawn, so a hidden [Image #N] is never a match (wave 3)', () => {
+        const c = new Conversation();
+        const prompt = c.prompt('[Image #1] Which paddock opens?', { images: [image('r', 'Pasted', 10, 10)] });
+        expect(searchableParts(prompt)).toEqual([{ part: 'prompt', text: 'Which paddock opens?' }]);
+        expect(findInChat(c.items, 'image')).toEqual([]);
+        expect(findInChat(c.items, 'paddock')).toHaveLength(1);
+    });
+
     it('reads the agent text as the reader sees it, not its markdown', () => {
         expect(htmlText('<p>The <strong>grazing</strong> cap &amp; <code>x &lt; 3</code></p><ul><li>a</li><li>b</li></ul>')).toBe('The grazing cap & x < 3\na\nb\n');
         const { text } = chat();

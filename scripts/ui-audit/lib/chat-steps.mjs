@@ -1,6 +1,6 @@
 /**
  * The phone lane's Chat steps (phone UI phase 2, CHAT-VIEW.md §5 and §6, wave 2 integration):
- * `phone-chat`, `phone-chat-tray`, T7's `phone-chat-attach`, `phone-chat-long`, T8's
+ * `phone-chat`, `phone-chat-tray`, T7's `phone-chat-attach`, T9's `phone-chat-attach-files`, `phone-chat-long`, T8's
  * `phone-chat-threads` and `phone-chat-perf`, and T6's `phone-chat-files`, built by `buildFlows`
  * (`audit.mjs`) from here so the 2 MB harness grows by one import.
  *
@@ -840,7 +840,7 @@ export function chatFlows(ctx, helpers) {
         {
             id: 'phone-chat-attach',
             expect:
-                'On a Claude pane in Chat the composer has a + that opens the system photo picker (a file input taking image/*, several at once). A SYNTHETIC 4032 x 3024 phone photo, stored sideways with EXIF orientation 6, a camera maker and a GPS position, is picked into it: a chip appears and reaches ✓ (uploaded) through `paste-image` with `type: false`, the hint under the field says the photos went to the host and the agent gets their paths, nothing has been typed into the pane yet, and the chat (long enough to scroll) is still at its end with the taller dock under it. On Send the pane receives exactly "<path> <text>" (the path the host minted under its temp folder, then the words) and Enter; Chat shows the sent bubble with the photo\'s thumbnail at once; the chip and the draft\'s record of it are gone. The file the host wrote is a JPEG of 1176 x 1568 (upright, 1568 on its long edge), its stored top-left corner turned to the top right, with no EXIF, no GPS, no maker and no APP segment but JFIF, mode 0600.',
+                'On a Claude pane in Chat the composer has a + (Photos or Files, T9) whose Photos is the system photo picker (a file input taking image/*, several at once). A SYNTHETIC 4032 x 3024 phone photo, stored sideways with EXIF orientation 6, a camera maker and a GPS position, is picked into it: a chip appears and reaches ✓ (uploaded) through `paste-image` with `type: false`, the hint under the field says the photos went to the host and the agent gets their paths, nothing has been typed into the pane yet, and the chat (long enough to scroll) is still at its end with the taller dock under it. On Send the pane receives exactly "<path> <text>" (the path the host minted under its temp folder, then the words) and Enter; Chat shows the sent bubble with the photo\'s thumbnail at once; the chip and the draft\'s record of it are gone. The file the host wrote is a JPEG of 1176 x 1568 (upright, 1568 on its long edge), its stored top-left corner turned to the top right, with no EXIF, no GPS, no maker and no APP segment but JFIF, mode 0600.',
             async run(recorder) {
                 const view = viewOf();
                 const fixtures = await loadChatFixtures(sandbox.root, repoRoot);
@@ -897,8 +897,8 @@ export function chatFlows(ctx, helpers) {
                         )
                     );
                     recorder.check(
-                        "the composer over Chat offers + for photos: the system's picker, images, several at once",
-                        offered.plus === 'Attach photos' && offered.type === 'file' && offered.accept === 'image/*' && offered.multiple === true,
+                        "the composer over Chat offers + (photos or files; T9), and its photo picker is the system's, images, several at once",
+                        offered.plus === 'Attach photos or files' && offered.type === 'file' && offered.accept === 'image/*' && offered.multiple === true,
                         JSON.stringify(offered)
                     );
 
@@ -1044,6 +1044,251 @@ export function chatFlows(ctx, helpers) {
                     await cli.run(['pane', 'send-key', '--target', paneID, 'ctrl-c']).catch(() => {});
                     // The photo the step made and the one the host wrote for it; nothing else.
                     for (const file of [photoFile, uploaded]) if (typeof file === 'string') fs.rmSync(file, { force: true });
+                    const was = JSON.parse(String(remembered));
+                    await view
+                        .eval(
+                            `(() => { const put = (key, value) => value === null ? localStorage.removeItem(key) : localStorage.setItem(key, value); put('kelpi.phone.composer', ${JSON.stringify(was.composer)}); put('kelpi.phone.last-agent-pane', ${JSON.stringify(was.last)}); return 'ok'; })()`
+                        )
+                        .catch(() => {});
+                    await release(view, recorder, held);
+                }
+            }
+        },
+
+        /**
+         * Files from the composer (T9): the +'s Files, a synthetic PDF and a text file picked
+         * through the system's chooser, uploaded unchanged with `upload-file`, sent as
+         * `<path> <path> <text>`, and drawn by Chat as file chips, at once and again when the
+         * transcript's own prompt arrives.
+         */
+        {
+            id: 'phone-chat-attach-files',
+            expect:
+                "On a Claude pane in Chat the composer's + opens a sheet of the app's own offering Photos and Files. Files opens the system's file chooser on an input with no accept, several at once. A SYNTHETIC PDF named with a space (\"Gate survey.pdf\") and a SYNTHETIC text file are chosen: two file chips appear, each with its kind, name and size, and reach ✓ through `upload-file`; nothing is typed into the pane yet. The host wrote each unchanged, with the right bytes, as `<tmp>/kelpi-phone-files/<uuid>/<its own name>`, the file mode 0600 and its folder 0700. On Send the pane receives exactly \"<path> <path> <text>\" (each path shell-escaped as it was pasted) and Enter, with no wait for pictures; Chat shows the sent bubble with two file chips at once. When the transcript's own prompt naming those paths arrives, Chat draws it as a bubble with the two file chips and the words, and no upload path is anywhere in the chat's text.",
+            async run(recorder) {
+                const view = viewOf();
+                const fixtures = await loadChatFixtures(sandbox.root, repoRoot);
+                const held = await provision(view, 'phone-chat-attach-files');
+                const { paneID } = held;
+                const remembered = await view.eval(
+                    `JSON.stringify({ composer: localStorage.getItem('kelpi.phone.composer'), last: localStorage.getItem('kelpi.phone.last-agent-pane') })`
+                );
+                const logFile = path.join(sandbox.root, `chat-attach-files-line-${paneID.slice(0, 8)}.log`);
+                const scriptFile = path.join(sandbox.root, 'chat-attach-line.mjs');
+                // Synthetic files, made here: a PDF with a space in its name, and a text file.
+                const sourceDir = fs.mkdtempSync(path.join(sandbox.root, 'chat-attach-files-'));
+                const pdfFile = path.join(sourceDir, 'Gate survey.pdf');
+                const textFile = path.join(sourceDir, 'notes.txt');
+                const pdfBytes = Buffer.from(
+                    '%PDF-1.4\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n2 0 obj << /Type /Pages /Kids [] /Count 0 >> endobj\ntrailer << /Root 1 0 R >>\n%%EOF\n% synthetic, made by the phone-chat-attach-files step\n'
+                );
+                const textBytes = Buffer.from('The north gate opens to the left.\nThe creek gate is chained.\n');
+                const words = 'Which gate is in the survey?';
+                // The composer's escape set (`app/open-file.ts` `shellEscapePath`), for what the pane receives.
+                const escape = (target) => target.replace(/([ \t\\()[\]{}<>"'`!#$&;|*?])/g, '\\$1');
+                let uploads = [];
+                let offChooser = () => {};
+                try {
+                    fs.writeFileSync(pdfFile, pdfBytes);
+                    fs.writeFileSync(textFile, textBytes);
+                    fs.writeFileSync(scriptFile, lineReaderScript());
+                    const sessionID = '7d6c5b4a-2918-4f7e-8d6c-5b4a29180727';
+                    const cwd = '/work/paddock-map';
+                    const c = new fixtures.ClaudeTranscriptBuilder({ seed: 'audit-attach-files', sessionId: sessionID, cwd });
+                    c.title('Map the north block');
+                    for (const paddock of ['North', 'Creek', 'Hill', 'Gate']) {
+                        c.prompt(`Draw the ${paddock} paddock's fence line on the map.`);
+                        c.reply([{ type: 'text', text: `Drew the ${paddock} fence line from the survey points.` }]);
+                        c.turnDuration(30_000, 2);
+                    }
+                    const file = await startSession(recorder, paneID, sessionID, cwd, c.lines);
+
+                    // The pane stands in for the agent's input line: it reads one line, as typed.
+                    await cli.ok(['pane', 'send', '--target', paneID, `clear; ${process.execPath} ${scriptFile} ${logFile}`]);
+                    const reading = await (async () => {
+                        for (let i = 0; i < 60; i += 1) {
+                            if (fs.existsSync(logFile) && fs.readFileSync(logFile, 'utf8').includes('READY')) return true;
+                            await sleep(100);
+                        }
+                        return false;
+                    })();
+                    recorder.check("the pane's line reader is running, waiting for one line", reading);
+
+                    await openPhoneOn(view, paneID);
+
+                    // ── the +: a sheet of the app's own, Photos or Files ──
+                    await view.tap('[data-testid="phone-composer-attach"]');
+                    const sheet = await view
+                        .waitFor(`document.querySelectorAll('[data-testid="phone-attach-menu-option"]').length === 2`, { timeoutMs: 5_000, label: "the +'s sheet" })
+                        .then(() => true, () => false);
+                    // Let the sheet finish rising before a row of it is tapped.
+                    await sleep(500);
+                    const offered = JSON.parse(
+                        String(
+                            await view.eval(`JSON.stringify({
+                                options: Array.from(document.querySelectorAll('[data-testid="phone-attach-menu-option"]')).map((option) => option.getAttribute('data-label')),
+                                photos: document.querySelector('[data-testid="phone-composer-file"]')?.getAttribute('accept') ?? null,
+                                files: (() => { const input = document.querySelector('[data-testid="phone-composer-any-file"]'); return input === null ? null : { accept: input.getAttribute('accept'), multiple: input.multiple }; })()
+                            })`)
+                        )
+                    );
+                    await recorder.shot(view, 'phone-chat-attach-files-sheet');
+                    recorder.check(
+                        "the + opens the app's own sheet offering Photos and Files; Files is an input with no accept, several at once",
+                        sheet && JSON.stringify(offered.options) === JSON.stringify(['Photos', 'Files']) && offered.photos === 'image/*' && offered.files !== null && offered.files.accept === null && offered.files.multiple === true,
+                        JSON.stringify(offered)
+                    );
+
+                    // Files opens the system's chooser: intercepted, and answered as the chooser would.
+                    await view.send('Page.enable');
+                    await view.send('Page.setInterceptFileChooserDialog', { enabled: true });
+                    const chooser = new Promise((resolve) => {
+                        offChooser = view.on('Page.fileChooserOpened', (params) => resolve(params));
+                    });
+                    await view.tap('[data-testid="phone-attach-menu-option"][data-value="files"]');
+                    const opened = await Promise.race([chooser, sleep(5_000).then(() => null)]);
+                    offChooser();
+                    await view.send('Page.setInterceptFileChooserDialog', { enabled: false }).catch(() => {});
+                    const { root } = await view.send('DOM.getDocument', { depth: 0 });
+                    const { nodeId } = await view.send('DOM.querySelector', { nodeId: root.nodeId, selector: '[data-testid="phone-composer-any-file"]' });
+                    const { node } = await view.send('DOM.describeNode', { nodeId });
+                    recorder.check(
+                        "Files opens the system's chooser, for several files, on the input with no accept, and the sheet closes",
+                        opened !== null && opened.mode === 'selectMultiple' && opened.backendNodeId === node.backendNodeId &&
+                            (await view.eval(`document.querySelector('[data-testid="phone-attach-menu"]') === null`)) === true,
+                        JSON.stringify({ opened, input: node.backendNodeId })
+                    );
+                    await view.send('DOM.setFileInputFiles', { nodeId, files: [pdfFile, textFile] });
+
+                    const done = await view
+                        .waitFor(`document.querySelectorAll('[data-testid="phone-attach-chip"][data-kind="file"][data-state="uploaded"]').length === 2`, { timeoutMs: 30_000, label: 'both file chips to reach uploaded' })
+                        .then(() => true, () => false);
+                    const chipsShown = JSON.parse(
+                        String(
+                            await view.eval(`JSON.stringify(Array.from(document.querySelectorAll('[data-testid="phone-attach-chip"]')).map((chip) => ({
+                                kind: chip.getAttribute('data-kind'),
+                                icon: chip.querySelector('[data-file-kind]')?.getAttribute('data-file-kind') ?? null,
+                                name: chip.querySelector('[data-testid="phone-attach-file-name"]')?.textContent ?? null,
+                                detail: chip.querySelector('[data-testid="phone-attach-file-detail"]')?.textContent ?? null
+                            })))`)
+                        )
+                    );
+                    const record = JSON.parse(String(await view.eval(`localStorage.getItem('kelpi.phone.composer') ?? '{}'`)))[`origin/${paneID}`] ?? null;
+                    uploads = (record?.attachments ?? []).map((entry) => entry.path).filter((entry) => typeof entry === 'string');
+                    const typedEarly = fs.readFileSync(logFile, 'utf8').includes('LINE');
+                    recorder.note(`chips=${JSON.stringify(chipsShown)} uploads=${JSON.stringify(uploads)}`);
+                    await recorder.shot(view, 'phone-chat-attach-files-chips');
+                    recorder.check(
+                        'two file chips reach ✓, each with its kind, its own name and its size',
+                        done &&
+                            JSON.stringify(chipsShown) ===
+                                JSON.stringify([
+                                    { kind: 'file', icon: 'pdf', name: 'Gate survey.pdf', detail: `PDF · ${String(pdfBytes.length)} bytes` },
+                                    { kind: 'file', icon: 'text', name: 'notes.txt', detail: `TXT · ${String(textBytes.length)} bytes` }
+                                ]),
+                        JSON.stringify(chipsShown)
+                    );
+                    recorder.check('nothing reached the pane before Send', !typedEarly);
+
+                    // ── what the host wrote: each file unchanged, under its own name, owner-only ──
+                    const written = uploads.map((upload) => ({
+                        upload,
+                        shape: /\/kelpi-phone-files\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\/[^/]+$/.test(upload),
+                        bytes: fs.existsSync(upload) ? fs.readFileSync(upload) : null,
+                        mode: fs.existsSync(upload) ? (fs.statSync(upload).mode & 0o777).toString(8) : null,
+                        folder: fs.existsSync(path.dirname(upload)) ? (fs.statSync(path.dirname(upload)).mode & 0o777).toString(8) : null
+                    }));
+                    recorder.note(`written: ${JSON.stringify(written.map((entry) => ({ ...entry, bytes: entry.bytes?.length ?? null })))}`);
+                    recorder.check(
+                        "the host wrote each file under its temp folder as kelpi-phone-files/<uuid>/<its own name>, a folder of its own each",
+                        written.length === 2 && written.every((entry) => entry.shape) && path.basename(uploads[0]) === 'Gate survey.pdf' && path.basename(uploads[1]) === 'notes.txt' && path.dirname(uploads[0]) !== path.dirname(uploads[1]),
+                        JSON.stringify(uploads)
+                    );
+                    recorder.check(
+                        'with the bytes unchanged',
+                        written.length === 2 && written[0].bytes !== null && written[0].bytes.equals(pdfBytes) && written[1].bytes !== null && written[1].bytes.equals(textBytes)
+                    );
+                    recorder.check(
+                        'for its owner only: each file 0600, each folder 0700',
+                        written.length === 2 && written.every((entry) => entry.mode === '600' && entry.folder === '700'),
+                        JSON.stringify(written.map((entry) => [entry.mode, entry.folder]))
+                    );
+
+                    // ── Send: the paths, then the words, then Enter ──
+                    await view.tap('[data-testid="phone-composer-field"]');
+                    await view.insertText(words);
+                    await view.waitFor(`document.querySelector('[data-testid="phone-composer-send"]')?.disabled === false`, { timeoutMs: 5_000, label: 'Send to be ready' }).catch(() => {});
+                    const sentAt = Date.now();
+                    await view.tap('[data-testid="phone-composer-send"]');
+                    const bubble = await view
+                        .waitFor(`document.querySelectorAll('[data-chat-part="sending"][data-files="2"] [data-chat-part="file-chip"]').length === 2`, { timeoutMs: 5_000, label: 'the sent bubble with its file chips' })
+                        .then(() => true, () => false);
+                    const bubbleChips = JSON.parse(
+                        String(await view.eval(`JSON.stringify(Array.from(document.querySelectorAll('[data-chat-part="sending"] [data-chat-part="file-chip"]')).map((chip) => chip.getAttribute('aria-label')))`))
+                    );
+                    await recorder.shot(view, 'phone-chat-attach-files-sent');
+                    recorder.check(
+                        'Chat shows the sent message at once as a bubble with a file chip for each, named and sized',
+                        bubble && JSON.stringify(bubbleChips) === JSON.stringify([`File: Gate survey.pdf, ${String(pdfBytes.length)} bytes`, `File: notes.txt, ${String(textBytes.length)} bytes`]),
+                        JSON.stringify(bubbleChips)
+                    );
+                    const line = await (async () => {
+                        for (let i = 0; i < 120; i += 1) {
+                            const text = fs.readFileSync(logFile, 'utf8');
+                            const match = /LINE (.*)/.exec(text);
+                            if (match !== null) return JSON.parse(match[1]);
+                            await sleep(100);
+                        }
+                        return null;
+                    })();
+                    const tookMs = Date.now() - sentAt;
+                    const expected = uploads.length === 2 ? `${escape(uploads[0])} ${escape(uploads[1])} ${words}` : null;
+                    recorder.note(`the pane received ${JSON.stringify(line)} ${String(tookMs)} ms after Send`);
+                    recorder.check('the pane receives "<path> <path> <text>" and Enter: each file\'s path as it was pasted, shell-escaped, then the words', line !== null && line === expected, `${JSON.stringify(line)} vs ${JSON.stringify(expected)}`);
+                    recorder.check('with no wait for pictures: the line arrived well inside the 2.5 s a picture may take', line !== null && tookMs < 2_000, `${String(tookMs)} ms`);
+
+                    // ── the transcript catches up: its prompt names the paths, Chat draws chips ──
+                    const mark = c.lines.length;
+                    c.prompt(String(line));
+                    append(file, c.lines.slice(mark));
+                    // The host's temp folder, which every upload path starts with.
+                    const tmpRoot = uploads[0] === undefined ? 'kelpi-phone-files' : path.dirname(path.dirname(path.dirname(uploads[0])));
+                    const drawn = await view
+                        .waitFor(
+                            `(() => { const bubbles = document.querySelectorAll('[data-testid="phone-chat-list"] [data-chat-part="prompt"]'); const last = bubbles[bubbles.length - 1]; return last !== undefined && last.querySelectorAll('[data-chat-part="file-chip"]').length === 2 && document.querySelector('[data-chat-part="sending"]') === null; })()`,
+                            { timeoutMs: 15_000, label: "the transcript's prompt drawn with its file chips" }
+                        )
+                        .then(() => true, () => false);
+                    const prompt = JSON.parse(
+                        String(
+                            await view.eval(`(() => {
+                                const bubbles = document.querySelectorAll('[data-testid="phone-chat-list"] [data-chat-part="prompt"]');
+                                const last = bubbles[bubbles.length - 1];
+                                const list = document.querySelector('[data-testid="phone-chat-list"]');
+                                return JSON.stringify({
+                                    chips: last === undefined ? [] : Array.from(last.querySelectorAll('[data-chat-part="file-chip"]')).map((chip) => [chip.getAttribute('data-kind'), chip.getAttribute('aria-label')]),
+                                    words: last?.querySelector('p')?.textContent ?? null,
+                                    paths: (list?.textContent ?? '').includes('kelpi-phone-files') || (list?.textContent ?? '').includes(${JSON.stringify(tmpRoot)})
+                                });
+                            })()`)
+                        )
+                    );
+                    await recorder.shot(view, 'phone-chat-attach-files-prompt');
+                    recorder.check(
+                        "when the transcript's own prompt arrives it takes the bubble's place, drawn as two file chips and the words",
+                        drawn &&
+                            JSON.stringify(prompt.chips) === JSON.stringify([['pdf', `File: Gate survey.pdf, ${String(pdfBytes.length)} bytes`], ['text', `File: notes.txt, ${String(textBytes.length)} bytes`]]) &&
+                            prompt.words === `You said: ${words}`,
+                        JSON.stringify(prompt)
+                    );
+                    recorder.check('no upload path is anywhere in the chat\'s text', prompt.paths === false);
+                } finally {
+                    offChooser();
+                    await view.send('Page.setInterceptFileChooserDialog', { enabled: false }).catch(() => {});
+                    await cli.run(['pane', 'send-key', '--target', paneID, 'ctrl-c']).catch(() => {});
+                    // The files the step made and the folders the host wrote them in; nothing else.
+                    fs.rmSync(sourceDir, { recursive: true, force: true });
+                    for (const upload of uploads) if (/\/kelpi-phone-files\/[0-9a-f-]{36}\/[^/]+$/.test(upload)) fs.rmSync(path.dirname(upload), { recursive: true, force: true });
                     const was = JSON.parse(String(remembered));
                     await view
                         .eval(

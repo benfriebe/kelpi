@@ -21,6 +21,9 @@
  *
  * None of them found means "this build carries no skill", which is a skip and not an error — the
  * shell script behaved the same way (`if [ -d "$SKILL_SRC" ]`).
+ *
+ * `kelpi --skill` prints the same document, and the `topics/` beside it, from the same places
+ * (`../commands/skill.ts`). Only `SKILL.md` is installed; the topics stay with the CLI.
  */
 
 import path from 'node:path';
@@ -57,7 +60,7 @@ export interface SkillOptions {
  * copy from somewhere else has been lied to. Without it, the two derived locations are tried in
  * order (packaged app, then checkout).
  */
-export function skillSourceCandidates(options: SkillOptions): string[] {
+export function skillSourceCandidates(options: Pick<SkillOptions, 'source' | 'executable'>): string[] {
     if (options.source !== undefined && options.source.length > 0) return [options.source];
     const candidates: string[] = [];
     const executable = options.executable;

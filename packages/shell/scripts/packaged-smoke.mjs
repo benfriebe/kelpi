@@ -423,6 +423,15 @@ function bundlePhase() {
             fs.existsSync(path.join(cliDir, 'skills', 'kelpi-agentic', 'SKILL.md')),
             'install-hooks copies it into ~/.claude/skills/'
         );
+        const skillTopic = spawnSync(linked, ['--skill', 'web'], {
+            encoding: 'utf8',
+            env: { PATH: '/usr/bin:/bin', HOME: scratch }
+        });
+        check(
+            'kelpi --skill prints a topic from the packaged payload',
+            skillTopic.status === 0 && (skillTopic.stdout ?? '').startsWith('# '),
+            (skillTopic.stderr ?? '').trim().split('\n')[0] ?? ''
+        );
         // And it is the whole CLI, installer included: a dry run against a scratch HOME must
         // report the write it would make without touching anything.
         const dry = spawnSync(linked, ['install-hooks', '--dry-run', '--command', 'kelpi'], {

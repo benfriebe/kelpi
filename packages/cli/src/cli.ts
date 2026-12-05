@@ -7,6 +7,7 @@ import { handleDocument } from './commands/document.js';
  *   - no arguments at all prints the usage block to **stderr** and exits 1;
  *   - `--help` prints the same block, still to **stderr**, and exits 0;
  *   - `--version` prints `kelpi <version>` to stdout;
+ *   - `--skill [<topic>]` prints the agent manual to stdout (`commands/skill.ts`);
  *   - an unknown subcommand prints `Unknown command: <x>` then the usage block, exit 1.
  *
  * A word that is not one of the `case`s below is offered to the daemon as a plugin's verb
@@ -28,6 +29,7 @@ import { handleDiff, handleMarkdown, handleOpen } from './commands/openmd.js';
 import { handlePane } from './commands/pane.js';
 import { handleKill } from './commands/kill.js';
 import { handlePs } from './commands/ps.js';
+import { handleSkill } from './commands/skill.js';
 import { handlePluginVerb, pluginVerbsHelp } from './commands/plugin-cli.js';
 import { handleTab } from './commands/tab.js';
 import { handleWeb } from './commands/web.js';
@@ -55,6 +57,7 @@ export async function run(argv: readonly string[], environment: NodeJS.ProcessEn
         printLine(`kelpi ${resolveCliIdentity(environment).version}`);
         exit(0);
     }
+    if (subcommand === '--skill') return handleSkill(args);
     if (isHelpToken(subcommand)) {
         // Deliberately stderr, exit 0 (a shipped quirk).
         writeErr(globalUsage);

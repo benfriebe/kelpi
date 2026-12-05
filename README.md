@@ -186,7 +186,9 @@ kelpi doctor
 ```
 
 [`docs/cli.md`](docs/cli.md) specifies every command, and the bundled `kelpi-agentic` skill
-teaches Claude Code to orchestrate panes this way.
+teaches Claude Code to orchestrate panes this way. Any agent can read the same manual with
+`kelpi --skill`, and its deeper guides with `kelpi --skill <topic>` (`web`, `plugins`, `profiles`,
+`documents`).
 
 ## Install
 

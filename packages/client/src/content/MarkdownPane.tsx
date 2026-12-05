@@ -66,6 +66,12 @@ export interface MarkdownPaneProps {
      * same pane state; only the entry points differ (noted in ../kelpi-docs/PARITY.md).
      */
     readonly onOpenExternalEditor?: ((paneID: string) => void) | undefined;
+    /**
+     * The preview's type, over the daemon's stylesheet: the phone's file viewer passes its phone
+     * sizes (`phone/viewer/markdown-type.ts`). Absent, as on every desktop pane, the document is
+     * the daemon's alone. The editor (edit mode) is untouched by it.
+     */
+    readonly documentStyle?: string | undefined;
 }
 
 export function MarkdownPane(props: MarkdownPaneProps): ReactElement {
@@ -145,6 +151,7 @@ export function MarkdownPane(props: MarkdownPaneProps): ReactElement {
             copyToken={props.copyToken}
             findPalette={props.findPalette}
             claimedChords={props.claimedChords}
+            documentStyle={props.documentStyle}
             // §3.14: both copy commands bail on a failed load — you cannot copy the synthetic
             // "Failed to load file" blockquote, so the affordance is simply absent.
             copySource={state.loaded ? state.text : null}

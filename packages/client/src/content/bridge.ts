@@ -447,6 +447,19 @@ export interface PrepareDocumentOptions {
      * the first keystroke after a reload as safe as the thousandth.
      */
     readonly claimedChords?: readonly string[] | undefined;
+    /**
+     * A surface's own type over the daemon's stylesheet: the phone's file viewer sets the preview
+     * in phone sizes (`phone/viewer/markdown-type.ts`). Client CSS, never document content; placed
+     * after the daemon's `<style>` (and the frame base), so a rule of the same specificity wins.
+     * Absent, the document is the daemon's alone, which is every desktop preview.
+     */
+    readonly documentStyle?: string | null | undefined;
+}
+
+/** The surface's own stylesheet (`PrepareDocumentOptions.documentStyle`), as a tag. */
+export function documentStyleTag(css: string): string {
+    // Client CSS, but a `</style` in it would still end the tag early: refuse to emit one.
+    return `<style data-kelpi-document-style="1">${css.replace(/<\/style/gi, '')}</style>`;
 }
 
 /**
@@ -533,6 +546,15 @@ export function prepareContentDocument(html: string, options: PrepareDocumentOpt
         // AFTER the daemon's `<style>`, so a future rule of the same specificity resolves our
         // way — the frame being opaque is a correctness requirement here, not a preference.
         const style = `${frameBaseStyle(background, options.colorScheme ?? 'dark')}\n`;
+        const headEnd = document.search(/<\/head\s*>/i);
+        if (headEnd >= 0) document = document.slice(0, headEnd) + style + document.slice(headEnd);
+        else document = style + document;
+    }
+
+    const own = options.documentStyle ?? null;
+    if (own !== null && own.length > 0) {
+        // Last in the head, after the daemon's sheet and the frame base: the surface's type wins.
+        const style = `${documentStyleTag(own)}\n`;
         const headEnd = document.search(/<\/head\s*>/i);
         if (headEnd >= 0) document = document.slice(0, headEnd) + style + document.slice(headEnd);
         else document = style + document;

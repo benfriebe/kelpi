@@ -186,8 +186,8 @@ export async function preparePhoto(file: Blob, graphics: PhotoGraphics): Promise
     let image: DecodedImage;
     try {
         image = await graphics.decode(file);
-    } catch {
-        throw new PhotoError("This photo couldn't be read on the phone.");
+    } catch (error) {
+        throw new PhotoError(`This photo couldn't be read on the phone (${describeUnreadable(file, error)}).`);
     }
     try {
         let applied = true;
@@ -224,6 +224,24 @@ function canvasBlob(canvas: HTMLCanvasElement, quality: number): Promise<Blob> {
     });
 }
 
+/**
+ * The width a photo is decoded at when its full size will not decode. Chrome on Android refuses
+ * a full-size decode of a very large photo (a Pixel's 50 MP shot is 200 MB of pixels) for memory,
+ * and both the bitmap path and the image element fail the same way (device round, 2026-12-05:
+ * "This photo couldn't be read on the phone"). `createImageBitmap` with a resize decodes straight
+ * to the smaller size instead. 2048 is above `PHOTO_LONG_EDGE` for any aspect, so nothing that
+ * reaches the agent is lost; only the width is given, so the decoder keeps the aspect itself.
+ */
+export const PHOTO_FALLBACK_DECODE_WIDTH = 2048;
+
+/** What a photo that would not decode was, in words for the chip: its type, size and the decoder's reason. */
+export function describeUnreadable(file: Blob, error: unknown): string {
+    const type = file.type === '' ? 'unknown type' : file.type;
+    const megabytes = (file.size / (1024 * 1024)).toFixed(1);
+    const reason = error instanceof Error && error.name !== '' && error.name !== 'Error' ? `, ${error.name}` : '';
+    return `${type}, ${megabytes} MB${reason}`;
+}
+
 async function decodeInBrowser(blob: Blob): Promise<DecodedImage> {
     const make = (globalThis as { createImageBitmap?: (blob: Blob, options?: Record<string, unknown>) => Promise<ImageBitmap> }).createImageBitmap;
     if (make !== undefined) {
@@ -235,6 +253,7 @@ async function decodeInBrowser(blob: Blob): Promise<DecodedImage> {
         }
     }
     const url = URL.createObjectURL(blob);
+    let last: unknown = null;
     try {
         const image = new Image();
         image.decoding = 'async';
@@ -243,8 +262,15 @@ async function decodeInBrowser(blob: Blob): Promise<DecodedImage> {
         return { width: image.naturalWidth, height: image.naturalHeight, source: image, close: () => URL.revokeObjectURL(url) };
     } catch (error) {
         URL.revokeObjectURL(url);
-        throw error;
+        last = error;
     }
+    // Too large to decode at full size: decode straight to a smaller one (see PHOTO_FALLBACK_DECODE_WIDTH).
+    // The orientation is applied as the full path applies it, so the probe in `decoderOrients` still holds.
+    if (make !== undefined) {
+        const bitmap = await make(blob, { imageOrientation: 'from-image', resizeWidth: PHOTO_FALLBACK_DECODE_WIDTH, resizeQuality: 'high' });
+        return { width: bitmap.width, height: bitmap.height, source: bitmap, close: () => bitmap.close() };
+    }
+    throw last;
 }
 
 async function renderInBrowser(image: DecodedImage, plan: RenderPlan): Promise<Blob> {

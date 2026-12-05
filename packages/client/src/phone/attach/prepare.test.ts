@@ -7,6 +7,7 @@ import {
     PhotoError,
     THUMB_LONG_EDGE,
     THUMB_MAX_CHARS,
+    describeUnreadable,
     fitWithin,
     orientationAppliedFromSizes,
     orientationMatrix,
@@ -202,6 +203,8 @@ describe('preparing a photo', () => {
     it('says so when a photo cannot be read, or is too large to try', async () => {
         const fake = fakeGraphics({ width: 1, height: 1 }, { failDecode: true });
         await expect(preparePhoto(photoFile(phonePhoto()), fake.graphics)).rejects.toBeInstanceOf(PhotoError);
+        // The chip says what the file was, so a device report names the format and size.
+        await expect(preparePhoto(photoFile(phonePhoto()), fake.graphics)).rejects.toThrow(/couldn't be read on the phone \(image\/jpeg, \d+\.\d MB\)/);
         const huge = { size: 81 * 1024 * 1024, arrayBuffer: async () => new ArrayBuffer(0) } as unknown as Blob;
         await expect(preparePhoto(huge, fake.graphics)).rejects.toThrow(/too large/);
     });
@@ -210,5 +213,14 @@ describe('preparing a photo', () => {
         const fake = fakeGraphics({ width: 6, height: 4 }, { encoded: new Uint8Array([1, 2, 3, 4]) });
         await expect(preparePhoto(photoFile(phonePhoto()), fake.graphics)).rejects.toBeInstanceOf(PhotoError);
         expect(fake.closed).toHaveBeenCalledTimes(1);
+    });
+});
+
+describe('describeUnreadable', () => {
+    it('names the type, the size and a named decoder error', () => {
+        const heic = { type: 'image/heic', size: 3.2 * 1024 * 1024 } as Blob;
+        const named = Object.assign(new Error('The source image could not be decoded.'), { name: 'EncodingError' });
+        expect(describeUnreadable(heic, named)).toBe('image/heic, 3.2 MB, EncodingError');
+        expect(describeUnreadable({ type: '', size: 0 } as Blob, new Error('x'))).toBe('unknown type, 0.0 MB');
     });
 });

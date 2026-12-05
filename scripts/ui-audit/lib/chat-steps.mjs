@@ -1,0 +1,842 @@
+/**
+ * The phone lane's Chat steps (phone UI phase 2, CHAT-VIEW.md §5 and §6, wave 2 integration):
+ * `phone-chat`, `phone-chat-tray` and `phone-chat-long`, built by `buildFlows` (`audit.mjs`) from
+ * here so the 2 MB harness grows by one import.
+ *
+ * Every step drives the REAL daemon and the real phone shell in the audit's own window, emulated
+ * at 390x844 as the other phone steps are:
+ *
+ *   - the agent is a fake: a SYNTHETIC transcript written by T1's fixture builders into the
+ *     sandbox's own `~/.claude/projects/` (`chat-audit.mjs`), and the hooks a real Claude Code
+ *     would send, through the sandbox CLI (`kelpi event … --agent claude` with the hook's JSON on
+ *     stdin), into a pane of the step's own. No real transcript is read or copied;
+ *   - the "Mac" is a second client of the same daemon (`openMacClient`): it attaches the pane at
+ *     150x40 and reads back the PTY's grid from every replay, which is how C6 is measured.
+ *
+ * Contract, as the other phone steps keep it: each step creates ONE pane in the workspace on
+ * screen and closes it, focuses it and hands the focus back, restores every phone memory it
+ * touched (the remembered place, the agent view), clears the emulation in a `finally`, and
+ * asserts that the roster, the focused pane and the active workspace are what it found.
+ */
+
+import fs from 'node:fs';
+import path from 'node:path';
+
+import { claudeTranscriptFile, countItems, loadChatFixtures, openMacClient, permissionMenuScript } from './chat-audit.mjs';
+import { WS_PROTOCOL_VERSION } from './stack.mjs';
+
+/** The Mac's grid in every step: wider and taller than any phone. */
+const MAC = { cols: 150, rows: 40 };
+const AGENT_VIEW_KEY = 'kelpi.phone.agent-view';
+
+/**
+ * @param ctx      `{ page, runtime, cli, sandbox, repoRoot }` from `buildFlows`
+ * @param helpers  `{ emulatePhone, clearPhoneEmulation, focusPaneBody, sleep, paneIDsExpr }` from `audit.mjs`
+ */
+export function chatFlows(ctx, helpers) {
+    const { cli, sandbox, repoRoot } = ctx;
+    const { emulatePhone, clearPhoneEmulation, focusPaneBody, sleep, paneIDsExpr } = helpers;
+    const viewOf = () => ctx.runtime.page ?? ctx.page;
+
+    /** A pane of the step's own in the workspace on screen, and what to hand back. */
+    async function provision(view, label) {
+        const readRoster = async () =>
+            JSON.parse(
+                String(
+                    await view.eval(
+                        `JSON.stringify({
+                            panes: (${paneIDsExpr}).sort(),
+                            focused: document.querySelector('[data-pane-id][data-focused="true"]')?.getAttribute('data-pane-id') ?? '',
+                            workspace: document.querySelector('[data-testid="workspace-row"][data-active="true"]')?.getAttribute('data-workspace-id') ?? ''
+                        })`
+                    )
+                )
+            );
+        const roster = await readRoster();
+        if (roster.workspace === '') throw new Error(`${label}: no workspace row is marked active`);
+        const created = await cli.json(['pane', 'create', '--workspace', roster.workspace, '--json']);
+        const paneID = String(created.pane_id ?? created.id ?? '');
+        if (paneID === '') throw new Error(`${label}: pane create answered ${JSON.stringify(created)}`);
+        await view.waitFor(`document.querySelector('[data-testid="pane-body-${paneID}"]') !== null`, {
+            timeoutMs: 10_000,
+            label: `${label}: the new pane on the desktop`
+        });
+        const agentView = await view.eval(`(() => { try { return localStorage.getItem(${JSON.stringify(AGENT_VIEW_KEY)}); } catch { return null; } })()`);
+        return { paneID, roster, readRoster, agentView };
+    }
+
+    /** Hand back what `provision` took: the focus, the pane, the agent view. */
+    async function release(view, recorder, held) {
+        await clearPhoneEmulation(view).catch(() => {});
+        await view
+            .eval(
+                `(() => { try { ${held.agentView === null ? `localStorage.removeItem(${JSON.stringify(AGENT_VIEW_KEY)})` : `localStorage.setItem(${JSON.stringify(AGENT_VIEW_KEY)}, ${JSON.stringify(held.agentView)})`}; return 'ok'; } catch (error) { return String(error); } })()`
+            )
+            .catch(() => {});
+        await view.waitFor(`document.querySelector('[data-testid="top-bar"]') !== null && document.querySelector('[data-testid="phone-shell"]') === null`, {
+            timeoutMs: 10_000,
+            label: 'the desktop tree to come back'
+        });
+        if (held.roster.focused !== '') await focusPaneBody(view, held.roster.focused).catch(() => {});
+        await cli.run(['pane', 'close', '--target', held.paneID]).catch(() => {});
+        await view
+            .waitFor(`document.querySelector('[data-testid="pane-body-${held.paneID}"]') === null`, { timeoutMs: 10_000, label: 'the step pane to close' })
+            .catch(() => {});
+        await sleep(400);
+        const after = await held.readRoster();
+        recorder.note(`roster before: ${JSON.stringify(held.roster)} after: ${JSON.stringify(after)}`);
+        recorder.check(
+            'with the emulation cleared the desktop is back, and the roster, the focused pane and the active workspace are what they were',
+            JSON.stringify(after) === JSON.stringify(held.roster),
+            `before=${JSON.stringify(held.roster)} after=${JSON.stringify(after)}`
+        );
+    }
+
+    /** The hook a real Claude Code would send, through the sandbox CLI. */
+    const hook = (paneID, verb, json) => cli.run(['event', verb, '--agent', 'claude'], { paneID, stdin: JSON.stringify(json) });
+
+    /** A synthetic session file, written whole, and the hook that names it to the pane. */
+    async function startSession(recorder, paneID, sessionID, cwd, lines) {
+        const file = claudeTranscriptFile(sandbox.home, cwd, sessionID);
+        fs.mkdirSync(path.dirname(file), { recursive: true });
+        fs.writeFileSync(file, `${lines.join('\n')}\n`);
+        const started = await hook(paneID, 'session-start', { session_id: sessionID, transcript_path: file, cwd, hook_event_name: 'SessionStart', source: 'startup' });
+        recorder.check('the sandbox CLI delivered session-start with the transcript path', started.code === 0, started.stderr || started.stdout);
+        return file;
+    }
+
+    /** What the phone shows of the chat, in one round trip. */
+    const readChat = async (view, paneID) =>
+        JSON.parse(
+            String(
+                await view.eval(
+                    `(() => {
+                        const session = document.querySelector('[data-testid="phone-session"]');
+                        const chat = document.querySelector('[data-testid="phone-session-chat-view"][data-pane-id="${paneID}"] [data-testid="phone-chat-view"]');
+                        const list = chat === null ? null : chat.querySelector('[data-testid="phone-chat-list"]');
+                        const tray = document.querySelector('[data-testid="phone-tray"]');
+                        const card = chat === null ? null : chat.querySelector('[data-chat-part="pending"]');
+                        const box = (el) => { if (el === null) return null; const r = el.getBoundingClientRect(); return { top: Math.round(r.top), bottom: Math.round(r.bottom), height: Math.round(r.height) }; };
+                        return JSON.stringify({
+                            view: session === null ? '(none)' : (session.getAttribute('data-session-view') ?? ''),
+                            chat: chat !== null,
+                            status: chat === null ? '(none)' : (chat.getAttribute('data-chat-status') ?? ''),
+                            items: Number(chat?.getAttribute('data-chat-items') ?? -1),
+                            rows: Number(list?.getAttribute('data-rows') ?? -1),
+                            mountedStart: Number(list?.getAttribute('data-mounted-start') ?? -1),
+                            mountedEnd: Number(list?.getAttribute('data-mounted-end') ?? -1),
+                            mounted: list === null ? -1 : list.querySelectorAll('[data-row-key]').length,
+                            start: chat?.querySelector('[data-testid="phone-chat-start"]')?.getAttribute('data-start') ?? null,
+                            title: (document.querySelector('[data-testid="phone-pane-title"]')?.textContent ?? '').trim(),
+                            place: document.querySelector('[data-testid="phone-place-toggle"]')?.getAttribute('data-place') ?? null,
+                            terminal: document.querySelector('[data-pane-id="${paneID}"][data-terminal-status]')?.getAttribute('data-terminal-status') ?? null,
+                            dock: document.querySelector('[data-testid="phone-dock"]')?.getAttribute('data-dock') ?? null,
+                            pending: card !== null,
+                            card: box(card),
+                            tray: box(tray),
+                            list: box(list),
+                            fresh: document.querySelector('[data-testid="phone-chat-new"]')?.textContent?.trim() ?? null
+                        });
+                    })()`
+                )
+            )
+        );
+
+    /** The page's own WebSocket messages for one pane: PTY attach traffic and the transcript verbs. */
+    async function watchFrames(view, paneID) {
+        const frames = [];
+        await view.send('Network.enable');
+        const off = view.on('Network.webSocketFrameSent', ({ response }) => {
+            if (response?.opcode !== 1) return;
+            try {
+                const message = JSON.parse(response.payloadData);
+                if (message.paneID === paneID && (message.type === 'attach-pane' || message.type === 'detach-pane' || message.type === 'resize-pane')) {
+                    frames.push({ t: Date.now(), type: message.type, cols: message.cols ?? null, rows: message.rows ?? null });
+                    return;
+                }
+                const payload = message.type === 'command' ? message.payload : null;
+                if (payload !== null && typeof payload?.command === 'string' && payload.command.startsWith('transcript-') && payload.pane_id === paneID) {
+                    frames.push({ t: Date.now(), type: payload.command, before: payload.before ?? null, part: payload.part ?? null });
+                }
+            } catch {
+                // a frame that is not one of ours
+            }
+        });
+        return {
+            frames,
+            since: (mark, type) => frames.filter((frame) => frame.t >= mark && (type === undefined || frame.type === type)),
+            async stop() {
+                off();
+                await view.send('Network.disable').catch(() => {});
+            }
+        };
+    }
+
+    /** Wait for the Mac client to be told this grid (a replay states the PTY's size). */
+    const macGridIs = async (mac, cols, rows, ms = 6000) => {
+        const deadline = Date.now() + ms;
+        for (;;) {
+            const grid = mac.grid();
+            if (grid !== null && grid.cols === cols && grid.rows === rows) return true;
+            if (Date.now() > deadline) return false;
+            await sleep(100);
+        }
+    };
+    const macGridLeaves = async (mac, cols, rows, ms = 6000) => {
+        const deadline = Date.now() + ms;
+        for (;;) {
+            const grid = mac.grid();
+            if (grid !== null && (grid.cols !== cols || grid.rows !== rows)) return grid;
+            if (Date.now() > deadline) return null;
+            await sleep(100);
+        }
+    };
+
+    /** Open the phone on the step's pane, in Chat. */
+    async function openPhoneOn(view, paneID) {
+        await focusPaneBody(view, paneID);
+        await emulatePhone(view);
+        await view.waitFor(`document.querySelector('[data-testid="phone-shell"]') !== null`, { timeoutMs: 10_000, label: 'the phone shell' });
+        await view.waitFor(`document.querySelector('[data-testid="phone-session-chat-view"][data-pane-id="${paneID}"] [data-testid="phone-chat-view"][data-chat-status="ready"]') !== null`, {
+            timeoutMs: 15_000,
+            label: 'the pane in Chat, its window read'
+        });
+    }
+
+    /** Append records to the file, as the agent writes them. */
+    const append = (file, lines) => fs.appendFileSync(file, `${lines.join('\n')}\n`);
+
+    return [
+        /**
+         * The Chat place end to end against the real daemon (§5.1 to §5.3, C1, C6).
+         */
+        {
+            id: 'phone-chat',
+            expect:
+                'An agent pane whose hooks named its transcript opens on the phone in CHAT (C1), with the header saying the agent and the transcript\'s title ("Claude · Round grazing days down") and the toggle on Chat. The window renders the newest turns; the pasted picture is a thumbnail loaded through `/transcript-assets/c/<credential>/…?size=thumb` (never the token); paging back loads the earlier turns down to "Start of the conversation" without moving the reader; a command\'s row opens on its first lines and Show all fetches the whole output with `transcript-item`; the agent\'s appends arrive live; a tap on the picture opens the image viewer with the full picture, and Back closes it into Chat. C6: while Chat shows the phone sends NO attach-pane and NO resize for the pane and the Mac\'s 150x40 grid holds; Terminal attaches it; after the phone takes size control the PTY is the phone\'s; and going back to Chat detaches it and puts the pane back at the Mac\'s 150x40 at once. The choice is remembered per agent kind.',
+            async run(recorder) {
+                const view = viewOf();
+                const fixtures = await loadChatFixtures(sandbox.root, repoRoot);
+                const held = await provision(view, 'phone-chat');
+                const { paneID } = held;
+                let mac = null;
+                let frames = null;
+                try {
+                    // ── the agent's session: four turns, a picture in the third, a long log in the fourth ──
+                    const sessionID = '3d6f0a1e-5b2c-4c7d-9e8f-0a1b2c3d4e5f';
+                    const cwd = '/work/paddock-map';
+                    const c = new fixtures.ClaudeTranscriptBuilder({ seed: 'audit-chat', sessionId: sessionID, cwd });
+                    const picture = fixtures.paddockPng(900, 600);
+                    c.title('Round grazing days down');
+                    c.prompt('Sketch the paddock map');
+                    c.reply([{ type: 'text', text: 'Sketched the five paddocks.' }]);
+                    c.turnDuration(20_000, 1);
+                    c.prompt('Mark the water troughs');
+                    c.reply([{ type: 'text', text: 'Marked three troughs.' }]);
+                    c.turnDuration(15_000, 1);
+                    c.prompt('Label each paddock on this map', { images: [picture] });
+                    const read = c.reply([
+                        { type: 'text', text: 'I will read the grazing code first.' },
+                        { type: 'tool_use', name: 'Read', input: { file_path: '/work/paddock-map/src/grazing.js' } }
+                    ]);
+                    c.results([{ toolId: read.toolIds[0], content: fixtures.outputLines(30, 'grazing'), toolUseResult: fixtures.claudeResults.readText('/work/paddock-map/src/grazing.js', 1, 30, 30) }]);
+                    c.reply([{ type: 'text', text: 'Labels added.' }]);
+                    c.turnDuration(40_000, 4);
+                    c.prompt('Now run the tests');
+                    const tests = c.reply([{ type: 'tool_use', name: 'Bash', input: { command: 'npm test', description: 'Run the grazing tests' } }]);
+                    c.results([{ toolId: tests.toolIds[0], content: fixtures.outputLines(200, 'test'), toolUseResult: fixtures.claudeResults.bash(fixtures.outputLines(200, 'test')) }]);
+                    c.reply([{ type: 'text', text: 'All 200 tests pass.' }]);
+                    c.turnDuration(12_000, 2);
+                    const file = await startSession(recorder, paneID, sessionID, cwd, c.lines);
+                    await hook(paneID, 'stop', { session_id: sessionID, transcript_path: file, hook_event_name: 'Stop' });
+
+                    // ── the Mac: a second client that sizes the pane at 150x40 ─────────────
+                    mac = await openMacClient({ base: sandbox.base, runDir: sandbox.runDir, paneID, ...MAC, protocolVersion: WS_PROTOCOL_VERSION });
+                    const macSized = await macGridIs(mac, MAC.cols, MAC.rows);
+                    recorder.check('the Mac client sizes the pane: the PTY is at its 150x40', macSized, JSON.stringify(mac.grids()));
+
+                    frames = await watchFrames(view, paneID);
+                    const opened = Date.now();
+                    await openPhoneOn(view, paneID);
+                    const first = await readChat(view, paneID);
+                    recorder.note(`Chat on open: ${JSON.stringify(first)}`);
+                    await recorder.shot(view, 'phone-chat-open');
+
+                    // C1 and the header.
+                    recorder.check(
+                        'C1: an agent pane with a transcript opens in Chat, the toggle on Chat',
+                        first.view === 'chat' && first.chat === true && first.place === 'chat',
+                        `view=${first.view} chat=${String(first.chat)} place=${String(first.place)}`
+                    );
+                    recorder.check('the header says the agent and the transcript\'s title', first.title === 'Claude · Round grazing days down', JSON.stringify(first.title));
+
+                    // The window renders.
+                    const rendered = JSON.parse(
+                        String(
+                            await view.eval(
+                                `JSON.stringify(Array.from(document.querySelectorAll('[data-testid="phone-chat-list"] [data-chat-part="prompt"], [data-testid="phone-chat-list"] [data-chat-part="agent-text"]')).map((el) => (el.textContent ?? '').trim().slice(0, 60)))`
+                            )
+                        )
+                    );
+                    recorder.note(`prompts and replies on screen: ${JSON.stringify(rendered)}`);
+                    recorder.check(
+                        'the window renders the newest turns: their prompts and the agent\'s replies',
+                        rendered.some((text) => text.includes('Now run the tests')) &&
+                            rendered.some((text) => text.includes('All 200 tests pass.')) &&
+                            rendered.some((text) => text.includes('Label each paddock on this map')),
+                        JSON.stringify(rendered)
+                    );
+
+                    // C6: nothing attached, nothing sized, the Mac's grid holds.
+                    await sleep(1200);
+                    const ptyWhileChat = frames.since(opened).filter((frame) => frame.type === 'attach-pane' || frame.type === 'resize-pane');
+                    recorder.check(
+                        'C6: while Chat shows, the phone sends no attach-pane and no resize for the pane, and mounts no terminal',
+                        ptyWhileChat.length === 0 && first.terminal === null,
+                        `pty frames=${JSON.stringify(ptyWhileChat)} terminal=${String(first.terminal)}`
+                    );
+                    recorder.check('C6: the Mac\'s pane keeps its 150x40 while the phone reads Chat', mac.grid()?.cols === MAC.cols && mac.grid()?.rows === MAC.rows, JSON.stringify(mac.grid()));
+
+                    // The thumbnail, through the route, on the asset credential.
+                    const thumb = await view.waitFor(
+                        `(() => { const img = document.querySelector('[data-testid="phone-chat-list"] [data-chat-part="prompt"] [data-chat-part="image"] img'); return img !== null && img.complete && img.naturalWidth > 0 ? JSON.stringify({ src: img.getAttribute('src'), w: img.naturalWidth, h: img.naturalHeight }) : ''; })()`,
+                        { timeoutMs: 10_000, label: 'the pasted picture\'s thumbnail to load' }
+                    ).catch(() => '');
+                    const thumbInfo = thumb === '' ? null : JSON.parse(String(thumb));
+                    recorder.note(`thumbnail: ${JSON.stringify(thumbInfo)}`);
+                    recorder.check(
+                        'the pasted picture is a thumbnail loaded through the transcript route, on the asset credential and never the token',
+                        thumbInfo !== null &&
+                            String(thumbInfo.src).includes('/transcript-assets/c/') &&
+                            String(thumbInfo.src).includes('size=thumb') &&
+                            !String(thumbInfo.src).includes(mac.token) &&
+                            thumbInfo.w > 0 &&
+                            thumbInfo.w <= 640,
+                        JSON.stringify(thumbInfo)
+                    );
+
+                    // Show all: the command's row opens on its first lines; Show all asks transcript-item.
+                    const bashRow = `[data-testid="phone-chat-list"] [data-chat-part="tool"][data-tool="shell"] button[aria-expanded]`;
+                    await view.eval(`document.querySelector('${bashRow}')?.scrollIntoView({ block: 'center' })`);
+                    await sleep(200);
+                    await view.tap(bashRow);
+                    await view.waitFor(`document.querySelector('[data-testid="phone-chat-list"] [data-chat-part="tool"][data-tool="shell"] [data-chat-part="output"]') !== null`, {
+                        timeoutMs: 8000,
+                        label: 'the command row opened'
+                    });
+                    const showAll = `[data-testid="phone-chat-list"] [data-chat-part="tool"][data-tool="shell"] [data-chat-part="output"] > button`;
+                    const showAllWords = String(await view.eval(`document.querySelector('${showAll}')?.textContent ?? ''`));
+                    const itemMark = Date.now();
+                    await view.eval(`document.querySelector('${showAll}')?.scrollIntoView({ block: 'center' })`);
+                    await sleep(200);
+                    await view.tap(showAll);
+                    const all = await view
+                        .waitFor(
+                            `(() => { const pre = document.querySelector('[data-testid="phone-chat-list"] [data-chat-part="output-all"]'); return pre === null ? '' : String(pre.textContent.split('\\n').filter((line) => line.length > 0).length); })()`,
+                            { timeoutMs: 8000, label: 'the whole output' }
+                        )
+                        .catch(() => '0');
+                    const itemFrames = frames.since(itemMark, 'transcript-item');
+                    recorder.check(
+                        'Show all on a command row fetches the whole output with transcript-item (200 lines past the 12 + 4 preview)',
+                        /Show all 200 lines/.test(showAllWords) && Number(all) === 200 && itemFrames.length === 1 && itemFrames[0]?.part === 'output',
+                        `button=${JSON.stringify(showAllWords)} lines=${String(all)} frames=${JSON.stringify(itemFrames)}`
+                    );
+                    await recorder.shot(view, 'phone-chat-show-all');
+
+                    // Paging back, keeping the reader's place.
+                    const pageMark = Date.now();
+                    const anchorBefore = JSON.parse(
+                        String(
+                            await view.eval(
+                                `(() => {
+                                    const list = document.querySelector('[data-testid="phone-chat-list"]');
+                                    list.scrollTop = 0;
+                                    const top = list.getBoundingClientRect().top;
+                                    const row = Array.from(list.querySelectorAll('[data-row-key]')).find((el) => el.getBoundingClientRect().bottom > top);
+                                    return JSON.stringify({ key: row?.getAttribute('data-row-key') ?? '', top: row === undefined ? 0 : row.getBoundingClientRect().top - top });
+                                })()`
+                            )
+                        )
+                    );
+                    const paged = await view
+                        .waitFor(`document.querySelector('[data-testid="phone-chat-start"][data-start="start"]') !== null`, { timeoutMs: 10_000, label: 'the start of the conversation' })
+                        .then(() => true, () => false);
+                    await sleep(300);
+                    const anchorAfter = JSON.parse(
+                        String(
+                            await view.eval(
+                                `(() => {
+                                    const list = document.querySelector('[data-testid="phone-chat-list"]');
+                                    const row = Array.from(list.querySelectorAll('[data-row-key]')).find((el) => el.getAttribute('data-row-key') === ${JSON.stringify(anchorBefore.key)});
+                                    return JSON.stringify({ top: row === undefined ? null : row.getBoundingClientRect().top - list.getBoundingClientRect().top, text: list.textContent.includes('Sketch the paddock map') });
+                                })()`
+                            )
+                        )
+                    );
+                    // A window shorter than a screen asks for the page before as it opens (§5.3); a
+                    // longer one asks when the reader reaches the top. Either is the same request.
+                    const pageFrames = frames.since(opened, 'transcript-window').filter((frame) => frame.before !== null);
+                    const pagedAfterScroll = frames.since(pageMark, 'transcript-window').some((frame) => frame.before !== null);
+                    recorder.note(`paging: before ${JSON.stringify(anchorBefore)} after ${JSON.stringify(anchorAfter)} frames ${JSON.stringify(pageFrames)} (after the scroll: ${String(pagedAfterScroll)})`);
+                    recorder.check(
+                        'paging back loads the earlier turns (transcript-window with before) down to "Start of the conversation"',
+                        paged && anchorAfter.text === true && pageFrames.length >= 1,
+                        `start=${String(paged)} earliest=${String(anchorAfter.text)} pages=${String(pageFrames.length)}`
+                    );
+                    // One check either way, so every run has the same list: the place is measured page
+                    // by page in phone-chat-long, and here whenever the page came after the scroll.
+                    recorder.check(
+                        'an older page arriving above the reader does not move the row they were on',
+                        !pagedAfterScroll || (anchorBefore.key !== '' && anchorAfter.top !== null && Math.abs(anchorAfter.top - anchorBefore.top) <= 2),
+                        pagedAfterScroll ? `row ${anchorBefore.key}: ${String(anchorBefore.top)} → ${String(anchorAfter.top)}` : 'the page before arrived as the window opened (shorter than a screen)'
+                    );
+
+                    // A live append, as the agent writes it.
+                    await view.eval(`(() => { const list = document.querySelector('[data-testid="phone-chat-list"]'); list.scrollTop = list.scrollHeight; return true; })()`);
+                    await sleep(300);
+                    let mark = c.lines.length;
+                    c.prompt('Round the grazing days down');
+                    append(file, c.lines.slice(mark));
+                    await hook(paneID, 'start', { session_id: sessionID, transcript_path: file, hook_event_name: 'UserPromptSubmit' });
+                    mark = c.lines.length;
+                    c.reply([{ type: 'text', text: 'Rounded down: 3.7 days is now 3.' }]);
+                    c.turnDuration(6_000, 1);
+                    append(file, c.lines.slice(mark));
+                    await hook(paneID, 'stop', { session_id: sessionID, transcript_path: file, hook_event_name: 'Stop' });
+                    const live = await view
+                        .waitFor(`document.querySelector('[data-testid="phone-chat-list"]')?.textContent.includes('Rounded down: 3.7 days is now 3.') === true`, { timeoutMs: 10_000, label: 'the live append' })
+                        .then(() => true, () => false);
+                    recorder.check('the agent\'s appends arrive live, with no reload: its new prompt and reply are on screen', live);
+                    await recorder.shot(view, 'phone-chat-live');
+
+                    // The image viewer: the full picture, and Back closes it into Chat.
+                    const tile = `[data-testid="phone-chat-list"] [data-chat-part="prompt"] [data-chat-part="image"] button`;
+                    await view.eval(`document.querySelector('${tile}')?.scrollIntoView({ block: 'center' })`);
+                    await sleep(300);
+                    await view.tap(tile);
+                    const full = await view
+                        .waitFor(
+                            `(() => { const img = document.querySelector('[data-testid="phone-chat-lightbox-stage"] img:not([aria-hidden])'); return img !== null && img.complete && img.naturalWidth > 0 && String(img.getAttribute('src')).includes('size=full') ? JSON.stringify({ w: img.naturalWidth, h: img.naturalHeight }) : ''; })()`,
+                            { timeoutMs: 10_000, label: 'the full picture in the viewer' }
+                        )
+                        .catch(() => '');
+                    await recorder.shot(view, 'phone-chat-lightbox');
+                    recorder.check('a tap on the picture opens the image viewer with the full picture (size=full, 900 px wide)', full !== '' && JSON.parse(String(full)).w === 900, String(full));
+                    await view.eval('history.back()');
+                    const closed = await view
+                        .waitFor(`document.querySelector('[data-testid="phone-chat-lightbox"]') === null && document.querySelector('[data-testid="phone-session"]')?.getAttribute('data-session-view') === 'chat'`, {
+                            timeoutMs: 8000,
+                            label: 'Back to close the viewer'
+                        })
+                        .then(() => true, () => false);
+                    recorder.check('Back closes the image viewer, into Chat', closed);
+
+                    // C6, both ways: Terminal attaches; the phone sizes it; Chat gives the Mac its grid back.
+                    const terminalMark = Date.now();
+                    await view.tap('[data-testid="phone-place-terminal"]');
+                    await view.waitFor(`document.querySelector('[data-pane-id="${paneID}"][data-terminal-status="live"]') !== null`, { timeoutMs: 15_000, label: 'the terminal, live' });
+                    const inTerminal = await readChat(view, paneID);
+                    const attached = frames.since(terminalMark, 'attach-pane');
+                    const memoryTerminal = await view.eval(`localStorage.getItem(${JSON.stringify(AGENT_VIEW_KEY)})`);
+                    recorder.check(
+                        'the toggle to Terminal shows the terminal and attaches the pane (one attach-pane), and is remembered for Claude',
+                        inTerminal.view === 'terminal' && attached.length === 1 && String(memoryTerminal).includes('"claude":"terminal"'),
+                        `view=${inTerminal.view} attaches=${JSON.stringify(attached)} memory=${String(memoryTerminal)}`
+                    );
+                    await view.tap('[data-testid="phone-more"]');
+                    await view.waitFor(`document.querySelector('[data-testid="phone-menu-take-size-control"]') !== null`, { timeoutMs: 8000, label: 'Take size control in the pane\'s actions' });
+                    await view.tap('[data-testid="phone-menu-take-size-control"]');
+                    const phoneGrid = await macGridLeaves(mac, MAC.cols, MAC.rows);
+                    recorder.note(`the PTY after the phone took size control: ${JSON.stringify(phoneGrid)}`);
+                    recorder.check('in Terminal the phone can size the pane: after Take size control the PTY is the phone\'s grid, not the Mac\'s', phoneGrid !== null && phoneGrid.cols < MAC.cols, JSON.stringify(phoneGrid));
+                    await recorder.shot(view, 'phone-chat-terminal');
+
+                    const backMark = Date.now();
+                    await view.tap('[data-testid="phone-place-chat"]');
+                    await view.waitFor(`document.querySelector('[data-testid="phone-session"]')?.getAttribute('data-session-view') === 'chat'`, { timeoutMs: 8000, label: 'Chat again' });
+                    const returned = await macGridIs(mac, MAC.cols, MAC.rows);
+                    await sleep(800);
+                    const detached = frames.since(backMark, 'detach-pane');
+                    const reattached = frames.since(backMark).filter((frame) => frame.type === 'attach-pane' || frame.type === 'resize-pane');
+                    const memoryChat = await view.eval(`localStorage.getItem(${JSON.stringify(AGENT_VIEW_KEY)})`);
+                    const back = await readChat(view, paneID);
+                    recorder.check(
+                        'the toggle back to Chat detaches the pane (one detach-pane, then nothing attached or sized) and is remembered',
+                        back.view === 'chat' && detached.length === 1 && reattached.length === 0 && back.terminal === null && String(memoryChat).includes('"claude":"chat"'),
+                        `view=${back.view} detaches=${detached.length} after=${JSON.stringify(reattached)} terminal=${String(back.terminal)} memory=${String(memoryChat)}`
+                    );
+                    recorder.check(
+                        'C6: going back to Chat puts the pane back at the Mac\'s 150x40 at once, with no take-back on the Mac',
+                        returned,
+                        JSON.stringify(mac.grids().slice(-4))
+                    );
+                    recorder.artifact('phone-chat-frames.json', JSON.stringify(frames.frames, null, 2));
+                } finally {
+                    await frames?.stop().catch(() => {});
+                    mac?.close();
+                    await release(view, recorder, held);
+                }
+            }
+        },
+
+        /**
+         * The pending call over the real tray (§5.4): the amber card only while the pane waits.
+         */
+        {
+            id: 'phone-chat-tray',
+            expect:
+                'A pane whose transcript ends in an Edit the agent has called and not had answered shows that call as an ordinary running row while the pane works, and NO pending card. When the agent stops on its permission menu (the menu on the pane\'s screen and the Notification hook), the real prompt tray rises over the dock with the menu\'s answers, and Chat shows the call last as the amber "Waiting for you" card with its diff, sitting just above the tray and on screen. Answering in the tray sends the menu its key; when the result lands and the turn ends, the card and the tray go, the Edit row is finished, and the reply is on screen.',
+            async run(recorder) {
+                const view = viewOf();
+                const fixtures = await loadChatFixtures(sandbox.root, repoRoot);
+                const held = await provision(view, 'phone-chat-tray');
+                const { paneID } = held;
+                const logFile = path.join(sandbox.root, `chat-tray-menu-${paneID.slice(0, 8)}.log`);
+                const scriptFile = path.join(sandbox.root, 'chat-tray-menu.mjs');
+                try {
+                    fs.writeFileSync(scriptFile, permissionMenuScript());
+                    const sessionID = '9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d';
+                    const cwd = '/work/paddock-map';
+                    const c = new fixtures.ClaudeTranscriptBuilder({ seed: 'audit-tray', sessionId: sessionID, cwd });
+                    c.title('Round grazing days down');
+                    c.prompt('Round the grazing days down');
+                    const call = c.reply([
+                        { type: 'text', text: 'I will change the rounding in grazing.js.' },
+                        { type: 'tool_use', name: 'Edit', input: { file_path: '/work/paddock-map/src/grazing.js', old_string: '  return Math.round(days);', new_string: '  return Math.floor(days);' } }
+                    ]);
+                    const editID = call.toolIds[0];
+                    const file = await startSession(recorder, paneID, sessionID, cwd, c.lines);
+                    await hook(paneID, 'start', { session_id: sessionID, transcript_path: file, hook_event_name: 'UserPromptSubmit' });
+
+                    await openPhoneOn(view, paneID);
+                    const working = await readChat(view, paneID);
+                    recorder.note(`while the agent works: ${JSON.stringify(working)}`);
+                    recorder.check(
+                        'while the pane works, the called Edit is NOT a pending card (the file names it, but nobody has been asked)',
+                        working.view === 'chat' && working.pending === false && working.dock !== 'tray',
+                        `pending=${String(working.pending)} dock=${String(working.dock)}`
+                    );
+
+                    // The agent stops on its menu: on the screen, and the Notification hook.
+                    await cli.ok(['pane', 'send', '--target', paneID, `clear; ${process.execPath} ${scriptFile} ${logFile}`]);
+                    const ready = await (async () => {
+                        for (let i = 0; i < 60; i += 1) {
+                            if (fs.existsSync(logFile) && fs.readFileSync(logFile, 'utf8').includes('READY')) return true;
+                            await sleep(100);
+                        }
+                        return false;
+                    })();
+                    recorder.check('the fake agent\'s permission menu is on the pane\'s screen, waiting for a key', ready);
+                    await hook(paneID, 'notification', {
+                        session_id: sessionID,
+                        transcript_path: file,
+                        hook_event_name: 'Notification',
+                        message: 'Claude needs your permission to use Edit',
+                        notification_type: 'permission_prompt'
+                    });
+                    const waiting = await view
+                        .waitFor(
+                            `(() => { const card = document.querySelector('[data-testid="phone-chat-list"] [data-chat-part="pending"]'); const tray = document.querySelector('[data-testid="phone-tray"]'); return card !== null && tray !== null && document.querySelector('[data-testid="phone-tray-answer-1"]') !== null; })()`,
+                            { timeoutMs: 15_000, label: 'the tray and the pending card' }
+                        )
+                        .then(() => true, () => false);
+                    await sleep(600);
+                    const asked = await readChat(view, paneID);
+                    const cardText = String(await view.eval(`document.querySelector('[data-testid="phone-chat-list"] [data-chat-part="pending"]')?.textContent ?? ''`));
+                    const cardBorder = String(await view.eval(`(() => { const el = document.querySelector('[data-testid="phone-chat-list"] [data-chat-part="pending"]'); return el === null ? '' : getComputedStyle(el).borderTopColor; })()`));
+                    recorder.note(`while it waits: ${JSON.stringify(asked)} card=${JSON.stringify(cardText.slice(0, 160))} border=${cardBorder}`);
+                    await recorder.shot(view, 'phone-chat-tray');
+                    recorder.check(
+                        'while the pane waits on its menu, the real prompt tray rises over the dock with the menu\'s answers',
+                        waiting && asked.dock === 'tray' && asked.tray !== null,
+                        `dock=${String(asked.dock)} tray=${JSON.stringify(asked.tray)}`
+                    );
+                    recorder.check(
+                        'and Chat shows the call last as the amber "Waiting for you" card, with the Edit\'s diff',
+                        asked.pending && /Waiting for you/i.test(cardText) && cardText.includes('Math.floor(days)') && cardBorder !== '' && cardBorder !== 'rgba(0, 0, 0, 0)',
+                        `text=${JSON.stringify(cardText.slice(0, 120))} border=${cardBorder}`
+                    );
+                    recorder.check(
+                        'the card sits just above the tray, on screen: not under it, not off the top',
+                        asked.card !== null && asked.tray !== null && asked.list !== null && asked.card.bottom <= asked.tray.top + 2 && asked.card.top >= asked.list.top - 2 && asked.tray.top - asked.card.bottom <= 120,
+                        `card=${JSON.stringify(asked.card)} tray=${JSON.stringify(asked.tray)} list=${JSON.stringify(asked.list)}`
+                    );
+
+                    // Answer in the tray; the agent carries on and finishes.
+                    await view.tap('[data-testid="phone-tray-answer-1"]');
+                    const answered = await (async () => {
+                        for (let i = 0; i < 60; i += 1) {
+                            const text = fs.existsSync(logFile) ? fs.readFileSync(logFile, 'utf8') : '';
+                            const match = /ANSWER "(.*)"/.exec(text);
+                            if (match !== null) return match[1];
+                            await sleep(100);
+                        }
+                        return null;
+                    })();
+                    recorder.check('the tray\'s first answer reaches the menu as its key, 1', answered === '1', String(answered));
+                    const mark = c.lines.length;
+                    c.results([
+                        {
+                            toolId: editID,
+                            content: 'The file /work/paddock-map/src/grazing.js has been updated.',
+                            toolUseResult: fixtures.claudeResults.edit('/work/paddock-map/src/grazing.js', '  return Math.round(days);', '  return Math.floor(days);', [
+                                { oldStart: 4, oldLines: 1, newStart: 4, newLines: 1, lines: ['-  return Math.round(days);', '+  return Math.floor(days);'] }
+                            ])
+                        }
+                    ]);
+                    c.reply([{ type: 'text', text: 'Grazing days now round down.' }]);
+                    c.turnDuration(9_000, 2);
+                    append(file, c.lines.slice(mark));
+                    await hook(paneID, 'stop', { session_id: sessionID, transcript_path: file, hook_event_name: 'Stop' });
+                    const gone = await view
+                        .waitFor(
+                            `document.querySelector('[data-testid="phone-chat-list"] [data-chat-part="pending"]') === null && document.querySelector('[data-testid="phone-tray"]') === null && document.querySelector('[data-testid="phone-chat-list"]')?.textContent.includes('Grazing days now round down.') === true`,
+                            { timeoutMs: 15_000, label: 'the card and the tray to go' }
+                        )
+                        .then(() => true, () => false);
+                    const after = await readChat(view, paneID);
+                    const editStatus = String(await view.eval(`document.querySelector('[data-testid="phone-chat-list"] [data-chat-part="tool"][data-tool="edit"]')?.getAttribute('data-status') ?? '(folded)'`));
+                    recorder.note(`after the answer: ${JSON.stringify(after)} edit=${editStatus}`);
+                    await recorder.shot(view, 'phone-chat-tray-answered');
+                    recorder.check(
+                        'answered: the card and the tray go, the Edit row is finished, and the reply is on screen',
+                        gone && after.pending === false && after.dock !== 'tray' && (editStatus === 'ok' || editStatus === '(folded)'),
+                        `gone=${String(gone)} pending=${String(after.pending)} dock=${String(after.dock)} edit=${editStatus}`
+                    );
+                } finally {
+                    await cli.run(['pane', 'send-key', '--target', paneID, 'ctrl-c']).catch(() => {});
+                    await release(view, recorder, held);
+                }
+            }
+        },
+
+        /**
+         * A long session (§5.7): 5,000 items, bounded mounted rows, the reader's place kept.
+         */
+        {
+            id: 'phone-chat-long',
+            expect:
+                'A transcript of over 5,000 items opens in Chat on its newest window only (the phone holds a window, not the file). Paging back to the start of the conversation, a screen at a time, never mounts more than 1,000 rows however many the conversation has (and holds fewer mounted than it has, dropping the newest when the reader is far back), and every page that arrives above the reader leaves the row they were reading where it was. Scrolled away from the end, a live append does not move the reader: a pill says how many are new, and a tap on it goes to the end, where the new reply is.',
+            async run(recorder) {
+                const view = viewOf();
+                const fixtures = await loadChatFixtures(sandbox.root, repoRoot);
+                const held = await provision(view, 'phone-chat-long');
+                const { paneID } = held;
+                try {
+                    // ── 5,000 items: turns of a prompt, four notes from a scout, fifteen commands, a reply ──
+                    const sessionID = '5e6f7a8b-9c0d-4e1f-a2b3-c4d5e6f7a8b9';
+                    const cwd = '/work/paddock-map';
+                    const c = new fixtures.ClaudeTranscriptBuilder({ seed: 'audit-long', sessionId: sessionID, cwd });
+                    c.title('A long day on the paddock map');
+                    let turns = 0;
+                    const turn = () => {
+                        turns += 1;
+                        c.prompt(`Tidy paddock ${String(turns)}`);
+                        for (let note = 1; note <= 4; note += 1) c.peer('scout', `Paddock ${String(turns)}, note ${String(note)}: the fence is fine.`);
+                        for (let step = 1; step <= 15; step += 1) {
+                            const run = c.reply([{ type: 'tool_use', name: 'Bash', input: { command: `grep -c grass paddock-${String(turns)}-${String(step)}.txt` } }]);
+                            c.results([{ toolId: run.toolIds[0], content: String(step), toolUseResult: fixtures.claudeResults.bash(`${String(step)}\n`) }]);
+                        }
+                        c.reply([{ type: 'text', text: `Paddock ${String(turns)} tidied.` }]);
+                        c.turnDuration(30_000, 16);
+                        // Claude Code writes an `ai-title` every turn or two; one in ten is plenty.
+                        if (turns % 10 === 0) c.title('A long day on the paddock map');
+                    };
+                    while (turns < 400) {
+                        for (let i = 0; i < 20; i += 1) turn();
+                        if (countItems(fixtures, c.lines) >= 5000) break;
+                    }
+                    const total = countItems(fixtures, c.lines);
+                    recorder.note(`the transcript: ${String(turns)} turns, ${String(total)} items, ${String(c.lines.length)} records`);
+                    recorder.check('the synthetic transcript holds at least 5,000 items', total >= 5000, `${String(total)} items in ${String(turns)} turns`);
+                    const file = await startSession(recorder, paneID, sessionID, cwd, c.lines);
+                    await hook(paneID, 'stop', { session_id: sessionID, transcript_path: file, hook_event_name: 'Stop' });
+
+                    await view.eval(
+                        `(() => { window.__chatLongTasks = []; try { new PerformanceObserver((list) => { for (const entry of list.getEntries()) window.__chatLongTasks.push(Math.round(entry.duration)); }).observe({ type: 'longtask', buffered: false }); } catch {} return true; })()`
+                    );
+                    const openedAt = Date.now();
+                    await openPhoneOn(view, paneID);
+                    const openedMs = Date.now() - openedAt;
+                    const first = await readChat(view, paneID);
+                    recorder.note(`on open (${String(openedMs)} ms): ${JSON.stringify(first)}`);
+                    await recorder.shot(view, 'phone-chat-long-open');
+                    // A window shorter than a screen asks for the one before as it opens, so "the
+                    // newest turns" is a window or two of at most 200 items each, never the file.
+                    recorder.check(
+                        'it opens on the newest turns only (a window or two of at most 200 items), not the whole file',
+                        first.view === 'chat' && first.items > 0 && first.items <= 400 && first.mounted > 0 && first.mounted <= 200,
+                        `items=${String(first.items)} of ${String(total)} rows=${String(first.rows)} mounted=${String(first.mounted)} in ${String(openedMs)} ms`
+                    );
+                    recorder.check('the header names the long session by the title its newest records carry', first.title === 'Claude · A long day on the paddock map', JSON.stringify(first.title));
+
+                    // ── page back to the start, a screen at a time ──────────────────────────
+                    const samples = [];
+                    const moved = [];
+                    let maxMounted = first.mounted;
+                    let reachedStart = false;
+                    const deadline = Date.now() + 240_000;
+                    for (let page = 0; page < 600 && Date.now() < deadline; page += 1) {
+                        const before = JSON.parse(
+                            String(
+                                await view.eval(
+                                    `(() => {
+                                        const list = document.querySelector('[data-testid="phone-chat-list"]');
+                                        const chat = list.closest('[data-testid="phone-chat-view"]');
+                                        list.scrollTop = 0;
+                                        const top = list.getBoundingClientRect().top;
+                                        const row = Array.from(list.querySelectorAll('[data-row-key]')).find((el) => el.getBoundingClientRect().bottom > top + 1);
+                                        return JSON.stringify({
+                                            key: row?.getAttribute('data-row-key') ?? '',
+                                            top: row === undefined ? 0 : Math.round((row.getBoundingClientRect().top - top) * 10) / 10,
+                                            items: Number(chat.getAttribute('data-chat-items')),
+                                            rows: Number(list.getAttribute('data-rows')),
+                                            start: Number(list.getAttribute('data-mounted-start')),
+                                            atStart: document.querySelector('[data-testid="phone-chat-start"][data-start="start"]') !== null,
+                                            scroll: [Math.round(list.scrollTop), list.scrollHeight, list.clientHeight]
+                                        });
+                                    })()`
+                                )
+                            )
+                        );
+                        if (before.atStart && before.start === 0) {
+                            reachedStart = true;
+                            break;
+                        }
+                        const t0 = Date.now();
+                        let after = null;
+                        const trail = [];
+                        for (let poll = 0; poll < 80; poll += 1) {
+                            await sleep(50);
+                            after = JSON.parse(
+                                String(
+                                    await view.eval(
+                                        `(() => {
+                                            const list = document.querySelector('[data-testid="phone-chat-list"]');
+                                            const chat = list.closest('[data-testid="phone-chat-view"]');
+                                            const row = Array.from(list.querySelectorAll('[data-row-key]')).find((el) => el.getAttribute('data-row-key') === ${JSON.stringify(before.key)});
+                                            return JSON.stringify({
+                                                top: row === undefined ? null : Math.round((row.getBoundingClientRect().top - list.getBoundingClientRect().top) * 10) / 10,
+                                                items: Number(chat.getAttribute('data-chat-items')),
+                                                rows: Number(list.getAttribute('data-rows')),
+                                                start: Number(list.getAttribute('data-mounted-start')),
+                                                mounted: list.querySelectorAll('[data-row-key]').length,
+                                                loading: document.querySelector('[data-testid="phone-chat-start"][data-start="loading"]') !== null,
+                                                scrollTop: Math.round(list.scrollTop)
+                                            });
+                                        })()`
+                                    )
+                                )
+                            );
+                            trail.push([after.top, after.items, after.loading ? 1 : 0, after.scrollTop]);
+                            if ((after.items !== before.items || after.start !== before.start) && !after.loading) break;
+                        }
+                        if (after === null) continue;
+                        // Let the layout and the anchoring settle before the row is measured.
+                        await sleep(80);
+                        const settled = JSON.parse(
+                            String(
+                                await view.eval(
+                                    `(() => {
+                                        const list = document.querySelector('[data-testid="phone-chat-list"]');
+                                        const row = Array.from(list.querySelectorAll('[data-row-key]')).find((el) => el.getAttribute('data-row-key') === ${JSON.stringify(before.key)});
+                                        return JSON.stringify({ top: row === undefined ? null : Math.round((row.getBoundingClientRect().top - list.getBoundingClientRect().top) * 10) / 10, mounted: list.querySelectorAll('[data-row-key]').length, scroll: [Math.round(list.scrollTop), list.scrollHeight, list.clientHeight] });
+                                    })()`
+                                )
+                            )
+                        );
+                        const sample = { page, ms: Date.now() - t0, key: before.key, before: before.top, after: settled.top, items: after.items, rows: after.rows, start: after.start, mounted: settled.mounted, scrollBefore: before.scroll, scrollAfter: settled.scroll, polls: trail };
+                        samples.push(sample);
+                        maxMounted = Math.max(maxMounted, settled.mounted, after.mounted);
+                        if (settled.top === null || Math.abs(settled.top - before.top) > 2) moved.push(sample);
+                    }
+                    const last = await readChat(view, paneID);
+                    recorder.artifact('phone-chat-long-pages.jsonl', samples.map((sample) => JSON.stringify(sample)).join('\n'));
+                    const pageMs = samples.map((sample) => sample.ms).sort((a, b) => a - b);
+                    recorder.note(
+                        `paged ${String(samples.length)} times: items ${String(last.items)}, rows ${String(last.rows)}, mounted ${String(last.mounted)} (max ${String(maxMounted)}); per page p50 ${String(pageMs[Math.floor(pageMs.length / 2)] ?? 0)} ms, p95 ${String(pageMs[Math.floor(pageMs.length * 0.95)] ?? 0)} ms`
+                    );
+                    await recorder.shot(view, 'phone-chat-long-start');
+                    recorder.check(
+                        'paging back reaches the start of the conversation with every item read',
+                        reachedStart && last.items >= total - 5 && last.start === 'start',
+                        `start=${String(reachedStart)} items=${String(last.items)} of ${String(total)}`
+                    );
+                    recorder.check(
+                        'mounted rows stay bounded: never more than 1,000, and fewer than the conversation has once it has more',
+                        maxMounted <= 1000 && last.mounted <= 1000 && (last.rows <= 1000 || last.mounted < last.rows),
+                        `max mounted ${String(maxMounted)}, now ${String(last.mounted)} of ${String(last.rows)} rows`
+                    );
+                    recorder.check(
+                        'every page that arrives above the reader leaves the row they were on where it was (within 2 px)',
+                        samples.length > 0 && moved.length === 0,
+                        moved.length === 0 ? `${String(samples.length)} pages, none moved the reader` : `${String(moved.length)} of ${String(samples.length)} moved it: ${JSON.stringify(moved.slice(0, 4))}`
+                    );
+
+                    // ── scrolled away from the end, a live append does not move the reader ──
+                    const away = JSON.parse(
+                        String(
+                            await view.eval(
+                                `(() => {
+                                    const list = document.querySelector('[data-testid="phone-chat-list"]');
+                                    list.scrollTop = Math.round(list.scrollHeight / 2);
+                                    const top = list.getBoundingClientRect().top;
+                                    const row = Array.from(list.querySelectorAll('[data-row-key]')).find((el) => el.getBoundingClientRect().bottom > top + 1);
+                                    return JSON.stringify({ key: row?.getAttribute('data-row-key') ?? '', top: row === undefined ? 0 : Math.round((row.getBoundingClientRect().top - top) * 10) / 10 });
+                                })()`
+                            )
+                        )
+                    );
+                    await sleep(400);
+                    const mark = c.lines.length;
+                    c.prompt('One more paddock');
+                    c.reply([{ type: 'text', text: 'The last paddock is tidy too.' }]);
+                    c.turnDuration(5_000, 1);
+                    append(file, c.lines.slice(mark));
+                    const pill = await view
+                        .waitFor(`document.querySelector('[data-testid="phone-chat-new"]')?.textContent?.trim() ?? ''`, { timeoutMs: 10_000, label: 'the new-items pill' })
+                        .catch(() => '');
+                    const stayed = JSON.parse(
+                        String(
+                            await view.eval(
+                                `(() => {
+                                    const list = document.querySelector('[data-testid="phone-chat-list"]');
+                                    const row = Array.from(list.querySelectorAll('[data-row-key]')).find((el) => el.getAttribute('data-row-key') === ${JSON.stringify(away.key)});
+                                    return JSON.stringify({ top: row === undefined ? null : Math.round((row.getBoundingClientRect().top - list.getBoundingClientRect().top) * 10) / 10 });
+                                })()`
+                            )
+                        )
+                    );
+                    recorder.check(
+                        'scrolled away from the end, a live append leaves the reader where they were and a pill says what is new',
+                        /new/.test(String(pill)) && stayed.top !== null && Math.abs(stayed.top - away.top) <= 2,
+                        `pill=${JSON.stringify(pill)} row ${away.key}: ${String(away.top)} → ${String(stayed.top)}`
+                    );
+                    await recorder.shot(view, 'phone-chat-long-pill');
+                    await view.tap('[data-testid="phone-chat-new"]');
+                    const atEnd = await view
+                        .waitFor(
+                            `(() => { const list = document.querySelector('[data-testid="phone-chat-list"]'); return list !== null && list.textContent.includes('The last paddock is tidy too.') && list.scrollHeight - list.scrollTop - list.clientHeight < 48 && document.querySelector('[data-testid="phone-chat-new"]') === null; })()`,
+                            { timeoutMs: 8000, label: 'the end, after the pill' }
+                        )
+                        .then(() => true, () => false);
+                    const end = await readChat(view, paneID);
+                    recorder.check(
+                        'a tap on the pill goes to the end, where the new reply is, still with no more than 1,000 rows mounted',
+                        atEnd && end.mounted <= 1000 && end.mountedEnd === end.rows,
+                        `atEnd=${String(atEnd)} mounted=${String(end.mounted)} range=${String(end.mountedStart)}..${String(end.mountedEnd)} of ${String(end.rows)}`
+                    );
+                    const longTasks = JSON.parse(String(await view.eval(`JSON.stringify(window.__chatLongTasks ?? [])`)));
+                    recorder.note(
+                        `long tasks over the whole step: ${String(longTasks.length)}, worst ${String(longTasks.length === 0 ? 0 : Math.max(...longTasks))} ms (a hidden window under load; recorded, not asserted)`
+                    );
+                } finally {
+                    await view.eval(`(() => { delete window.__chatLongTasks; return true; })()`).catch(() => {});
+                    await release(view, recorder, held);
+                }
+            }
+        }
+    ];
+}
+

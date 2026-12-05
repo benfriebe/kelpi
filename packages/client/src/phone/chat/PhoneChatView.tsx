@@ -172,7 +172,7 @@ export function PhoneChatView(props: PhoneChatViewProps): ReactElement {
     }, [onTitle, feed.title]);
 
     return (
-        <div data-testid="phone-chat-view" data-chat-status={feed.status} data-connected={connected ? 'true' : 'false'} className="relative flex h-full min-h-0 flex-col" style={{ background: tokens.windowBackground }}>
+        <div data-testid="phone-chat-view" data-chat-status={feed.status} data-chat-items={feed.items.length} data-connected={connected ? 'true' : 'false'} className="relative flex h-full min-h-0 flex-col" style={{ background: tokens.windowBackground }}>
             {!connected && showList ? <ChatNote testID="phone-chat-offline">Not connected to the host. Showing what was read.</ChatNote> : null}
             {feed.status === 'gone' && showList ? <ChatNote testID="phone-chat-gone">This conversation's transcript is gone. What was read stays here.</ChatNote> : null}
             {feed.status === 'error' && showList ? (

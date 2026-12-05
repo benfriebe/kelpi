@@ -126,4 +126,32 @@ describe('a remote terminal on the phone', () => {
             observers.restore();
         }
     });
+
+    /** Phase 2 Chat, C6: under a paired host's Chat the pane's terminal is not mounted at all. */
+    it('mounts no terminal, and attaches nothing on the paired host, while detached under Chat', async () => {
+        const { createFakeRendererFactory, installFakeResizeObserver } = await import('../terminal/testing');
+        const observers = installFakeResizeObserver();
+        try {
+            const daemon = createDaemonStore(emptyDaemonState('/tmp'));
+            daemon.dispatch({ type: 'create-workspace', id: WORKSPACE, paneID: FIRST, name: 'Remote', color: 'blue', now: 1 });
+            const sockets = createFakeSocketFactory();
+            const runtime = createKelpiRuntime({ store: createKelpiStore(), url: `ws://${crypto.randomUUID()}.test/ws`, socketFactory: sockets.factory, notifications: null });
+            runtimes.push(runtime); runtime.connect();
+            completeHandshake(sockets.last(), { state: JSON.parse(JSON.stringify(daemon.getState())) });
+            const renderers = createFakeRendererFactory();
+            const attaches = (): number => sockets.last().messages().filter((message) => message['type'] === 'attach-pane' && message['paneID'] === FIRST).length;
+            const view = render(<PhoneRemoteWorkspace runtime={runtime} workspaceID={WORKSPACE} hostName="Remote" mode="pane" createRenderer={renderers.factory} detached />);
+            await act(async () => {
+                await new Promise((resolve) => setTimeout(resolve, 20));
+            });
+            expect(screen.getByTestId(`remote-pane-detached-${FIRST}`)).toBeTruthy();
+            expect(renderers.instances).toHaveLength(0);
+            expect(attaches()).toBe(0);
+            // Terminal again: it mounts and attaches as opening the session does.
+            view.rerender(<PhoneRemoteWorkspace runtime={runtime} workspaceID={WORKSPACE} hostName="Remote" mode="pane" createRenderer={renderers.factory} />);
+            await waitFor(() => expect(attaches()).toBe(1));
+        } finally {
+            observers.restore();
+        }
+    });
 });

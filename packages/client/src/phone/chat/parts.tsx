@@ -12,6 +12,7 @@
  */
 
 import { memo, useId, type ReactElement } from 'react';
+import type { NoticeItem, PeerItem, PromptItem, ThinkingItem, ToolItem, TurnEndItem } from '@kelpi/core/transcript';
 
 import { useChatActions } from './actions';
 import { LiveTime } from './clock';
@@ -20,7 +21,6 @@ import { agentWord, baseName, fileKind, formatDuration, plural, type ChatAgent }
 import { ChatGlyph } from './glyphs';
 import type { ChangedFile } from './layout';
 import { BUBBLE_THUMB_MAX_PX, Delta, ImageTile, fileGlyph } from './media';
-import type { NoticeItem, PeerItem, PromptItem, ThinkingItem, ToolItem, TurnEndItem } from './model';
 import { CHAT_MONO_STYLE, chatFont, chatStyle } from './style';
 import { summaryParts, toolKindWord } from './tool-facts';
 
@@ -89,6 +89,28 @@ export const PromptBubble = memo(function PromptBubble(props: { readonly item: P
                     {plural(images.length, 'image')}
                 </span>
             ) : null}
+        </div>
+    );
+});
+
+/**
+ * A message the dock sent that the transcript has not shown yet (§5.4, `sends.ts`): your bubble,
+ * a little quieter, marked "Sending…" and then "Sent" until the agent's own record of it takes its
+ * place.
+ */
+export const SendingBubble = memo(function SendingBubble(props: { readonly text: string; readonly phase: 'sending' | 'sent' }): ReactElement {
+    return (
+        <div data-chat-part="sending" data-phase={props.phase} className="flex max-w-[82%] flex-col items-end self-end">
+            <p
+                className="m-0 max-w-full rounded-[18px] rounded-br-[6px] px-[13px] py-[9px] break-words whitespace-pre-wrap"
+                style={{ fontSize: chatFont(15), lineHeight: 1.4, background: chatStyle.sendingBubble, color: chatStyle.bubbleText, overflowWrap: 'anywhere' }}
+            >
+                <span className="sr-only">You said: </span>
+                {props.text}
+            </p>
+            <span className="mt-[3px]" role="status" style={{ fontSize: chatFont(11.5), color: chatStyle.dim }}>
+                {props.phase === 'sending' ? 'Sending…' : 'Sent'}
+            </span>
         </div>
     );
 });
@@ -402,12 +424,17 @@ export const PendingCard = memo(function PendingCard(props: { readonly item: Too
     const headingID = useId();
     const agent = agentWord(props.agent);
     const word = toolKindWord(item);
+    const questions = item.questions ?? [];
     const why =
         item.diff !== undefined
             ? `${agent}'s proposed ${item.diff.change === 'create' ? 'new file' : 'edit'}. Answer below.`
             : item.tool === 'shell'
               ? `${agent} wants to run this. Answer below.`
-              : `${agent} is asking to go ahead. Answer below.`;
+              : item.url !== undefined
+                ? `${agent} wants to read this page. Answer below.`
+                : questions.length > 0
+                  ? `${agent} is asking you. Answer below.`
+                  : `${agent} is asking to go ahead. Answer below.`;
     return (
         <section
             data-chat-part="pending"
@@ -435,6 +462,47 @@ export const PendingCard = memo(function PendingCard(props: { readonly item: Too
                         >
                             {item.command}
                         </pre>
+                    )}
+                    {/* §5.4: "the URL for a fetch" (T1's `url`), whole, since the summary keeps only its host. */}
+                    {item.url === undefined ? null : (
+                        <p
+                            data-chat-part="pending-url"
+                            className="m-0 rounded-[9px] border px-[10px] py-[8px] break-all"
+                            style={{ ...CHAT_MONO_STYLE, fontSize: chatFont(12), lineHeight: 1.55, color: chatStyle.blockText, background: chatStyle.blockFill, borderColor: chatStyle.needsYouWellBorder }}
+                        >
+                            {item.url}
+                        </p>
+                    )}
+                    {/* §5.4: "the questions and options for AskUserQuestion" (T1's `questions`). The
+                        answers are the tray's; this is what each one means. */}
+                    {questions.length === 0 ? null : (
+                        <ol data-chat-part="pending-questions" className="m-0 flex list-none flex-col gap-[8px] p-0">
+                            {questions.map((question, index) => (
+                                <li key={index} className="rounded-[9px] border px-[10px] py-[8px]" style={{ background: chatStyle.blockFill, borderColor: chatStyle.needsYouWellBorder }}>
+                                    {question.header === null ? null : (
+                                        <span className="block font-bold tracking-[0.03em] uppercase" style={{ fontSize: chatFont(11), color: chatStyle.dim }}>
+                                            {question.header}
+                                        </span>
+                                    )}
+                                    <span className="block font-semibold" style={{ fontSize: chatFont(14), color: chatStyle.rowStrong }}>
+                                        {question.question}
+                                    </span>
+                                    {question.options.length === 0 ? null : (
+                                        <ul className="mt-[5px] mb-0 flex list-none flex-col gap-[3px] p-0" aria-label={question.multiSelect ? 'Options, pick any' : 'Options'}>
+                                            {question.options.map((option, at) => (
+                                                <li key={at} style={{ fontSize: chatFont(13), color: chatStyle.text }}>
+                                                    <span aria-hidden style={{ color: chatStyle.dim }}>
+                                                        {question.multiSelect ? '☐ ' : `${String(at + 1)}. `}
+                                                    </span>
+                                                    {option.label}
+                                                    {option.description === null ? null : <span style={{ color: chatStyle.secondary }}>{` · ${option.description}`}</span>}
+                                                </li>
+                                            ))}
+                                        </ul>
+                                    )}
+                                </li>
+                            ))}
+                        </ol>
                     )}
                 </>
             )}

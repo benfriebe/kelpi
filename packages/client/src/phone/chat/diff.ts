@@ -8,7 +8,7 @@
  * which on a phone is the line itself.
  */
 
-import type { Diff, Hunk } from './model';
+import type { Diff, Hunk } from '@kelpi/core/transcript';
 
 /** C3: the newest diff opens showing at most this many lines, then "Show all". */
 export const DIFF_OPEN_LINES = 40;

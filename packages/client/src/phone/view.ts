@@ -43,6 +43,7 @@ import {
     navPicker,
     navScreen,
     navSheet,
+    navLightboxPane,
     navTextPane,
     navTruncated,
     navWithLayout,
@@ -55,6 +56,8 @@ import {
     navWithoutPicker,
     navWithoutSheet,
     navWithoutText,
+    navWithLightbox,
+    navWithoutLightbox,
     rootNav,
     SESSION_ENTRY,
     type PhoneNav,
@@ -133,6 +136,8 @@ export interface PhoneView {
      * round 3: a temporary mode, one history entry, never remembered); null in the terminal.
      */
     readonly textPane: string | null;
+    /** The pane (`host/pane`) whose chat has its image viewer open (phase 2), or null. */
+    readonly lightboxPane: string | null;
     readonly shownPaneID: string | null;
     readonly remote: PhoneRemoteSelection | null;
     selectRemote(selection: PhoneRemoteSelection | null): void;
@@ -155,6 +160,9 @@ export interface PhoneView {
     /** The Text view of `pane` (`host/pane`), and back to the terminal ("Done", or Back). */
     openText(pane: string): void;
     closeText(): void;
+    /** Chat's image viewer over `pane` (`host/pane`), one history entry, and closing it. */
+    openLightbox(pane: string): void;
+    closeLightbox(): void;
     openSettings(): void;
 }
 
@@ -260,11 +268,14 @@ export function usePhoneView(options: UsePhoneViewOptions): PhoneView {
     const hideLayout = useCallback((): void => setNav(navWithoutLayout), []);
     const openText = useCallback((pane: string): void => setNav((current) => navWithText(current, pane)), []);
     const closeText = useCallback((): void => setNav(navWithoutText), []);
+    const openLightbox = useCallback((pane: string): void => setNav((current) => navWithLightbox(current, pane)), []);
+    const closeLightbox = useCallback((): void => setNav(navWithoutLightbox), []);
     const openSettings = useCallback((): void => setNav(navWithSettings), []);
 
     const shownPaneID = useMemo(() => resolveShownPane(focusedPaneID, paneOrder), [focusedPaneID, paneOrder]);
     const mode: PhoneViewMode = navInLayout(nav) ? 'layout' : 'pane';
     const textPane = navTextPane(nav);
+    const lightboxPane = navLightboxPane(nav);
 
     return useMemo(
         () => ({
@@ -276,6 +287,7 @@ export function usePhoneView(options: UsePhoneViewOptions): PhoneView {
             inSession,
             mode,
             textPane,
+            lightboxPane,
             shownPaneID,
             remote,
             selectRemote: setRemote,
@@ -291,6 +303,8 @@ export function usePhoneView(options: UsePhoneViewOptions): PhoneView {
             hideLayout,
             openText,
             closeText,
+            openLightbox,
+            closeLightbox,
             openSettings
         }),
         [
@@ -298,6 +312,7 @@ export function usePhoneView(options: UsePhoneViewOptions): PhoneView {
             inSession,
             mode,
             textPane,
+            lightboxPane,
             shownPaneID,
             remote,
             selectRoot,
@@ -312,6 +327,8 @@ export function usePhoneView(options: UsePhoneViewOptions): PhoneView {
             hideLayout,
             openText,
             closeText,
+            openLightbox,
+            closeLightbox,
             openSettings
         ]
     );

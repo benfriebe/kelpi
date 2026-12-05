@@ -17,15 +17,15 @@
  * created a file … are cards").
  */
 
+import type { ToolItem } from '@kelpi/core/transcript';
 import { memo, type CSSProperties, type ReactElement } from 'react';
 
-import { useChatActions } from './actions';
+import { useChatActions, useFullPart, type FullPart } from './actions';
 import { LiveTime } from './clock';
 import { DiffBlock } from './DiffBlock';
 import { fileKind, plural } from './format';
 import { ChatGlyph, ChatSpinner } from './glyphs';
 import { Delta, FileCard, ImageTile } from './media';
-import type { ToolItem } from './model';
 import { CHAT_MONO_STYLE, chatFont, chatStyle } from './style';
 import { firstErrorLine, outputView, summaryParts, toolFact, toolIcon, toolOpens, toolRowLabel, type ToolFact } from './tool-facts';
 
@@ -202,6 +202,7 @@ function ToolImages(props: { readonly item: ToolItem }): ReactElement | null {
 function ToolOutput(props: { readonly item: ToolItem }): ReactElement | null {
     const actions = useChatActions();
     const { item } = props;
+    const full = useFullPart(item.id, 'output');
     const view = item.output === undefined ? null : outputView(item.output);
     const command = item.command ?? null;
     if (view === null && command === null) return null;
@@ -221,7 +222,9 @@ function ToolOutput(props: { readonly item: ToolItem }): ReactElement | null {
                     {command}
                 </pre>
             )}
-            {view === null ? null : (
+            {view !== null && full?.state === 'text' ? (
+                <FullOutput full={full} />
+            ) : view === null ? null : (
                 <>
                     <pre tabIndex={0} aria-label="Output, first lines" className="m-0 overflow-x-auto px-[10px] py-[7px] whitespace-pre" style={{ ...mono, color: chatStyle.blockText }}>
                         {view.head.length === 0 ? <span style={{ color: chatStyle.dim }}>No output</span> : view.head.join('\n')}
@@ -240,14 +243,47 @@ function ToolOutput(props: { readonly item: ToolItem }): ReactElement | null {
                         <button
                             type="button"
                             className="flex h-[44px] w-full items-center justify-center border-t font-medium"
-                            style={{ borderColor: chatStyle.blockRule, color: chatStyle.accent, fontSize: chatFont(12.5) }}
+                            style={{ borderColor: chatStyle.blockRule, color: full?.state === 'error' ? chatStyle.errorLine : chatStyle.accent, fontSize: chatFont(12.5) }}
+                            disabled={full?.state === 'loading'}
                             onClick={() => actions.onShowAll(item, 'output')}
                         >
-                            Show all {String(view.lines)} lines
+                            {showAllWords(full, view.lines)}
                         </button>
                     ) : null}
                 </>
             )}
         </div>
+    );
+}
+
+/** The Show all button's words: what it fetches, that it is fetching, or that it failed. */
+export function showAllWords(full: FullPart | undefined, lines: number): string {
+    if (full?.state === 'loading') return 'Loading…';
+    if (full?.state === 'error') return `Couldn't load the rest. Try again`;
+    return `Show all ${String(lines)} lines`;
+}
+
+/**
+ * The whole output once "Show all" has fetched it (up to 256 KB, §3.6), in a box of its own that
+ * scrolls, so a long log is one row's worth of the list and never pushes the conversation away.
+ */
+function FullOutput(props: { readonly full: Extract<FullPart, { state: 'text' }> }): ReactElement {
+    return (
+        <>
+            <pre
+                tabIndex={0}
+                aria-label="Output, all of it"
+                data-chat-part="output-all"
+                className="m-0 max-h-[60vh] overflow-auto px-[10px] py-[7px] whitespace-pre"
+                style={{ ...CHAT_MONO_STYLE, fontSize: chatFont(11.5), lineHeight: 1.55, color: chatStyle.blockText, overscrollBehavior: 'contain' }}
+            >
+                {props.full.text}
+            </pre>
+            {props.full.truncated ? (
+                <div className="border-t px-[10px] py-[5px] text-center" style={{ borderColor: chatStyle.blockRule, color: chatStyle.dim, fontSize: chatFont(11.5) }}>
+                    Cut at 256 KB. The rest is in the terminal.
+                </div>
+            ) : null}
+        </>
     );
 }

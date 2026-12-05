@@ -47,6 +47,52 @@ export function readerScrolled(element: HTMLElement, place: ScrollPlace, stickPx
     place.atEnd = element.scrollHeight - element.scrollTop - element.clientHeight <= stickPx;
 }
 
+/** A row and how far its top is below the scroller's top edge (negative: partly above it). */
+export interface RowAnchor {
+    readonly key: string;
+    readonly top: number;
+}
+
+/**
+ * The first row the reader can see: the first whose bottom is below the scroller's top edge.
+ * Rows are in document order, so their bottoms only grow, and a binary search finds it in a
+ * handful of measurements even with 1,000 rows mounted.
+ */
+export function firstVisibleRow(element: HTMLElement): RowAnchor | null {
+    const rows = element.querySelectorAll<HTMLElement>(ROW_SELECTOR);
+    if (rows.length === 0) return null;
+    const edge = element.getBoundingClientRect().top;
+    let low = 0;
+    let high = rows.length - 1;
+    let found = -1;
+    while (low <= high) {
+        const middle = (low + high) >> 1;
+        if ((rows[middle] as HTMLElement).getBoundingClientRect().bottom > edge + 1) {
+            found = middle;
+            high = middle - 1;
+        } else {
+            low = middle + 1;
+        }
+    }
+    if (found < 0) return null;
+    const row = rows[found] as HTMLElement;
+    return { key: row.dataset['rowKey'] ?? '', top: row.getBoundingClientRect().top - edge };
+}
+
+/**
+ * Put a noted row back where it was on screen (§5.3, "anchoring by hand"): an older page arriving
+ * above it, or a row above it changing, moves the scroll by exactly what moved the row. True when
+ * the list moved; false when the row is gone or already in place.
+ */
+export function restoreRow(element: HTMLElement, place: ScrollPlace, anchor: RowAnchor): boolean {
+    const row = Array.from(element.querySelectorAll<HTMLElement>(ROW_SELECTOR)).find((candidate) => candidate.dataset['rowKey'] === anchor.key);
+    if (row === undefined) return false;
+    const shift = row.getBoundingClientRect().top - element.getBoundingClientRect().top - anchor.top;
+    if (Math.abs(shift) < 1) return false;
+    scrollListTo(element, place, element.scrollTop + shift);
+    return true;
+}
+
 export function useKeepPlace(scroller: RefObject<HTMLElement | null>, place: RefObject<ScrollPlace>, rowsVersion: unknown): void {
     const observer = useRef<ResizeObserver | null>(null);
     const heights = useRef(new WeakMap<Element, number>());

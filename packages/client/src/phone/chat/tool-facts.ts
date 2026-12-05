@@ -16,8 +16,9 @@
  *     cuts again, so a daemon that sends more (a bug, an older build) still costs one row.
  */
 
+import type { OutputPreview, ToolItem, ToolKind } from '@kelpi/core/transcript';
+
 import { baseName, folderOf, formatDuration, formatRunTime, plural, type ChatFileKind, fileKind } from './format';
-import type { OutputPreview, ToolItem, ToolKind } from './model';
 
 // ── The summary's emphasis ───────────────────────────────────────────────────────────────
 
@@ -238,7 +239,9 @@ function doneFact(item: ToolItem): ToolFact | null {
             return folder === '' ? null : { kind: 'text', text: folder, tone: 'plain' };
         }
         case 'shell': {
-            const counts = testCounts(item.output);
+            // The daemon's count (T1's `facts.tests`, read from the whole output) first; the
+            // phone's own reading of the preview only when the daemon counted nothing.
+            const counts = item.facts?.tests ?? testCounts(item.output);
             if (counts !== null && (counts.passed > 0 || counts.failed > 0)) {
                 return counts.failed > 0
                     ? { kind: 'text', text: `${String(counts.failed)} failed`, tone: 'error' }
@@ -251,6 +254,10 @@ function doneFact(item: ToolItem): ToolFact | null {
             return { kind: 'text', text: words.join(' · '), tone: failed || (exit !== null && exit !== 0) ? 'error' : 'plain' };
         }
         case 'search': {
+            // T1 counts what the result reported (`facts.matches`, `facts.files`); the preview's
+            // line count is the fallback, as it is for a daemon that counted nothing.
+            if (item.facts?.matches !== undefined) return { kind: 'text', text: item.facts.matches === 0 ? 'no matches' : plural(item.facts.matches, 'match', 'matches'), tone: 'plain' };
+            if (item.facts?.files !== undefined) return { kind: 'text', text: item.facts.files === 0 ? 'no matches' : plural(item.facts.files, 'file'), tone: 'plain' };
             if (item.output === undefined) return null;
             const lines = item.output.lines;
             if (lines === 0) return { kind: 'text', text: 'no matches', tone: 'plain' };

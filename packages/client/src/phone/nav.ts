@@ -16,6 +16,8 @@
  *                           session: a temporary mode the pane's actions open (Find…, Select
  *                           text), never a place (device round 3). It is an entry so Back returns
  *                           to the terminal, not to the root
+ *               `lightbox`  Chat's image viewer over the session (phase 2, CHAT-VIEW.md §5.1): an
+ *                           entry so Back closes the picture and leaves the chat where it was
  *               `settings`  the phone's Settings screen
  *               `sheet`     a sheet over whatever is under it; at most one, always on top
  *               `picker`    a chip's choices, drawn as a sheet of their own over the sheet that
@@ -47,6 +49,8 @@ export type PhoneNavEntry =
     | { readonly kind: 'layout' }
     /** `pane` is the pane it reads (`host/pane`): the mode ends when the session shows another. */
     | { readonly kind: 'text'; readonly pane: string }
+    /** The Chat's image viewer, over the pane (`host/pane`) whose chat opened it (CHAT-VIEW.md §5.1). */
+    | { readonly kind: 'lightbox'; readonly pane: string }
     | { readonly kind: 'settings' }
     | { readonly kind: 'sheet'; readonly sheet: string }
     /** `picker` names the chip whose choices are open (a React id): only that chip draws them. */
@@ -229,6 +233,35 @@ export function navWithText(nav: PhoneNav, pane: string): PhoneNav {
 /** Back to the terminal: the Text view and anything above it go. */
 export function navWithoutText(nav: PhoneNav): PhoneNav {
     const at = nav.stack.findIndex((entry) => entry.kind === 'text');
+    if (at < 0) return nav;
+    return { root: nav.root, stack: nav.stack.slice(0, at) };
+}
+
+/** The pane whose chat has its image viewer open (`host/pane`); else null. */
+export function navLightboxPane(nav: PhoneNav): string | null {
+    for (const entry of nav.stack) {
+        if (entry.kind === 'lightbox') return entry.pane;
+    }
+    return null;
+}
+
+/**
+ * Chat's image viewer (CHAT-VIEW.md §5.1: what Chat opens on top is "one level of the stack, so
+ * Back closes it"), on top of the session and whatever the chat is under. A sheet or a picker
+ * cannot be open while a thumbnail is tapped, so it simply goes on the end. A no-op with no
+ * session, or when the viewer is already the top.
+ */
+export function navWithLightbox(nav: PhoneNav, pane: string): PhoneNav {
+    if (!navInSession(nav)) return nav;
+    const top = nav.stack[nav.stack.length - 1];
+    if (top?.kind === 'lightbox' && top.pane === pane) return nav;
+    const under = withoutTopSheet(nav.stack).filter((entry) => entry.kind !== 'lightbox');
+    return { root: nav.root, stack: [...under, { kind: 'lightbox', pane }] };
+}
+
+/** The viewer closed: it and anything above it go. */
+export function navWithoutLightbox(nav: PhoneNav): PhoneNav {
+    const at = nav.stack.findIndex((entry) => entry.kind === 'lightbox');
     if (at < 0) return nav;
     return { root: nav.root, stack: nav.stack.slice(0, at) };
 }

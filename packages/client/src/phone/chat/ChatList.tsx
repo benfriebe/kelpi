@@ -1,8 +1,9 @@
 /**
  * The conversation: the chat's rows in a scrolling list (§5.2, §5.3, §5.6, §5.7).
  *
- * The list takes items as the daemon would send them and draws them; it fetches nothing and
- * follows nothing (T5 wires it to `transcript-window` and `transcript-follow`). What it owns:
+ * The list takes items as the daemon sends them and draws them; it fetches nothing and follows
+ * nothing itself (`PhoneChatView` feeds it from `transcript-window` and `transcript-follow`, and
+ * asks for the page before when the list says the reader is near the top). What it owns:
  *
  *   - **Grouping.** `layoutChat` turns the flat items into rows (folded turns, the brief newest
  *     turn, the working row, the pending card). Fold and row open states are kept here, per key,
@@ -12,26 +13,37 @@
  *     newest 200, paged back 200 at a time as the reader reaches the top, never more than 1,000.
  *     Each row is keyed by its item's id, so an update replaces one row and React keeps the rest.
  *   - **Place.** The list opens at its end and stays there while the reader is within 48 px of it
- *     (§5.3). It sets `overflow-anchor: none` (Safari's anchoring moves pinned lists, research
- *     P15) and keeps the reader's place by hand when rows are mounted above them.
+ *     (§5.3). Away from the end, new items do not move the reader: a pill above the dock says
+ *     "↓ 2 new", and a tap goes to the end. It sets `overflow-anchor: none` (Safari's anchoring
+ *     moves pinned lists, research P15) and keeps the reader's place by hand: before anything
+ *     changes, the first row the reader can see and its offset are noted (on every scroll, and
+ *     after every layout), and after layout that row is put back where it was. So an older page
+ *     arriving above, a fold opening and a row taking its real height never move the text being
+ *     read. A fold the person taps is anchored on the fold itself, so it stays under the finger.
+ *   - **Paging back** (§5.3). Within one screen of the top, the list asks for the page before
+ *     (`onLoadEarlier`); a row says "Loading earlier…", then "Start of the conversation".
+ *   - **What the dock adds.** Messages sent from the dock that the transcript has not shown yet
+ *     are bubbles on the end ("Sending…", "Sent", `sends.ts`); the prompt tray rising over the dock
+ *     is room at the end (`bottomInset`), so the pending card sits just above it (§5.4).
  *   - **Speech.** The list is a `log` region whose own changes are not announced; a separate
  *     status line announces a turn ending and a new wait, and nothing else (§5.6, `announce.ts`).
  *   - **Size.** One variable, `--kelpi-chat-text`, sets the type of every part (§5.6's Chat text
  *     size; A− and A+ are T8's).
  */
 
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactElement } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactElement, type ReactNode } from 'react';
+import type { ChatItem } from '@kelpi/core/transcript';
 
-import { ChatActionsProvider, type ChatActions } from './actions';
+import { ChatActionsProvider, ChatFullPartsProvider, useChatActions, useFullPart, type ChatActions, type FullPart } from './actions';
 import { chatAnnouncement, type AnnounceMemory } from './announce';
 import { ChatClockProvider, createTickingClock, fixedClock, type ChatClock } from './clock';
 import { agentWord, type ChatAgent } from './format';
 import { layoutChat, ROW_HEIGHT_GUESS, type ChatRow } from './layout';
 import { AgentText } from './markdown';
-import type { ChatItem } from './model';
-import { readerScrolled, scrollListTo, useKeepPlace, type ScrollPlace } from './keep-place';
+import { firstVisibleRow, readerScrolled, restoreRow, scrollListTo, useKeepPlace, type RowAnchor, type ScrollPlace } from './keep-place';
 import { INITIAL_MOUNT, MOUNT_LIMITS, mountRange, pageEarlier, pageLater, type MountLimits, type MountState } from './mount';
-import { FilesStrip, FoldRow, NoticeRow, PeerBubble, PendingCard, PromptBubble, ThinkingRow, WorkingRow } from './parts';
+import { FilesStrip, FoldRow, NoticeRow, PeerBubble, PendingCard, PromptBubble, SendingBubble, ThinkingRow, WorkingRow } from './parts';
+import type { ChatSend } from './sends';
 import { CHAT_MOTION_CSS, CHAT_TEXT_PX, CHAT_TEXT_VAR, chatFont, chatStyle } from './style';
 import { ToolRow } from './ToolRow';
 
@@ -47,8 +59,21 @@ export interface ChatListProps {
     readonly running?: boolean;
     /** When the pane started working, for "Working · 2m". */
     readonly workingSince?: number | null;
-    /** What sits above the oldest item: earlier turns loading, or the start of the conversation. */
-    readonly start?: 'loading' | 'start' | null;
+    /**
+     * What sits above the oldest item: earlier turns to ask for (`more`), on their way
+     * (`loading`), a page that failed (`error`), or the start of the conversation.
+     */
+    readonly start?: 'more' | 'loading' | 'error' | 'start' | null;
+    /** The reader is within a screen of the top, or tapped Load earlier: ask for the page before. */
+    readonly onLoadEarlier?: (() => void) | undefined;
+    /** Messages sent from the dock that the transcript has not shown yet (§5.4). */
+    readonly sends?: readonly ChatSend[];
+    /** How far the prompt tray rises over the list's bottom edge, in px (§5.4). */
+    readonly bottomInset?: number;
+    /** The rest of items that "Show all" fetched (`transcript-item`). */
+    readonly fullParts?: ReadonlyMap<string, FullPart>;
+    /** Told whenever a fold or row opens or closes, so a view can restore them later. */
+    readonly onOpenChange?: ((open: ReadonlyMap<string, boolean>) => void) | undefined;
     readonly actions?: Partial<ChatActions>;
     /** A fixed time for live timers (tests, screenshots); absent, a clock ticks while one shows. */
     readonly now?: number;
@@ -71,10 +96,17 @@ export function ChatList(props: ChatListProps): ReactElement {
     const running = props.running ?? false;
     const limits = props.mountLimits ?? MOUNT_LIMITS;
     const [open, setOpen] = useState<ReadonlyMap<string, boolean>>(() => new Map(props.initialOpen ?? []));
+    const onOpenChange = useRef(props.onOpenChange);
+    onOpenChange.current = props.onOpenChange;
+    const sends = props.sends ?? NO_SENDS;
+    const bottomInset = Math.max(0, props.bottomInset ?? 0);
+    const start = props.start ?? null;
     const [mount, setMount] = useState<MountState>(INITIAL_MOUNT);
     const scroller = useRef<HTMLDivElement | null>(null);
     const place = useRef<ScrollPlace>({ atEnd: true, setByList: null });
     const anchor = useRef<{ readonly key: string; readonly top: number } | null>(null);
+    /** The first row the reader could see, as of the last scroll or layout: put back after a change. */
+    const visible = useRef<RowAnchor | null>(null);
 
     /**
      * Note where a row is before the list changes around it, to put it back after: the first
@@ -95,6 +127,7 @@ export function ChatList(props: ChatListProps): ReactElement {
         setOpen((current) => {
             const copy = new Map(current);
             copy.set(key, next);
+            onOpenChange.current?.(copy);
             return copy;
         });
     }, [noteAnchor]);
@@ -112,6 +145,13 @@ export function ChatList(props: ChatListProps): ReactElement {
     }, [keys, limits, noteAnchor]);
     const later = useCallback(() => setMount((state) => pageLater(keys, state, limits)), [keys, limits]);
 
+    // §5.4: a new wait scrolls the pending card into view, just above the tray.
+    const lastPending = useRef<string | null>(pending);
+    useLayoutEffect(() => {
+        if (pending !== null && pending !== lastPending.current) place.current.atEnd = true;
+        lastPending.current = pending;
+    }, [pending]);
+
     useLayoutEffect(() => {
         const element = scroller.current;
         if (element === null) return;
@@ -124,10 +164,15 @@ export function ChatList(props: ChatListProps): ReactElement {
                 place.current.atEnd = false;
                 scrollListTo(element, place.current, element.scrollTop + same.getBoundingClientRect().top - noted.top);
             }
-            return;
+        } else if (place.current.atEnd && range.end === rows.length) {
+            scrollListTo(element, place.current, element.scrollHeight);
+        } else if (visible.current !== null) {
+            // §5.3: anything that changed above the reader (an older page, a row's real height)
+            // moves the scroll by what it moved their first visible row.
+            restoreRow(element, place.current, visible.current);
         }
-        if (place.current.atEnd && range.end === rows.length) scrollListTo(element, place.current, element.scrollHeight);
-    }, [rows, range.start, range.end]);
+        visible.current = firstVisibleRow(element);
+    }, [rows, range.start, range.end, sends, bottomInset]);
 
     useKeepPlace(scroller, place, mounted);
 
@@ -147,6 +192,46 @@ export function ChatList(props: ChatListProps): ReactElement {
         return () => observer.disconnect();
     }, [earlier, range.start]);
 
+    /*
+     * §5.3: within one screen of the top, the page before. Asked after every layout (a short
+     * conversation is already within a screen of its top) and on the reader's scrolling; the view
+     * asks once per page however often it is told.
+     */
+    const loadEarlier = useRef(props.onLoadEarlier);
+    loadEarlier.current = props.onLoadEarlier;
+    const nearTop = useCallback((): void => {
+        const element = scroller.current;
+        if (element === null || start !== 'more' || range.start !== 0) return;
+        if (element.clientHeight > 0 && element.scrollTop < element.clientHeight) loadEarlier.current?.();
+    }, [start, range.start]);
+    useLayoutEffect(nearTop);
+
+    /*
+     * §5.3: "↓ 2 new". Items that arrive on the end while the reader is away from it are counted
+     * (not a page arriving above, not an update in place, not thinking, which says nothing new),
+     * and the count goes when the reader is back at the end.
+     */
+    const seen = useRef<ReadonlySet<string>>(new Set(props.items.map((item) => item.id)));
+    const [fresh, setFresh] = useState(0);
+    useEffect(() => {
+        const before = seen.current;
+        let lastSeen = -1;
+        props.items.forEach((item, index) => {
+            if (before.has(item.id)) lastSeen = index;
+        });
+        const arrived = props.items.slice(lastSeen + 1).filter((item) => !before.has(item.id) && item.kind !== 'thinking').length;
+        seen.current = new Set(props.items.map((item) => item.id));
+        if (place.current.atEnd) setFresh(0);
+        else if (arrived > 0) setFresh((count) => count + arrived);
+    }, [props.items]);
+    const toEnd = useCallback((): void => {
+        const element = scroller.current;
+        place.current.atEnd = true;
+        setFresh(0);
+        if (range.end < rows.length) setMount((state) => ({ top: state.top, bottom: null }));
+        if (element !== null) scrollListTo(element, place.current, element.scrollHeight);
+    }, [range.end, rows.length]);
+
     // §5.6: a quiet log, and a status line for a turn ending and a new wait.
     const memory = useRef<AnnounceMemory | null>(null);
     const [announcement, setAnnouncement] = useState('');
@@ -165,14 +250,22 @@ export function ChatList(props: ChatListProps): ReactElement {
 
     return (
         <ChatActionsProvider actions={props.actions}>
+            <ChatFullPartsProvider parts={props.fullParts}>
             <ChatClockProvider clock={clock}>
                 <style>{CHAT_MOTION_CSS}</style>
+                <div className="relative h-full min-h-0">
                 <div
                     ref={scroller}
                     data-testid={props.testID ?? 'phone-chat-list'}
                     className="h-full min-h-0 overflow-x-hidden overflow-y-auto overscroll-contain"
                     style={style}
-                    onScroll={(event) => readerScrolled(event.currentTarget, place.current, STICK_TO_END_PX)}
+                    onScroll={(event) => {
+                        const element = event.currentTarget;
+                        readerScrolled(element, place.current, STICK_TO_END_PX);
+                        visible.current = firstVisibleRow(element);
+                        if (place.current.atEnd && fresh > 0) setFresh(0);
+                        nearTop();
+                    }}
                 >
                     <div
                         role="log"
@@ -187,26 +280,36 @@ export function ChatList(props: ChatListProps): ReactElement {
                                     Show earlier
                                 </button>
                             </div>
-                        ) : props.start === 'loading' ? (
-                            <p className="m-0 text-center" style={{ fontSize: chatFont(12), color: chatStyle.dim }}>
+                        ) : start === 'loading' ? (
+                            <p className="m-0 text-center" data-testid="phone-chat-start" data-start="loading" style={{ fontSize: chatFont(12), color: chatStyle.dim }}>
                                 Loading earlier…
                             </p>
-                        ) : props.start === 'start' ? (
-                            <p className="m-0 text-center" style={{ fontSize: chatFont(12), color: chatStyle.dim }}>
+                        ) : start === 'start' ? (
+                            <p className="m-0 text-center" data-testid="phone-chat-start" data-start="start" style={{ fontSize: chatFont(12), color: chatStyle.dim }}>
                                 Start of the conversation
                             </p>
-                        ) : null}
-                        {mounted.map((row) => (
-                            <div
-                                key={row.key}
-                                data-row-key={row.key}
-                                data-row-kind={row.kind}
-                                className="flex min-w-0 flex-col"
-                                style={{ contentVisibility: 'auto', containIntrinsicSize: `auto ${String(ROW_HEIGHT_GUESS[row.kind])}px` } as CSSProperties}
-                            >
-                                <ChatRowView row={row} agent={props.agent} open={open} onToggle={onToggle} workingSince={props.workingSince ?? null} />
+                        ) : start === 'more' || start === 'error' ? (
+                            // Reaching the top asks for it on its own; the button is for a keyboard,
+                            // a screen reader, and a page that failed.
+                            <div className="flex justify-center" data-testid="phone-chat-start" data-start={start}>
+                                <button
+                                    type="button"
+                                    className="flex min-h-[44px] items-center px-[12px] font-semibold"
+                                    style={{ color: start === 'error' ? chatStyle.errorLine : chatStyle.accent, fontSize: chatFont(12.5) }}
+                                    onClick={() => props.onLoadEarlier?.()}
+                                >
+                                    {start === 'error' ? "Couldn't load earlier messages. Try again" : 'Load earlier'}
+                                </button>
                             </div>
+                        ) : null}
+                        {mounted.map((row, index) => (
+                            <ChatRowFrame key={row.key} row={row}>
+                                {/* The dock's unconfirmed messages go before a trailing working row. */}
+                                {index === mounted.length - 1 && row.kind === 'working' && range.end === rows.length ? <SendBubbles sends={sends} /> : null}
+                                <ChatRowView row={row} agent={props.agent} open={open} onToggle={onToggle} workingSince={props.workingSince ?? null} />
+                            </ChatRowFrame>
                         ))}
+                        {range.end === rows.length && mounted.at(-1)?.kind !== 'working' ? <SendBubbles sends={sends} /> : null}
                         {range.end < rows.length ? (
                             <div className="flex justify-center">
                                 <button type="button" className="flex min-h-[44px] items-center px-[12px] font-semibold" style={{ color: chatStyle.accent, fontSize: chatFont(12.5) }} onClick={later}>
@@ -214,13 +317,88 @@ export function ChatList(props: ChatListProps): ReactElement {
                                 </button>
                             </div>
                         ) : null}
+                        {/* §5.4: the room the prompt tray takes over the list, so the end (the pending card) sits above it. */}
+                        {bottomInset > 0 ? <div aria-hidden data-testid="phone-chat-tray-room" className="shrink-0" style={{ height: bottomInset }} /> : null}
                     </div>
                     <p role="status" aria-live="polite" className="sr-only" data-testid="phone-chat-announcer">
                         {announcement}
                     </p>
                 </div>
+                {fresh > 0 ? (
+                    <button
+                        type="button"
+                        data-testid="phone-chat-new"
+                        aria-label={`${String(fresh)} new ${fresh === 1 ? 'message' : 'messages'}. Go to the end.`}
+                        className="absolute left-1/2 z-10 flex h-[34px] -translate-x-1/2 items-center gap-[6px] rounded-full px-[14px] font-semibold"
+                        style={{ bottom: 12 + bottomInset, fontSize: chatFont(13), background: chatStyle.pillFill, color: chatStyle.pillText, boxShadow: chatStyle.pillShadow }}
+                        onClick={toEnd}
+                    >
+                        <span aria-hidden>↓</span>
+                        {String(fresh)} new
+                    </button>
+                ) : null}
+                </div>
             </ChatClockProvider>
+            </ChatFullPartsProvider>
         </ChatActionsProvider>
+    );
+}
+
+const NO_SENDS: readonly ChatSend[] = [];
+
+function ChatRowFrame(props: { readonly row: ChatRow; readonly children: ReactNode }): ReactElement {
+    return (
+        <div
+            data-row-key={props.row.key}
+            data-row-kind={props.row.kind}
+            className="flex min-w-0 flex-col"
+            style={{ contentVisibility: 'auto', containIntrinsicSize: `auto ${String(ROW_HEIGHT_GUESS[props.row.kind])}px` } as CSSProperties}
+        >
+            {props.children}
+        </div>
+    );
+}
+
+/** The dock's messages the transcript has not shown yet, each a bubble on the end (§5.4). */
+function SendBubbles(props: { readonly sends: readonly ChatSend[] }): ReactElement | null {
+    if (props.sends.length === 0) return null;
+    return (
+        <>
+            {props.sends.map((send) => (
+                <div key={`send:${String(send.id)}`} data-send-key={`send:${String(send.id)}`} data-row-kind="send" className="flex min-w-0 flex-col pb-[9px]">
+                    <SendingBubble text={send.text} phase={send.phase} />
+                </div>
+            ))}
+        </>
+    );
+}
+
+/** The agent's text, and when the daemon cut it at 64 KB (T1's `more`), Show all (§3.6). */
+function AgentTextRow(props: { readonly item: Extract<ChatItem, { kind: 'agent-text' }>; readonly agent: ChatAgent }): ReactElement {
+    const actions = useChatActions();
+    const full = useFullPart(props.item.id, 'text');
+    return (
+        <div className="min-w-0">
+            <span className="sr-only">{agentWord(props.agent)} said: </span>
+            {full?.state === 'text' ? (
+                <p data-chat-part="text-all" className="m-0 break-words whitespace-pre-wrap" style={{ fontSize: chatFont(15), lineHeight: 1.5, overflowWrap: 'anywhere' }}>
+                    {full.text}
+                </p>
+            ) : (
+                <AgentText markdown={props.item.markdown} html={props.item.html} />
+            )}
+            {props.item.more === true && full?.state !== 'text' ? (
+                <button
+                    type="button"
+                    className="-mb-[8px] flex min-h-[44px] items-center font-semibold"
+                    style={{ color: full?.state === 'error' ? chatStyle.errorLine : chatStyle.accent, fontSize: chatFont(12.5) }}
+                    disabled={full?.state === 'loading'}
+                    onClick={() => actions.onShowAll(props.item, 'text')}
+                >
+                    {full?.state === 'loading' ? 'Loading…' : full?.state === 'error' ? "Couldn't load the rest. Try again" : 'Show all'}
+                </button>
+            ) : null}
+        </div>
     );
 }
 
@@ -238,12 +416,7 @@ function ChatRowView(props: {
         case 'peer':
             return <PeerBubble item={row.item} />;
         case 'text':
-            return (
-                <div className="min-w-0">
-                    <span className="sr-only">{agentWord(props.agent)} said: </span>
-                    <AgentText markdown={row.item.markdown} html={row.item.html} />
-                </div>
-            );
+            return <AgentTextRow item={row.item} agent={props.agent} />;
         case 'thinking':
             return <ThinkingRow item={row.item} open={open.get(row.item.id) === true} onToggle={onToggle} />;
         case 'tool':

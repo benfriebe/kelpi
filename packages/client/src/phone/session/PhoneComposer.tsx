@@ -75,6 +75,13 @@ export interface PhoneComposerSent {
     readonly mode: SendMode;
 }
 
+/** One send, from its start to its settling: `id` is this page's, unique per send. */
+export interface PhoneComposerSending extends PhoneComposerSent {
+    readonly id: number;
+}
+
+let sendSeq = 0;
+
 export interface PhoneComposerProps {
     /** The runtime of the host the pane lives on: the origin's, or a paired host's. */
     readonly runtime: KelpiRuntime;
@@ -92,6 +99,14 @@ export interface PhoneComposerProps {
     readonly autoFocus?: boolean | undefined;
     /** Told once the host has taken a message (its paste and its Enter). */
     readonly onSent?: ((sent: PhoneComposerSent) => void) | undefined;
+    /**
+     * Phase 2 Chat (CHAT-VIEW.md §5.4, C2): told as a send starts, the moment the field empties, and
+     * again as it settles (`ok` when the host took the paste and its Enter), so the Chat view can
+     * draw the message at once as "Sending…", then "Sent", and drop it when the send failed (the
+     * text is then back in the field, by the rules below).
+     */
+    readonly onSendStart?: ((send: PhoneComposerSending) => void) | undefined;
+    readonly onSendSettled?: ((send: PhoneComposerSending, ok: boolean) => void) | undefined;
     /** Told when the field gains or loses focus, so the shell can step its toolbar aside. */
     readonly onFocusChange?: ((focused: boolean) => void) | undefined;
     /**
@@ -350,6 +365,9 @@ function ComposerBody(props: PhoneComposerProps): ReactElement {
             // Written down before the field empties: a page that dies from here on comes back
             // with this text in the field.
             memory.beginSend(key, text);
+            sendSeq += 1;
+            const sending: PhoneComposerSending = { id: sendSeq, text, mode };
+            props.onSendStart?.(sending);
             cursor.current = null;
             valueRef.current = '';
             setValue('');
@@ -371,10 +389,13 @@ function ComposerBody(props: PhoneComposerProps): ReactElement {
                 });
             inFlight.set(key, run);
             let outcome: DeliveryOutcome;
+            let ok = false;
             try {
                 outcome = await run;
+                ok = outcome.ok;
             } finally {
                 if (mounted.current) setBusy(null);
+                props.onSendSettled?.(sending, ok);
             }
             // Gone from the screen: the notice waits in the memory for this pane's next composer.
             if (!mounted.current) {

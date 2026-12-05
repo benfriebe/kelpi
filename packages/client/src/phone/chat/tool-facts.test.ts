@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
+import type { OutputPreview, ToolItem } from '@kelpi/core/transcript';
 
 import { createdDiff, diffOf, fileRef, longTestOutput } from './fixtures';
-import type { OutputPreview, ToolItem } from './model';
 import { firstErrorLine, outputView, summaryParts, testCounts, toolFact, toolIcon, toolKindWord, toolOpens, toolRowLabel } from './tool-facts';
 
 const AT = 1_000_000;

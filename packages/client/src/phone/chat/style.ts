@@ -127,7 +127,13 @@ export const chatStyle = {
     },
     accent: tokens.accent,
     /** The pulse's dot and its halo in the working row. */
-    pulse: GREEN
+    pulse: GREEN,
+    /** "↓ 2 new" (§5.3): the accent, floating over the list. */
+    pillFill: phoneStyle.accentFill,
+    pillText: phoneStyle.onAccent,
+    pillShadow: phoneStyle.shadow,
+    /** A message still on its way from the dock (§5.4): the bubble, quieter. */
+    sendingBubble: mix(tokens.accent, 18, BG)
 } as const;
 
 /**

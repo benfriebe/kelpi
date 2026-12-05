@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
+import type { ChatItem, ToolItem } from '@kelpi/core/transcript';
 
 import { claudeChatScene, codexChatScene, Conversation, diffOf, fileCardsScene, fileRef, longConversation, permissionScene } from './fixtures';
 import { BRIEF_TOOL_ROWS, earlierFoldKey, layoutChat, workedFoldKey, type ChatRow } from './layout';
-import type { ChatItem, ToolItem } from './model';
 
 const NONE: ReadonlyMap<string, boolean> = new Map();
 

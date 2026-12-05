@@ -1,0 +1,160 @@
+/**
+ * A message sent from the dock while Chat shows, drawn at once (CHAT-VIEW.md §5.4, C2).
+ *
+ * Chat has no composer of its own: the dock's composer sends with `pane-send` and Enter, exactly
+ * as it does over the terminal. But the transcript only says so when the agent has written the
+ * prompt down, a second or two later, so without help a sent message would vanish from the field
+ * and appear nowhere. So:
+ *
+ *   - as the send starts, a bubble marked "Sending…" goes on the end of the chat;
+ *   - when the host has taken the paste and its Enter, it says "Sent";
+ *   - when the transcript's own prompt arrives with the same text, the bubble gives way to it
+ *     (and if the agent was working and queued it, that prompt is the dashed "Queued" bubble);
+ *   - a send that fails goes by the composer's rules (the text back in the field, the reason
+ *     under it), and the bubble goes;
+ *   - a bubble the transcript never matches within 30 s of being sent goes too: the transcript is
+ *     the record, and a bubble that stayed would be a second, unreliable one.
+ *
+ * Matching is by text (trimmed, runs of white space as one), against a prompt the transcript
+ * holds that no other bubble has taken and that was not there when the send began (the chat
+ * notes the prompts it holds, `noteChatPrompts`), newest first, so "yes" sent twice is two
+ * bubbles that each wait for their own prompt. It is kept per pane in this page, outside
+ * any component, because the composer that sends (the dock) and the chat that draws (the alt
+ * view) are separate trees, and a person may switch to Terminal and back before it settles.
+ */
+
+import { useSyncExternalStore } from 'react';
+
+import type { ChatItem } from '@kelpi/core/transcript';
+
+/** §5.4: the transcript's prompt is matched within this long of the send. */
+export const SEND_MATCH_MS = 30_000;
+
+export type ChatSendPhase = 'sending' | 'sent';
+
+export interface ChatSend {
+    readonly id: number;
+    readonly text: string;
+    readonly phase: ChatSendPhase;
+    /** When the host took it (epoch ms), or null while sending. */
+    readonly sentAt: number | null;
+    /** The transcript prompt it gave way to, once matched. */
+    readonly matched: string | null;
+    /** The prompts the chat already held when the send began: never this send's own. */
+    readonly before: ReadonlySet<string>;
+}
+
+const sends = new Map<string, readonly ChatSend[]>();
+const knownPrompts = new Map<string, ReadonlySet<string>>();
+const listeners = new Set<() => void>();
+let nextID = 0;
+const EMPTY: readonly ChatSend[] = [];
+
+function notify(): void {
+    for (const listener of [...listeners]) listener();
+}
+
+function put(paneKey: string, next: readonly ChatSend[]): void {
+    if (next.length === 0) sends.delete(paneKey);
+    else sends.set(paneKey, next);
+    notify();
+}
+
+/** A send started from the dock for this pane (`host/pane`): its bubble, "Sending…". */
+export function beginChatSend(paneKey: string, text: string): number {
+    nextID += 1;
+    const send: ChatSend = { id: nextID, text, phase: 'sending', sentAt: null, matched: null, before: knownPrompts.get(paneKey) ?? new Set() };
+    put(paneKey, [...(sends.get(paneKey) ?? EMPTY), send]);
+    return send.id;
+}
+
+/** The send settled: "Sent" when the host took it, gone when it failed. */
+export function settleChatSend(paneKey: string, id: number, ok: boolean, now: number = Date.now()): void {
+    const current = sends.get(paneKey) ?? EMPTY;
+    if (!current.some((send) => send.id === id)) return;
+    put(paneKey, ok ? current.map((send) => (send.id === id ? { ...send, phase: 'sent' as const, sentAt: now } : send)) : current.filter((send) => send.id !== id));
+}
+
+/** The bubbles of a pane, settled or not, matched ones included (they hold their prompt). */
+export function chatSends(paneKey: string): readonly ChatSend[] {
+    return sends.get(paneKey) ?? EMPTY;
+}
+
+/** The chat for this pane holds these items: their prompts are never a later send's own. */
+export function noteChatPrompts(paneKey: string, items: readonly ChatItem[]): void {
+    knownPrompts.set(paneKey, new Set(items.filter((item) => item.kind === 'prompt').map((item) => item.id)));
+}
+
+/** Forget every bubble (tests). */
+export function resetChatSends(): void {
+    sends.clear();
+    knownPrompts.clear();
+    nextID = 0;
+    notify();
+}
+
+function same(text: string): string {
+    return text.trim().replace(/\s+/g, ' ');
+}
+
+/**
+ * Match bubbles against the transcript and drop the ones that are done: a matched bubble is kept
+ * (holding its prompt, so that prompt matches nothing else) until it is 30 s old, and an
+ * unmatched one goes once it has waited 30 s since it was sent. Returns the list unchanged
+ * (by identity) when nothing moved.
+ */
+export function reconcileSends(current: readonly ChatSend[], items: readonly ChatItem[], now: number): readonly ChatSend[] {
+    if (current.length === 0) return current;
+    const taken = new Set(current.map((send) => send.matched).filter((id): id is string => id !== null));
+    const prompts = items.filter((item): item is Extract<ChatItem, { kind: 'prompt' }> => item.kind === 'prompt' && item.origin !== 'command' && item.origin !== 'shell');
+    let changed = false;
+    const next: ChatSend[] = [];
+    for (const send of current) {
+        let entry = send;
+        if (entry.matched === null) {
+            const want = same(entry.text);
+            for (let at = prompts.length - 1; at >= 0; at -= 1) {
+                const prompt = prompts[at] as Extract<ChatItem, { kind: 'prompt' }>;
+                if (taken.has(prompt.id) || entry.before.has(prompt.id) || same(prompt.text) !== want) continue;
+                taken.add(prompt.id);
+                entry = { ...entry, matched: prompt.id, sentAt: entry.sentAt ?? now };
+                changed = true;
+                break;
+            }
+        }
+        if (entry.sentAt !== null && now - entry.sentAt > SEND_MATCH_MS) {
+            changed = true;
+            continue;
+        }
+        next.push(entry);
+    }
+    return changed ? next : current;
+}
+
+/** Apply `reconcileSends` to a pane's bubbles in the store. */
+export function reconcileChatSends(paneKey: string, items: readonly ChatItem[], now: number = Date.now()): void {
+    const current = sends.get(paneKey) ?? EMPTY;
+    const next = reconcileSends(current, items, now);
+    if (next !== current) put(paneKey, next);
+}
+
+/** The bubbles still waiting for their prompt: what the chat draws on its end. */
+export function waitingSends(current: readonly ChatSend[]): readonly ChatSend[] {
+    return current.every((send) => send.matched === null) ? current : current.filter((send) => send.matched === null);
+}
+
+function subscribe(listener: () => void): () => void {
+    listeners.add(listener);
+    return () => {
+        listeners.delete(listener);
+    };
+}
+
+/** A pane's bubbles, following every change. */
+export function useChatSends(paneKey: string | null): readonly ChatSend[] {
+    return useSyncExternalStore(
+        subscribe,
+        () => (paneKey === null ? EMPTY : chatSends(paneKey)),
+        () => EMPTY
+    );
+}

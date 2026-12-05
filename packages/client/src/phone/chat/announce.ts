@@ -8,8 +8,9 @@
  * not been told anything is new.
  */
 
+import type { ChatItem } from '@kelpi/core/transcript';
+
 import { agentWord, firstSentence, type ChatAgent } from './format';
-import type { ChatItem } from './model';
 
 export interface AnnounceMemory {
     readonly lastTurnEnd: string | null;

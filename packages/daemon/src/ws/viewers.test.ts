@@ -334,11 +334,17 @@ describe('a viewer pane', () => {
         await phone.send({ command: 'csv-subscribe', pane_id: table });
         for (const payload of [
             { command: 'csv-edit', pane_id: table, generation: 'g', ops: [] },
-            { command: 'csv-set-header-row', pane_id: table, on: false },
             { command: 'csv-discard', pane_id: table }
         ]) {
             expect(String((await phone.send(payload))['error']), payload.command).toContain('read only');
         }
+        // The header row is how the phone reads the table: the viewer's alone, the file and the
+        // store untouched.
+        const before = h.snapshot();
+        const header = await phone.send({ command: 'csv-set-header-row', pane_id: table, on: false });
+        expect(header).toMatchObject({ ok: true, state: { headerRow: false } });
+        expect(h.snapshot()).toBe(before);
+        expect(fs.readFileSync(h.files.csv, 'utf8')).toBe('paddock,mob,days\nCreek,B,8\nHill,A,3\n');
     });
 
     it("is its owner's alone: another connection cannot see, touch or close it", async () => {

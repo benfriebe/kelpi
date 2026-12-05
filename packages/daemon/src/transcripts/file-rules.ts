@@ -243,18 +243,19 @@ export async function checkViewerFile(input: ViewerFileCheckInput): Promise<View
     const lexical = secretReason(named, input.rules);
     if (lexical !== null) return refuse('not-allowed', `Kelpi does not show ${name} on a phone: ${lexical}.`);
 
-    const byName = await input.named(named);
     const roots = usableRoots(input.roots, input.rules.home);
+    const notOurs = refuse('not-allowed', `${name} is not a file this session named or one in its workspace.`);
     let real: string;
     try {
         real = await fsp.realpath(named);
     } catch {
         // Existence is said only about a file the session named or one in its workspace.
-        if (!byName && !roots.some((root) => isInside(root, named))) return refuse('not-allowed', `${name} is not a file this session named or one in its workspace.`);
+        if (!roots.some((root) => isInside(root, named)) && !(await input.named(named))) return notOurs;
         return refuse('no-file', `${name} is not there any more.`);
     }
+    // Inside the workspace needs no search of the transcript; anything else must be named in it.
     const inside = (await realRoots(roots)).some((root) => isInside(root, real));
-    if (!byName && !inside && !(await input.named(real))) return refuse('not-allowed', `${name} is not a file this session named or one in its workspace.`);
+    if (!inside && !(await input.named(named)) && !(real !== named && (await input.named(real)))) return notOurs;
     const resolved = secretReason(real, input.rules);
     if (resolved !== null) return refuse('not-allowed', `Kelpi does not show ${name} on a phone: ${resolved}.`);
 

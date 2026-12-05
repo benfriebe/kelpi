@@ -1086,10 +1086,21 @@ export function chatFlows(ctx, helpers) {
                     const c = new fixtures.ClaudeTranscriptBuilder({ seed: 'audit-files', sessionId: sessionID, cwd: work });
                     c.title('Rotation plan doc');
                     c.prompt("Write up next week's rotation plan as a doc. Keep it short.");
+                    // Four steps, so the finished turn folds the first under its Worked row (the
+                    // newest turn shows its last three as rows); opened, its files are cards.
+                    const csv = path.join(work, 'data', 'paddocks.csv');
+                    fs.mkdirSync(path.dirname(csv), { recursive: true });
+                    fs.writeFileSync(csv, 'paddock,mob,days\nCreek,B,8\nHill,A,3\nNorth,A,12\n');
+                    const read = c.reply([{ type: 'tool_use', name: 'Read', input: { file_path: csv } }]);
+                    c.results([{ toolId: read.toolIds[0], content: 'paddock,mob,days', toolUseResult: fixtures.claudeResults.readText(csv, 1, 4, 4) }]);
+                    const grep = c.reply([{ type: 'tool_use', name: 'Grep', input: { pattern: 'nextMove' } }]);
+                    c.results([{ toolId: grep.toolIds[0], content: 'src/rotation.js\nsrc/plan.js' }]);
                     const write = c.reply([{ type: 'tool_use', name: 'Write', input: { file_path: doc, content: body } }]);
                     c.results([{ toolId: write.toolIds[0], content: `File created successfully at: ${doc}`, toolUseResult: fixtures.claudeResults.writeCreate(doc, body) }]);
+                    const tests = c.reply([{ type: 'tool_use', name: 'Bash', input: { command: 'npm test', description: 'Run the tests' } }]);
+                    c.results([{ toolId: tests.toolIds[0], content: 'Tests  12 passed (12)', toolUseResult: fixtures.claudeResults.bash('Tests  12 passed (12)\n') }]);
                     c.reply([{ type: 'text', text: 'The plan is in docs/rotation.md: three mobs, and North comes back on the 19th.' }]);
-                    c.turnDuration(190_000, 1);
+                    c.turnDuration(190_000, 4);
                     const file = await startSession(recorder, paneID, sessionID, work, c.lines);
                     await hook(paneID, 'stop', { session_id: sessionID, transcript_path: file, hook_event_name: 'Stop' });
 
@@ -1119,8 +1130,10 @@ export function chatFlows(ctx, helpers) {
                     const macMark = mac.messages().length;
 
                     // ── the card, inside the turn's Worked fold ─────────────────────────────
-                    const fold = '[data-testid="phone-chat-list"] button[data-chat-part="fold"]';
+                    const fold = '[data-testid="phone-chat-list"] [data-row-key^="worked:"] button[data-chat-part="fold"]';
                     await view.waitFor(`document.querySelector('${fold}') !== null`, { timeoutMs: 8000, label: "the turn's Worked fold" });
+                    await view.eval(`document.querySelector('${fold}')?.scrollIntoView({ block: 'center' })`);
+                    await sleep(250);
                     await view.tap(fold);
                     const card = '[data-testid="phone-chat-list"] [data-chat-part="file-card"][data-action="new"]';
                     await view.waitFor(`document.querySelector('${card}') !== null`, { timeoutMs: 8000, label: "the new file's card" });

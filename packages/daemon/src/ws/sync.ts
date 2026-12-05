@@ -3888,7 +3888,7 @@ export function createSyncHub(options: SyncHubOptions): SyncHub {
                 this.contentReply(id, failure(error));
             };
             if (command !== 'csv-unsubscribe') {
-                const refused = this.viewerGuard(paneID, command === 'csv-edit' || command === 'csv-set-header-row' || command === 'csv-discard');
+                const refused = this.viewerGuard(paneID, command === 'csv-edit' || command === 'csv-discard');
                 if (refused !== null) {
                     reject(refused === VIEWER_READ_ONLY ? `CSV_READ_ONLY: ${refused}` : refused);
                     return;

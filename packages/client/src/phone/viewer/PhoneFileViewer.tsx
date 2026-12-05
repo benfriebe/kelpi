@@ -186,6 +186,19 @@ export function PhoneFileViewer(props: PhoneFileViewerProps): ReactElement {
         };
     }, [host, paneID, props.seenEveryMs]);
 
+    // A screen of its own: a screen reader starts at Back, and Escape (a keyboard) goes back.
+    const backButton = useRef<HTMLButtonElement | null>(null);
+    const back = useRef(onBack);
+    back.current = onBack;
+    useEffect(() => {
+        backButton.current?.focus({ preventScroll: true });
+        const onKey = (event: KeyboardEvent): void => {
+            if (event.key === 'Escape') back.current();
+        };
+        window.addEventListener('keydown', onKey);
+        return () => window.removeEventListener('keydown', onKey);
+    }, []);
+
     const [menu, setMenu] = useState(false);
     const [wrap, setWrap] = useState(true);
     const [notice, setNotice] = useState<string | null>(null);
@@ -236,7 +249,7 @@ export function PhoneFileViewer(props: PhoneFileViewerProps): ReactElement {
             style={{ background: tokens.windowBackground, color: tokens.textPrimary, paddingTop: 'env(safe-area-inset-top, 0px)', paddingBottom: 'env(safe-area-inset-bottom, 0px)' }}
         >
             <header className="relative flex h-[56px] shrink-0 items-center border-b px-[6px]" style={{ borderColor: tokens.divider }}>
-                <button type="button" data-testid="phone-file-viewer-back" aria-label="Back to the chat" className="z-10 flex h-[44px] shrink-0 items-center gap-[2px] pr-[10px] pl-[6px] text-[17px]" style={{ color: tokens.accent }} onClick={onBack}>
+                <button ref={backButton} type="button" data-testid="phone-file-viewer-back" aria-label="Back to the chat" className="z-10 flex h-[44px] shrink-0 items-center gap-[2px] pr-[10px] pl-[6px] text-[17px]" style={{ color: tokens.accent }} onClick={onBack}>
                     <PhoneGlyph name="chevron-left" size={22} weight={2.2} />
                     Chat
                 </button>
@@ -282,14 +295,14 @@ export function PhoneFileViewer(props: PhoneFileViewerProps): ReactElement {
                 )}
             </div>
             <footer className="flex h-[60px] shrink-0 items-center gap-[10px] border-t pr-[12px] pl-[16px]" style={{ borderColor: tokens.divider }}>
-                <span data-testid="phone-file-viewer-kind" className="min-w-0 flex-1 truncate text-[13px]" style={{ color: tokens.textTertiary }}>
+                <span data-testid="phone-file-viewer-kind" className="min-w-0 flex-1 truncate text-[12.5px]" style={{ color: tokens.textTertiary }}>
                     {shown.state === 'error' ? 'Not shown here' : viewerLabel(viewer)}
                 </span>
                 <button
                     type="button"
                     data-testid="phone-file-viewer-mac"
                     disabled={path === null || opening}
-                    className="flex h-[44px] shrink-0 items-center gap-[8px] rounded-[22px] border px-[16px] text-[15px] font-semibold disabled:opacity-50"
+                    className="flex h-[44px] shrink-0 items-center gap-[7px] rounded-[22px] border px-[14px] text-[14.5px] font-semibold disabled:opacity-50"
                     style={{ borderColor: tokens.divider, color: tokens.textPrimary }}
                     onClick={openOnMac}
                 >

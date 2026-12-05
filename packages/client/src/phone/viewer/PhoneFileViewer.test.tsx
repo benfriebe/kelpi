@@ -155,8 +155,13 @@ describe('the viewer screen', () => {
         const host = fakeHost();
         const { view, onBack } = draw(host, { kind: 'file', file: file('docs/rotation.md'), provenance: null });
         await settle();
+        // A screen of its own: focus starts at Back, and Escape goes back too.
+        expect(document.activeElement).toBe(screen.getByTestId('phone-file-viewer-back'));
         fireEvent.click(screen.getByTestId('phone-file-viewer-back'));
         expect(onBack).toHaveBeenCalledTimes(1);
+        fireEvent.keyDown(window, { key: 'Escape' });
+        expect(onBack).toHaveBeenCalledTimes(2);
+        onBack.mockClear();
         expect(host.closes).toEqual([]);
         view.unmount();
         expect(host.closes).toEqual(['V1']);

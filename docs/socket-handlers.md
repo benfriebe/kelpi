@@ -2582,7 +2582,7 @@ phone's file viewer, and it is not like any other:
   from `viewer-close`. A `content-*` or `csv-*` verb on it never reaches the plugin operation
   hooks.
 - **Read only.** `markdown-set-mode`, `content-set-text`, `markdown-save`,
-  `content-set-font-size`, `content-set-wrap`, `csv-edit`, `csv-set-header-row` and `csv-discard`
+  `content-set-font-size`, `content-set-wrap`, `csv-edit` and `csv-discard`
   on it are refused, `"a viewer pane is read only"` (`CSV_READ_ONLY: …` for the csv verbs), and
   the plugin documents API does not see it. A csv viewer's state says `readOnly: {code: 'viewer',
   message: 'Opened from a phone, to read.'}`. Its file is read again on each load and each change

@@ -80,8 +80,8 @@ export interface CsvServiceOptions {
     readonly progressThrottleMs?: number | undefined;
     /**
      * Phone Chat T6 (CHAT-VIEW.md C5): viewer panes, found here when the store has no pane by an
-     * id. Read only: their state says so (`readOnly: viewer`), and an edit, a header-row change
-     * or a discard is refused.
+     * id. Read only: their state says so (`readOnly: viewer`), and an edit or a discard is
+     * refused; the header row is only how the phone reads it, kept on the entry, never the store.
      */
     readonly viewers?: ViewerPaneSource | undefined;
 }
@@ -815,9 +815,10 @@ export class CsvService implements CsvChannel {
     }
 
     async setHeaderRow(paneID: string, on: boolean): Promise<CsvPaneState> {
-        this.refuseViewer(paneID);
         const entry = await this.ensure(paneID);
-        this.store.dispatch({ type: 'set-csv-header-row', workspaceID: entry.workspaceID, paneID, on });
+        // A viewer pane's header row is how the phone reads it, never the file: it has no record
+        // in the store to keep it on.
+        if (!this.isViewer(paneID)) this.store.dispatch({ type: 'set-csv-header-row', workspaceID: entry.workspaceID, paneID, on });
         // The store event applies it too; an unchanged value produces no event.
         if (entry.headerRow !== on) this.applyHeaderRow(entry, on);
         return this.snapshot(entry);

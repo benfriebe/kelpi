@@ -1429,7 +1429,7 @@ the session uses them.
   fetched it; not a file row's, whose tap opens the file instead of showing them), a loaded diff's lines, notices and their detail, other agents' messages, and the names of the files a turn changed,
   case-insensitively, counting every occurrence ("3 of 17"). It starts on the newest match; ⌃ and
   ⌄ (and Return, Shift-Return) step round the ends. The list brings the match on screen: it opens
-  the fold that holds it (a turn's one fold, which the newest turn's "N earlier steps" shares) and the row itself
+  the fold that holds it, by its state (a turn's one fold: an earlier turn's Worked, the newest turn's "N earlier steps") and the row itself
   for an output, a command, a diff or thinking (or a turn's "+N more" or its commands list for a file behind them), mounts the run around it, scrolls it to the middle
   and rings it; the words are marked with the CSS Custom Highlight API where the browser has it,
   so the rows' DOM is never touched. "Earlier" pages back, a page at a time, until the part read
@@ -1595,23 +1595,28 @@ says how the session mounts them; the parts themselves fetch nothing.
   (§2.3). An earlier finished turn folds to its prompt, "Worked 9m · 14 steps", the agent's last
   text and the files it changed; the fold holds every tool, thinking item and intermediate text.
   The newest turn is brief: its last three tool rows under "N earlier steps: read grazing.js, …",
-  then the working row while the pane works, or "Worked 1m 52s · 5 steps" and the files once it has
-  finished (as the mockup's newest turn reads). Opening an earlier turn's Worked fold draws the
-  whole turn under it. The newest turn's "N earlier steps" and its Worked row are two handles on
-  one fold, kept under `worked:<turn>` (so it stays open when the turn becomes an earlier one; a
-  state kept under the old `earlier:<turn>` is still read as open until a tap writes the turn's
-  own key): a tap on either opens or closes the same steps where they belong, under "N earlier
-  steps", which stays as the head of what it holds and, open, says only "N earlier steps" (its
-  list of summaries goes, since the steps themselves show); the Worked row stays at the turn's end
-  with its chevron in step, and no step is drawn twice. The row a person taps, either one, is the
-  row held in place (`holdRow`). **A step looks the same whether a fold is open or closed** (the
-  owner's report of 2026-12-05: opening Worked turned the rows above it into cards): opening a
-  fold only adds the steps it held, and every row already drawn keeps its glyph, size, words and
-  order, the "Files changed" strip under it too (its heading is for a screen reader, open or
-  closed). A fold with nothing in it is not a fold:
-  a turn with nothing to unfold, and a newest turn with nothing hidden (three tools or fewer), says
-  how long it took in a quiet line where its Worked row would be ("Worked 6s", `DurationLine`): no
-  chevron, not a button, no step count, and no row ever says "0 steps". Prompts,
+  then the working row while the pane works, or, once it has finished, its summary "Worked 1m 52s
+  · 5 steps" and the files (as the mockup's newest turn reads). Opening an earlier turn's Worked
+  fold, under its prompt, draws the whole turn directly below it, and it stays a toggle. **The
+  newest turn's summary is not a control** (the owner's report of 2026-12-05: a tap on it, under a
+  long reply, opened steps far above it, off screen): it stays at the turn's end, above the files,
+  drawn as the quiet "Worked 6s" line is (`DurationLine`) with the step count added when the turn
+  has steps, never "0 steps"; no chevron, not a button, no `aria-expanded`, and a screen reader
+  hears it as plain words ("Worked 1 minute 52 seconds, 5 steps"). **"N earlier steps" is the
+  newest turn's only fold**, kept under `worked:<turn>` (so it stays open when the turn becomes an
+  earlier one and its Worked row takes over; a state kept under the old `earlier:<turn>` is still
+  read as open until a tap writes the turn's own key): a tap opens or closes the steps it holds
+  right under it, where they belong; it stays as the head of what it holds and, open, says only "N
+  earlier steps" (its list of summaries goes, since the steps themselves show), and no step is
+  drawn twice. The row tapped is held in place (`holdRow`). **A step looks the same whether a fold
+  is open or closed** (the owner's report of 2026-12-05: opening Worked turned the rows above it
+  into cards): opening a fold only adds the steps it held, and every row already drawn keeps its
+  glyph, size, words and order, the "Files changed" strip under it too (its heading is for a screen
+  reader, open or closed). A fold with nothing in it is not a fold: a turn with nothing to unfold
+  says how long it took in a quiet line where its Worked row would be ("Worked 6s"), and a newest
+  turn with nothing hidden (three tools or fewer) has no "N earlier steps" and ends in the same
+  summary ("Worked 6s · 2 steps"). Neither has a chevron or is a button, and no row ever says "0
+  steps". Prompts,
   notices and other agents' messages never fold. The tool the window names as `pending` is drawn
   last as the amber card (§5.4), and a running tool at the very end becomes the working row's line.
   Every row's key is its item's id (or `worked:<turn>`, `earlier:<turn>`, `files:<turn>`), so an
@@ -1685,6 +1690,8 @@ says how the session mounts them; the parts themselves fetch nothing.
   nothing else (`chat/announce.ts`). Every row, fold, chip and thumbnail is a button with a name
   ("Edited grazing.js, 2 lines added, 1 removed. Show the diff."), folds carry `aria-expanded`,
   diff lines carry hidden "added" and "removed", images have alt text from their source and size.
+  A quiet Worked line (the newest turn's summary among them) is plain text, not a control, and is
+  heard in words: "Worked 23 seconds, 5 steps", not "23s".
 - **Type and colour**: every size is relative to `--kelpi-chat-text` (15 px; `textSize` on the
   list, which T8's A− and A+ will set), and every colour is a mix of the chrome tokens and
   `phone/style.ts` in `chat/style.ts`, so both presets work. Monospace text has ligatures off, as
@@ -1742,7 +1749,9 @@ daemon (the items are `chat/fixtures.ts`'s invented "paddock" conversations), so
 token. Open `/src/phone/chat/lab/index.html?form=phone&chat-lab=<scene>`, where the scene is one
 of the mockups' (`01-claude-chat`, `02-image-inline`, `04-file-cards`, `06-permission-tray`,
 `08-codex-chat`), `parts` (one of every part), `long` (5,000 items, `&count=` for more) or
-`read-turn` (a turn that only read, the shape of the owner's report of a fold that restyled its steps); add
+`read-turn` (a turn that only read, the shape of the owner's report of a fold that restyled its steps,
+ending in its summary) or `read-turn-then` (the same turn once a short one follows it: its Worked
+toggle under its prompt); add
 `&theme=light` for the light preset and `&size=21` for a larger Chat text size. The header is the
 shell's own; the lab's controls sit where the dock will be, with a strip that names what a tap
 outside the chat would have opened.
@@ -1972,7 +1981,7 @@ touch `PhoneShell.tsx`:
   scenarios. The Chat steps write SYNTHETIC transcripts (T1's fixture builders) into the audit
   sandbox's own `~/.claude/projects/`, send the hooks through the sandbox CLI, and stand a raw
   second client in for the Mac: `phone-chat` drives C1, the header's title, the window, the
-  thumbnail on the route, Show all, paging, a live append, the image viewer and Back, the folds held in place (the newest turn's two handles one fold, and every step that showed keeping its glyph, height and words as it opens and closes), a merge turn's "Files changed" (three edited chips with their lines, no "+0", the 60 files of a synthetic `bashEditDiff` as one "60 files changed by commands" chip whose list opens and closes in place), and C6 both
+  thumbnail on the route, Show all, paging, a live append, the image viewer and Back, the folds held in place (the newest turn's summary a quiet line that is no button and opens nothing, its "3 earlier steps" alone opening and closing it, an earlier turn's Worked still a toggle, and every step that showed keeping its glyph, height and words as it opens and closes), a merge turn's "Files changed" (three edited chips with their lines, no "+0", the 60 files of a synthetic `bashEditDiff` as one "60 files changed by commands" chip whose list opens and closes in place), and C6 both
   ways (no attach in Chat, attach on Terminal, the Mac's grid back on the way back);
   `phone-chat-tray` the amber card above the real tray only while the pane waits on a permission
   menu drawn on its screen; `phone-chat-attach` a synthetic photo picked into the composer,

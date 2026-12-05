@@ -31,6 +31,27 @@ export function formatDuration(ms: number): string {
 }
 
 /**
+ * The same duration as a screen reader should say it, by `formatDuration`'s rules in words: "23
+ * seconds", "1 minute 52 seconds", "6 minutes", "1 hour 5 minutes", "under 1 second". A reader
+ * given "23s" says "23 s" or "23 seconds" depending on the reader; this says it one way.
+ */
+export function spokenDuration(ms: number): string {
+    if (!Number.isFinite(ms) || ms < 0) return '0 seconds';
+    if (ms < 1000) return 'under 1 second';
+    const totalSeconds = Math.floor(ms / 1000);
+    if (totalSeconds < 60) return plural(totalSeconds, 'second');
+    const totalMinutes = Math.floor(totalSeconds / 60);
+    if (totalMinutes < 60) {
+        const seconds = totalSeconds % 60;
+        if (totalMinutes >= 10 || seconds === 0) return plural(totalMinutes, 'minute');
+        return `${plural(totalMinutes, 'minute')} ${plural(seconds, 'second')}`;
+    }
+    const hours = Math.floor(totalMinutes / 60);
+    const minutes = totalMinutes % 60;
+    return minutes === 0 ? plural(hours, 'hour') : `${plural(hours, 'hour')} ${plural(minutes, 'minute')}`;
+}
+
+/**
  * A short duration with a tenth of a second, for a command's own run ("3.1s"), which is where a
  * tenth tells a fast test run from a slow one. A minute or more falls back to `formatDuration`.
  */

@@ -303,6 +303,22 @@ export function readTurnScene(): ChatScene {
     return { name: 'read-turn', title: 'Claude · What paddock-planner is for', agent: 'claude', status: 'finished', items: c.items, pending: null, running: false, workingSince: null, now: c.now + 30_000 };
 }
 
+/**
+ * The same turn once a short one follows it: now an earlier turn, its Worked row sits under its
+ * prompt and is the toggle that opens its steps right below it, while the newest turn (one Read,
+ * so no "N earlier steps") ends in its summary, "Worked 5s · 1 step", a quiet line and no fold.
+ * SYNTHETIC.
+ */
+export function readTurnThenScene(): ChatScene {
+    const first = readTurnScene();
+    const c = new Conversation(first.now, 'reads-then');
+    c.prompt('Which script runs every night?');
+    c.tool({ tool: 'read', name: 'Read', summary: 'Read backup.sh', file: fileRef('scripts/backup.sh'), durationMs: 200 });
+    c.text('scripts/backup.sh, at 2 am: it copies the paddock data to the backup folder.', '<p>scripts/backup.sh, at 2 am: it copies the paddock data to the backup folder.</p>\n');
+    c.end(5_000, 1);
+    return { ...first, name: 'read-turn-then', items: [...first.items, ...c.items], now: c.now + 30_000 };
+}
+
 // ── 06: waiting on a permission ──────────────────────────────────────────────────────────
 
 export function permissionScene(): ChatScene {
@@ -686,6 +702,7 @@ export const CHAT_SCENES: Readonly<Record<string, () => ChatScene>> = {
     '02-image-inline': imageInlineScene,
     '04-file-cards': fileCardsScene,
     'read-turn': readTurnScene,
+    'read-turn-then': readTurnThenScene,
     '06-permission-tray': permissionScene,
     '08-codex-chat': codexChatScene,
     parts: partsScene,

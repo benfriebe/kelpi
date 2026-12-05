@@ -17,7 +17,7 @@ import type { NoticeItem, PeerItem, PromptItem, ThinkingItem, ToolItem, TurnEndI
 import { useChatActions } from './actions';
 import { LiveTime } from './clock';
 import { DiffBlock } from './DiffBlock';
-import { agentWord, baseName, changeWords, commandFilesLabel, fileKind, folderOf, formatDuration, plural, thumbBox, type ChatAgent } from './format';
+import { agentWord, baseName, changeWords, commandFilesLabel, fileKind, folderOf, formatDuration, plural, spokenDuration, thumbBox, type ChatAgent } from './format';
 import { ChatGlyph } from './glyphs';
 import { commandFilesKey, FILES_STRIP_CAP, filesMoreKey, type ChangedFile, type FilesRowFields } from './layout';
 import { BUBBLE_THUMB_MAX_PX, Delta, ImageTile, fileGlyph } from './media';
@@ -277,9 +277,9 @@ export const ThinkingRow = memo(function ThinkingRow(props: { readonly item: Thi
 
 // ── Folds ────────────────────────────────────────────────────────────────────────────────
 
-/** What an interrupted or failed turn adds to its Worked row. */
-function outcomeWords(end: TurnEndItem): string {
-    return end.outcome === 'interrupted' ? ' · stopped' : end.outcome === 'error' ? ' · ended in an error' : '';
+/** What an interrupted or failed turn adds to its Worked row, after `separator`. */
+function outcomeWords(end: TurnEndItem, separator = ' · '): string {
+    return end.outcome === 'interrupted' ? `${separator}stopped` : end.outcome === 'error' ? `${separator}ended in an error` : '';
 }
 
 /** "Worked 9m · 14 steps", and what an interrupted or failed turn adds to it. Never "0 steps". */
@@ -288,9 +288,20 @@ export function workedWords(end: TurnEndItem): { readonly lead: string; readonly
     return { lead: `Worked ${formatDuration(end.durationMs)}`, rest: `${steps}${outcomeWords(end)}` };
 }
 
-/** "Worked 6s": a turn's duration with no step count, for the line that holds nothing. */
-export function durationWords(end: TurnEndItem): string {
-    return `Worked ${formatDuration(end.durationMs)}${outcomeWords(end)}`;
+/**
+ * A quiet Worked line's words: "Worked 6s" for a turn with nothing to unfold, and "Worked 23s · 5
+ * steps" for the newest finished turn's summary at its end, which says its `steps` (nothing when
+ * there are none, so never "0 steps"), and then what an interrupted or failed turn adds.
+ */
+export function durationWords(end: TurnEndItem, steps = 0): string {
+    const count = steps > 0 ? ` · ${plural(steps, 'step')}` : '';
+    return `Worked ${formatDuration(end.durationMs)}${count}${outcomeWords(end)}`;
+}
+
+/** The same line as a screen reader says it, in plain words: "Worked 23 seconds, 5 steps". */
+export function spokenDurationWords(end: TurnEndItem, steps = 0): string {
+    const count = steps > 0 ? `, ${plural(steps, 'step')}` : '';
+    return `Worked ${spokenDuration(end.durationMs)}${count}${outcomeWords(end, ', ')}`;
 }
 
 /**
@@ -307,7 +318,7 @@ export function earlierWords(steps: number, summaries: readonly string[], open =
 export interface FoldRowProps {
     /** The row's key: what stays under the finger when it is tapped (`holdRow`). */
     readonly rowKey: string;
-    /** The key its open state is kept under, which the newest turn's two handles share. */
+    /** The key its open state is kept under: its turn's (`worked:<turn>`), "N earlier steps" too. */
     readonly fold: string;
     readonly variant: 'worked' | 'earlier';
     readonly open: boolean;
@@ -319,9 +330,10 @@ export interface FoldRowProps {
 
 /**
  * A fold (§5.2 "Folds"): a button with `aria-expanded`, a chevron, the words and a rule to the
- * edge. Its open state is the list's, per fold, for the phone's session. The newest turn's "N
- * earlier steps" and its Worked row are one fold (`layout.ts`): a tap on either opens or closes
- * it, and the row tapped is the one held in place.
+ * edge. Its open state is the list's, per fold, for the phone's session. An earlier turn's Worked
+ * row, under its prompt, opens what it holds directly below it. The newest turn's only fold is "N
+ * earlier steps", kept under its turn's key, so it is still open when the turn becomes an earlier
+ * one (`layout.ts`). The row tapped is the one held in place.
  */
 export const FoldRow = memo(function FoldRow(props: FoldRowProps): ReactElement {
     const worked = props.variant === 'worked' && props.end !== null ? workedWords(props.end) : null;
@@ -354,14 +366,24 @@ export const FoldRow = memo(function FoldRow(props: FoldRowProps): ReactElement 
 });
 
 /**
- * A Worked row with nothing in it (`layout.ts`): a fold with nothing to open is not a fold, so the
- * turn says how long it took in a quiet line, with no chevron and no step count, and it is not a
- * button. Dimmer than a fold's words and never bold, so it does not read as one.
+ * A quiet Worked line (`layout.ts`), not a fold: no chevron, not a button, no `aria-expanded`.
+ * Dimmer than a fold's words and never bold, so it does not read as one. Two lines are drawn so:
+ *
+ *   - a turn with nothing to unfold says how long it took ("Worked 6s") where its fold would be;
+ *   - the newest finished turn sums itself up at its end, above its files: how long it took and,
+ *     when it has steps, how many ("Worked 23s · 5 steps"). Its steps open from "N earlier
+ *     steps", where they appear, not from here (the owner's report of 2026-12-05: a tap on this
+ *     line opened steps far above it, off screen).
+ *
+ * A screen reader hears it as plain words ("Worked 23 seconds, 5 steps"), not "23s".
  */
-export const DurationLine = memo(function DurationLine(props: { readonly end: TurnEndItem }): ReactElement {
+export const DurationLine = memo(function DurationLine(props: { readonly end: TurnEndItem; readonly steps: number }): ReactElement {
     return (
         <p data-chat-part="duration" className="m-0 flex min-h-[32px] w-full min-w-0 items-center gap-[7px]" style={{ fontSize: chatFont(13), color: chatStyle.dim }}>
-            <span className="shrink-0">{durationWords(props.end)}</span>
+            <span aria-hidden className="shrink-0">
+                {durationWords(props.end, props.steps)}
+            </span>
+            <span className="sr-only">{spokenDurationWords(props.end, props.steps)}</span>
             <span aria-hidden className="h-px min-w-[16px] flex-1" style={{ background: chatStyle.foldRule }} />
         </p>
     );

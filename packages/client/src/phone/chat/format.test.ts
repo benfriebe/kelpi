@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { baseName, fileKind, firstSentence, folderOf, formatDuration, formatRunTime, imageAlt, imageCaption, thumbBox } from './format';
+import { baseName, fileKind, firstSentence, folderOf, formatDuration, formatRunTime, imageAlt, imageCaption, spokenDuration, thumbBox } from './format';
 import { image } from './fixtures';
 
 describe('formatDuration', () => {
@@ -25,6 +25,20 @@ describe('formatDuration', () => {
         expect(formatRunTime(3_100)).toBe('3.1s');
         expect(formatRunTime(40)).toBe('0.0s');
         expect(formatRunTime(12_000)).toBe('12s');
+    });
+});
+
+describe('spokenDuration', () => {
+    it('says the same durations in words, for a screen reader', () => {
+        expect(spokenDuration(23_000)).toBe('23 seconds');
+        expect(spokenDuration(1_000)).toBe('1 second');
+        expect(spokenDuration(112_000)).toBe('1 minute 52 seconds');
+        expect(spokenDuration(360_000)).toBe('6 minutes');
+        expect(spokenDuration(12 * 60_000 + 30_000)).toBe('12 minutes');
+        expect(spokenDuration(65 * 60_000)).toBe('1 hour 5 minutes');
+        expect(spokenDuration(2 * 3_600_000)).toBe('2 hours');
+        expect(spokenDuration(400)).toBe('under 1 second');
+        expect(spokenDuration(Number.NaN)).toBe('0 seconds');
     });
 });
 

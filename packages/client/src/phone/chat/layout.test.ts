@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { ChatItem, ToolItem } from '@kelpi/core/transcript';
 
-import { claudeChatScene, codexChatScene, Conversation, diffOf, fileCardsScene, fileRef, longConversation, partsScene, permissionScene, readTurnScene, type ChatScene } from './fixtures';
+import { claudeChatScene, codexChatScene, Conversation, diffOf, fileCardsScene, fileRef, longConversation, partsScene, permissionScene, readTurnScene, readTurnThenScene, type ChatScene } from './fixtures';
 import { BRIEF_TOOL_ROWS, earlierFoldKey, foldsToReveal, layoutChat, workedFoldKey, type ChatRow } from './layout';
 
 const NONE: ReadonlyMap<string, boolean> = new Map();
@@ -29,7 +29,8 @@ function words(rows: readonly ChatRow[]): string[] {
             case 'fold':
                 return `fold ${row.variant}${row.open ? ' open' : ''}: ${String(row.steps)}`;
             case 'duration':
-                return 'duration';
+                // The quiet line; the newest turn's summary says its steps ("duration: 5 steps").
+                return `duration${row.steps > 0 ? `: ${String(row.steps)} ${row.steps === 1 ? 'step' : 'steps'}` : ''}`;
             case 'files':
                 return `files: ${row.files.map((file) => file.file.display).join(', ')}`;
             case 'pending':
@@ -122,7 +123,8 @@ describe('a finished earlier turn (§2.3)', () => {
     });
 
     it('opens to its steps as the rows they are anywhere, files as rows (04-file-cards, since the owner\'s report)', () => {
-        // The scene's opened turn is the newest, so its Worked row stays at its end (§5.3).
+        // The scene's opened turn is the newest: open by its state, "N earlier steps" heads what it
+        // holds, and its summary stays at its end, a line and not a fold.
         const scene = fileCardsScene();
         const rows = layout(scene.items, { folds: scene.initialOpen ?? NONE });
         expect(words(rows)).toEqual([
@@ -134,10 +136,11 @@ describe('a finished earlier turn (§2.3)', () => {
             'row: Edited rotation.js [open]',
             'row: Ran npm test',
             'text: The plan is in **doc',
-            'fold worked open: 6',
+            'duration: 6 steps',
             'files: docs/rotation.md, src/rotation.js'
         ]);
-        // Once a turn follows it, it is an earlier turn: the fold under the prompt, as the mockup draws it.
+        // Once a turn follows it, it is an earlier turn: the fold under the prompt, as the mockup
+        // draws it, still open, since its state is the turn's.
         const next = new Conversation(0, 'next');
         next.prompt('Thanks');
         const earlier = words(layout([...scene.items, ...next.items], { folds: scene.initialOpen ?? NONE }));
@@ -179,8 +182,13 @@ describe('the newest turn (§2.3, brief)', () => {
         turnWithTools(c, 'Go', 5, true);
         const turn = c.items[0]?.turn ?? '';
         const kept = layout(c.items, { folds: new Map([[earlierFoldKey(turn), true]]) });
-        expect(kept.filter((row) => row.kind === 'fold').map((row) => (row.kind === 'fold' ? `${row.variant}:${String(row.open)}` : ''))).toEqual(['earlier:true', 'worked:true']);
+        expect(kept.filter((row) => row.kind === 'fold').map((row) => (row.kind === 'fold' ? `${row.variant}:${String(row.open)}` : ''))).toEqual(['earlier:true']);
         expect(words(kept)).toEqual(words(layout(c.items, { folds: new Map([[workedFoldKey(turn), true]]) })));
+        expect(words(kept).slice(-2)).toEqual(['text: Reply to Go', 'duration: 5 steps']);
+        // And it follows the turn when the turn becomes an earlier one: its Worked row, open.
+        const next = new Conversation(0, 'next');
+        next.prompt('Thanks');
+        expect(words(layout([...c.items, ...next.items], { folds: new Map([[earlierFoldKey(turn), true]]) })).slice(0, 3)).toEqual(['you: Go', 'fold worked open: 5', 'row: Read file1.js']);
         // A tap since writes the turn's own key, which decides.
         const closed = layout(c.items, { folds: new Map([[earlierFoldKey(turn), true], [workedFoldKey(turn), false]]) });
         expect(words(closed)).toEqual(words(layout(c.items)));
@@ -192,8 +200,11 @@ describe('the newest turn (§2.3, brief)', () => {
         expect(words(layout(c.items))).toEqual(['you: Go', 'row: Read file1.js', 'row: Read file2.js', 'row: Read file3.js']);
     });
 
-    it('ends a finished newest turn with its Worked fold and files, as the mockup does', () => {
-        expect(words(layout(claudeChatScene().items)).slice(-9)).toEqual([
+    it('ends a finished newest turn with its summary, a quiet line and not a fold, then its files', () => {
+        const scene = claudeChatScene();
+        const turn = scene.items.find((item) => item.kind === 'prompt' && item.text.startsWith('grazingDays'))?.turn ?? '';
+        const rows = layout(scene.items);
+        expect(words(rows).slice(-9)).toEqual([
             'you: grazingDays should round down to whole days and stop at the residual. Fix it and run the tests.',
             'fold earlier: 2',
             'row: Edited grazing.test.js',
@@ -201,9 +212,16 @@ describe('the newest turn (§2.3, brief)', () => {
             'row: Edited grazing.js [open]',
             'row: Ran node --test test/grazing.test.js',
             'text: Fixed. `grazingDays`',
-            'fold worked: 5',
+            'duration: 5 steps',
             'files: src/grazing.js, test/grazing.test.js'
         ]);
+        // The summary keeps the turn's key and says the turn's step count; "N earlier steps" is the
+        // newest turn's only fold, open or closed.
+        expect(rows.at(-2)).toMatchObject({ kind: 'duration', key: workedFoldKey(turn), steps: 5 });
+        for (const folds of [NONE, new Map([[workedFoldKey(turn), true]])]) {
+            const newest = layout(scene.items, { folds }).filter((row) => row.kind === 'fold' && row.fold === workedFoldKey(turn));
+            expect(newest.map((row) => (row.kind === 'fold' ? row.variant : ''))).toEqual(['earlier']);
+        }
     });
 
     it('opens the newest Edit or Write of the newest turn, and no other (C3)', () => {
@@ -215,7 +233,7 @@ describe('the newest turn (§2.3, brief)', () => {
         expect(earlier.filter((row) => row.kind === 'tool' && row.item.summary === 'Edited map.js').map((row) => (row.kind === 'tool' ? row.defaultOpen : true))).toEqual([false]);
     });
 
-    it('opened by its Worked fold, draws the hidden steps where they belong and keeps both handles where they were', () => {
+    it('opened by "N earlier steps", draws the hidden steps right under it, and the summary stays at the end', () => {
         const scene = claudeChatScene();
         const turn = scene.items.find((item) => item.kind === 'prompt' && item.text.startsWith('grazingDays'))?.turn ?? '';
         const closed = words(layout(scene.items));
@@ -231,15 +249,15 @@ describe('the newest turn (§2.3, brief)', () => {
             'row: Edited grazing.js [open]',
             'row: Ran node --test test/grazing.test.js',
             'text: Fixed. `grazingDays`',
-            'fold worked open: 5',
+            'duration: 5 steps',
             'files: src/grazing.js, test/grazing.test.js'
         ]);
-        // The Worked row is second from the end, open or closed: nothing after it moves.
-        expect(closed.at(-2)).toBe('fold worked: 5');
-        expect(rows.at(-2)).toBe('fold worked open: 5');
+        // The summary is second from the end, open or closed, and the same line.
+        expect(closed.at(-2)).toBe('duration: 5 steps');
+        expect(rows.at(-2)).toBe('duration: 5 steps');
     });
 
-    it('is one fold with two handles: "N earlier steps" and Worked open and close the same steps, each drawn once', () => {
+    it('"N earlier steps" is its only fold: it opens and closes every hidden step, each drawn once, and the summary never changes', () => {
         const c = new Conversation();
         c.prompt('Go');
         c.thinking(2_000, 'Plan the reads.');
@@ -256,17 +274,19 @@ describe('the newest turn (§2.3, brief)', () => {
         const every = c.items.filter((item) => item.kind !== 'turn-end').map((item) => item.id);
         const open = layout(c.items, { folds: new Map([[workedFoldKey(turn), true]]) });
         expect(drawn(open)).toEqual(every);
-        // Both handles name the turn's one key, and both say it is open.
-        expect(handles(open)).toEqual([`earlier:${workedFoldKey(turn)}:true`, `worked:${workedFoldKey(turn)}:true`]);
+        // One handle, under the turn's key, open.
+        expect(handles(open)).toEqual([`earlier:${workedFoldKey(turn)}:true`]);
         const keys = open.map((row) => row.key);
         expect(new Set(keys).size).toBe(keys.length);
         // Closed, the same turn hides the first three reads, the thinking and the text between.
         const closed = layout(c.items, { folds: new Map([[workedFoldKey(turn), false]]) });
-        expect(words(closed)).toEqual(['you: Go', 'fold earlier: 3', 'row: Read file4.js', 'row: Read file5.js', 'row: Read file6.js', 'text: All read.', 'fold worked: 6']);
-        expect(handles(closed)).toEqual([`earlier:${workedFoldKey(turn)}:false`, `worked:${workedFoldKey(turn)}:false`]);
+        expect(words(closed)).toEqual(['you: Go', 'fold earlier: 3', 'row: Read file4.js', 'row: Read file5.js', 'row: Read file6.js', 'text: All read.', 'duration: 6 steps']);
+        expect(handles(closed)).toEqual([`earlier:${workedFoldKey(turn)}:false`]);
+        // The summary is the same row, prop for prop, either way.
+        expect(open.at(-1)).toStrictEqual(closed.at(-1));
     });
 
-    it('ends a finished turn with nothing hidden in the quiet line, not a fold (no "0 steps")', () => {
+    it('ends a finished turn with nothing hidden in the quiet line, not a fold, with its step count when it has steps (no "0 steps")', () => {
         // Nothing at all: a question and its answer.
         const qa = new Conversation();
         qa.prompt('Round the grazing days down');
@@ -286,8 +306,9 @@ describe('the newest turn (§2.3, brief)', () => {
         const turn = three.items[0]?.turn ?? '';
         for (const folds of [NONE, new Map([[workedFoldKey(turn), true]])]) {
             const rows = layout(three.items, { folds });
-            expect(words(rows)).toEqual(['you: Go', 'row: Read file1.js', 'row: Read file2.js', 'row: Read file3.js', 'text: Reply to Go', 'duration']);
+            expect(words(rows)).toEqual(['you: Go', 'row: Read file1.js', 'row: Read file2.js', 'row: Read file3.js', 'text: Reply to Go', 'duration: 3 steps']);
             expect(rows.at(-1)?.key).toBe(workedFoldKey(turn));
+            expect(rows.some((row) => row.kind === 'fold')).toBe(false);
         }
     });
 });
@@ -300,6 +321,7 @@ describe("a step looks the same whether a fold is open or not (the owner's repor
 
     const scenes: readonly (readonly [string, () => ChatScene])[] = [
         ['read-turn', readTurnScene],
+        ['read-turn-then', readTurnThenScene],
         ['01-claude-chat', claudeChatScene],
         ['04-file-cards', fileCardsScene],
         ['06-permission-tray', permissionScene],
@@ -335,7 +357,7 @@ describe("a step looks the same whether a fold is open or not (the owner's repor
         });
     }
 
-    it('read-turn: both handles of the newest turn open the same four steps above the three that showed', () => {
+    it('read-turn: "N earlier steps" opens the four steps above the three that showed, and the summary stays a line', () => {
         const scene = readTurnScene();
         const turn = scene.items[0]?.turn ?? '';
         expect(words(layout(scene.items))).toEqual([
@@ -346,7 +368,7 @@ describe("a step looks the same whether a fold is open or not (the owner's repor
             'row: Read backup.sh',
             'thinking',
             'text: paddock-planner work',
-            'fold worked: 7'
+            'duration: 7 steps'
         ]);
         const opened = layout(scene.items, { folds: new Map([[workedFoldKey(turn), true]]) });
         expect(words(opened)).toEqual([
@@ -361,9 +383,32 @@ describe("a step looks the same whether a fold is open or not (the owner's repor
             'row: Read backup.sh',
             'thinking',
             'text: paddock-planner work',
-            'fold worked open: 7'
+            'duration: 7 steps'
         ]);
         expect(opened.filter((row) => row.kind === 'tool').every((row) => !('style' in row))).toBe(true);
+    });
+
+    it('read-turn-then: once a turn follows it, its Worked row under the prompt is the toggle, unchanged, and the newest turn ends in its summary', () => {
+        const scene = readTurnThenScene();
+        const turn = scene.items[0]?.turn ?? '';
+        const rows = layout(scene.items);
+        expect(words(rows)).toEqual([
+            'you: What is paddock-planner for? Two lines, and only read.',
+            'fold worked: 7',
+            'text: paddock-planner work',
+            'you: Which script runs every night?',
+            'row: Read backup.sh',
+            'text: scripts/backup.sh, a',
+            'duration: 1 step'
+        ]);
+        expect(rows[1]).toMatchObject({ kind: 'fold', key: workedFoldKey(turn), fold: workedFoldKey(turn), variant: 'worked', open: false });
+        // Opened, every step follows it, directly below it.
+        expect(words(layout(scene.items, { folds: new Map([[workedFoldKey(turn), true]]) })).slice(0, 4)).toEqual([
+            'you: What is paddock-planner for? Two lines, and only read.',
+            'fold worked open: 7',
+            'row: List tracked files in the repo',
+            'row: Read README.md'
+        ]);
     });
 });
 

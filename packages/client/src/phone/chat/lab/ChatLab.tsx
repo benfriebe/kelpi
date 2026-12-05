@@ -10,7 +10,10 @@
  *                                         04-file-cards, 06-permission-tray, 08-codex-chat (the
  *                                         mockups'), parts (one of every part), long (5,000 items),
  *                                         read-turn (a turn that only read: its steps must look
- *                                         the same with its fold open or closed)
+ *                                         the same with its fold open or closed; it ends in its
+ *                                         summary, which is no fold), read-turn-then (the same
+ *                                         turn once a short one follows: its Worked toggle under
+ *                                         its prompt)
  *   &theme=light | &theme=dark            the chrome preset (dark by default, as the mockups)
  *   &size=18                              the Chat text size in px (§5.6; 15 by default)
  *   &count=20000                          the long scene's length

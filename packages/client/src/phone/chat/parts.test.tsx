@@ -5,7 +5,7 @@ import { ChatActionsProvider } from './actions';
 import { fixedClock, ChatClockProvider } from './clock';
 import { Conversation, createdDiff, diffOf, fileRef, image } from './fixtures';
 import { Delta, ImageTile } from './media';
-import { durationWords, earlierWords, NoticeRow, PromptBubble, SendingBubble, ThinkingRow, workedWords } from './parts';
+import { DurationLine, durationWords, earlierWords, NoticeRow, PromptBubble, SendingBubble, spokenDurationWords, ThinkingRow, workedWords } from './parts';
 import { ToolRow } from './ToolRow';
 import { viewerOpenLine } from '../viewer/PhoneFileViewer';
 import { rememberUpload, resetRememberedUploads } from '../attach/kinds';
@@ -25,6 +25,28 @@ describe('the folds\' words (§2.3)', () => {
         expect(workedWords(c.end(6_000, 0))).toEqual({ lead: 'Worked 6s', rest: '' });
         expect(durationWords(c.end(6_000, 0))).toBe('Worked 6s');
         expect(durationWords(c.end(25_000, 2, [], 'interrupted'))).toBe('Worked 25s · stopped');
+    });
+
+    it("sums up the newest turn in its quiet line: how long and how many steps, never \"0 steps\", and in words for a screen reader", () => {
+        const c = new Conversation();
+        expect(durationWords(c.end(23_000, 5), 5)).toBe('Worked 23s · 5 steps');
+        expect(durationWords(c.end(6_000, 1), 1)).toBe('Worked 6s · 1 step');
+        expect(durationWords(c.end(6_000, 0), 0)).toBe('Worked 6s');
+        expect(durationWords(c.end(25_000, 2, [], 'interrupted'), 2)).toBe('Worked 25s · 2 steps · stopped');
+        expect(spokenDurationWords(c.end(23_000, 5), 5)).toBe('Worked 23 seconds, 5 steps');
+        expect(spokenDurationWords(c.end(112_000, 1), 1)).toBe('Worked 1 minute 52 seconds, 1 step');
+        expect(spokenDurationWords(c.end(6_000, 0))).toBe('Worked 6 seconds');
+        expect(spokenDurationWords(c.end(60_000, 2, [], 'error'), 2)).toBe('Worked 1 minute, 2 steps, ended in an error');
+    });
+
+    it('draws the quiet line as plain text: no button, no chevron, no aria-expanded, the spoken words for a screen reader', () => {
+        const c = new Conversation();
+        const view = render(<DurationLine end={c.end(23_000, 5)} steps={5} />);
+        const line = view.container.querySelector('[data-chat-part="duration"]') as HTMLElement;
+        expect(line.tagName).toBe('P');
+        expect(line.querySelector('button, [aria-expanded], svg')).toBeNull();
+        expect(line.querySelector('[aria-hidden="true"]')?.textContent).toBe('Worked 23s · 5 steps');
+        expect(line.querySelector('.sr-only')?.textContent).toBe('Worked 23 seconds, 5 steps');
     });
 
     it('names the earlier steps of the live turn', () => {

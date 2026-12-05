@@ -237,18 +237,30 @@ export function chatFlows(ctx, helpers) {
     /** Append records to the file, as the agent writes them. */
     const append = (file, lines) => fs.appendFileSync(file, `${lines.join('\n')}\n`);
 
-    /** Every turn's Worked row on screen, in order: its key, its kind (`fold` or the quiet `duration`), whether it is a button, its words. */
+    /**
+     * Every turn's Worked row on screen, in order: its key, its kind (`fold`, or the quiet
+     * `duration` line, which is also the newest finished turn's summary), whether it is a button,
+     * has `aria-expanded` or a chevron, the words it shows and the words a screen reader hears
+     * instead (the quiet line's `.sr-only`, "Worked 52 seconds, 6 steps").
+     */
     const readWorkedRows = async (view) =>
         JSON.parse(
             String(
                 await view.eval(
-                    `JSON.stringify(Array.from(document.querySelectorAll('[data-testid="phone-chat-list"] [data-row-key^="worked:"]')).map((row) => ({
-                        key: row.getAttribute('data-row-key'),
-                        kind: row.getAttribute('data-row-kind'),
-                        button: row.querySelector('button') !== null,
-                        open: row.querySelector('button[aria-expanded]')?.getAttribute('aria-expanded') ?? null,
-                        text: (row.textContent ?? '').trim()
-                    })))`
+                    `JSON.stringify(Array.from(document.querySelectorAll('[data-testid="phone-chat-list"] [data-row-key^="worked:"]')).map((row) => {
+                        const shown = row.cloneNode(true);
+                        for (const hidden of Array.from(shown.querySelectorAll('.sr-only'))) hidden.remove();
+                        return {
+                            key: row.getAttribute('data-row-key'),
+                            kind: row.getAttribute('data-row-kind'),
+                            button: row.querySelector('button, [role="button"]') !== null,
+                            expandable: row.querySelector('[aria-expanded]') !== null,
+                            chevron: row.querySelector('[data-glyph^="chevron"], svg') !== null,
+                            open: row.querySelector('button[aria-expanded]')?.getAttribute('aria-expanded') ?? null,
+                            text: (shown.textContent ?? '').trim(),
+                            spoken: row.querySelector('.sr-only')?.textContent ?? null
+                        };
+                    }))`
                 )
             )
         );
@@ -431,7 +443,7 @@ export function chatFlows(ctx, helpers) {
         {
             id: 'phone-chat',
             expect:
-                'An agent pane whose hooks named its transcript opens on the phone in CHAT (C1), with the header saying the agent and the transcript\'s title ("Claude · Round grazing days down") and the toggle on Chat. The window renders the newest turns; the pasted picture is a thumbnail loaded through `/transcript-assets/c/<credential>/…?size=thumb` (never the token); paging back loads the earlier turns down to "Start of the conversation" without moving the reader; a command\'s row opens on its first lines and Show all fetches the whole output with `transcript-item`; the agent\'s appends arrive live; a tap on the picture opens the image viewer with the full picture, and Back closes it into Chat. A turn that did no steps ends in a quiet "Worked 6s" line, not a fold, and nothing says "0 steps"; the newest turn\'s Worked fold, its "3 earlier steps" and an earlier turn\'s Worked fold each open and close in place, the tapped row moving 1 px or less on every frame, and the opened newest turn draws each of its six steps once above its Worked row, under its "3 earlier steps", which is the same fold: a tap on either opens and closes both, and open it says only "3 earlier steps". Every step row that showed before a handle is tapped keeps its glyph (a Read its file\'s kind), its height and its words after the fold opens and after it closes again, and none is ever a file card (the owner\'s report: opening Worked turned the steps above it into cards). A SYNTHETIC turn that merged 60 files through Bash (its `bashEditDiff`) and made three edits ends in a "Files changed" strip of three chips with their real lines (PLAN.md +14, grazing.js +3 −1, rotation.md new), no "+0" anywhere, and the 60 as one quieter chip, last, "60 files changed by commands", whose tap lists them in place and closes again, the chip moving 1 px or less on every frame. C6: while Chat shows the phone sends NO attach-pane and NO resize for the pane and the Mac\'s 150x40 grid holds; Terminal attaches it; after the phone takes size control the PTY is the phone\'s; and going back to Chat detaches it and puts the pane back at the Mac\'s 150x40 at once; once the phone has shown no terminal for the 2 s grace, size control itself is the Mac\'s again (the Mac client\'s last `size-control` names the Mac, so it has no take-back chip; terminal-surface.md §5.1). The choice is remembered per agent kind.',
+                'An agent pane whose hooks named its transcript opens on the phone in CHAT (C1), with the header saying the agent and the transcript\'s title ("Claude · Round grazing days down") and the toggle on Chat. The window renders the newest turns; the pasted picture is a thumbnail loaded through `/transcript-assets/c/<credential>/…?size=thumb` (never the token); paging back loads the earlier turns down to "Start of the conversation" without moving the reader; a command\'s row opens on its first lines and Show all fetches the whole output with `transcript-item`; the agent\'s appends arrive live; a tap on the picture opens the image viewer with the full picture, and Back closes it into Chat. A turn that did no steps ends in a quiet "Worked 6s" line, not a fold, and nothing says "0 steps". The finished newest turn ends in its summary, "Worked 52s · 6 steps", the same kind of quiet line: not a button, no chevron, no aria-expanded, heard as "Worked 52 seconds, 6 steps", and a tap on it opens and moves nothing (the owner\'s report: a tap on it opened steps far above it, off screen). "3 earlier steps" is the newest turn\'s only fold: it alone opens and closes the turn in place, its row moving 1 px or less on every frame, and opened it draws each of its six steps once right under it and says only "3 earlier steps", while the summary stays the same line. An earlier turn\'s Worked fold, under its prompt, still opens and closes in place. Every step row that showed before the fold is tapped keeps its glyph (a Read its file\'s kind), its height and its words after the fold opens and after it closes again, and none is ever a file card (the owner\'s report: opening Worked turned the steps above it into cards). A SYNTHETIC turn that merged 60 files through Bash (its `bashEditDiff`) and made three edits ends in a "Files changed" strip of three chips with their real lines (PLAN.md +14, grazing.js +3 −1, rotation.md new), no "+0" anywhere, and the 60 as one quieter chip, last, "60 files changed by commands", whose tap lists them in place and closes again, the chip moving 1 px or less on every frame. C6: while Chat shows the phone sends NO attach-pane and NO resize for the pane and the Mac\'s 150x40 grid holds; Terminal attaches it; after the phone takes size control the PTY is the phone\'s; and going back to Chat detaches it and puts the pane back at the Mac\'s 150x40 at once; once the phone has shown no terminal for the 2 s grace, size control itself is the Mac\'s again (the Mac client\'s last `size-control` names the Mac, so it has no take-back chip; terminal-surface.md §5.1). The choice is remembered per agent kind.',
             async run(recorder) {
                 const view = viewOf();
                 const fixtures = await loadChatFixtures(sandbox.root, repoRoot);
@@ -657,7 +669,7 @@ export function chatFlows(ctx, helpers) {
                     recorder.note(`the newest Worked row after the live turn: ${JSON.stringify(quiet)}`);
                     recorder.check(
                         'a turn that did no steps ends in a quiet "Worked 6s" line: not a button, no chevron, and nothing on screen says "0 steps"',
-                        quiet !== null && quiet.kind === 'duration' && quiet.button === false && quiet.text === 'Worked 6s' && !zeroSteps,
+                        quiet !== null && quiet.kind === 'duration' && quiet.button === false && !quiet.expandable && !quiet.chevron && quiet.text === 'Worked 6s' && !zeroSteps,
                         `row=${JSON.stringify(quiet)} "0 steps" on screen=${String(zeroSteps)}`
                     );
 
@@ -688,11 +700,52 @@ export function chatFlows(ctx, helpers) {
                     await sleep(500);
                     const worked = await readWorkedRows(view);
                     recorder.note(`Worked rows: ${JSON.stringify(worked)}`);
+                    // The newest turn's row under its key is its summary; the earlier turns' are folds.
                     const newest = worked.at(-1) ?? null;
-                    const earlierWorked = worked.filter((row) => row.kind === 'fold').at(-2) ?? null;
+                    const earlierWorked = worked.filter((row) => row.kind === 'fold' && row.key !== newest?.key).at(-1) ?? null;
+                    recorder.check(
+                        'the finished newest turn ends in its summary "Worked 52s · 6 steps": a quiet line, not a button, no chevron, no aria-expanded, heard as "Worked 52 seconds, 6 steps"',
+                        newest !== null &&
+                            newest.kind === 'duration' &&
+                            !newest.button &&
+                            !newest.expandable &&
+                            !newest.chevron &&
+                            newest.text === 'Worked 52s · 6 steps' &&
+                            newest.spoken === 'Worked 52 seconds, 6 steps',
+                        JSON.stringify(newest)
+                    );
+                    // A tap on the summary opens nothing and moves nothing.
+                    const rowKeys = async () => JSON.parse(String(await view.eval(`JSON.stringify(Array.from(document.querySelectorAll('[data-testid="phone-chat-list"] [data-row-key]')).map((row) => row.getAttribute('data-row-key')))`)));
+                    const summaryLine = `[data-testid="phone-chat-list"] [data-row-key=${JSON.stringify(newest?.key ?? '')}] [data-chat-part="duration"]`;
+                    const summaryTop = async () => Number(await view.eval(`document.querySelector(${JSON.stringify(summaryLine)})?.getBoundingClientRect().top ?? -1`));
+                    const earlierFold = '[data-testid="phone-chat-list"] [data-row-key^="earlier:"] button[data-chat-part="fold"]';
+                    await view.eval(`document.querySelector(${JSON.stringify(summaryLine)})?.scrollIntoView({ block: 'center' })`);
+                    await sleep(250);
+                    const summaryTap = { keysBefore: await rowKeys(), topBefore: await summaryTop(), tapped: false, keysAfter: [], topAfter: -1, earlierAfter: '' };
+                    if (newest !== null) {
+                        await view.tap(summaryLine);
+                        summaryTap.tapped = true;
+                    }
+                    await sleep(500);
+                    summaryTap.keysAfter = await rowKeys();
+                    summaryTap.topAfter = await summaryTop();
+                    summaryTap.earlierAfter = String(await view.eval(`document.querySelector(${JSON.stringify(earlierFold)})?.getAttribute('aria-expanded') ?? ''`));
+                    recorder.check(
+                        'a tap on the newest turn\'s summary opens nothing and moves nothing: the same rows, the line where it was, and "3 earlier steps" still closed',
+                        summaryTap.tapped &&
+                            JSON.stringify(summaryTap.keysAfter) === JSON.stringify(summaryTap.keysBefore) &&
+                            summaryTap.topBefore >= 0 &&
+                            Math.abs(summaryTap.topAfter - summaryTap.topBefore) <= 1 &&
+                            summaryTap.earlierAfter === 'false',
+                        `rows ${String(summaryTap.keysBefore.length)} then ${String(summaryTap.keysAfter.length)}, top ${String(summaryTap.topBefore)} then ${String(summaryTap.topAfter)}, "3 earlier steps" aria-expanded ${summaryTap.earlierAfter}`
+                    );
+                    // "3 earlier steps", the newest turn's only fold, alone opens and closes it.
+                    const earlierSteps = String(await view.eval(`document.querySelector('[data-testid="phone-chat-list"] [data-row-key^="earlier:"]')?.getAttribute('data-row-key') ?? ''`));
+                    const summaryNow = async () => (await readWorkedRows(view)).find((row) => row.key === newest?.key) ?? null;
                     const stepsClosed = newest === null ? [] : await readSteps(view, newest.key);
-                    const newestOpen = newest === null ? null : await tapFoldMeasured(view, newest.key, 'the newest turn\'s Worked fold to open');
-                    const stepsWorkedOpen = newest === null ? [] : await readSteps(view, newest.key);
+                    const stepsOpen = earlierSteps === '' ? null : await tapFoldMeasured(view, earlierSteps, '"3 earlier steps" to open');
+                    const stepsEarlierOpen = newest === null ? [] : await readSteps(view, newest.key);
+                    const summaryOpen = await summaryNow();
                     const openedTurn = JSON.parse(
                         String(
                             await view.eval(
@@ -715,73 +768,60 @@ export function chatFlows(ctx, helpers) {
                             )
                         )
                     );
-                    await recorder.shot(view, 'phone-chat-worked-open');
-                    const newestClose = newest === null ? null : await tapFoldMeasured(view, newest.key, 'the newest turn\'s Worked fold to close');
-                    const stepsWorkedClosed = newest === null ? [] : await readSteps(view, newest.key);
-                    recorder.note(`newest Worked fold: ${newestOpen === null ? 'none' : tapWords(newestOpen)}; ${newestClose === null ? 'none' : tapWords(newestClose)}; opened rows ${JSON.stringify(openedTurn)}`);
+                    await recorder.shot(view, 'phone-chat-earlier-steps-open');
+                    const stepsClose = earlierSteps === '' ? null : await tapFoldMeasured(view, earlierSteps, '"3 earlier steps" to close');
+                    const stepsEarlierClosed = newest === null ? [] : await readSteps(view, newest.key);
+                    const summaryClosed = await summaryNow();
+                    recorder.note(`"3 earlier steps": ${stepsOpen === null ? 'none' : tapWords(stepsOpen)}; ${stepsClose === null ? 'none' : tapWords(stepsClose)}; opened rows ${JSON.stringify(openedTurn)}`);
                     recorder.note(`the newest turn's steps on screen, closed: ${JSON.stringify(stepsClosed.map(({ key, glyph, height }) => ({ key, glyph, height })))}`);
-                    const workedOpenChange = stepsChanged(stepsClosed, stepsWorkedOpen);
-                    const workedCloseChange = stepsChanged(stepsClosed, stepsWorkedClosed);
+                    const earlierOpenChange = stepsChanged(stepsClosed, stepsEarlierOpen);
+                    const earlierCloseChange = stepsChanged(stepsClosed, stepsEarlierClosed);
                     recorder.check(
-                        'every step row that showed keeps its glyph, its height and its words when Worked opens, and again when it closes; none is a card, and a Read shows its file\'s kind',
+                        'every step row that showed keeps its glyph, its height and its words when "3 earlier steps" opens, and again when it closes; none is a card, and a Read shows its file\'s kind',
                         stepsClosed.length === 3 &&
                             stepsClosed.filter((step) => step.glyph === 'code').length === 1 &&
-                            workedOpenChange === null &&
-                            workedCloseChange === null &&
-                            stepsWorkedOpen.length === 6 &&
-                            JSON.stringify(stepsWorkedClosed) === JSON.stringify(stepsClosed),
-                        `closed ${String(stepsClosed.length)} [${stepsClosed.map((step) => `${String(step.glyph)} ${String(step.height)}px`).join(', ')}], opened ${String(stepsWorkedOpen.length)}: ${workedOpenChange ?? 'unchanged'}; closed again ${String(stepsWorkedClosed.length)}: ${workedCloseChange ?? 'unchanged'}`
+                            earlierOpenChange === null &&
+                            earlierCloseChange === null &&
+                            stepsEarlierOpen.length === 6 &&
+                            JSON.stringify(stepsEarlierClosed) === JSON.stringify(stepsClosed),
+                        `closed ${String(stepsClosed.length)} [${stepsClosed.map((step) => `${String(step.glyph)} ${String(step.height)}px`).join(', ')}], opened ${String(stepsEarlierOpen.length)}: ${earlierOpenChange ?? 'unchanged'}; closed again ${String(stepsEarlierClosed.length)}: ${earlierCloseChange ?? 'unchanged'}`
                     );
                     recorder.check(
-                        'the newest turn\'s Worked fold opens and closes in place: its row moves 1 px or less on every frame, both ways',
-                        newest?.kind === 'fold' && newestOpen !== null && newestClose !== null && heldInPlace(newestOpen) && heldInPlace(newestClose),
-                        newestOpen === null || newestClose === null ? `no fold: ${JSON.stringify(newest)}` : `${tapWords(newestOpen)}; ${tapWords(newestClose)}`
+                        '"3 earlier steps" alone opens and closes the newest turn in place: its row, the one tapped, moves 1 px or less on every frame, both ways',
+                        stepsOpen !== null && stepsClose !== null && heldInPlace(stepsOpen) && heldInPlace(stepsClose),
+                        stepsOpen === null || stepsClose === null ? `no "earlier steps" fold: ${JSON.stringify(worked)}` : `${tapWords(stepsOpen)}; ${tapWords(stepsClose)}`
                     );
                     recorder.check(
-                        'opened, the newest turn draws its six steps above its Worked row, each once, under its "3 earlier steps", which opened with it and names no steps',
+                        'opened, the newest turn draws its six steps under "3 earlier steps", each once, and it says only "3 earlier steps"; its summary at the end is the same quiet line, open and closed, still not a button',
                         openedTurn.kinds.filter((kind) => kind === 'tool').length === 6 &&
-                            openedTurn.kinds.at(-1) === 'fold' &&
+                            openedTurn.kinds.at(-1) === 'duration' &&
                             openedTurn.kinds[1] === 'fold' &&
                             openedTurn.unique &&
                             openedTurn.earlier &&
                             openedTurn.earlierOpen === 'true' &&
-                            openedTurn.earlierText === '3 earlier steps',
-                        JSON.stringify(openedTurn)
-                    );
-                    const earlierSteps = String(await view.eval(`document.querySelector('[data-testid="phone-chat-list"] [data-row-key^="earlier:"]')?.getAttribute('data-row-key') ?? ''`));
-                    const workedExpanded = async () => String(await view.eval(`document.querySelector('[data-testid="phone-chat-list"] [data-row-key=${JSON.stringify(newest?.key ?? '')}] button[data-chat-part="fold"]')?.getAttribute('aria-expanded') ?? ''`));
-                    const stepsBefore = newest === null ? [] : await readSteps(view, newest.key);
-                    const stepsOpen = earlierSteps === '' ? null : await tapFoldMeasured(view, earlierSteps, '"3 earlier steps" to open');
-                    const workedWithOpen = await workedExpanded();
-                    const stepsEarlierOpen = newest === null ? [] : await readSteps(view, newest.key);
-                    const stepsClose = earlierSteps === '' ? null : await tapFoldMeasured(view, earlierSteps, '"3 earlier steps" to close');
-                    const workedWithClose = await workedExpanded();
-                    const stepsEarlierClosed = newest === null ? [] : await readSteps(view, newest.key);
-                    const earlierOpenChange = stepsChanged(stepsBefore, stepsEarlierOpen);
-                    const earlierCloseChange = stepsChanged(stepsBefore, stepsEarlierClosed);
-                    recorder.check(
-                        '"3 earlier steps" and Worked are one fold: opening the steps by "3 earlier steps" turns Worked\'s chevron down, closing them turns it back, and every step that showed keeps its glyph, height and words both ways',
-                        workedWithOpen === 'true' && workedWithClose === 'false' && stepsEarlierOpen.length === 6 && earlierOpenChange === null && earlierCloseChange === null && JSON.stringify(stepsEarlierClosed) === JSON.stringify(stepsBefore),
-                        `Worked aria-expanded: ${workedWithOpen} after opening, ${workedWithClose} after closing; steps opened: ${earlierOpenChange ?? 'unchanged'}; closed again: ${earlierCloseChange ?? 'unchanged'}`
-                    );
-                    recorder.note(`"N earlier steps": ${stepsOpen === null ? 'none' : tapWords(stepsOpen)}; ${stepsClose === null ? 'none' : tapWords(stepsClose)}`);
-                    recorder.check(
-                        'the newest turn\'s "3 earlier steps" opens and closes in place: its row moves 1 px or less on every frame',
-                        stepsOpen !== null && stepsClose !== null && heldInPlace(stepsOpen) && heldInPlace(stepsClose),
-                        stepsOpen === null || stepsClose === null ? 'no "earlier steps" fold' : `${tapWords(stepsOpen)}; ${tapWords(stepsClose)}`
+                            openedTurn.earlierText === '3 earlier steps' &&
+                            JSON.stringify(summaryOpen) === JSON.stringify(newest) &&
+                            JSON.stringify(summaryClosed) === JSON.stringify(newest),
+                        JSON.stringify({ openedTurn, summaryOpen, summaryClosed })
                     );
                     const earlierOpen = earlierWorked === null ? null : await tapFoldMeasured(view, earlierWorked.key, 'an earlier turn\'s Worked fold to open');
                     await recorder.shot(view, 'phone-chat-earlier-open');
                     const earlierClose = earlierWorked === null ? null : await tapFoldMeasured(view, earlierWorked.key, 'an earlier turn\'s Worked fold to close');
                     recorder.note(`earlier Worked fold (${String(earlierWorked?.text)}): ${earlierOpen === null ? 'none' : tapWords(earlierOpen)}; ${earlierClose === null ? 'none' : tapWords(earlierClose)}`);
                     recorder.check(
-                        'an earlier turn\'s Worked fold ("Now run the tests", its long output open inside) opens and closes in place: its row moves 1 px or less on every frame',
-                        earlierOpen !== null && earlierClose !== null && heldInPlace(earlierOpen) && heldInPlace(earlierClose),
+                        'an earlier turn\'s Worked fold ("Now run the tests", its long output open inside) is still a toggle under its prompt, and opens and closes in place: its row moves 1 px or less on every frame',
+                        earlierWorked !== null &&
+                            earlierWorked.button &&
+                            earlierWorked.expandable &&
+                            earlierOpen !== null &&
+                            earlierClose !== null &&
+                            heldInPlace(earlierOpen) &&
+                            heldInPlace(earlierClose),
                         earlierOpen === null || earlierClose === null ? `no earlier fold: ${JSON.stringify(worked)}` : `${tapWords(earlierOpen)}; ${tapWords(earlierClose)}`
                     );
                     recorder.artifact(
                         'phone-chat-folds.json',
-                        JSON.stringify({ quiet, worked, newestOpen, newestClose, openedTurn, stepsClosed, stepsWorkedOpen, stepsWorkedClosed, stepsOpen, stepsClose, workedWithOpen, workedWithClose, earlierOpen, earlierClose }, null, 2)
+                        JSON.stringify({ quiet, worked, summaryTap, openedTurn, summaryOpen, summaryClosed, stepsClosed, stepsEarlierOpen, stepsEarlierClosed, stepsOpen, stepsClose, earlierOpen, earlierClose }, null, 2)
                     );
 
                     // ── "Files changed" (the owner's report): a `git merge` through Bash changed 60 files, and three edits ──
@@ -2424,10 +2464,12 @@ export function chatFlows(ctx, helpers) {
                     const macMark = mac.messages().length;
 
                     // ── the doc's Read row, inside the turn's fold ─────────────────────────────
-                    const fold = '[data-testid="phone-chat-list"] [data-row-key^="worked:"] button[data-chat-part="fold"]';
+                    // The turn is the newest: its only fold is "5 earlier steps" (its Worked line at
+                    // the end is a summary, not a button).
+                    const fold = '[data-testid="phone-chat-list"] [data-row-key^="earlier:"] button[data-chat-part="fold"]';
                     /** A step's row by its summary, and what a tap on it does (`data-opens`: the file, or its diff). */
                     const rowFor = (summary, opens) => `[data-testid="phone-chat-list"] [data-chat-part="tool"] button[data-opens="${opens}"][aria-label^=${JSON.stringify(`${summary},`)}]`;
-                    await view.waitFor(`document.querySelector('${fold}') !== null`, { timeoutMs: 8000, label: "the turn's Worked fold" });
+                    await view.waitFor(`document.querySelector('${fold}') !== null`, { timeoutMs: 8000, label: 'the turn\'s "5 earlier steps"' });
                     await view.eval(`document.querySelector('${fold}')?.scrollIntoView({ block: 'center' })`);
                     await sleep(250);
                     await view.tap(fold);

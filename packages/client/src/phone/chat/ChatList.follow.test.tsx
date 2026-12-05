@@ -368,31 +368,34 @@ describe('the list cut from below: the dock under it grew (§5.5, a photo\'s chi
 });
 
 describe('a fold the person taps stays under the finger, opening and closing (§5.3)', () => {
-    it('the newest turn\'s Worked fold: its hidden steps open above it, each once, and it does not move', () => {
+    it('the newest turn\'s "N earlier steps", the reader at the end: its hidden steps open right under it, each once, and it does not move', () => {
         const c = workedConversation(4, 6);
         const { scroller } = list({ items: c.items });
-        const key = workedFoldKey(turnOf(c, 4));
+        const key = earlierFoldKey(turnOf(c, 4));
         expect(scroller.scrollTop).toBe(maxScroll(scroller));
-        expect(rowsOf(scroller).at(-1)?.getAttribute('data-row-key')).toBe(key);
+        // The turn ends in its summary, a line with nothing to tap in it.
+        const summary = rowsOf(scroller).at(-1);
+        expect(summary?.getAttribute('data-row-key')).toBe(workedFoldKey(turnOf(c, 4)));
+        expect(summary?.getAttribute('data-row-kind')).toBe('duration');
+        expect(summary?.querySelector('button, [aria-expanded]')).toBeNull();
         expect(tapMoves(scroller, key)).toBeLessThanOrEqual(1);
         expect(foldButton(scroller, key).getAttribute('aria-expanded')).toBe('true');
-        // Every step between the prompt and the Worked row, each once, under "N earlier steps" (open with it).
+        // Every step between the prompt and the summary, each once, under "N earlier steps".
         const keys = rowsOf(scroller).map((row) => row.getAttribute('data-row-key') ?? '');
         const turnRows = rowsOf(scroller).slice(keys.indexOf(c.items.find((item) => item.kind === 'prompt' && item.text === 'Check every paddock file')?.id ?? ''));
-        expect(turnRows.map((row) => row.getAttribute('data-row-kind'))).toEqual(['prompt', 'fold', 'tool', 'tool', 'tool', 'tool', 'tool', 'tool', 'text', 'fold']);
+        expect(turnRows.map((row) => row.getAttribute('data-row-kind'))).toEqual(['prompt', 'fold', 'tool', 'tool', 'tool', 'tool', 'tool', 'tool', 'text', 'duration']);
         expect(new Set(keys).size).toBe(keys.length);
-        expect(foldButton(scroller, earlierFoldKey(turnOf(c, 4))).getAttribute('aria-expanded')).toBe('true');
         expect(tapMoves(scroller, key)).toBeLessThanOrEqual(1);
         expect(foldButton(scroller, key).getAttribute('aria-expanded')).toBe('false');
         expect(keys).not.toEqual(rowsOf(scroller).map((row) => row.getAttribute('data-row-key')));
     });
 
-    it('the newest turn\'s Worked fold, when what opened above it is taller than its guess a frame later', () => {
+    it('the newest turn\'s "N earlier steps", when what opened under it is taller than its guess a frame later', () => {
         const observer = fakeResizeObserver();
         const c = workedConversation(4, 6);
         const { scroller } = list({ items: c.items });
         observer.report();
-        const key = workedFoldKey(turnOf(c, 4));
+        const key = earlierFoldKey(turnOf(c, 4));
         const shown = rowsOf(scroller).filter((row) => row.getAttribute('data-row-kind') === 'tool');
         const top = topOf(scroller, key);
         act(() => foldButton(scroller, key).click());
@@ -408,18 +411,18 @@ describe('a fold the person taps stays under the finger, opening and closing (§
         expect(scroller.querySelectorAll('[data-chat-part="file-card"]')).toHaveLength(0);
     });
 
-    it('the newest turn\'s Worked fold at the very end, when what opened above it is shorter than its guess a frame later', () => {
+    it('the newest turn\'s "N earlier steps" at the very end, when what opened under it is shorter than its guess a frame later', () => {
         const observer = fakeResizeObserver();
         const c = workedConversation(4, 6);
         const { scroller } = list({ items: c.items });
         observer.report();
-        const key = workedFoldKey(turnOf(c, 4));
+        const key = earlierFoldKey(turnOf(c, 4));
         expect(scroller.scrollTop).toBe(maxScroll(scroller));
         const top = topOf(scroller, key);
         act(() => foldButton(scroller, key).click());
         expect(Math.abs(topOf(scroller, key) - top)).toBeLessThanOrEqual(1);
-        // The three reads that opened are 40 px, not the 100 they were held at. The list is 180 px
-        // shorter, and at its end the browser has already clamped the scroll by as much.
+        // The three reads that opened are 40 px, not the 100 they were held at: the list is 180 px
+        // shorter below the fold.
         const opened = c.items.filter((item) => item.kind === 'tool' && item.turn === turnOf(c, 4)).slice(0, 3);
         for (const item of opened) rowHeights.set(rowsOf(scroller).find((row) => row.getAttribute('data-row-key') === item.id) as Element, 40);
         observer.report();
@@ -437,22 +440,30 @@ describe('a fold the person taps stays under the finger, opening and closing (§
         expect(foldButton(scroller, key).getAttribute('aria-expanded')).toBe('false');
     });
 
-    it('the newest turn\'s two handles are one fold: opened by one and closed by the other, the row tapped never moves', () => {
+    it('the newest turn\'s summary is no handle: a tap on it opens nothing and moves nothing, and "N earlier steps" is the only fold', () => {
         const c = workedConversation(4, 6);
         const { scroller } = list({ items: c.items });
         const earlier = earlierFoldKey(turnOf(c, 4));
         const worked = workedFoldKey(turnOf(c, 4));
+        const keys = () => rowsOf(scroller).map((row) => row.getAttribute('data-row-key') ?? '');
+        const turnFolds = () =>
+            Array.from(scroller.querySelectorAll('[data-chat-part="fold"]'))
+                .map((fold) => fold.closest('[data-row-key]')?.getAttribute('data-row-key') ?? '')
+                .filter((key) => key === earlier || key === worked);
         readerScrollsTo(scroller, maxScroll(scroller) - 150);
-        // Open by "N earlier steps", close by Worked.
+        const before = keys();
+        const top = topOf(scroller, worked);
+        const line = rowsOf(scroller).find((row) => row.getAttribute('data-row-key') === worked)?.querySelector('[data-chat-part="duration"]') as HTMLElement;
+        act(() => fireEvent.click(line));
+        expect(keys()).toEqual(before);
+        expect(topOf(scroller, worked)).toBe(top);
+        expect(foldButton(scroller, earlier).getAttribute('aria-expanded')).toBe('false');
+        expect(turnFolds()).toEqual([earlier]);
+        // Opened by "N earlier steps", the summary is the same line where it was below what opened.
         expect(tapMoves(scroller, earlier)).toBeLessThanOrEqual(1);
-        expect([foldButton(scroller, earlier).getAttribute('aria-expanded'), foldButton(scroller, worked).getAttribute('aria-expanded')]).toEqual(['true', 'true']);
-        expect(tapMoves(scroller, worked)).toBeLessThanOrEqual(1);
-        expect([foldButton(scroller, earlier).getAttribute('aria-expanded'), foldButton(scroller, worked).getAttribute('aria-expanded')]).toEqual(['false', 'false']);
-        // Open by Worked, close by "N earlier steps".
-        expect(tapMoves(scroller, worked)).toBeLessThanOrEqual(1);
-        expect(foldButton(scroller, earlier).getAttribute('aria-expanded')).toBe('true');
-        expect(tapMoves(scroller, earlier)).toBeLessThanOrEqual(1);
-        expect(foldButton(scroller, worked).getAttribute('aria-expanded')).toBe('false');
+        expect(turnFolds()).toEqual([earlier]);
+        expect(keys().at(-1)).toBe(worked);
+        expect(rowsOf(scroller).at(-1)?.querySelector('button')).toBeNull();
     });
 
     it('an earlier turn\'s Worked fold: opening and closing, the reader mid-list', () => {

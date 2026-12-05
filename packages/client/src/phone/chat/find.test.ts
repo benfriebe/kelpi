@@ -123,9 +123,29 @@ describe('bringing a match on screen', () => {
         const first = c.tool({ tool: 'shell', name: 'Bash', summary: 'Ran step one' });
         for (let at = 0; at < 4; at += 1) c.tool({ tool: 'shell', name: 'Bash', summary: `Ran step ${String(at + 2)}` });
         const input = { items: c.items, pending: null, running: true, folds: new Map<string, boolean>() };
-        // The turn's one fold, which "N earlier steps" (and, once it finishes, Worked) opens.
+        // The turn's one fold, "N earlier steps", by its state (the turn's key).
         expect(foldsToReveal(input, first.id)).toEqual([workedFoldKey(first.turn)]);
         expect(rowKeyForItem(layoutChat({ ...input, folds: new Map([[workedFoldKey(first.turn), true]]) }), first.id)).toBe(first.id);
+    });
+
+    it("opens a finished newest turn's closed fold through its state: the step under \"N earlier steps\", the summary still a line", () => {
+        const c = new Conversation();
+        c.prompt('Run them all');
+        const first = c.tool({ tool: 'shell', name: 'Bash', summary: 'Ran step one' });
+        for (let at = 0; at < 4; at += 1) c.tool({ tool: 'shell', name: 'Bash', summary: `Ran step ${String(at + 2)}` });
+        c.text('All ran.', '<p>All ran.</p>');
+        c.end(10_000, 5);
+        const input = { items: c.items, pending: null, running: false, folds: new Map<string, boolean>() };
+        expect(rowKeyForItem(layoutChat(input), first.id)).toBeNull();
+        const folds = foldsToReveal(input, first.id);
+        expect(folds).toEqual([workedFoldKey(first.turn)]);
+        const rows = layoutChat({ ...input, folds: new Map((folds ?? []).map((key) => [key, true])) });
+        const keys = rows.map((row) => row.key);
+        expect(rowKeyForItem(rows, first.id)).toBe(first.id);
+        // Right under the fold that holds it, which says it is open; the summary is no fold.
+        expect(keys.indexOf(first.id)).toBe(keys.indexOf(earlierFoldKey(first.turn)) + 1);
+        expect(rows.find((row) => row.key === earlierFoldKey(first.turn))).toMatchObject({ kind: 'fold', open: true });
+        expect(rows.find((row) => row.key === workedFoldKey(first.turn))).toMatchObject({ kind: 'duration', steps: 5 });
     });
 
     it('opens a fold a person closed, whatever an old "earlier" key says, and nothing when it is open already', () => {

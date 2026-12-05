@@ -14,24 +14,28 @@
  *              down and every step follows it in order.
  *   brief      the newest turn, live or just finished: the prompt, "N earlier steps: …" over all
  *              but the last three tool rows (§2.3, "+8 earlier steps"), those rows, the texts
- *              between them, and then either the working row (live, §5.3) or "Worked 1m 52s ·
- *              5 steps" with the files changed (finished, as the mockup's newest turn reads).
- *              "N earlier steps" and Worked are two handles on ONE fold, kept under `worked:<turn>`
- *              (so it is still open when the turn becomes an earlier one): a tap on either opens
- *              or closes the same steps, where they belong, under "N earlier steps" (which stays,
- *              chevron down, as the head of what it holds), and the Worked row stays at the turn's
- *              end with its chevron in step. No step is drawn twice. A fold opens and closes in
- *              place, then: the row a person taps never moves (§5.3, `keep-place.ts` holds it on
- *              screen while what it holds appears or goes around it).
+ *              between them, and then either the working row (live, §5.3) or, finished, its
+ *              summary "Worked 1m 52s · 5 steps" with the files changed under it (as the mockup's
+ *              newest turn reads). "N earlier steps" is the turn's ONLY fold: a tap opens or
+ *              closes the steps it holds right under it, where they belong (it stays, chevron
+ *              down, as the head of what it holds), so no step is drawn twice. Its state is kept
+ *              under the turn's key, `worked:<turn>`, so it is still open when the turn becomes
+ *              an earlier one. The summary is not a control (the owner's report of 2026-12-05: a
+ *              tap on it opened steps far above it, off screen): no chevron, not a button, no
+ *              `aria-expanded`, drawn as the quiet line below is, with the step count added when
+ *              the turn has steps. A fold opens and closes in place: the row a person taps never
+ *              moves (§5.3, `keep-place.ts` holds it on screen while what it holds appears or
+ *              goes around it).
  *
  * A step is drawn the same whether any fold is open or not (the owner's report of 2026-12-05:
  * opening Worked turned the steps above it into cards). Opening a fold only adds the steps it
  * held; the rows already on screen keep their look, their size and their order.
  *
  * A fold with nothing in it is not a fold. A turn with nothing to unfold (no tool, no thinking,
- * no text before its reply), and a newest turn with nothing hidden (three tools or fewer), says
- * how long it took in a quiet line where its Worked row would be ("Worked 6s"): no chevron, no
- * button, and no step count, so never "0 steps".
+ * no text before its reply) says how long it took in a quiet line where its Worked row would be
+ * ("Worked 6s"): no chevron, no button, and no step count, so never "0 steps". A newest turn with
+ * nothing hidden (three tools or fewer) has no "N earlier steps", and its summary is that same
+ * quiet line, with its step count when it has steps ("Worked 6s · 2 steps", never "0 steps").
  *
  * Prompts, notices and other agents' messages are never folded: they are what a person scans
  * for. A tool awaiting permission leaves its place and is drawn last as the pending card
@@ -99,9 +103,9 @@ export type ChatRow =
     | { readonly kind: 'notice'; readonly key: string; readonly item: NoticeItem }
     | {
           readonly kind: 'fold';
-          /** `worked:<turn>`, or `earlier:<turn>` for the newest turn's "N earlier steps". */
+          /** `worked:<turn>` for an earlier turn's Worked row, `earlier:<turn>` for the newest turn's "N earlier steps". */
           readonly key: string;
-          /** The key its open state is kept under: `worked:<turn>` for both (one fold, two handles). */
+          /** The key its open state is kept under: `worked:<turn>` for both, so it follows the turn. */
           readonly fold: string;
           readonly variant: 'worked' | 'earlier';
           readonly open: boolean;
@@ -111,8 +115,12 @@ export type ChatRow =
           /** earlier: the folded tools' summaries, for "2 earlier steps: read grazing.js, searched". */
           readonly summaries: readonly string[];
       }
-    /** A Worked row with nothing to open: "Worked 6s", quiet, under the fold's key (`worked:<turn>`). */
-    | { readonly kind: 'duration'; readonly key: string; readonly end: TurnEndItem }
+    /**
+     * A quiet Worked line, not a control, under the turn's key (`worked:<turn>`): "Worked 6s" for a
+     * turn with nothing to unfold, and the newest finished turn's summary at its end, which says
+     * its `steps` ("Worked 23s · 5 steps"; 0 says none).
+     */
+    | { readonly kind: 'duration'; readonly key: string; readonly end: TurnEndItem; readonly steps: number }
     | ({ readonly kind: 'files'; readonly key: string } & FilesRowFields)
     | { readonly kind: 'pending'; readonly key: string; readonly item: ToolItem }
     | {
@@ -135,7 +143,10 @@ export interface ChatLayoutInput {
     readonly folds: ReadonlyMap<string, boolean>;
 }
 
-/** A turn's fold: the key its open state is kept under, and its Worked row's key. */
+/**
+ * A turn's fold: the key its open state is kept under (an earlier turn's Worked row, the newest
+ * turn's "N earlier steps"), and the key of its Worked row or quiet Worked line.
+ */
 export function workedFoldKey(turn: string): string {
     return `worked:${turn}`;
 }
@@ -327,10 +338,10 @@ export function layoutChat(input: ChatLayoutInput): ChatRow[] {
     return rows;
 }
 
-/** A turn's Worked row: the fold over what it holds, or, holding nothing, the quiet line. */
+/** An earlier turn's Worked row: the fold over what it holds, or, holding nothing, the quiet line. */
 function workedRow(segment: Segment, end: TurnEndItem, holds: boolean, open: boolean): ChatRow {
     const key = workedFoldKey(segment.key);
-    if (!holds) return { kind: 'duration', key, end };
+    if (!holds) return { kind: 'duration', key, end, steps: 0 };
     return { kind: 'fold', key, fold: key, variant: 'worked', open, end, steps: end.steps, summaries: [] };
 }
 
@@ -382,11 +393,10 @@ function foldedTurn(
 /**
  * The newest turn: its last three tool rows under "N earlier steps", then the end or work.
  *
- * "N earlier steps" and, once the turn has finished, its Worked row are two handles on one fold
- * (`open`, kept under `worked:<turn>`): opened by either, the hidden steps are drawn where they
- * belong, under "N earlier steps" (which stays, the head of what it holds), and the Worked row
- * stays at the turn's end. So nothing is drawn twice, the row a person tapped is still where they
- * tapped it, and the other handle's chevron says the same.
+ * "N earlier steps" is its only fold (`open`, kept under `worked:<turn>`): opened, the hidden
+ * steps are drawn where they belong, right under it (it stays, the head of what it holds), so
+ * nothing is drawn twice and what opened is next to the row tapped. Finished, the turn ends in its
+ * summary, a quiet line that opens nothing, and the files it changed.
  */
 function briefTurn(segment: Segment, body: readonly ChatItem[], folds: ReadonlyMap<string, boolean>, open: boolean, rowOf: (item: ChatItem) => ChatRow | null): ChatRow[] {
     const rows: ChatRow[] = [];
@@ -400,8 +410,9 @@ function briefTurn(segment: Segment, body: readonly ChatItem[], folds: ReadonlyM
 
     body.forEach((item, index) => {
         if (item.kind === 'turn-end') {
-            // A finished newest turn ends in its Worked row and its files, where the turn ended.
-            rows.push(workedRow(segment, item, holds, opened));
+            // A finished newest turn ends in its summary and its files, where the turn ended. The
+            // summary is not a fold: what it would open is above it, and may be off screen.
+            rows.push({ kind: 'duration', key: workedFoldKey(segment.key), end: item, steps: item.steps });
             const files = filesRow(segment, item, body, folds);
             if (files !== null) rows.push(files);
             return;
@@ -443,8 +454,9 @@ export function rowKeyForItem(rows: readonly ChatRow[], itemID: string): string 
 
 /**
  * The folds that must be open for `itemID` to be drawn as a row of its own (Find in Chat, T8): none
- * when it already is, or its turn's one fold (`worked:<turn>`, which "N earlier steps" shares);
- * null when no fold holds it (a turn's end has no row of its own).
+ * when it already is, or its turn's one fold, by its state (`worked:<turn>`: an earlier turn's
+ * Worked row, the newest turn's "N earlier steps"); null when no fold holds it (a turn's end has
+ * no row of its own).
  */
 export function foldsToReveal(input: ChatLayoutInput, itemID: string): readonly string[] | null {
     if (rowKeyForItem(layoutChat(input), itemID) !== null) return [];

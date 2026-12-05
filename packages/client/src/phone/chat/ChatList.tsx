@@ -688,7 +688,7 @@ function ChatRowView(props: {
         case 'fold':
             return <FoldRow rowKey={row.key} fold={row.fold} variant={row.variant} open={row.open} end={row.end} steps={row.steps} summaries={row.summaries} onToggle={onToggle} />;
         case 'duration':
-            return <DurationLine end={row.end} />;
+            return <DurationLine end={row.end} steps={row.steps} />;
         case 'files': {
             const { kind: _kind, key, ...fields } = row;
             return <FilesStrip {...fields} rowKey={key} onToggle={onToggle} />;

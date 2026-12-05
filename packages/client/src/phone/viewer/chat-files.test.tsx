@@ -36,9 +36,13 @@ async function settle(rounds = 6): Promise<void> {
     }
 }
 
-/** The finished turn's first steps are folded: open "Worked 3m 10s · 6 steps". */
+/**
+ * The finished turn's first steps are folded: open them by "2 earlier steps", its only fold (its
+ * "Worked 3m 10s · 6 steps" at the end is a summary, not a button).
+ */
 function openFold(): void {
-    fireEvent.click(screen.getByRole('button', { name: /^Worked/ }));
+    expect(screen.queryByRole('button', { name: /^Worked/ })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: /^2 earlier steps/ }));
 }
 
 function host(): ViewerHost & { readonly opens: ViewerOpenRequest[] } {

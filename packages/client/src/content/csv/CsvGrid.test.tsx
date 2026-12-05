@@ -355,6 +355,52 @@ describe('paste and copy', () => {
     });
 });
 
+describe('a quiet status line (the phone file viewer)', () => {
+    async function mountQuiet(rows: string[][]) {
+        const api = createFakeCsvApi(rows);
+        const content = createFakeContentApi();
+        const draw = (goToRow?: { row: number; seq: number }) => (
+            <CsvPane paneID={PANE} csv={api} content={content} editing={false} focused visible phone viewportSize={SIZE} statusLine="quiet" goToRow={goToRow} />
+        );
+        const view = render(draw());
+        await settle(api);
+        return { api, go: (row: number, seq: number) => view.rerender(draw({ row, seq })) };
+    }
+
+    it('draws no desktop bar: no size, no Undo, Redo or Header, no Go to row field', async () => {
+        await mountQuiet(table(50));
+        expect(screen.queryByTestId(`csv-status-${PANE}`)).toBeNull();
+        expect(screen.queryByTestId(`csv-undo-${PANE}`)).toBeNull();
+        expect(screen.queryByTestId(`csv-redo-${PANE}`)).toBeNull();
+        expect(screen.queryByTestId(`csv-header-toggle-${PANE}`)).toBeNull();
+        expect(screen.queryByTestId(`csv-goto-${PANE}`)).toBeNull();
+        // The header-row flag is still published for the surface's own control.
+        expect(csvChromeFacts(PANE)?.headerRow).toBe(true);
+    });
+
+    it('goes to a row asked for from outside, once per request, and says only what needs saying', async () => {
+        const m = await mountQuiet(table(1000));
+        m.go(640, 1);
+        await settle(m.api);
+        expect(screen.getByTestId('csv-cell-640-0').textContent).toBe('r640c0');
+        // A row that is no row: the grid's own sentence, in a line drawn only for it.
+        m.go(0, 2);
+        await settle(m.api);
+        const status = screen.getByTestId(`csv-status-${PANE}`);
+        expect(status.getAttribute('data-quiet')).toBe('true');
+        expect(screen.getByTestId(`csv-status-notice-${PANE}`).textContent).toBe('Enter a row number from 1 to 999.');
+        expect(screen.queryByTestId(`csv-status-rows-${PANE}`)).toBeNull();
+    });
+
+    it("has no Go to row in the grid's own menu, whose field is not drawn", async () => {
+        await mountQuiet(table(10, 3));
+        fireEvent.contextMenu(screen.getByTestId('csv-cell-4-1'), { clientX: 40, clientY: 50 });
+        expect(screen.getByTestId('context-menu')).toBeTruthy();
+        expect(screen.queryByText('Go to row…')).toBeNull();
+        expect(screen.getByText('First row is the header')).toBeTruthy();
+    });
+});
+
 describe('the context menu', () => {
     it('inserts and deletes rows and columns at the right logical places', async () => {
         const m = await mount(table(10, 3));

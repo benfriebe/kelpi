@@ -145,13 +145,14 @@ export function buildWebManifest(): WebAppManifest {
             type: 'image/png',
             purpose: 'any'
         })),
-        // Photos shared from another app land in the worker, then in the composer of the agent
-        // pane the person picks (`share-target.ts`). The same no-query rule as `start_url`.
+        // Photos and files shared from another app (any type) land in the worker, then in the
+        // composer of the agent pane the person picks (`share-target.ts`). The same no-query rule
+        // as `start_url`.
         share_target: {
             action: SHARE_TARGET_PATH,
             method: 'POST',
             enctype: 'multipart/form-data',
-            params: { files: [{ name: SHARE_FIELD, accept: ['image/*'] }] }
+            params: { files: [{ name: SHARE_FIELD, accept: ['*/*'] }] }
         }
     };
 }

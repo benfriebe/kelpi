@@ -7,6 +7,7 @@ import { Conversation, createdDiff, fileRef, image } from './fixtures';
 import { Delta, ImageTile } from './media';
 import { durationWords, earlierWords, NoticeRow, PromptBubble, SendingBubble, ThinkingRow, workedWords } from './parts';
 import { ToolRow } from './ToolRow';
+import { rememberUpload, resetRememberedUploads } from '../attach/kinds';
 
 afterEach(cleanup);
 
@@ -79,6 +80,25 @@ describe('PromptBubble', () => {
         const c = new Conversation();
         const queued = c.prompt('and a test', { origin: 'queued', queued: 'waiting' });
         expect(render(<PromptBubble item={queued} agent="codex" />).container.textContent).toContain('Queued · Codex reads it at its next step');
+    });
+
+    it('draws the paths of files the phone uploaded as file chips, never as long paths (T9)', () => {
+        const tmp = '/var/folders/x1/abc/T/kelpi-phone-files';
+        const pdf = `${tmp}/0b1c2d3e-0000-4000-8000-000000000001/Gate survey.pdf`;
+        rememberUpload(pdf, { name: 'Gate survey.pdf', bytes: 48_213, mime: 'application/pdf' });
+        const c = new Conversation();
+        const prompt = c.prompt(`${pdf.replace(/ /g, '\\ ')} ${tmp}/0b1c2d3e-0000-4000-8000-000000000002/notes.txt Which gate is this?`);
+        const view = render(<PromptBubble item={prompt} agent="claude" />);
+        const chips = view.container.querySelectorAll('[data-chat-part="file-chip"]');
+        expect(Array.from(chips).map((chip) => [chip.getAttribute('aria-label'), chip.getAttribute('data-kind')])).toEqual([
+            ['File: Gate survey.pdf, 47 KB', 'pdf'],
+            ['File: notes.txt', 'text']
+        ]);
+        // The size is drawn by CSS from its attribute, so the bubble's text is what Find reads.
+        expect(chips[0]?.querySelector('[data-size]')?.getAttribute('data-size')).toBe('47 KB');
+        expect(view.container.textContent).toBe('Gate survey.pdfnotes.txtYou said: Which gate is this?');
+        expect(view.container.textContent).not.toContain('/var/folders');
+        resetRememberedUploads();
     });
 });
 
@@ -164,5 +184,24 @@ describe('SendingBubble with photos (§5.5)', () => {
         const view = render(<SendingBubble text="" phase="sent" photos={[{ thumb: 'data:image/jpeg;base64,AAAA', width: 400, height: 300 }]} />);
         expect(view.container.querySelector('p')).toBeNull();
         expect(view.container.textContent).toBe('Sent');
+    });
+
+    it('draws the files that went with it at once, with their names and sizes (T9)', () => {
+        const view = render(
+            <SendingBubble
+                text="Which gate is this?"
+                phase="sending"
+                photos={[{ thumb: 'data:image/jpeg;base64,AAAA', width: 400, height: 300 }]}
+                files={[
+                    { name: 'Gate survey.pdf', kind: 'pdf', bytes: 1_258_291 },
+                    { name: 'logs.zip', kind: 'archive', bytes: 2048 }
+                ]}
+            />
+        );
+        expect(view.container.querySelector('[data-chat-part="sending"]')?.getAttribute('data-files')).toBe('2');
+        expect(view.getByRole('img', { name: 'File: Gate survey.pdf, 1.2 MB' })).toBeTruthy();
+        expect(view.getByRole('img', { name: 'File: logs.zip, 2 KB' })).toBeTruthy();
+        expect(view.container.querySelectorAll('[data-chat-part="sending-photo"]')).toHaveLength(1);
+        expect(view.container.textContent).toContain('You said: Which gate is this?');
     });
 });

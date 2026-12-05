@@ -12,10 +12,11 @@
  * Keyed by host key and pane id (`origin/<pane>`, `phone:<id>/<pane>`), because a pane id is only
  * unique on its own host and the composer serves every host the phone can reach.
  *
- * Phase 2 (CHAT-VIEW.md §5.5): the record also holds the draft's photo attachments, each with its
- * path on the host once uploaded and a small thumbnail, so leaving the session or reloading the page
- * keeps the chips. A send that carries photos writes them down with its text, and a send that fails
- * puts them back with it. The prepared photos themselves are not here (`attach/photo-cache.ts`).
+ * Phase 2 (CHAT-VIEW.md §5.5, task T9): the record also holds the draft's attachments, photos and
+ * files, each with its path on the host once uploaded (a photo with a small thumbnail too), so
+ * leaving the session or reloading the page keeps the chips. A send that carries them writes them
+ * down with its text, and a send that fails puts them back with it. The bytes themselves are not
+ * here (`attach/photo-cache.ts`).
  *
  * One `localStorage` entry holds every pane's record, capped at `MAX_PANES` by last use, so the
  * drafts of panes closed long ago cannot grow without bound. Storage can be missing or full
@@ -42,12 +43,22 @@ export interface PaneNotice {
 }
 
 /**
- * A photo attached to a draft, as the draft remembers it (`attach/attachments.ts` holds the live
- * chip). `path` is where the host wrote it (`paste-image` with `type: false`), null until then.
+ * A photo or a file attached to a draft, as the draft remembers it (`attach/attachments.ts` holds
+ * the live chip). `path` is where the host wrote it (`paste-image` with `type: false` for a photo,
+ * `upload-file` for a file), null until then.
  */
 export interface StoredAttachment {
     readonly id: string;
+    /**
+     * `photo`: prepared on the phone (upright, scaled, no metadata) and uploaded as a JPEG; drawn
+     * as a thumbnail. `file`: uploaded unchanged; drawn as a file chip. A record from before files
+     * has no kind and is a photo.
+     */
+    readonly kind: 'photo' | 'file';
+    /** The name the file was picked or shared with ("Photo" for one without). */
     readonly name: string;
+    /** The type the phone said for a file (for its chip and the host); `image/jpeg` for a photo; may be ''. */
+    readonly mime: string;
     readonly path: string | null;
     readonly width: number;
     readonly height: number;
@@ -56,14 +67,14 @@ export interface StoredAttachment {
     readonly thumb: string;
 }
 
-/** Photos a draft may hold, and the largest thumbnail kept for one. */
+/** Attachments a draft may hold, photos and files together, and the largest thumbnail kept for one. */
 export const MAX_ATTACHMENTS = 10;
 export const MAX_THUMB_CHARS = 20_000;
 
 export interface PaneMemory {
     /** What is in the field, as the person left it. */
     readonly draft: string;
-    /** The photos attached to the draft, in the order they were added. */
+    /** The photos and files attached to the draft, in the order they were added. */
     readonly attachments: readonly StoredAttachment[];
     /**
      * Text handed to the host whose answer has not come back. Normally cleared within a round
@@ -71,7 +82,7 @@ export interface PaneMemory {
      * reached the pane.
      */
     readonly sending: string | null;
-    /** The photos that went with `sending`: they come back with its text when the send fails. */
+    /** The attachments that went with `sending`: they come back with its text when the send fails. */
     readonly sendingAttachments: readonly StoredAttachment[];
     /**
      * How the last send ended, when it ended badly and nobody has been told yet. The composer
@@ -114,9 +125,12 @@ function parseAttachment(value: unknown): StoredAttachment | null {
     if (typeof id !== 'string' || id === '') return null;
     const number = (field: unknown): number => (typeof field === 'number' && Number.isFinite(field) && field >= 0 ? field : 0);
     const thumb = typeof raw['thumb'] === 'string' && raw['thumb'].startsWith('data:image/') && raw['thumb'].length <= MAX_THUMB_CHARS ? raw['thumb'] : '';
+    const kind = raw['kind'] === 'file' ? 'file' : 'photo';
     return {
         id,
-        name: typeof raw['name'] === 'string' ? raw['name'] : 'Photo',
+        kind,
+        name: typeof raw['name'] === 'string' ? raw['name'] : kind === 'file' ? 'File' : 'Photo',
+        mime: typeof raw['mime'] === 'string' && raw['mime'].length <= 255 ? raw['mime'] : kind === 'photo' ? 'image/jpeg' : '',
         path: typeof raw['path'] === 'string' && raw['path'] !== '' ? raw['path'] : null,
         width: number(raw['width']),
         height: number(raw['height']),
@@ -155,11 +169,11 @@ function isEmpty(memory: PaneMemory): boolean {
 export interface ComposerMemory {
     get(key: string): PaneMemory;
     setDraft(key: string, draft: string): void;
-    /** The draft's photos as they stand (`attach/attachments.ts` writes on every change). */
+    /** The draft's attachments as they stand (`attach/attachments.ts` writes on every change). */
     setAttachments(key: string, attachments: readonly StoredAttachment[]): void;
     /**
-     * The text leaves the field for the host: written down as `sending`, with the photos that go
-     * with it, and the draft and its photos emptied.
+     * The text leaves the field for the host: written down as `sending`, with the attachments that go
+     * with it, and the draft and its attachments emptied.
      */
     beginSend(key: string, text: string, attachments?: readonly StoredAttachment[]): void;
     /**
@@ -169,7 +183,7 @@ export interface ComposerMemory {
     sendSucceeded(key: string, text: string, notice?: PaneNotice | null): void;
     /**
      * The host did not take it: `sending` cleared, the draft set to what goes back in the field,
-     * and the photos that went with it back in front of any attached since.
+     * and the attachments that went with it back in front of any attached since.
      */
     sendFailed(key: string, draft: string, notice?: PaneNotice | null): void;
     /** The pane's pending notice, removed: whoever takes it is the one who shows it. */

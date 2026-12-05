@@ -43,16 +43,16 @@ describe('the web app manifest', () => {
     });
 
     /**
-     * Phase 2 (CHAT-VIEW.md §5.5): Kelpi in Android's share sheet for photos. A POST of a
+     * Phase 2 (CHAT-VIEW.md §5.5, T9): Kelpi in Android's share sheet for photos and any file. A POST of a
      * multipart form is the only shape that carries files, and the worker takes it
      * (`share-target.ts`), on the worker's own origin and inside the manifest's scope.
      */
-    it('offers itself as a share target for images, by multipart POST to the worker', () => {
+    it('offers itself as a share target for any file, by multipart POST to the worker', () => {
         expect(buildWebManifest().share_target).toEqual({
             action: '/share-target',
             method: 'POST',
             enctype: 'multipart/form-data',
-            params: { files: [{ name: 'photos', accept: ['image/*'] }] }
+            params: { files: [{ name: 'photos', accept: ['*/*'] }] }
         });
     });
 

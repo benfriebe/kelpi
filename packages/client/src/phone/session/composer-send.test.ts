@@ -18,6 +18,7 @@ import {
     type DeliveryPhase,
     type DeliveryPorts
 } from './composer-send';
+import { isAgentImagePath } from '../attach/kinds';
 
 describe('what the composer shows', () => {
     it('names the pane kind in the placeholder', () => {
@@ -230,5 +231,56 @@ describe('a message with photos (CHAT-VIEW.md §5.5)', () => {
         expect(composerLayout('running', '', 0)).toBe('stop');
         expect(composerLayout('running', '', 1)).toBe('steer-or-queue');
         expect(composerLayout('idle', '', 2)).toBe('send');
+    });
+});
+
+describe('a message with files, alone or beside photos (T9)', () => {
+    const A = '/var/folders/x1/T/kelpi-clipboard-images/phone-aaa.jpg';
+    const B = '/var/folders/x1/T/kelpi-clipboard-images/phone-bbb.jpg';
+    const F = '/var/folders/x1/T/kelpi-phone-files/0b1c2d3e-0000-4000-8000-000000000001/Gate survey.pdf';
+    const T = '/var/folders/x1/T/kelpi-phone-files/0b1c2d3e-0000-4000-8000-000000000002/notes.txt';
+    const pasted = (path: string): string => path.replace(/ /g, '\\ ');
+
+    it("pastes each file's path exactly as a photo's, and waits for no picture when none went in", async () => {
+        const run = ports();
+        await expect(deliver('send', 'Read these', 'claude', run.ports, [F, T])).resolves.toEqual({ ok: true });
+        expect(run.calls).toEqual([`paste ${pasted(F)}`, `delay ${String(ENTER_DELAY_MS)}`, `paste  ${T}`, `delay ${String(ENTER_DELAY_MS)}`, 'paste  Read these', `delay ${String(ENTER_DELAY_MS)}`, 'key enter']);
+        expect(messageWithAttachments('Read these', [F, T])).toBe(`${pasted(F)} ${T} Read these`);
+    });
+
+    it("keeps the chips' order in a mix, and shows every picture before anything that is not one goes in after it", async () => {
+        const run = ports();
+        await expect(deliver('send', 'Which gate is this?', 'claude', run.ports, [A, F, B])).resolves.toEqual({ ok: true });
+        expect(run.calls).toEqual([
+            'count',
+            `paste ${A}`,
+            `delay ${String(ENTER_DELAY_MS)}`,
+            // The file's path waits for the picture before it, so the picture cannot land after it.
+            'settle 3+1',
+            `paste  ${pasted(F)}`,
+            `delay ${String(ENTER_DELAY_MS)}`,
+            `paste  ${B}`,
+            `delay ${String(ENTER_DELAY_MS)}`,
+            'settle 3+2',
+            'paste  Which gate is this?',
+            `delay ${String(ENTER_DELAY_MS)}`,
+            'key enter'
+        ]);
+        // A pane that attaches nothing receives every path, in that order, then the words.
+        expect(messageWithAttachments('Which gate is this?', [A, F, B])).toBe(`${A} ${pasted(F)} ${B} Which gate is this?`);
+    });
+
+    it('sends files with no words: the paths, then Enter, and waits only for a picture among them', async () => {
+        const run = ports();
+        await deliver('send', '', 'claude', run.ports, [F]);
+        expect(run.calls).toEqual([`paste ${pasted(F)}`, `delay ${String(ENTER_DELAY_MS)}`, 'key enter']);
+        const both = ports();
+        await deliver('send', '', 'claude', both.ports, [F, A]);
+        expect(both.calls).toEqual(['count', `paste ${pasted(F)}`, `delay ${String(ENTER_DELAY_MS)}`, `paste  ${A}`, 'settle 3+1', `delay ${String(ENTER_DELAY_MS)}`, 'key enter']);
+    });
+
+    it('waits only for what an agent attaches as a picture', () => {
+        for (const path of [A, '/t/x.png', '/t/x.JPEG', '/t/x.gif', '/t/x.webp']) expect(isAgentImagePath(path), path).toBe(true);
+        for (const path of [F, T, '/t/x.heic', '/t/x.svg', '/t/jpg', '/t/x.jpg.zip']) expect(isAgentImagePath(path), path).toBe(false);
     });
 });

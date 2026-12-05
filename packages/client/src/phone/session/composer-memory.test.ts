@@ -111,13 +111,25 @@ describe('putting text back', () => {
 });
 
 describe("a draft's photos (CHAT-VIEW.md §5.5)", () => {
-    const photo = (id: string, path: string | null = `/tmp/${id}.jpg`): StoredAttachment => ({ id, name: `${id}.jpg`, path, width: 1568, height: 1176, bytes: 420_000, thumb: 'data:image/jpeg;base64,AAAA' });
+    const photo = (id: string, path: string | null = `/tmp/${id}.jpg`): StoredAttachment => ({ id, kind: 'photo', name: `${id}.jpg`, mime: 'image/jpeg', path, width: 1568, height: 1176, bytes: 420_000, thumb: 'data:image/jpeg;base64,AAAA' });
 
     it('keeps each photo with its path and thumbnail across a reload', () => {
         const storage = createMemoryStorage();
         const key = composerKey('origin', 'pane-1');
         createComposerMemory({ storage }).setAttachments(key, [photo('a'), photo('b', null)]);
         expect(createComposerMemory({ storage }).get(key).attachments).toEqual([photo('a'), photo('b', null)]);
+    });
+
+    it('keeps a file beside the photos, by its name, type and size, and reads a record from before files as photos (T9)', () => {
+        const storage = createMemoryStorage();
+        const key = composerKey('origin', 'pane-1');
+        const pdf: StoredAttachment = { id: 'f', kind: 'file', name: 'Gate survey.pdf', mime: 'application/pdf', path: '/tmp/kelpi-phone-files/u/Gate survey.pdf', width: 0, height: 0, bytes: 48_213, thumb: '' };
+        createComposerMemory({ storage }).setAttachments(key, [photo('a'), pdf]);
+        expect(createComposerMemory({ storage }).get(key).attachments).toEqual([photo('a'), pdf]);
+
+        // Written by a Kelpi from before files: no kind and no type.
+        storage.setItem(COMPOSER_STORAGE_KEY, JSON.stringify({ [key]: { draft: '', attachments: [{ id: 'old', name: 'gate.jpg', path: '/tmp/gate.jpg', width: 4, height: 3, bytes: 9, thumb: '' }], at: 1 } }));
+        expect(createComposerMemory({ storage }).get(key).attachments).toEqual([{ id: 'old', kind: 'photo', name: 'gate.jpg', mime: 'image/jpeg', path: '/tmp/gate.jpg', width: 4, height: 3, bytes: 9, thumb: '' }]);
     });
 
     it('writes the photos down with a send, clears them on success, and puts them back on failure', () => {

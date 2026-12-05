@@ -1554,6 +1554,24 @@ export class CommandClient {
     }
 
     /**
+     * Phone T9 (socket-handlers.md §15.7a): a file the phone's composer attaches, written unchanged
+     * on the DAEMON's machine as `<tmp>/kelpi-phone-files/<uuid>/<safe name>`. Answers `{ok, path,
+     * name, bytes}` and types nothing: the composer pastes the path when the message is sent. A
+     * WS-only verb, so a daemon from before it answers `unknown command`.
+     */
+    uploadFile(input: { paneID: string; name: string; mime: string; data: string }, options?: SendOptions): Promise<CommandReply> {
+        return this.raw(
+            wirePayload('upload-file', {
+                pane_id: input.paneID,
+                name: input.name,
+                ...(input.mime === '' ? {} : { mime: input.mime }),
+                data: input.data
+            }),
+            options ?? {}
+        );
+    }
+
+    /**
      * TERM-040 (issue #51): paths dropped onto a terminal pane, typed bare. Its own verb
      * rather than `pane-send --bare` because a drop is text committed outside a keystroke,
      * which terminal-surface.md §8.2 / §12.4 mirror into sync siblings, whereas `pane send`

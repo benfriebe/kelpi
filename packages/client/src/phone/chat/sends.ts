@@ -20,6 +20,12 @@
  * placeholder in the text beside the image block), or names the photo's path where an agent did not
  * attach it; both are set aside when matching (`promptWords`), so the bubble still gives way.
  *
+ * A message with files (task T9) carries their names and sizes, so the bubble shows them as file
+ * chips at once. Its prompt in the transcript names each file's path on the host
+ * (`…/kelpi-phone-files/<uuid>/Gate\ survey.pdf`, as it was pasted): matching sets the paths aside,
+ * and the prompt's bubble draws them as file chips rather than long `/var/folders/…` paths
+ * (`promptParts`).
+ *
  * Matching is by text (trimmed, runs of white space as one), against a prompt the transcript
  * holds that no other bubble has taken and that was not there when the send began (the chat
  * notes the prompts it holds, `noteChatPrompts`), newest first, so "yes" sent twice is two
@@ -31,6 +37,8 @@
 import { useSyncExternalStore } from 'react';
 
 import type { ChatItem } from '@kelpi/core/transcript';
+
+import { attachFileKind, promptUploads, type AttachFileKind, type PromptUpload } from '../attach/kinds';
 
 /** §5.4: the transcript's prompt is matched within this long of the send. */
 export const SEND_MATCH_MS = 30_000;
@@ -44,11 +52,32 @@ export interface ChatSendPhoto {
     readonly height: number;
 }
 
+/** A file that went with a message (T9): its name, size and type, as the phone sent it. */
+export interface ChatSendFile {
+    readonly name: string;
+    readonly bytes: number;
+    readonly mime: string;
+}
+
+/** A file chip in a bubble: what it is called, its icon, and its size where known. */
+export interface ChatFileChip {
+    readonly name: string;
+    readonly kind: AttachFileKind;
+    readonly bytes: number | null;
+}
+
+/** A sent file as its chip. */
+export function sentFileChip(file: ChatSendFile): ChatFileChip {
+    return { name: file.name, kind: attachFileKind(file.name, file.mime), bytes: file.bytes };
+}
+
 export interface ChatSend {
     readonly id: number;
     readonly text: string;
     /** The photos that went ahead of the text, in order. */
     readonly photos: readonly ChatSendPhoto[];
+    /** The files that went ahead of the text, in order. */
+    readonly files: readonly ChatSendFile[];
     readonly phase: ChatSendPhase;
     /** When the host took it (epoch ms), or null while sending. */
     readonly sentAt: number | null;
@@ -75,9 +104,9 @@ function put(paneKey: string, next: readonly ChatSend[]): void {
 }
 
 /** A send started from the dock for this pane (`host/pane`): its bubble, "Sending…". */
-export function beginChatSend(paneKey: string, text: string, photos: readonly ChatSendPhoto[] = []): number {
+export function beginChatSend(paneKey: string, text: string, photos: readonly ChatSendPhoto[] = [], files: readonly ChatSendFile[] = []): number {
     nextID += 1;
-    const send: ChatSend = { id: nextID, text, photos, phase: 'sending', sentAt: null, matched: null, before: knownPrompts.get(paneKey) ?? new Set() };
+    const send: ChatSend = { id: nextID, text, photos, files, phase: 'sending', sentAt: null, matched: null, before: knownPrompts.get(paneKey) ?? new Set() };
     put(paneKey, [...(sends.get(paneKey) ?? EMPTY), send]);
     return send.id;
 }
@@ -111,34 +140,53 @@ function same(text: string): string {
     return text.trim().replace(/\s+/g, ' ');
 }
 
-/** What attaching photos puts in a prompt's words: `[Image #N]`, and an uploaded photo's path. */
+/** What attaching photos puts in a prompt's words: `[Image #N]`. */
 const IMAGE_PLACEHOLDER = /\[Image #\d+\]/g;
-const UPLOADED_PHOTO = /\S*kelpi-clipboard-images\/(?:phone|clipboard)-[0-9A-Za-z-]+\.(?:jpe?g|png)/g;
 
 /**
- * A prompt's words without what attaching photos put in them: the agents' `[Image #N]`
- * placeholders, and the path of a photo the phone uploaded (`kelpi-clipboard-images/phone-…`) where
- * an agent kept it as text.
+ * A prompt's words without what attaching puts in them: the agents' `[Image #N]` placeholders,
+ * the path of a photo the phone uploaded (`kelpi-clipboard-images/phone-…`) where an agent kept it
+ * as text, and the path of every file it uploaded (`kelpi-phone-files/<uuid>/<name>`).
  */
 export function promptWords(text: string): string {
-    return same(text.replace(IMAGE_PLACEHOLDER, ' ').replace(UPLOADED_PHOTO, ' '));
+    return same(promptUploads(text.replace(IMAGE_PLACEHOLDER, ' '), false).rest);
 }
 
-/**
- * A prompt's words as Chat draws them, and so as Find searches them and Copy all copies them:
- * with its pictures drawn, without what `promptWords` sets aside, its line breaks kept
- * (`promptWords` folds every run of white space, which matching wants and a bubble does not).
- */
-export function shownPromptText(item: { readonly text: string; readonly images: readonly unknown[] }): string {
-    if (item.images.length === 0) return item.text;
-    return item.text
-        .replace(IMAGE_PLACEHOLDER, ' ')
-        .replace(UPLOADED_PHOTO, ' ')
+/** Words with the gaps the set-aside parts left closed, their line breaks kept. */
+function tidyWords(text: string): string {
+    return text
         .split('\n')
         .map((line) => line.replace(/[ \t]+/g, ' ').trim())
         .join('\n')
         .replace(/\n{3,}/g, '\n\n')
         .trim();
+}
+
+/**
+ * A prompt as its bubble draws it (§5.5, T9): its pictures (the item's `images`, drawn by the
+ * bubble), the uploads it names as file chips, and its words without either. A photo's path is a
+ * chip only where the prompt has no pictures drawn (an agent kept it as text); where it has, the
+ * path is the picture and only leaves the words. A prompt that names no upload and has no picture
+ * is its text as it is.
+ */
+export function promptParts(item: { readonly text: string; readonly images: readonly unknown[] }): { readonly files: readonly PromptUpload[]; readonly words: string } {
+    const pictures = item.images.length > 0;
+    const { uploads, rest } = promptUploads(item.text, !pictures);
+    if (!pictures && uploads.length === 0) return { files: [], words: item.text };
+    return { files: uploads, words: tidyWords(pictures ? rest.replace(IMAGE_PLACEHOLDER, ' ') : rest) };
+}
+
+/**
+ * A prompt's words as Chat draws them, and so as Find searches them and Copy all copies them: with
+ * its pictures drawn, each file chip's name on a line of its own ahead of the words (the order the
+ * bubble draws them), without what `promptWords` sets aside, its line breaks kept (`promptWords`
+ * folds every run of white space, which matching wants and a bubble does not). A chip's size is
+ * drawn without being text, so it is not here either.
+ */
+export function shownPromptText(item: { readonly text: string; readonly images: readonly unknown[] }): string {
+    const { files, words } = promptParts(item);
+    if (files.length === 0) return words;
+    return [...files.map((file) => file.name), words].filter((part) => part !== '').join('\n');
 }
 
 /**
@@ -160,7 +208,7 @@ export function reconcileSends(current: readonly ChatSend[], items: readonly Cha
             for (let at = prompts.length - 1; at >= 0; at -= 1) {
                 const prompt = prompts[at] as Extract<ChatItem, { kind: 'prompt' }>;
                 if (taken.has(prompt.id) || entry.before.has(prompt.id)) continue;
-                if (entry.photos.length === 0 ? same(prompt.text) !== want : promptWords(prompt.text) !== want) continue;
+                if (entry.photos.length === 0 && entry.files.length === 0 ? same(prompt.text) !== want : promptWords(prompt.text) !== want) continue;
                 taken.add(prompt.id);
                 entry = { ...entry, matched: prompt.id, sentAt: entry.sentAt ?? now };
                 changed = true;

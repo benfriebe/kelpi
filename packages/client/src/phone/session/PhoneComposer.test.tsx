@@ -447,6 +447,7 @@ describe('what Queue says', () => {
 
 describe('photos (CHAT-VIEW.md §5.5)', () => {
     const PATH = (n: number): string => `/var/folders/x1/T/kelpi-clipboard-images/phone-${String(n)}.jpg`;
+    const FILE_PATH = (n: number, name: string): string => `/var/folders/x1/T/kelpi-phone-files/0b1c2d3e-0000-4000-8000-00000000000${String(n)}/${name}`;
     let made = 0;
 
     beforeEach(() => {
@@ -471,6 +472,7 @@ describe('photos (CHAT-VIEW.md §5.5)', () => {
      */
     function photoHost(h: ReturnType<typeof setup>, uploads: (payload: JsonObject) => Record<string, unknown> | Promise<Record<string, unknown>> | 'hang' = () => ({ ok: true })) {
         let uploaded = 0;
+        let files = 0;
         h.host.answer((payload) => {
             if (payload['command'] === 'paste-image') {
                 const answer = uploads(payload);
@@ -480,8 +482,18 @@ describe('photos (CHAT-VIEW.md §5.5)', () => {
                 }
                 return answer;
             }
+            // T9: a file goes in a folder of its own, under its own name.
+            if (payload['command'] === 'upload-file') {
+                const answer = uploads(payload);
+                if (answer !== undefined && typeof answer === 'object' && !(answer instanceof Promise) && answer['ok'] === true && answer['path'] === undefined) {
+                    files += 1;
+                    return { ok: true, pane_id: SESSION_PANE, path: FILE_PATH(files, String(payload['name'])), name: payload['name'], bytes: atob(String(payload['data'])).length };
+                }
+                return answer;
+            }
+            // The agent draws `[Image #N]` for each picture's path pasted; a file's path stays text.
             if (payload['command'] === 'pane-capture') {
-                const pasted = h.host.commands('pane-send').filter((sent) => String(sent['text']).trimStart().startsWith('/var/')).length;
+                const pasted = h.host.commands('pane-send').filter((sent) => /^\s*\/var\/.*\.jpg$/.test(String(sent['text']))).length;
                 return { ok: true, text: `> ${Array.from({ length: pasted }, (_, index) => `[Image #${String(index + 1)}]`).join(' ')}`, revision: 1 };
             }
             return { ok: true };
@@ -491,19 +503,43 @@ describe('photos (CHAT-VIEW.md §5.5)', () => {
     const pick = (...files: File[]): void => {
         fireEvent.change(screen.getByTestId('phone-composer-file'), { target: { files } });
     };
+    /** Files, as Android's file picker hands them to the `+`'s Files. */
+    const pickFiles = (...files: File[]): void => {
+        fireEvent.change(screen.getByTestId('phone-composer-any-file'), { target: { files } });
+    };
     const chips = (): string[] => screen.queryAllByTestId('phone-attach-chip').map((chip) => chip.getAttribute('data-state') ?? '');
     const sendButton = (): HTMLButtonElement => screen.getByTestId('phone-composer-send') as HTMLButtonElement;
 
-    it('offers + for Claude and Codex panes, opening the system photo picker, and none for a shell', () => {
+    it('offers + for Claude and Codex panes, a sheet of Photos or Files, and none for a shell', () => {
         setup({ agentKind: 'claude' });
-        expect(screen.getByTestId('phone-composer-attach').getAttribute('aria-label')).toBe('Attach photos');
-        const input = screen.getByTestId('phone-composer-file') as HTMLInputElement;
-        expect(input.type).toBe('file');
-        expect(input.accept).toBe('image/*');
-        expect(input.multiple).toBe(true);
-        const opened = vi.spyOn(input, 'click');
-        fireEvent.click(screen.getByTestId('phone-composer-attach'));
-        expect(opened).toHaveBeenCalledTimes(1);
+        const plus = screen.getByTestId('phone-composer-attach');
+        expect(plus.getAttribute('aria-label')).toBe('Attach photos or files');
+        const photos = screen.getByTestId('phone-composer-file') as HTMLInputElement;
+        expect([photos.type, photos.accept, photos.multiple]).toEqual(['file', 'image/*', true]);
+        // Files has no `accept`, so the system's file picker can choose anything.
+        const anything = screen.getByTestId('phone-composer-any-file') as HTMLInputElement;
+        expect([anything.type, anything.hasAttribute('accept'), anything.multiple]).toEqual(['file', false, true]);
+        const openedPhotos = vi.spyOn(photos, 'click');
+        const openedFiles = vi.spyOn(anything, 'click');
+
+        // The + opens the app's own sheet; nothing is picked yet.
+        expect(screen.queryByTestId('phone-attach-menu')).toBeNull();
+        fireEvent.click(plus);
+        expect(plus.getAttribute('aria-expanded')).toBe('true');
+        const options = (): HTMLElement[] => screen.getAllByTestId('phone-attach-menu-option');
+        expect(options().map((option) => [option.getAttribute('data-value'), option.getAttribute('data-label')])).toEqual([
+            ['photos', 'Photos'],
+            ['files', 'Files']
+        ]);
+        expect(openedPhotos).not.toHaveBeenCalled();
+        fireEvent.click(options()[0] as HTMLElement);
+        expect(openedPhotos).toHaveBeenCalledTimes(1);
+        expect(screen.queryByTestId('phone-attach-menu')).toBeNull();
+        fireEvent.click(plus);
+        fireEvent.click(options()[1] as HTMLElement);
+        expect(openedFiles).toHaveBeenCalledTimes(1);
+        expect(openedPhotos).toHaveBeenCalledTimes(1);
+        expect(screen.queryByTestId('phone-attach-menu')).toBeNull();
         cleanup();
         setup({ agentKind: 'codex' });
         expect(screen.queryByTestId('phone-composer-attach')).not.toBeNull();
@@ -511,6 +547,95 @@ describe('photos (CHAT-VIEW.md §5.5)', () => {
         setup({ agentKind: null });
         expect(screen.queryByTestId('phone-composer-attach')).toBeNull();
         expect(screen.queryByTestId('phone-composer-file')).toBeNull();
+        expect(screen.queryByTestId('phone-composer-any-file')).toBeNull();
+    });
+
+    it("lets the field go while the +'s sheet is up: the composer does not claim the focus the sheet took", () => {
+        const onFocusChange = vi.fn();
+        const h = setup({ agentKind: 'claude' }, { onFocusChange });
+        act(() => h.field().focus());
+        expect(onFocusChange).toHaveBeenLastCalledWith(true);
+        fireEvent.click(screen.getByTestId('phone-composer-attach'));
+        const sheet = screen.getByTestId('phone-attach-menu');
+        // Drawn over the whole screen, outside the dock.
+        expect(document.body.contains(sheet)).toBe(true);
+        expect(h.view.container.contains(sheet)).toBe(false);
+        expect(document.activeElement).not.toBe(h.field());
+        expect(onFocusChange).toHaveBeenLastCalledWith(false);
+        expect(onFocusChange.mock.calls.filter(([focused]) => focused === true)).toHaveLength(1);
+    });
+
+    it('uploads a file picked through Files unchanged with upload-file, shows a file chip, and sends its path then the words (T9)', async () => {
+        const onSendStart = vi.fn();
+        const h = setup({ agentKind: 'claude' }, { hostName: 'Studio', onSendStart });
+        photoHost(h);
+        pickFiles(new File(['%PDF-1.4 synthetic'], 'Gate survey.pdf', { type: 'application/pdf' }));
+        await waitFor(() => expect(chips()).toEqual(['uploaded']));
+        expect(h.host.commands('upload-file')).toEqual([{ command: 'upload-file', pane_id: SESSION_PANE, name: 'Gate survey.pdf', mime: 'application/pdf', data: btoa('%PDF-1.4 synthetic') }]);
+        expect(h.host.commands('paste-image')).toEqual([]);
+        const chip = screen.getByTestId('phone-attach-chip');
+        expect(chip.getAttribute('data-kind')).toBe('file');
+        expect(chip.querySelector('[data-testid="phone-attach-file-name"]')?.textContent).toBe('Gate survey.pdf');
+        expect(chip.querySelector('[data-testid="phone-attach-file-detail"]')?.textContent).toBe('PDF · 18 bytes');
+        expect(chip.querySelector('[data-file-kind]')?.getAttribute('data-file-kind')).toBe('pdf');
+        expect(screen.getByRole('button', { name: 'Remove Gate survey.pdf' })).toBeTruthy();
+        expect(screen.getByRole('img', { name: 'File 1 of 1, Gate survey.pdf, PDF, 18 bytes, uploaded' })).toBeTruthy();
+        expect(screen.getByTestId('phone-attach-hint').textContent).toBe('Sent to Studio · Claude gets the paths');
+        expect(h.memory.get(composerKey('origin', SESSION_PANE)).attachments).toMatchObject([{ kind: 'file', name: 'Gate survey.pdf', mime: 'application/pdf', path: FILE_PATH(1, 'Gate survey.pdf') }]);
+        expect(h.sends()).toEqual([]);
+
+        h.type('Which gate is this?');
+        fireEvent.click(sendButton());
+        await waitFor(() => expect(h.onSent).toHaveBeenCalledWith({ text: 'Which gate is this?', mode: 'send' }));
+        expect(h.sends()).toEqual([
+            { command: 'pane-send', target: SESSION_PANE, text: FILE_PATH(1, 'Gate\\ survey.pdf'), bare: true },
+            { command: 'pane-send', target: SESSION_PANE, text: ' Which gate is this?', bare: true },
+            { command: 'pane-send-key', target: SESSION_PANE, key: 'enter' }
+        ]);
+        // No picture went in, so nothing waited for one.
+        expect(h.host.commands('pane-capture')).toEqual([]);
+        expect(onSendStart).toHaveBeenCalledWith(
+            expect.objectContaining({ text: 'Which gate is this?', photos: [], files: [{ name: 'Gate survey.pdf', bytes: 18, mime: 'application/pdf', path: FILE_PATH(1, 'Gate survey.pdf') }] })
+        );
+        expect(chips()).toEqual([]);
+    });
+
+    it('sends a message with photos and files in the order they were attached, waiting for the pictures only', async () => {
+        const onSendStart = vi.fn();
+        const h = setup({ agentKind: 'claude' }, { onSendStart });
+        photoHost(h);
+        pick(photo('gate.jpg'));
+        await waitFor(() => expect(chips()).toEqual(['uploaded']));
+        // Through Files: a text file, then an image, which goes through the photo pipeline.
+        pickFiles(new File(['north gate opens left'], 'notes.txt', { type: 'text/plain' }), photo('sketch.jpg'));
+        await waitFor(() => expect(chips()).toEqual(['uploaded', 'uploaded', 'uploaded']));
+        expect(screen.getAllByTestId('phone-attach-chip').map((chip) => chip.getAttribute('data-kind'))).toEqual(['photo', 'file', 'photo']);
+        h.type('Which gate?');
+        fireEvent.click(sendButton());
+        await waitFor(() => expect(h.onSent).toHaveBeenCalled());
+        expect(h.sends().map((sent) => sent['text'] ?? sent['key'])).toEqual([PATH(1), ` ${FILE_PATH(1, 'notes.txt')}`, ` ${PATH(2)}`, ' Which gate?', 'enter']);
+        expect(onSendStart).toHaveBeenCalledWith(
+            expect.objectContaining({
+                photos: [expect.objectContaining({ path: PATH(1) }), expect.objectContaining({ path: PATH(2) })],
+                files: [{ name: 'notes.txt', bytes: 21, mime: 'text/plain', path: FILE_PATH(1, 'notes.txt') }]
+            })
+        );
+    });
+
+    it("says a file's failure in its own words, and holds the send until it is retried or removed", async () => {
+        let refuse = true;
+        const h = setup({ agentKind: 'claude' }, { hostName: 'Studio' });
+        photoHost(h, (payload) => (payload['command'] === 'upload-file' && refuse ? { ok: false, error: 'unknown command: upload-file' } : { ok: true }));
+        pickFiles(new File(['x'], 'notes.txt', { type: 'text/plain' }));
+        await waitFor(() => expect(chips()).toEqual(['failed']));
+        expect(screen.getByTestId('phone-attach-hint').textContent).toBe("A file didn't upload: This Mac runs a Kelpi from before file attachments. Update Kelpi on the Mac to send files.");
+        h.type('read it');
+        fireEvent.keyDown(h.field(), { key: 'Enter', metaKey: true });
+        expect(screen.getByTestId('phone-composer-notice').textContent).toBe('A file did not upload. Retry it or remove it first.');
+        expect(h.sends()).toEqual([]);
+        refuse = false;
+        fireEvent.click(screen.getByTestId('phone-attach-retry'));
+        await waitFor(() => expect(chips()).toEqual(['uploaded']));
     });
 
     it('uploads a picked photo at once with type false, shows its chip, and sends the path then the words', async () => {
@@ -636,7 +761,7 @@ describe('photos (CHAT-VIEW.md §5.5)', () => {
         const storage = createMemoryStorage();
         const memory = createComposerMemory({ storage });
         const key = composerKey('origin', SESSION_PANE);
-        memory.beginSend(key, 'which way?', [{ id: 'p1', name: 'gate.jpg', path: PATH(1), width: 1568, height: 1176, bytes: 4, thumb: 'data:image/jpeg;base64,AAAA' }]);
+        memory.beginSend(key, 'which way?', [{ id: 'p1', kind: 'photo', name: 'gate.jpg', mime: 'image/jpeg', path: PATH(1), width: 1568, height: 1176, bytes: 4, thumb: 'data:image/jpeg;base64,AAAA' }]);
         const h = setup({ agentKind: 'claude' }, { memory: createComposerMemory({ storage }) });
         expect(h.field().value).toBe('which way?');
         expect(chips()).toEqual(['uploaded']);

@@ -1,32 +1,54 @@
 /**
- * The photos attached to one pane's draft (CHAT-VIEW.md §5.5): the chips over the composer, each
- * prepared on the phone and uploaded at once, and what the draft remembers of them.
+ * The photos and files attached to one pane's draft (CHAT-VIEW.md §5.5, task T9): the chips over the
+ * composer, each made ready on the phone and uploaded at once, and what the draft remembers of them.
  *
- * A chip goes `preparing` (decoded, turned upright, scaled, re-encoded: `prepare.ts`), `queued`
+ * TWO KINDS, TWO ROUTES TO THE HOST.
+ *
+ *   - A **photo** is prepared on the phone (`prepare.ts`: turned upright, scaled to 1568 px,
+ *     re-encoded as JPEG, every byte of metadata gone) and uploaded with `paste-image`, which
+ *     writes `kelpi-clipboard-images/phone-<uuid>.jpg`. An agent attaches its pasted path as a
+ *     picture (`[Image #N]`).
+ *   - A **file** is uploaded unchanged with `upload-file`, which writes
+ *     `kelpi-phone-files/<uuid>/<its own name>`, so the agent sees a name that means something. Its
+ *     pasted path stays text in the prompt, and the agent reads the file.
+ *
+ * Which route a picked file takes is `add`'s `route`: `photo` (the `+`'s Photos, a pasted image)
+ * prepares every one as a photo, as before files; `any` (the `+`'s Files, a share from another app)
+ * prepares an image as a photo when it decodes, and uploads it as a file, unchanged, when it does
+ * not (a HEIC this browser cannot draw), and uploads anything else as a file.
+ *
+ * A chip goes `preparing` (made ready: a photo decoded and re-encoded, a file read), `queued`
  * (waiting for the upload before it, or for the composer to say which host), `uploading` (with
  * progress), then `uploaded` (the host wrote it and said where) or `failed` (with the reason, and
- * Retry while the prepared photo is still here). Send waits until every chip is `uploaded`.
+ * Retry while its bytes are still here). Send waits until every chip is `uploaded`.
  *
  * Kept per pane in the page, outside any component, as the composer's sends are: the person may
- * leave the session and come back while a photo uploads, and the shell adds photos shared from the
- * gallery (`share.ts`) to a pane whose composer is not on screen yet. Uploads go one at a time,
+ * leave the session and come back while something uploads, and the shell adds what was shared from
+ * another app (`share.ts`) to a pane whose composer is not on screen yet. Uploads go one at a time,
  * page wide: they share one link, and one at a time gives each chip honest progress.
  *
  * NEVER LOSE IT. Every change is written to the draft's record (`composer-memory.ts`): each
- * chip's id, size, thumbnail and, once it has one, its path on the host. A prepared photo waits in
- * cache storage (`photo-cache.ts`) until the host has it. A reload shows the uploaded chips as they
- * were and restarts the others from the cache; a chip whose photo is gone says so and offers Remove.
+ * chip's id, kind, name, size, thumbnail and, once it has one, its path on the host. The bytes
+ * wait in cache storage (`photo-cache.ts`) until the host has them. A reload shows the uploaded
+ * chips as they were and restarts the others from the cache; a chip whose bytes are gone says so
+ * and offers Remove.
  */
 
 import { useCallback, useSyncExternalStore } from 'react';
 
+import { UPLOAD_LIMITS, uploadMime } from '@kelpi/protocol';
+
 import { isOkReply, replyError, replyNumber, replyText } from '../../connection';
 import type { KelpiRuntime } from '../../state';
 import { MAX_ATTACHMENTS, type ComposerMemory, type StoredAttachment } from '../session/composer-memory';
+import { formatBytes, looksLikeImage, rememberUpload } from './kinds';
 import { browserPhotoCache, type PhotoCache } from './photo-cache';
-import { PhotoError, base64Bytes, browserGraphics, preparePhoto, type PreparedPhoto } from './prepare';
+import { PhotoError, base64Bytes, browserGraphics, bytesOf, preparePhoto, type PreparedPhoto } from './prepare';
 
 export type AttachmentState = 'preparing' | 'queued' | 'uploading' | 'uploaded' | 'failed';
+
+/** How picked files are taken: every one as a photo, or each by what it is (see the header). */
+export type AttachRoute = 'photo' | 'any';
 
 export interface Attachment extends StoredAttachment {
     readonly state: AttachmentState;
@@ -34,27 +56,40 @@ export interface Attachment extends StoredAttachment {
     readonly progress: number | null;
     /** Why it failed, in a sentence. */
     readonly error: string | null;
-    /** Retry can run: the prepared photo is still on the phone. */
+    /** Retry can run: the bytes are still on the phone. */
     readonly retryable: boolean;
 }
 
-/** How a photo reaches the pane's host. */
+/** A file's own name and type, for `upload-file`. */
+export interface UploadFileFacts {
+    readonly name: string;
+    readonly mime: string;
+}
+
+/** How an attachment reaches the pane's host. */
 export interface AttachmentUploader {
     connected(): boolean;
-    /** Upload a prepared JPEG; resolves with where the host wrote it, rejects with `UploadError`. */
-    upload(jpeg: Uint8Array, onProgress: (fraction: number | null) => void): Promise<{ readonly path: string; readonly bytes: number }>;
+    /**
+     * Upload bytes; resolves with where the host wrote them, rejects with `UploadError`. Without
+     * `file` they are a prepared photo (a JPEG, `paste-image`); with it, a file sent unchanged
+     * (`upload-file`) under that name.
+     */
+    upload(bytes: Uint8Array, onProgress: (fraction: number | null) => void, file?: UploadFileFacts): Promise<{ readonly path: string; readonly bytes: number }>;
 }
 
 export class UploadError extends Error {}
 
 export interface AttachmentDeps {
     readonly prepare: (file: Blob) => Promise<PreparedPhoto>;
+    /** A picked file's bytes, as they are. */
+    readonly read: (file: Blob) => Promise<Uint8Array>;
     readonly cache: PhotoCache;
     readonly newID: () => string;
 }
 
 const defaultDeps = (): AttachmentDeps => ({
     prepare: (file) => preparePhoto(file, browserGraphics()),
+    read: bytesOf,
     cache: browserPhotoCache(),
     newID: () => (typeof crypto !== 'undefined' && 'randomUUID' in crypto ? crypto.randomUUID() : `p${String(Date.now())}${Math.random().toString(36).slice(2)}`)
 });
@@ -65,14 +100,23 @@ const currentDeps = (): AttachmentDeps => {
     return deps;
 };
 
-/** Test seam: the pipeline, the cache and the ids. */
+/** Test seam: the pipeline, the reader, the cache and the ids. */
 export function setAttachmentDeps(next: Partial<AttachmentDeps> | null): void {
     deps = next === null ? null : { ...currentDeps(), ...next };
 }
 
 export const LOST_PHOTO = 'Kelpi closed before this photo was uploaded. Remove it and attach it again.';
+export const LOST_FILE = 'Kelpi closed before this file was uploaded. Remove it and attach it again.';
 export const NOT_CONNECTED = 'Not connected to the host.';
-export const TOO_MANY = `Up to ${String(MAX_ATTACHMENTS)} photos go in one message.`;
+export const TOO_MANY = `Up to ${String(MAX_ATTACHMENTS)} photos and files go in one message.`;
+/** The largest file the host takes (`upload-file`); a photo is made far smaller than this on the phone. */
+export const FILE_MAX_BYTES = UPLOAD_LIMITS.fileBytes;
+
+/** Why a file is not sent: it is bigger than the host takes. */
+export function tooLargeWords(bytes: number): string {
+    // A tenth of a megabyte, so a file just over never reads as the limit itself.
+    return `This file is ${(bytes / (1024 * 1024)).toFixed(1)} MB. Files up to ${formatBytes(FILE_MAX_BYTES)} can be sent.`;
+}
 
 /** Uploads go one at a time across the page. */
 let line: Promise<void> = Promise.resolve();
@@ -83,26 +127,36 @@ export interface AttachmentSet {
     subscribe(listener: () => void): () => void;
     /** The pane's host, from the composer (or the shell, for a share): starts what is queued. */
     bind(uploader: AttachmentUploader): void;
-    /** Photos picked, pasted or shared. Returns a notice when some did not fit. */
-    add(files: readonly Blob[]): string | null;
+    /**
+     * Photos or files picked, pasted or shared, taken by `route` (the header). Returns a notice
+     * when some did not fit.
+     */
+    add(files: readonly Blob[], route?: AttachRoute): string | null;
     remove(id: string): void;
     retry(id: string): void;
     /** Every chip is uploaded (true with none). */
     ready(): boolean;
-    /** For a send: the uploaded photos, and the chips cleared. Null while any is unfinished. */
+    /** For a send: the uploaded attachments, and the chips cleared. Null while any is unfinished. */
     take(): readonly StoredAttachment[] | null;
-    /** A send that failed: its photos back, ahead of any attached since. */
-    restore(photos: readonly StoredAttachment[]): void;
+    /** A send that failed: its attachments back, ahead of any attached since. */
+    restore(attachments: readonly StoredAttachment[]): void;
 }
 
 function fromStored(entry: StoredAttachment): Attachment {
+    if (entry.path !== null) rememberUpload(entry.path, { name: entry.name, bytes: entry.bytes, mime: entry.mime });
     return entry.path !== null
         ? { ...entry, state: 'uploaded', progress: 1, error: null, retryable: false }
         : { ...entry, state: 'queued', progress: null, error: null, retryable: true };
 }
 
 function toStored(entry: Attachment): StoredAttachment {
-    return { id: entry.id, name: entry.name, path: entry.path, width: entry.width, height: entry.height, bytes: entry.bytes, thumb: entry.thumb };
+    return { id: entry.id, kind: entry.kind, name: entry.name, mime: entry.mime, path: entry.path, width: entry.width, height: entry.height, bytes: entry.bytes, thumb: entry.thumb };
+}
+
+/** The name a picked file came with, or what to call it without one. */
+function pickedName(file: Blob, fallback: string): string {
+    const name = (file as { name?: unknown }).name;
+    return typeof name === 'string' && name !== '' ? name : fallback;
 }
 
 function createSet(key: string, memory: ComposerMemory): AttachmentSet {
@@ -116,7 +170,7 @@ function createSet(key: string, memory: ComposerMemory): AttachmentSet {
         for (const listener of [...listeners]) listener();
     };
     const persist = (): void => {
-        // A chip still being prepared has nothing worth keeping yet: its file is gone on a reload.
+        // A chip still being made ready has nothing worth keeping yet: its file is gone on a reload.
         memory.setAttachments(
             key,
             chips.filter((chip) => chip.state !== 'preparing').map(toStored)
@@ -129,6 +183,7 @@ function createSet(key: string, memory: ComposerMemory): AttachmentSet {
         emit();
     };
     const has = (id: string): boolean => chips.some((chip) => chip.id === id);
+    const chipOf = (id: string): Attachment | undefined => chips.find((chip) => chip.id === id);
 
     const upload = async (id: string): Promise<void> => {
         lined.delete(id);
@@ -137,20 +192,23 @@ function createSet(key: string, memory: ComposerMemory): AttachmentSet {
             patch(id, { state: 'failed', progress: null, error: NOT_CONNECTED, retryable: true });
             return;
         }
-        const jpeg = prepared.get(id) ?? (await currentDeps().cache.get(id));
-        if (!has(id)) return;
-        if (jpeg === null) {
-            patch(id, { state: 'failed', progress: null, error: LOST_PHOTO, retryable: false });
+        const bytes = prepared.get(id) ?? (await currentDeps().cache.get(id));
+        const chip = chipOf(id);
+        if (chip === undefined) return;
+        if (bytes === null) {
+            patch(id, { state: 'failed', progress: null, error: chip.kind === 'file' ? LOST_FILE : LOST_PHOTO, retryable: false });
             return;
         }
-        prepared.set(id, jpeg);
+        prepared.set(id, bytes);
         patch(id, { state: 'uploading', progress: 0, error: null });
         try {
-            const done = await uploader.upload(jpeg, (fraction) => {
-                if (chips.find((chip) => chip.id === id)?.state === 'uploading') patch(id, { progress: fraction });
-            });
+            const onProgress = (fraction: number | null): void => {
+                if (chipOf(id)?.state === 'uploading') patch(id, { progress: fraction });
+            };
+            const done = chip.kind === 'file' ? await uploader.upload(bytes, onProgress, { name: chip.name, mime: chip.mime }) : await uploader.upload(bytes, onProgress);
             prepared.delete(id);
             void currentDeps().cache.delete(id);
+            rememberUpload(done.path, { name: chip.name, bytes: done.bytes, mime: chip.mime });
             patch(id, { state: 'uploaded', progress: 1, path: done.path, bytes: done.bytes, error: null, retryable: false }, true);
         } catch (error) {
             const reason = error instanceof UploadError ? error.message : 'No answer from the host.';
@@ -168,6 +226,55 @@ function createSet(key: string, memory: ComposerMemory): AttachmentSet {
         for (const chip of chips) if (chip.state === 'queued') enqueue(chip.id);
     };
 
+    /** Bytes ready on the phone: kept in the cache until the host has them, and queued. */
+    const ready = async (id: string, bytes: Uint8Array, type: string, change: Partial<Attachment>): Promise<void> => {
+        if (!has(id)) return;
+        prepared.set(id, bytes);
+        await currentDeps().cache.put(id, bytes, type);
+        if (!has(id)) {
+            prepared.delete(id);
+            void currentDeps().cache.delete(id);
+            return;
+        }
+        patch(id, { state: 'queued', ...change }, true);
+        enqueue(id);
+    };
+
+    /** A file, sent as it is: read, and queued under its own name and type. */
+    const asFile = async (id: string, file: Blob): Promise<void> => {
+        const mime = uploadMime(file.type) ?? '';
+        patch(id, { kind: 'file', mime, width: 0, height: 0, thumb: '', bytes: file.size });
+        if (file.size > FILE_MAX_BYTES) {
+            patch(id, { state: 'failed', error: tooLargeWords(file.size), retryable: false });
+            return;
+        }
+        let bytes: Uint8Array;
+        try {
+            bytes = await currentDeps().read(file);
+        } catch {
+            patch(id, { state: 'failed', error: "This file couldn't be read on the phone.", retryable: false });
+            return;
+        }
+        await ready(id, bytes, mime, { bytes: bytes.length });
+    };
+
+    /** A photo, prepared; or, where `fallback`, a file when it will not prepare. */
+    const asPhoto = async (id: string, file: Blob, fallback: boolean): Promise<void> => {
+        let photo: PreparedPhoto;
+        try {
+            photo = await currentDeps().prepare(file);
+        } catch (error) {
+            if (!has(id)) return;
+            if (fallback) {
+                await asFile(id, file);
+                return;
+            }
+            patch(id, { state: 'failed', error: error instanceof PhotoError ? error.message : "This photo couldn't be read on the phone.", retryable: false });
+            return;
+        }
+        await ready(id, photo.jpeg, 'image/jpeg', { width: photo.width, height: photo.height, bytes: photo.jpeg.length, thumb: photo.thumb });
+    };
+
     return {
         key,
         list: () => chips,
@@ -181,32 +288,33 @@ function createSet(key: string, memory: ComposerMemory): AttachmentSet {
             uploader = next;
             startQueued();
         },
-        add: (files) => {
+        add: (files, route = 'photo') => {
             const room = MAX_ATTACHMENTS - chips.length;
             const taken = files.slice(0, Math.max(0, room));
             for (const file of taken) {
                 const id = currentDeps().newID();
-                const name = (file as { name?: unknown }).name;
+                const photo = route === 'photo' || looksLikeImage({ name: pickedName(file, ''), type: file.type });
                 chips = [
                     ...chips,
-                    { id, name: typeof name === 'string' && name !== '' ? name : 'Photo', path: null, width: 0, height: 0, bytes: 0, thumb: '', state: 'preparing', progress: null, error: null, retryable: false }
+                    {
+                        id,
+                        kind: photo ? 'photo' : 'file',
+                        name: pickedName(file, photo ? 'Photo' : 'File'),
+                        mime: photo ? 'image/jpeg' : (uploadMime(file.type) ?? ''),
+                        path: null,
+                        width: 0,
+                        height: 0,
+                        bytes: photo ? 0 : file.size,
+                        thumb: '',
+                        state: 'preparing',
+                        progress: null,
+                        error: null,
+                        retryable: false
+                    }
                 ];
-                void currentDeps()
-                    .prepare(file)
-                    .then(async (photo) => {
-                        if (!has(id)) return;
-                        prepared.set(id, photo.jpeg);
-                        await currentDeps().cache.put(id, photo.jpeg);
-                        if (!has(id)) {
-                            void currentDeps().cache.delete(id);
-                            return;
-                        }
-                        patch(id, { state: 'queued', width: photo.width, height: photo.height, bytes: photo.jpeg.length, thumb: photo.thumb }, true);
-                        enqueue(id);
-                    })
-                    .catch((error: unknown) => {
-                        patch(id, { state: 'failed', error: error instanceof PhotoError ? error.message : "This photo couldn't be read on the phone.", retryable: false });
-                    });
+                void (photo ? asPhoto(id, file, route === 'any') : asFile(id, file)).catch(() => {
+                    patch(id, { state: 'failed', error: "This couldn't be made ready on the phone.", retryable: false });
+                });
             }
             emit();
             return taken.length < files.length ? TOO_MANY : null;
@@ -220,7 +328,7 @@ function createSet(key: string, memory: ComposerMemory): AttachmentSet {
             emit();
         },
         retry: (id) => {
-            const chip = chips.find((entry) => entry.id === id);
+            const chip = chipOf(id);
             if (chip === undefined || chip.state !== 'failed' || !chip.retryable) return;
             patch(id, { state: 'queued', error: null, progress: null });
             enqueue(id);
@@ -228,14 +336,14 @@ function createSet(key: string, memory: ComposerMemory): AttachmentSet {
         ready: () => chips.every((chip) => chip.state === 'uploaded'),
         take: () => {
             if (!chips.every((chip) => chip.state === 'uploaded')) return null;
-            const photos = chips.map(toStored);
+            const taken = chips.map(toStored);
             chips = [];
             persist();
             emit();
-            return photos;
+            return taken;
         },
-        restore: (photos) => {
-            const back = photos.filter((photo) => !has(photo.id)).map(fromStored);
+        restore: (attachments) => {
+            const back = attachments.filter((entry) => !has(entry.id)).map(fromStored);
             if (back.length === 0) return;
             chips = [...back, ...chips].slice(0, MAX_ATTACHMENTS);
             persist();
@@ -284,20 +392,29 @@ export function uploadTimeoutMs(base64Length: number): number {
     return 30_000 + Math.ceil(base64Length / 25);
 }
 
+/** What the phone says when a host is from before `upload-file`. */
+export const NO_FILE_UPLOADS = 'This Mac runs a Kelpi from before file attachments. Update Kelpi on the Mac to send files.';
+
 /**
- * `paste-image` with `type: false` (CHAT-VIEW.md §3.5) on the pane's own host: the daemon writes
- * `kelpi-clipboard-images/phone-<uuid>.jpg` in its temp folder (C9) and answers the path, typing
- * nothing. Progress is the socket's: how much of the one large frame has left the phone
- * (`bufferedAmount`), held short of the end until the host answers.
+ * On the pane's own host: a photo with `paste-image` and `type: false` (CHAT-VIEW.md §3.5), which
+ * writes `kelpi-clipboard-images/phone-<uuid>.jpg` in its temp folder (C9) and answers the path,
+ * typing nothing; a file with `upload-file` (socket-handlers.md §15.7a), which writes
+ * `kelpi-phone-files/<uuid>/<name>` there and answers the same way. Progress is the socket's: how
+ * much of the one large frame has left the phone (`bufferedAmount`), held short of the end until
+ * the host answers.
  */
 export function runtimeUploader(runtime: KelpiRuntime, paneID: string, every: number = 100): AttachmentUploader {
     return {
         connected: () => runtime.connection.isConnected,
-        upload: async (jpeg, onProgress) => {
-            const data = base64Bytes(jpeg);
-            const frame = data.length + FRAME_OVERHEAD;
+        upload: async (bytes, onProgress, file) => {
+            const data = base64Bytes(bytes);
+            const frame = data.length + FRAME_OVERHEAD + (file === undefined ? 0 : file.name.length * 2);
             const before = runtime.connection.bufferedAmount;
-            const reply = runtime.commands.pasteImage({ paneID, data, mime: 'image/jpeg', type: false }, { timeoutMs: uploadTimeoutMs(data.length) });
+            const options = { timeoutMs: uploadTimeoutMs(data.length) };
+            const reply =
+                file === undefined
+                    ? runtime.commands.pasteImage({ paneID, data, mime: 'image/jpeg', type: false }, options)
+                    : runtime.commands.uploadFile({ paneID, name: file.name, mime: file.mime, data }, options);
             const read = (): void => {
                 const now = runtime.connection.bufferedAmount;
                 if (before === null || now === null) {
@@ -312,10 +429,14 @@ export function runtimeUploader(runtime: KelpiRuntime, paneID: string, every: nu
                 const answer = await reply.catch(() => {
                     throw new UploadError('No answer from the host. Retry when the link is back.');
                 });
-                if (!isOkReply(answer)) throw new UploadError(`The host refused it: ${replyError(answer)}.`);
+                if (!isOkReply(answer)) {
+                    const reason = replyError(answer);
+                    if (file !== undefined && /unknown command/i.test(reason)) throw new UploadError(NO_FILE_UPLOADS);
+                    throw new UploadError(`The host refused it: ${reason}.`);
+                }
                 const path = replyText(answer, 'path');
-                if (path === undefined || path === '') throw new UploadError('The host did not say where it put the photo. It may need a newer Kelpi.');
-                return { path, bytes: replyNumber(answer, 'bytes') ?? jpeg.length };
+                if (path === undefined || path === '') throw new UploadError(`The host did not say where it put the ${file === undefined ? 'photo' : 'file'}. It may need a newer Kelpi.`);
+                return { path, bytes: replyNumber(answer, 'bytes') ?? bytes.length };
             } finally {
                 clearInterval(timer);
             }

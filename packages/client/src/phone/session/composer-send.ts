@@ -38,10 +38,19 @@
  * paths the send waits for the agent to show them, `[Image #N]` placeholders appearing on the
  * pane's screen (`settleAttachments`), at most `ATTACH_SETTLE_MAX_MS`, and only then pastes the text
  * and presses Enter. Codex attaches synchronously, so its wait ends on the first look.
+ *
+ * FILES (task T9). A file's path is pasted exactly as a photo's is, its own shell-escaped paste in
+ * the order the chips stand, so a message with both is `<photo> <file> <photo> <text>`. Only a path
+ * an agent takes as a picture (`isAgentImagePath`: `.png`, `.jpg`, `.jpeg`, `.gif`, `.webp`) is
+ * waited for; a file's path stays text in the agent's input. The wait comes before whatever is not
+ * a picture: a file's path or the words go in only once the pictures pasted before them are shown,
+ * so a picture read late can never land after the words, and pictures side by side are waited for
+ * once.
  */
 
 import { isOkReply, replyError, type CommandReply } from '../../connection';
 import { shellEscapePath } from '../../app/open-file';
+import { isAgentImagePath } from '../attach/kinds';
 
 export type ComposerAgent = 'claude' | 'codex' | null;
 export type ComposerPaneStatus = 'idle' | 'running' | 'waitingForInput';
@@ -78,7 +87,7 @@ export function countImagePlaceholders(screen: string): number {
     return (screen.match(/\[Image #\d+\]/g) ?? []).length;
 }
 
-/** One photo's paste: its path on the host, shell-escaped, after the space that separates it from the one before. */
+/** One attachment's paste: its path on the host, shell-escaped, after the space that separates it from the one before. */
 export function attachmentPaste(path: string, index: number): string {
     return `${index === 0 ? '' : ' '}${shellEscapePath(path)}`;
 }
@@ -198,9 +207,9 @@ function refusal(reply: CommandReply): string {
  * `running` and the wait runs its full 1.5 s; Esc is handled at once, so the message lands at the
  * "What should Claude do instead?" prompt.
  *
- * `paths` are the message's photos on the host, pasted first (see the header). A refusal after
- * one of them went in has typed part of the message, so it counts as `maybe`: everything comes
- * back to the composer, with a note to clear the pane's input first.
+ * `paths` are the message's photos and files on the host, pasted first in the chips' order (see
+ * the header). A refusal after one of them went in has typed part of the message, so it counts as
+ * `maybe`: everything comes back to the composer, with a note to clear the pane's input first.
  */
 export async function deliver(mode: SendMode, text: string, agent: ComposerAgent, ports: DeliveryPorts, paths: readonly string[] = []): Promise<DeliveryOutcome> {
     const name = agentName(agent);
@@ -221,19 +230,28 @@ export async function deliver(mode: SendMode, text: string, agent: ComposerAgent
     ports.onPhase?.('pasting');
     const partial = 'Part of this message reached the pane. Clear its input before sending again.';
     const pieces = messagePieces(text, paths);
-    const baseline = paths.length > 0 ? ((await ports.countAttachments?.().catch(() => null)) ?? null) : null;
+    const pictures = paths.filter(isAgentImagePath).length;
+    const baseline = pictures > 0 ? ((await ports.countAttachments?.().catch(() => null)) ?? null) : null;
+    // Pictures pasted so far, and how many of them the screen has been waited on for.
+    let pasted = 0;
+    let settled = 0;
     for (const [index, piece] of pieces.entries()) {
         if (index > 0) await ports.delay(ENTER_DELAY_MS);
-        // The photos are in: wait for the agent to show them before the text and the Enter.
-        if (index === paths.length && index > 0) await ports.settleAttachments?.(baseline, paths.length);
+        const picture = index < paths.length && isAgentImagePath(paths[index] ?? '');
+        // Not a picture: the pictures before it are shown first, so none lands after it.
+        if (!picture && pasted > settled) {
+            await ports.settleAttachments?.(baseline, pasted);
+            settled = pasted;
+        }
         try {
             const reply = await ports.paste(piece);
             if (!isOkReply(reply)) return index === 0 ? { ok: false, reach: 'none', message: `Not sent: ${refusal(reply)}.` } : { ok: false, reach: 'maybe', message: partial };
         } catch {
             return { ok: false, reach: 'maybe', message: index === 0 ? 'No answer from the host. It may have reached the pane, so check before sending again.' : partial };
         }
+        if (picture) pasted += 1;
     }
-    if (text === '' && paths.length > 0) await ports.settleAttachments?.(baseline, paths.length);
+    if (pasted > settled) await ports.settleAttachments?.(baseline, pasted);
 
     ports.onPhase?.('submitting');
     await ports.delay(ENTER_DELAY_MS);

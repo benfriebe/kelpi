@@ -22,10 +22,54 @@ import { ChatGlyph } from './glyphs';
 import type { ChangedFile } from './layout';
 import { BUBBLE_THUMB_MAX_PX, Delta, ImageTile, fileGlyph } from './media';
 import { CHAT_MONO_STYLE, chatFont, chatStyle } from './style';
-import { shownPromptText, type ChatSendPhoto } from './sends';
+import { promptParts, type ChatFileChip, type ChatSendPhoto } from './sends';
+import { FileKindTile } from '../attach/FileKindTile';
+import { formatBytes } from '../attach/kinds';
 import { summaryParts, toolKindWord } from './tool-facts';
 
 // ── Your bubble ──────────────────────────────────────────────────────────────────────────
+
+/**
+ * The files a message carried (T9), one chip each inside your bubble: the kind's icon, the name,
+ * and the size where the phone knows it. The name is the chip's only text, so Find and Copy all
+ * read what `shownPromptText` says; the size is drawn from `data-size` by CSS, never as text.
+ */
+function FileChips(props: { readonly files: readonly ChatFileChip[] }): ReactElement | null {
+    if (props.files.length === 0) return null;
+    return (
+        <div data-chat-part="file-chips" className="flex max-w-full flex-col gap-[5px]">
+            {props.files.map((file, index) => {
+                const size = file.bytes === null ? '' : formatBytes(file.bytes);
+                return (
+                    <span
+                        key={index}
+                        role="img"
+                        aria-label={`File: ${file.name}${size === '' ? '' : `, ${size}`}`}
+                        data-chat-part="file-chip"
+                        data-kind={file.kind}
+                        className="flex min-w-0 items-center gap-[8px] rounded-[12px] border px-[8px] py-[6px]"
+                        style={{ borderColor: chatStyle.thumbBorder, background: chatStyle.thumbFill, minWidth: 168 }}
+                    >
+                        <FileKindTile kind={file.kind} size={30} />
+                        <span className="flex min-w-0 flex-1 flex-col text-left">
+                            <span className="truncate font-semibold" style={{ fontSize: chatFont(13.5), lineHeight: 1.3 }}>
+                                {file.name}
+                            </span>
+                            {size === '' ? null : (
+                                <span
+                                    aria-hidden
+                                    data-size={size}
+                                    className="after:content-[attr(data-size)]"
+                                    style={{ fontSize: chatFont(11.5), lineHeight: 1.3, color: chatStyle.secondary }}
+                                />
+                            )}
+                        </span>
+                    </span>
+                );
+            })}
+        </div>
+    );
+}
 
 /**
  * Your prompt (§5.2): a bubble on the right, the accent mixed down, at most 82% wide, with pasted
@@ -51,16 +95,19 @@ export const PromptBubble = memo(function PromptBubble(props: { readonly item: P
     const waiting = item.queued === 'waiting';
     const images = item.images;
     const single = images.length === 1 ? images[0] : undefined;
-    // With the pictures drawn, the agents' `[Image #1]` placeholders say nothing more (§5.5).
-    const words = shownPromptText(item);
+    // With the pictures drawn, the agents' `[Image #1]` placeholders say nothing more (§5.5); the
+    // paths of files the phone uploaded are drawn as file chips (T9). Find and Copy all read the
+    // same (`shownPromptText`).
+    const { files, words } = promptParts(item);
+    const attached = images.length > 0 || files.length > 0;
     return (
         <div data-chat-part="prompt" data-origin={item.origin} data-queued={item.queued ?? 'no'} className="flex max-w-[82%] flex-col items-end self-end">
             <div
-                className="flex max-w-full flex-col rounded-[18px] rounded-br-[6px]"
+                className="flex max-w-full flex-col gap-[5px] rounded-[18px] rounded-br-[6px]"
                 style={{
                     background: waiting ? 'transparent' : chatStyle.bubble,
                     border: waiting ? `1.5px dashed ${chatStyle.cardNewBorder}` : undefined,
-                    padding: images.length > 0 ? '5px 5px 9px' : '9px 13px',
+                    padding: attached ? '5px 5px 9px' : '9px 13px',
                     color: chatStyle.bubbleText
                 }}
             >
@@ -71,8 +118,9 @@ export const PromptBubble = memo(function PromptBubble(props: { readonly item: P
                         ))}
                     </div>
                 )}
+                <FileChips files={files} />
                 {words === '' ? null : (
-                    <p className="m-0 break-words whitespace-pre-wrap" style={{ fontSize: chatFont(15), lineHeight: 1.4, padding: images.length > 0 ? '6px 8px 0' : 0, overflowWrap: 'anywhere' }}>
+                    <p className="m-0 break-words whitespace-pre-wrap" style={{ fontSize: chatFont(15), lineHeight: 1.4, padding: attached ? '1px 8px 0' : 0, overflowWrap: 'anywhere' }}>
                         <span className="sr-only">You said: </span>
                         {words}
                     </p>
@@ -106,13 +154,17 @@ export const SendingBubble = memo(function SendingBubble(props: {
     readonly phase: 'sending' | 'sent';
     /** The photos that went with it (§5.5), drawn from the phone's own thumbnails. */
     readonly photos?: readonly ChatSendPhoto[] | undefined;
+    /** The files that went with it (T9), as chips with their names and sizes. */
+    readonly files?: readonly ChatFileChip[] | undefined;
 }): ReactElement {
     const photos = props.photos ?? [];
+    const files = props.files ?? [];
+    const attached = photos.length > 0 || files.length > 0;
     return (
-        <div data-chat-part="sending" data-phase={props.phase} data-photos={photos.length} className="flex max-w-[82%] flex-col items-end self-end">
+        <div data-chat-part="sending" data-phase={props.phase} data-photos={photos.length} data-files={files.length} className="flex max-w-[82%] flex-col items-end self-end">
             <div
-                className="flex max-w-full flex-col rounded-[18px] rounded-br-[6px]"
-                style={{ background: chatStyle.sendingBubble, color: chatStyle.bubbleText, padding: photos.length > 0 ? '5px 5px 9px' : '9px 13px' }}
+                className="flex max-w-full flex-col gap-[5px] rounded-[18px] rounded-br-[6px]"
+                style={{ background: chatStyle.sendingBubble, color: chatStyle.bubbleText, padding: attached ? '5px 5px 9px' : '9px 13px' }}
             >
                 {photos.length === 0 ? null : (
                     <div className="flex flex-wrap gap-[5px]">
@@ -133,8 +185,9 @@ export const SendingBubble = memo(function SendingBubble(props: {
                         })}
                     </div>
                 )}
+                <FileChips files={files} />
                 {props.text === '' ? null : (
-                    <p className="m-0 break-words whitespace-pre-wrap" style={{ fontSize: chatFont(15), lineHeight: 1.4, padding: photos.length > 0 ? '6px 8px 0' : 0, overflowWrap: 'anywhere' }}>
+                    <p className="m-0 break-words whitespace-pre-wrap" style={{ fontSize: chatFont(15), lineHeight: 1.4, padding: attached ? '1px 8px 0' : 0, overflowWrap: 'anywhere' }}>
                         <span className="sr-only">You said: </span>
                         {props.text}
                     </p>

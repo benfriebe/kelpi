@@ -8,7 +8,7 @@ import { describe, expect, it } from 'vitest';
 import * as worker from '../../pwa/share-target';
 import { buildWebManifest } from '../../pwa/manifest';
 import { SHARE_CACHE, SHARE_FAILED, SHARE_HASH_PREFIX, SHARE_MAX_AGE_MS, SHARE_PREFIX, dropShare, readShareHash, readShares, type ShareCaches } from './share';
-import { orderShareTargets, type ShareTarget } from './PhoneShareSheet';
+import { orderShareTargets, shareSheetTitle, type ShareTarget } from './PhoneShareSheet';
 import { shareTargets } from './use-share';
 
 const ORIGIN = 'https://studio.tail-example.ts.net:8443';
@@ -81,7 +81,7 @@ describe('the service worker taking a share', () => {
         const shares = await readShares(storage.caches, 1_000_500);
         expect(shares).toHaveLength(1);
         expect(shares[0]?.id).toBe(id);
-        const photos = shares[0]?.photos ?? [];
+        const photos = shares[0]?.files ?? [];
         expect(photos.map((photo) => [photo.name, photo.type])).toEqual([
             ['gate.jpg', 'image/jpeg'],
             ['sketch.jpg', 'image/jpeg']
@@ -94,16 +94,37 @@ describe('the service worker taking a share', () => {
         expect(storage.paths('kelpi-share')).toEqual([]);
     });
 
-    it('keeps only images, at most ten, and none over the size limit', () => {
+    it('keeps files of any type (T9), at most ten, none empty and none over the size limit', () => {
         const big = { name: 'huge.jpg', type: 'image/jpeg', size: worker.SHARE_MAX_BYTES + 1 };
+        const empty = { name: 'empty.txt', type: 'text/plain', size: 0 };
         const text = { name: 'notes.txt', type: 'text/plain', size: 10 };
+        const untyped = { name: 'build', type: '', size: 7 };
         const many = Array.from({ length: 12 }, (_, index) => ({ name: `p${String(index)}.png`, type: 'image/png', size: 5 }));
-        expect(worker.sharedImages([big, text, 'a string', ...many]).map((file) => file.name)).toEqual(many.slice(0, 10).map((file) => file.name));
+        expect(worker.sharedFiles([big, empty, text, 'a string', untyped, ...many]).map((file) => file.name)).toEqual(['notes.txt', 'build', ...many.slice(0, 8).map((file) => file.name)]);
+    });
+
+    it('keeps a PDF and a text file beside a photo, and the page reads each back with its own name and type', async () => {
+        const storage = fakeCaches();
+        const pdf = new File(['%PDF-1.4\n% synthetic survey\n'], 'Gate survey.pdf', { type: 'application/pdf' });
+        const notes = new File(['north gate opens left'], 'notes', { type: '' });
+        const response = await worker.receiveShare(shareRequest([jpeg('gate.jpg', 1), pdf, notes]), storage.caches, ORIGIN, 2_000_000, 0.25);
+        const id = worker.shareID(2_000_000, 0.25);
+        expect(response.headers.get('location')).toBe(`${ORIGIN}/#kelpi-share=${id}`);
+        expect(storage.paths('kelpi-share')).toEqual([`/__kelpi/share/${id}`, `/__kelpi/share/${id}/0`, `/__kelpi/share/${id}/1`, `/__kelpi/share/${id}/2`]);
+        const files = (await readShares(storage.caches, 2_000_100))[0]?.files ?? [];
+        expect(files.map((file) => [file.name, file.type])).toEqual([
+            ['gate.jpg', 'image/jpeg'],
+            ['Gate survey.pdf', 'application/pdf'],
+            // A part sent with no type is `application/octet-stream`, as multipart has it.
+            ['notes', 'application/octet-stream']
+        ]);
+        expect(await (files[1] as File).text()).toBe('%PDF-1.4\n% synthetic survey\n');
+        expect(shareSheetTitle(files, false)).toBe('Attach 1 photo and 2 files to…');
     });
 
     it('still opens the app when nothing usable came, or the form could not be read, and says so there', async () => {
         const storage = fakeCaches();
-        const none = await worker.receiveShare(shareRequest([new File(['words'], 'notes.txt', { type: 'text/plain' })]), storage.caches, ORIGIN, 1, 0.1);
+        const none = await worker.receiveShare(shareRequest([new File([], 'empty.txt', { type: 'text/plain' })]), storage.caches, ORIGIN, 1, 0.1);
         expect(none.status).toBe(303);
         expect(none.headers.get('location')).toBe(`${ORIGIN}/#kelpi-share=failed`);
         const broken = await worker.receiveShare(new Request(`${ORIGIN}/share-target`, { method: 'POST', body: 'not a form', headers: { 'content-type': 'multipart/form-data; boundary=x' } }), storage.caches, ORIGIN, 1, 0.1);
@@ -129,12 +150,24 @@ describe('the page reading shares', () => {
         await worker.receiveShare(shareRequest([jpeg('older.jpg', 5)]), storage.caches, ORIGIN, 1_000, 0.4);
         const now = SHARE_MAX_AGE_MS + 3_000;
         const shares = await readShares(storage.caches, now);
-        expect(shares.map((share) => share.photos[0]?.name)).toEqual(['old.jpg', 'new.jpg']);
+        expect(shares.map((share) => share.files[0]?.name)).toEqual(['old.jpg', 'new.jpg']);
         expect(storage.paths('kelpi-share').some((path) => path.startsWith(`/__kelpi/share/${worker.shareID(1_000, 0.4)}`))).toBe(false);
     });
 
     it('reads nothing where there is no cache storage', async () => {
         expect(await readShares(undefined)).toEqual([]);
+    });
+});
+
+describe('what the sheet calls a share (T9)', () => {
+    const file = (name: string, type: string): File => new File(['x'], name, { type });
+    it('counts photos and files apart, an image with no type by its name', () => {
+        expect(shareSheetTitle([file('a.jpg', 'image/jpeg')], false)).toBe('Attach 1 photo to…');
+        expect(shareSheetTitle([file('a.jpg', 'image/jpeg'), file('IMG_0412.HEIC', '')], false)).toBe('Attach 2 photos to…');
+        expect(shareSheetTitle([file('survey.pdf', 'application/pdf')], false)).toBe('Attach 1 file to…');
+        expect(shareSheetTitle([file('survey.pdf', 'application/pdf'), file('notes.txt', 'text/plain')], false)).toBe('Attach 2 files to…');
+        expect(shareSheetTitle([file('a.png', 'image/png'), file('b.png', 'image/png'), file('logs.zip', 'application/zip')], false)).toBe('Attach 2 photos and 1 file to…');
+        expect(shareSheetTitle([], true)).toBe('Shared files');
     });
 });
 

@@ -1,7 +1,8 @@
 /**
- * The phone shell's part in a share from another app (CHAT-VIEW.md §5.5): read what the service
- * worker kept, open "Attach to…" over whatever is on screen, and on a pick put the photos on that
- * pane's draft (uploading at once to its host) and open its session.
+ * The phone shell's part in a share from another app (CHAT-VIEW.md §5.5, task T9): read what the
+ * service worker kept, open "Attach to…" over whatever is on screen, and on a pick put the files on
+ * that pane's draft (an image prepared as a photo where it decodes, anything else sent as it is;
+ * uploading at once to its host) and open its session.
  *
  * Kept out of `PhoneShell.tsx` but for one call and one sheet, so the shell grows by a few lines.
  */
@@ -79,7 +80,7 @@ export interface PhoneShareInput {
 }
 
 export interface PhoneShare {
-    readonly photos: readonly File[];
+    readonly files: readonly File[];
     readonly targets: readonly ShareTarget[];
     readonly looking: boolean;
     readonly failed: boolean;
@@ -135,7 +136,7 @@ export function usePhoneShare(input: PhoneShareInput): PhoneShare {
         if (input.shownAgentPane !== null) writeLast(input.shownAgentPane);
     }, [input.shownAgentPane]);
 
-    const photos = useMemo(() => shares.flatMap((share) => share.photos), [shares]);
+    const files = useMemo(() => shares.flatMap((share) => share.files), [shares]);
     const targets = useMemo(() => shareTargets(input.fleet, readLast()), [input.fleet]);
     const looking = !input.ready || input.fleet.some((reading) => !reading.known && reading.connection !== 'rejected' && reading.connection !== 'closed');
 
@@ -153,12 +154,13 @@ export function usePhoneShare(input: PhoneShareInput): PhoneShare {
             if (host === undefined) return;
             const set = attachmentSet(composerKey(host.key, target.paneID), sharedComposerMemory());
             set.bind(runtimeUploader(host.runtime, target.paneID));
-            set.add(photos);
+            // Each by what it is: an image as a photo where it decodes, anything else as it is.
+            set.add(files, 'any');
             finish();
             input.openPane(target.hostKey, target.workspaceID, target.paneID);
         },
-        [finish, input, photos]
+        [finish, input, files]
     );
 
-    return { photos, targets, looking, failed, hostCount: input.fleet.length, onPick, onClose: finish };
+    return { files, targets, looking, failed, hostCount: input.fleet.length, onPick, onClose: finish };
 }

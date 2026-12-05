@@ -1525,7 +1525,7 @@ export function PhoneShell(props: PhoneShellProps): ReactElement {
     const onSendStart = useCallback(
         (send: PhoneComposerSending): void => {
             if (!chatOn || shownPaneKey === null) return;
-            chatSendIDs.current.set(send.id, { pane: shownPaneKey, bubble: beginChatSend(shownPaneKey, send.text, send.photos) });
+            chatSendIDs.current.set(send.id, { pane: shownPaneKey, bubble: beginChatSend(shownPaneKey, send.text, send.photos, send.files) });
         },
         [chatOn, shownPaneKey]
     );
@@ -2100,7 +2100,7 @@ export function PhoneShell(props: PhoneShellProps): ReactElement {
             )}
             <PhoneShareSheet
                 open={sheet === 'attach-to'}
-                photos={share.photos}
+                files={share.files}
                 targets={share.targets}
                 looking={share.looking}
                 failed={share.failed}

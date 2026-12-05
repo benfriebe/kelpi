@@ -14,22 +14,26 @@
  *   - `composer-memory.ts`: the draft per pane across reloads and app kills, a send in flight
  *     written down before it leaves the field, and the last twenty messages sent;
  *   - `composer-history.ts`: ↑ and ↓ through those messages, never over text the person typed;
- *   - `../attach/`: photo attachments for an agent pane (CHAT-VIEW.md §5.5): the `+`, a pasted
- *     image, the chips over the field, each photo prepared on the phone and uploaded at once, and
- *     the paths going in ahead of the text when the message is sent.
+ *   - `../attach/`: attachments for an agent pane (CHAT-VIEW.md §5.5, task T9): the `+` (Photos or
+ *     Files, a small sheet of the app's own), a pasted image, the chips over the field, each photo
+ *     prepared on the phone and each file read as it is, uploaded at once, and the paths going in
+ *     ahead of the text when the message is sent.
  *
  * Never lose text: a send the host refused, or one that got no answer, puts the text back in the
  * field (in front of anything typed meanwhile) with the reason under it.
  */
 
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ClipboardEvent, type CSSProperties, type KeyboardEvent, type ReactElement } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ClipboardEvent, type CSSProperties, type FocusEvent, type KeyboardEvent, type ReactElement } from 'react';
+import { createPortal } from 'react-dom';
 import { useStore } from 'zustand';
 
 import { tokens } from '../../chrome/tokens';
 import { isOkReply, replyError, replyText } from '../../connection';
 import { selectPane, type KelpiRuntime } from '../../state';
 import { AttachChips } from '../attach/AttachChips';
-import { attachmentSet, runtimeUploader, useAttachments, type Attachment } from '../attach/attachments';
+import { attachmentSet, runtimeUploader, useAttachments, type Attachment, type AttachRoute } from '../attach/attachments';
+import { PhoneGlyph } from '../glyphs';
+import { PickerSheet, usePickerState } from '../kit';
 import { phoneStyle } from '../style';
 import { canRecall, recallStep, type RecallCursor } from './composer-history';
 import { composerKey, restoreInto, sharedComposerMemory, type ComposerMemory, type StoredAttachment } from './composer-memory';
@@ -92,12 +96,28 @@ export interface PhoneComposerPhoto {
     readonly path: string;
 }
 
+/** A file that went with a message (task T9): its name, size and type, and where the host wrote it. */
+export interface PhoneComposerFile {
+    readonly name: string;
+    readonly bytes: number;
+    readonly mime: string;
+    readonly path: string;
+}
+
 /** One send, from its start to its settling: `id` is this page's, unique per send. */
 export interface PhoneComposerSending extends PhoneComposerSent {
     readonly id: number;
     /** The photos that went ahead of the text (§5.5), for the chat's bubble. */
     readonly photos: readonly PhoneComposerPhoto[];
+    /** The files that went ahead of the text (T9), for the chat's bubble. */
+    readonly files: readonly PhoneComposerFile[];
 }
+
+/** The `+`'s two choices (T9): what each opens, in the sheet's words. */
+export const ATTACH_CHOICES = [
+    { value: 'photos', label: 'Photos', detail: 'From the gallery or the camera. Sent upright and smaller, with no location.' },
+    { value: 'files', label: 'Files', detail: 'Any file, as it is: a PDF, a text file, a zip.' }
+] as const;
 
 /** How often the send looks for the agent to show a message's photos, and the wait with no screen to look at. */
 const ATTACH_POLL_MS = 120;
@@ -220,9 +240,9 @@ function ComposerBody(props: PhoneComposerProps): ReactElement {
     const name = agentName(agent);
 
     /*
-     * Photos (§5.5), for an agent pane only: a shell gets no `+`. The set outlives this body (a
-     * photo keeps uploading while the person is elsewhere) and is bound to this pane's own host,
-     * which starts anything waiting, a reload's unfinished uploads included.
+     * Photos and files (§5.5, T9), for an agent pane only: a shell gets no `+`. The set outlives
+     * this body (an upload keeps going while the person is elsewhere) and is bound to this pane's
+     * own host, which starts anything waiting, a reload's unfinished uploads included.
      */
     const attachable = attachableAgent(agent);
     const photos = attachable ? attachmentSet(key, memory) : null;
@@ -230,7 +250,10 @@ function ComposerBody(props: PhoneComposerProps): ReactElement {
     useEffect(() => {
         photos?.bind(runtimeUploader(runtime, paneID));
     }, [photos, runtime, paneID]);
+    const photoInput = useRef<HTMLInputElement | null>(null);
     const fileInput = useRef<HTMLInputElement | null>(null);
+    // The `+`'s sheet: a level of the phone's stack, so Back closes it.
+    const attachMenu = usePickerState();
 
     // The field, seeded from this pane's draft. A `sending` record is one of two things: a send
     // this page still has in flight (the shell remounted the composer mid-send), which this body
@@ -422,9 +445,13 @@ function ComposerBody(props: PhoneComposerProps): ReactElement {
             // `inFlight` and the refs are set before anything awaits, so a second tap that lands
             // before React re-renders finds the send already under way and an empty field.
             if ((text === '' && attached.length === 0) || inFlight.has(key) || stopping.current || heldRef.current) return;
-            // A photo still on its way, or one that failed, holds the send: it would go without it.
+            // An upload still on its way, or one that failed, holds the send: it would go without it.
             if (!attached.every((chip) => chip.state === 'uploaded')) {
-                showNotice({ tone: 'error', text: attached.some((chip) => chip.state === 'failed') ? 'A photo did not upload. Retry it or remove it first.' : 'Wait for the photos to upload.' });
+                const failed = attached.find((chip) => chip.state === 'failed');
+                showNotice({
+                    tone: 'error',
+                    text: failed !== undefined ? `A ${failed.kind === 'file' ? 'file' : 'photo'} did not upload. Retry it or remove it first.` : `Wait for the ${attachedWords(attached)} to upload.`
+                });
                 return;
             }
             // Not while the link is down. A command sent now is queued by the connection and
@@ -435,16 +462,18 @@ function ComposerBody(props: PhoneComposerProps): ReactElement {
                 return;
             }
             // Written down before the field empties: a page that dies from here on comes back
-            // with this text in the field, and these photos over it.
+            // with this text in the field, and these attachments over it.
             const sent: readonly StoredAttachment[] = attached.length === 0 ? [] : (photos?.take() ?? []);
-            const paths = sent.map((photo) => photo.path ?? '').filter((path) => path !== '');
+            // In the chips' order, photos and files alike (`composer-send.ts` says why).
+            const paths = sent.map((entry) => entry.path ?? '').filter((path) => path !== '');
             memory.beginSend(key, text, sent);
             sendSeq += 1;
             const sending: PhoneComposerSending = {
                 id: sendSeq,
                 text,
                 mode,
-                photos: sent.map((photo) => ({ thumb: photo.thumb, width: photo.width, height: photo.height, path: photo.path ?? '' }))
+                photos: sent.filter((entry) => entry.kind === 'photo').map((photo) => ({ thumb: photo.thumb, width: photo.width, height: photo.height, path: photo.path ?? '' })),
+                files: sent.filter((entry) => entry.kind === 'file').map((file) => ({ name: file.name, bytes: file.bytes, mime: file.mime, path: file.path ?? '' }))
             };
             props.onSendStart?.(sending);
             cursor.current = null;
@@ -495,13 +524,17 @@ function ComposerBody(props: PhoneComposerProps): ReactElement {
         [agent, key, memory, name, photos, ports, props, runtime, settleFromMemory, showNotice]
     );
 
-    /** Photos picked or pasted: each a chip, uploading at once. */
+    /**
+     * Photos or files picked, or an image pasted: each a chip, uploading at once. Photos (the `+`'s
+     * Photos, a paste) are images only, each prepared as a photo; Files takes anything, an image
+     * prepared as a photo when it decodes and sent as it is when it does not (`attachments.ts`).
+     */
     const attach = useCallback(
-        (files: readonly Blob[]) => {
+        (files: readonly Blob[], route: AttachRoute = 'photo') => {
             if (photos === null) return;
-            const images = files.filter((file) => file.type === '' || file.type.startsWith('image/'));
-            if (images.length === 0) return;
-            const over = photos.add(images);
+            const taken = route === 'photo' ? files.filter((file) => file.type === '' || file.type.startsWith('image/')) : files;
+            if (taken.length === 0) return;
+            const over = photos.add(taken, route);
             if (over !== null) showNotice({ tone: 'info', text: over }, true);
         },
         [photos, showNotice]
@@ -742,10 +775,15 @@ function ComposerBody(props: PhoneComposerProps): ReactElement {
                         <button
                             type="button"
                             data-testid="phone-composer-attach"
-                            aria-label="Attach photos"
-                            title="Attach photos: they go to the host now, and the agent gets their paths"
+                            aria-label="Attach photos or files"
+                            aria-haspopup="dialog"
+                            aria-expanded={attachMenu.open}
+                            title="Attach photos or files: they go to the host now, and the agent gets their paths"
                             className="mb-[2px] flex h-[44px] w-[40px] shrink-0 items-center justify-center"
-                            onClick={() => fileInput.current?.click()}
+                            // Never takes the focus: the sheet takes it, and gives nothing back to a field.
+                            onPointerDown={(event) => event.preventDefault()}
+                            onMouseDown={(event) => event.preventDefault()}
+                            onClick={attachMenu.show}
                         >
                             <span
                                 aria-hidden
@@ -759,10 +797,12 @@ function ComposerBody(props: PhoneComposerProps): ReactElement {
                                 <SessionGlyph name="plus" size={18} weight={2.2} />
                             </span>
                         </button>
-                        {/* The system's own picker, opened straight from the + (§5.5): on an iPhone its
-                            menu offers Photo Library, Take Photo and Choose File; on Android, the photo picker. */}
+                        {/* The system's own pickers, opened from the +'s sheet (§5.5, T9). Photos: on an
+                            iPhone the system's menu offers Photo Library, Take Photo and Choose File; on
+                            Android, the photo picker. Files: no `accept`, so Android's file picker can
+                            choose anything. */}
                         <input
-                            ref={fileInput}
+                            ref={photoInput}
                             type="file"
                             accept="image/*"
                             multiple
@@ -774,9 +814,33 @@ function ComposerBody(props: PhoneComposerProps): ReactElement {
                                 const picked = Array.from(event.currentTarget.files ?? []);
                                 // Cleared, so picking the same photo again is a change too.
                                 event.currentTarget.value = '';
-                                attach(picked);
+                                attach(picked, 'photo');
                             }}
                         />
+                        <input
+                            ref={fileInput}
+                            type="file"
+                            multiple
+                            tabIndex={-1}
+                            aria-hidden
+                            data-testid="phone-composer-any-file"
+                            style={{ position: 'absolute', width: 1, height: 1, opacity: 0, pointerEvents: 'none', overflow: 'hidden' }}
+                            onChange={(event) => {
+                                const picked = Array.from(event.currentTarget.files ?? []);
+                                event.currentTarget.value = '';
+                                attach(picked, 'any');
+                            }}
+                        />
+                        {attachMenu.open ? (
+                            <AttachMenu
+                                onPick={(value) => {
+                                    // Inside the tap: a file picker opens only on a person's gesture.
+                                    (value === 'photos' ? photoInput : fileInput).current?.click();
+                                    attachMenu.hide();
+                                }}
+                                onClose={attachMenu.hide}
+                            />
+                        ) : null}
                     </>
                 )}
                 <textarea
@@ -875,15 +939,51 @@ function ComposerBody(props: PhoneComposerProps): ReactElement {
 }
 
 /**
- * The line under a message's photos (mockup 07): where they went and what the agent gets, or what
- * is holding the send.
+ * The `+`'s sheet (T9): Photos or Files, as the kit's picker. Drawn in `document.body`, so it sits
+ * over the whole screen whatever the dock is doing, and so focus moving into it is a real blur of
+ * the field: the composer is not focused while the sheet is up, and the shell brings its toolbar
+ * back. React passes a portal's focus events up its own tree all the same, so they stop here
+ * rather than tell the composer it gained the focus.
+ */
+function AttachMenu(props: { readonly onPick: (value: string) => void; readonly onClose: () => void }): ReactElement {
+    const stop = (event: FocusEvent): void => event.stopPropagation();
+    const sheet = (
+        <div className="contents" onFocus={stop} onBlur={stop}>
+            <PickerSheet
+                open
+                title="Attach"
+                testID="phone-attach-menu"
+                value=""
+                options={ATTACH_CHOICES.map((choice) => ({
+                    value: choice.value,
+                    label: choice.label,
+                    detail: choice.detail,
+                    mark: <PhoneGlyph name={choice.value === 'photos' ? 'image' : 'doc'} size={22} weight={1.9} />
+                }))}
+                onPick={props.onPick}
+                onClose={props.onClose}
+            />
+        </div>
+    );
+    return typeof document === 'undefined' ? sheet : createPortal(sheet, document.body);
+}
+
+/** "photos", "files" or "photos and files": what a message carries, in a sentence. */
+function attachedWords(chips: readonly Pick<Attachment, 'kind'>[]): string {
+    const files = chips.filter((chip) => chip.kind === 'file').length;
+    return files === 0 ? 'photos' : files === chips.length ? 'files' : 'photos and files';
+}
+
+/**
+ * The line under a message's photos and files (mockup 07): where they went and what the agent
+ * gets, or what is holding the send.
  */
 function AttachHint(props: { readonly chips: readonly Attachment[]; readonly hostName: string | undefined; readonly agent: string; readonly inset: number }): ReactElement {
     const failed = props.chips.find((chip) => chip.state === 'failed');
     const where = props.hostName === undefined || props.hostName === '' ? 'the host' : props.hostName;
     const words =
         failed !== undefined
-            ? `A photo didn't upload: ${failed.error ?? 'no reason given'}`
+            ? `A ${failed.kind === 'file' ? 'file' : 'photo'} didn't upload: ${failed.error ?? 'no reason given'}`
             : props.chips.some((chip) => chip.state !== 'uploaded')
               ? `Uploading to ${where}…`
               : `Sent to ${where} · ${props.agent} gets the paths`;

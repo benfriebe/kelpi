@@ -56,7 +56,7 @@ import { AgentText } from './markdown';
 import { clearRoom, firstVisibleRow, holdRow, readerScrolled, restoreRow, rowWithKey, scrollListTo, settleRoom, useKeepPlace, type ListRoom, type RowAnchor, type ScrollPlace } from './keep-place';
 import { INITIAL_MOUNT, MOUNT_LIMITS, mountAround, mountRange, pageEarlier, pageLater, type MountLimits, type MountState } from './mount';
 import { DurationLine, FilesStrip, FoldRow, NoticeRow, PeerBubble, PendingCard, PromptBubble, SendingBubble, ThinkingRow, WorkingRow } from './parts';
-import type { ChatSend } from './sends';
+import { sentFileChip, type ChatSend } from './sends';
 import { CHAT_MOTION_CSS, CHAT_TEXT_PX, CHAT_TEXT_VAR, chatFont, chatStyle } from './style';
 import { clampChatTextSize } from './text-size';
 import { ToolRow } from './ToolRow';
@@ -624,7 +624,7 @@ function SendBubbles(props: { readonly sends: readonly ChatSend[] }): ReactEleme
         <>
             {props.sends.map((send) => (
                 <div key={`send:${String(send.id)}`} data-send-key={`send:${String(send.id)}`} data-row-kind="send" className="flex min-w-0 flex-col pb-[9px]">
-                    <SendingBubble text={send.text} phase={send.phase} photos={send.photos} />
+                    <SendingBubble text={send.text} phase={send.phase} photos={send.photos} files={send.files.map(sentFileChip)} />
                 </div>
             ))}
         </>

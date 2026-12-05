@@ -1,9 +1,10 @@
 /**
- * Photos shared to Kelpi from another app, the page's half (CHAT-VIEW.md §5.5). The service
- * worker took the share's POST and kept the photos in cache storage with a record of them
- * (`pwa/share-target.ts`), then opened the app at `#kelpi-share=<id>`. The phone shell reads the
- * shares here, asks which agent pane they go to (`PhoneShareSheet.tsx`), adds them to that pane's
- * draft as chips (`attachments.ts`), and drops them from the cache.
+ * Photos and files shared to Kelpi from another app, the page's half (CHAT-VIEW.md §5.5, task T9).
+ * The service worker took the share's POST and kept the files in cache storage with a record of
+ * them (`pwa/share-target.ts`), then opened the app at `#kelpi-share=<id>`. The phone shell reads
+ * the shares here, asks which agent pane they go to (`PhoneShareSheet.tsx`), adds them to that
+ * pane's draft as chips (`attachments.ts`: an image as a photo, anything else as a file, as it is),
+ * and drops them from the cache.
  *
  * The names below restate `share-target.ts`'s, because the app must not import the worker's
  * modules (`push-payload.ts` says why); `share.test.ts` holds the two ends together.
@@ -38,8 +39,8 @@ export function readShareHash(hash: string): ShareLanding {
 export interface PendingShare {
     readonly id: string;
     readonly at: number;
-    /** The photos, each a `File` with the name the other app gave it. */
-    readonly photos: readonly File[];
+    /** The files, each a `File` with the name and type the other app gave it. */
+    readonly files: readonly File[];
 }
 
 export interface ShareCache {
@@ -77,7 +78,7 @@ function parseRecord(text: string): { id: string; at: number; files: RecordFile[
             const file = entry as Record<string, unknown>;
             const path = file['path'];
             if (typeof path !== 'string' || !path.startsWith(`${SHARE_PREFIX}${id}/`)) return [];
-            return [{ path, name: typeof file['name'] === 'string' ? file['name'] : 'Photo', type: typeof file['type'] === 'string' ? file['type'] : 'image/jpeg' }];
+            return [{ path, name: typeof file['name'] === 'string' && file['name'] !== '' ? file['name'] : 'File', type: typeof file['type'] === 'string' ? file['type'] : '' }];
         });
         return { id, at, files };
     } catch {
@@ -105,9 +106,9 @@ async function dropAll(cache: ShareCache, id: string, keys: readonly { readonly 
 }
 
 /**
- * Every share the worker kept, oldest first, with its photos read. A share older than a day is
+ * Every share the worker kept, oldest first, with its files read. A share older than a day is
  * dropped instead. Nothing is removed for a share that is read: `dropShare` does that once the
- * photos have a pane (or the person said no).
+ * files have a pane (or the person said no).
  */
 export async function readShares(storage: ShareCaches | undefined = defaultCaches(), now: number = Date.now()): Promise<readonly PendingShare[]> {
     if (storage === undefined) return [];
@@ -123,18 +124,19 @@ export async function readShares(storage: ShareCaches | undefined = defaultCache
                 await dropAll(cache, path.slice(SHARE_PREFIX.length), keys);
                 continue;
             }
-            const photos: File[] = [];
+            const files: File[] = [];
             for (const file of record.files) {
                 const hit = await cache.match(file.path);
                 if (hit === undefined) continue;
                 const blob = await hit.blob();
-                photos.push(new File([blob], file.name, { type: blob.type !== '' ? blob.type : file.type }));
+                // The record's type is the one the worker was handed; the cached response's stands in.
+                files.push(new File([blob], file.name, { type: file.type !== '' ? file.type : blob.type }));
             }
-            if (photos.length === 0) {
+            if (files.length === 0) {
                 await dropAll(cache, record.id, keys);
                 continue;
             }
-            shares.push({ id: record.id, at: record.at, photos });
+            shares.push({ id: record.id, at: record.at, files });
         }
         return shares.sort((a, b) => a.at - b.at);
     } catch {
@@ -142,7 +144,7 @@ export async function readShares(storage: ShareCaches | undefined = defaultCache
     }
 }
 
-/** A share's record and photos, gone from the cache. */
+/** A share's record and files, gone from the cache. */
 export async function dropShare(id: string, storage: ShareCaches | undefined = defaultCaches()): Promise<void> {
     if (storage === undefined) return;
     try {

@@ -1,10 +1,12 @@
 /**
- * Prepared photos that have not reached the host yet, kept in cache storage so a reload (or iOS
- * killing the app in the background) restarts their uploads instead of losing them (§5.5, "Never
- * lose it"). A photo leaves as soon as the host has it, or when its chip is removed or sent.
+ * Prepared photos and picked files that have not reached the host yet, kept in cache storage so a
+ * reload (or iOS killing the app in the background) restarts their uploads instead of losing them
+ * (§5.5, "Never lose it"). One leaves as soon as the host has it, or when its chip is removed or
+ * sent.
  *
- * Cache storage rather than `localStorage`: a prepared photo is a few hundred kilobytes, and the
- * draft record that `localStorage` holds keeps only each chip's path and a small thumbnail. The
+ * Cache storage rather than `localStorage`: a prepared photo is a few hundred kilobytes and a file
+ * up to 25 MB, and the draft record that `localStorage` holds keeps only each chip's path and a
+ * small thumbnail. The
  * cache is this page's own (`kelpi-attach`), outside the service worker's shell caches, which
  * `activate` clears by prefix. On a page with no cache storage (a plain `http:` origin) nothing is
  * kept, and a reload shows such a chip as lost, with Remove.
@@ -14,7 +16,8 @@ export const PHOTO_CACHE = 'kelpi-attach';
 const PREFIX = '/__kelpi/attach/';
 
 export interface PhotoCache {
-    put(id: string, jpeg: Uint8Array): Promise<void>;
+    /** `type` is the bytes' type: `image/jpeg` for a prepared photo (the default), a file's own otherwise. */
+    put(id: string, bytes: Uint8Array, type?: string): Promise<void>;
     get(id: string): Promise<Uint8Array | null>;
     delete(id: string): Promise<void>;
 }
@@ -48,9 +51,9 @@ export function browserPhotoCache(caches: CachesLike | null = storage()): PhotoC
         }
     };
     return {
-        put: async (id, jpeg) => {
+        put: async (id, bytes, type = 'image/jpeg') => {
             const cache = await open();
-            await cache?.put(`${PREFIX}${encodeURIComponent(id)}`, new Response(jpeg.slice().buffer, { headers: { 'content-type': 'image/jpeg' } })).catch(() => undefined);
+            await cache?.put(`${PREFIX}${encodeURIComponent(id)}`, new Response(bytes.slice().buffer, { headers: { 'content-type': type === '' ? 'application/octet-stream' : type } })).catch(() => undefined);
         },
         get: async (id) => {
             const cache = await open();
@@ -73,8 +76,8 @@ export function memoryPhotoCache(): PhotoCache & { readonly ids: () => string[] 
     const held = new Map<string, Uint8Array>();
     return {
         ids: () => [...held.keys()],
-        put: async (id, jpeg) => {
-            held.set(id, jpeg.slice());
+        put: async (id, bytes) => {
+            held.set(id, bytes.slice());
         },
         get: async (id) => held.get(id)?.slice() ?? null,
         delete: async (id) => {

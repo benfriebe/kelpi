@@ -292,6 +292,29 @@ export async function checkViewerFile(input: ViewerFileCheckInput): Promise<View
 }
 
 /**
+ * Is a viewer pane's file still the one `checkViewerFile` checked? The same test `readViewerFile`
+ * makes before it reads, without reading: opened without following a link, a regular file, the
+ * same device and inode, at most `cap` bytes. The image watch asks it on each change it sees, since
+ * an image viewer's bytes go out over the asset route rather than through a read here.
+ */
+export async function viewerFileStill(file: { readonly real: string; readonly dev: number; readonly ino: number }, cap: number): Promise<boolean> {
+    let handle: fsp.FileHandle;
+    try {
+        handle = await fsp.open(file.real, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    } catch {
+        return false;
+    }
+    try {
+        const stat = await handle.stat();
+        return stat.isFile() && stat.dev === file.dev && stat.ino === file.ino && stat.size <= cap;
+    } catch {
+        return false;
+    } finally {
+        await handle.close().catch(() => undefined);
+    }
+}
+
+/**
  * A viewer pane's file read again (each load and each change the watch sees): opened without
  * following a link, compared by device and inode to what `checkViewerFile` checked, and read at
  * most `cap` bytes. A file replaced since the check is refused, never read.

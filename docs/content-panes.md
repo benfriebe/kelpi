@@ -1768,6 +1768,15 @@ decodes off screen and replaces the shown one only once it has, so a regenerated
 swaps in place without a blank frame, and a failed reload keeps the last good pixels and says
 so in the caption.
 
+A phone's image VIEWER pane (socket-handlers.md §15.10) is outside the store, so the same
+service watches it from the viewer panes (`viewers`, `ImageViewerSource`) with the viewer's own
+rules: the watch is on the real path that was checked, each change is checked again (opened
+without following a link, a regular file with the same device and inode, under the 20 MB image
+cap) before it is told, and the `image-changed` goes to the connection that opened the viewer
+alone (`SyncHub.sendToClient`), never as a broadcast. A file replaced, gone or grown past the
+cap is told once, so the phone's next load meets the asset route's refusal and its caption says
+so, and is not watched again. A transcript picture's copy never changes and is not watched.
+
 ### 12.5 The pane
 
 - **Fit** (the default) scales an image larger than the pane down to fit and never scales a

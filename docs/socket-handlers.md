@@ -2676,9 +2676,18 @@ phone's file viewer, and it is not like any other:
   what §15.9 checked, so a file replaced since is not read ("… was replaced on disk; open it again
   from the chat.").
 - **What the asset route serves for it**: an image viewer's own file, by its own name, while it is
-  still the file that was checked; a markdown viewer's sibling pictures (an image name, inside its
-  folder after links, not a secret), so the preview's `![](map.png)` loads; nothing for a text or
-  csv viewer, and never the document itself. A served asset counts as seen.
+  still the file that was checked and under the image cap (20 MB); a markdown viewer's sibling
+  pictures (an image name, inside its folder after links, not a secret), so the preview's
+  `![](map.png)` loads; nothing for a text or csv viewer, and never the document itself. A served
+  asset counts as seen.
+- **It follows its file.** A markdown or text viewer reads its file again on each change, as
+  above. An image viewer's file is watched by the image watch (content-panes.md §12.4), which
+  checks it again on each change (opened without following a link, a regular file with the same
+  device and inode, under the cap) and sends `{type: 'image-changed', paneID, workspaceID}` to the
+  owning connection alone, never as a broadcast; the phone's image pane loads it again. A file
+  replaced, gone or grown past the cap is told once (the reload then meets the asset route's
+  refusal, and the caption says it could not be reloaded) and is not watched again: the phone
+  opens it from the chat. A transcript picture's copy never changes and is not watched.
 - **Its life.** It closes when its viewer closes (`viewer-close`), when its connection closes (a
   phone that drops its link opens the file again when it is back), and when nobody has said it is
   on screen for `TRANSCRIPT_WIRE_LIMITS.viewerUnseenMs` (10 minutes; the reaper looks every

@@ -20,9 +20,10 @@ import { Hono } from 'hono';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { ClaudeTranscriptBuilder, claudeResults, paddockPng } from '@kelpi/core/transcript/fixtures';
-import { TRANSCRIPT_WIRE_LIMITS, WS_PROTOCOL_VERSION, type JsonObject } from '@kelpi/protocol';
+import { IMAGE_CHANGED_MESSAGE, TRANSCRIPT_WIRE_LIMITS, WS_PROTOCOL_VERSION, type JsonObject } from '@kelpi/protocol';
 
 import { createCsvService } from '../content/csv/service.js';
+import { createImageWatchService } from '../content/image.js';
 import { createContentService } from '../content/service.js';
 import { createDeviceValidator, hashDeviceToken, mintDevice } from '../lifecycle/devices.js';
 import type { ControlDispatcher } from '../seams.js';
@@ -430,6 +431,71 @@ describe('a viewer pane', () => {
         // Closed, nothing is served.
         await phone.send({ command: 'viewer-close', pane_id: picture });
         expect((await h.assets.request(`/pane-assets/${picture}/map.png`)).status).toBe(404);
+    });
+
+    it('follows its picture: a change is told to its own connection alone, re-checked, and a replaced or oversized file is told once and not served', async () => {
+        const h = harness();
+        const phone = h.connect();
+        const desk = h.connect();
+        // The watch is fired by hand; the checks are the real ones, on the real file.
+        const live = new Map<string, () => void>();
+        const images = createImageWatchService({
+            store: h.f.store,
+            broadcast: () => {
+                throw new Error('a viewer pane is never broadcast');
+            },
+            viewers: h.viewers,
+            sendTo: (client, event) => {
+                h.hub.sendToClient(client, event as unknown as JsonObject);
+            },
+            watch: (file, listener) => {
+                live.set(file, () => listener('change', null));
+                return { close: () => void live.delete(file), on: () => undefined };
+            },
+            debounceMs: 1
+        });
+        cleanups.push(() => images.dispose());
+        const changes = (client: Phone): Record<string, unknown>[] => client.transport.json.filter((m) => m['type'] === IMAGE_CHANGED_MESSAGE);
+
+        const id = viewerID(await phone.send(fileOf(h, h.files.image)));
+        expect([...images.watched()]).toEqual([[id, h.files.image]]);
+        // A transcript picture's copy never changes, so it is not watched.
+        const copy = viewerID(await phone.send({ command: 'transcript-file', pane_id: CHAT_PANE, image: await imageRefOf(phone) }));
+        expect(copy).not.toBe('');
+        expect([...images.watched().keys()]).toEqual([id]);
+
+        // Rewritten in place: the same file, told to the phone that opened it and nobody else.
+        fs.writeFileSync(h.files.image, paddockPng());
+        live.get(h.files.image)?.();
+        await eventually(() => changes(phone).length === 1, 3000, 'the image-changed');
+        expect(changes(phone)[0]).toMatchObject({ type: IMAGE_CHANGED_MESSAGE, paneID: id });
+        expect(changes(desk)).toEqual([]);
+        expect((await h.assets.request(`/pane-assets/${id}/map.png`)).status).toBe(200);
+
+        // Grown past the image cap in place: told once more, then not served and not watched.
+        fs.truncateSync(h.files.image, TRANSCRIPT_WIRE_LIMITS.viewerBytes.image + 1);
+        live.get(h.files.image)?.();
+        await eventually(() => changes(phone).length === 2, 3000, 'the last image-changed');
+        await eventually(() => images.watched().size === 0, 3000, 'the watch to stop');
+        expect((await h.assets.request(`/pane-assets/${id}/map.png`)).status).toBe(404);
+        expect(changes(desk)).toEqual([]);
+
+        // Replaced (a new file renamed over it): the same, for a second viewer of the new file.
+        fs.writeFileSync(h.files.image, paddockPng());
+        const again = viewerID(await phone.send(fileOf(h, h.files.image)));
+        expect([...images.watched().keys()]).toEqual([again]);
+        const next = `${h.files.image}.new`;
+        fs.writeFileSync(next, paddockPng());
+        fs.renameSync(next, h.files.image);
+        live.get(h.files.image)?.();
+        await eventually(() => changes(phone).length === 3, 3000, 'the image-changed for the replace');
+        expect(changes(phone)[2]).toMatchObject({ paneID: again });
+        await eventually(() => images.watched().size === 0, 3000, 'the watch to stop');
+        expect((await h.assets.request(`/pane-assets/${again}/map.png`)).status).toBe(404);
+
+        // Its connection gone, nothing of it is left to watch.
+        phone.close();
+        expect(h.viewers.imageViewers()).toEqual([]);
     });
 
     it('stops reading a file that was replaced after it was checked', async () => {

@@ -37,6 +37,7 @@ export const covers = [
     'packages/client/src/features/TerminalFeaturePane.tsx',
     'packages/client/src/chrome/TopBar.tsx',
     'packages/daemon/src/ws/streams.ts',
+    'packages/daemon/src/ws/sync.ts',
     'packages/protocol/src/ws/pty.ts'
 ];
 
@@ -448,6 +449,47 @@ export default async function ({ page, cli, sandbox, rec, d, sleep }) {
             `tput cols = ${String(columns)}, canvas = ${String(canvasCols(back))}`
         );
         await rec.shot(page, 'after-taking-size-control');
+
+        // ── 7. the owner sizes only what it shows (phone Chat C6, terminal-surface.md §5.1) ──
+        //
+        // The window owns sizing again. The observer, which still shows the pane, reports a
+        // measurement of its own: as a non-owner it is cached, not applied. Then the window
+        // leaves the workspace (a background workspace mounts no engine, so the pane is
+        // detached): the pane goes to the client that still shows it, at that client's cached
+        // grid, at once, and comes back to the window's grid when the window shows it again.
+        // Ownership never moves, so no chip appears. This is the rule that gives a Mac its pane
+        // back when a phone that sized it goes back to Chat.
+        let reads = 0;
+        const ptyColumns = async () => {
+            reads += 1;
+            const marker = `C6READ${String(reads)}`;
+            await cli.ok(['pane', 'send', '--target', paneID, `printf '${marker}=%s\\n' "$(tput cols)"`]);
+            const pattern = new RegExp(`${marker}=(\\d+)`);
+            await d.settle(async () => pattern.test(await cli.ok(['pane', 'capture', '--target', paneID])), { ceilingMs: 8000 });
+            return Number(pattern.exec(await cli.ok(['pane', 'capture', '--target', paneID]))?.[1] ?? 0);
+        };
+        observer.send(JSON.stringify({ type: 'resize-pane', paneID, cols: 100, rows: 30 }));
+        await sleep(400);
+        const ownerCols = await ptyColumns();
+        rec.check("an observer's own measurement is cached, not applied, while the owner shows the pane", ownerCols === columns, `tput cols = ${String(ownerCols)} (window ${String(columns)})`);
+        const away = JSON.parse(await cli.ok(['workspace', 'create', '--name', `Away-${TAG}`, '--json']));
+        const awayID = away.workspace_id ?? away.id;
+        const awayRow = `[data-testid="workspace-row"][data-workspace-id="${awayID}"]`;
+        await d.settleDom(page, `document.querySelector(${JSON.stringify(awayRow)})`, { ceilingMs: 8000 });
+        await page.click(awayRow);
+        const left = await d.settleDom(page, `document.querySelector('${paneRoot(paneID)}') === null`, { ceilingMs: 10_000 });
+        rec.check('the window leaves the workspace and mounts nothing for the pane', left);
+        const handedCols = await d.settle(async () => (await ptyColumns()) === 100, { ceilingMs: 10_000, intervalMs: 300 });
+        rec.check(
+            'the pane goes to the client that still shows it, at its cached grid, with no take-back',
+            handedCols && (await page.eval(`document.querySelector('[data-testid="take-size-control"]') === null`)) === true,
+            `tput cols reached 100: ${String(handedCols)}`
+        );
+        const homeRow = `[data-testid="workspace-row"][data-workspace-id="${workspaceID}"]`;
+        await page.click(homeRow);
+        await d.settleDom(page, `document.querySelector('${paneRoot(paneID)}[data-terminal-status="live"]')`, { ceilingMs: 10_000 });
+        const backCols = await d.settle(async () => (await ptyColumns()) === columns, { ceilingMs: 10_000, intervalMs: 300 });
+        rec.check("showing it again, the owner's grid applies as it attaches", backCols, `tput cols back to ${String(columns)}: ${String(backCols)}`);
     } finally {
         await page.send('Emulation.clearDeviceMetricsOverride');
         observer.close();

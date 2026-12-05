@@ -1,6 +1,6 @@
 import { isWireCommand, WS_PROTOCOL_VERSION, type WireMessage } from '@kelpi/protocol';
 import { enclosingSplitPath, ratioAtPath, type PaneLayout } from '@kelpi/core/layout';
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { ControlDispatcher, ReplyHandle } from '../seams.js';
 import { G1, harness as storeHarness, HOME, NOW, seededState, W1, W2 } from '../store/testing.js';
@@ -8,6 +8,7 @@ import {
     BAD_TOKEN_MESSAGE,
     createSyncHub,
     isWsOnlyCommand,
+    SIZE_RELEASE_GRACE_MS,
     WS_CLOSE_CODES,
     WS_ONLY_COMMANDS,
     type SyncHub,
@@ -1830,7 +1831,8 @@ describe('size control (terminal-surface.md §5.1)', () => {
             send(phone.session, { type: 'detach-pane', paneID: f.paneID });
             expect(mac.resizes).toEqual([{ paneID: f.paneID, cols: 160, rows: 48 }]);
             expect(phone.resizes).toEqual([]);
-            // Ownership stays where it was: the hand-off is per pane, and no broadcast goes out.
+            // Ownership stays where it was for now: the hand-off is per pane, and no broadcast
+            // goes out inside the release grace (the next describe has what happens after it).
             expect(controlMessages(mac.transport).at(-1)).toBe(phone.session.clientID);
 
             // While the phone reads Chat, the Mac's own reports for that pane apply.
@@ -1917,6 +1919,205 @@ describe('size control (terminal-surface.md §5.1)', () => {
                 { paneID: 'pane-b', cols: 44, rows: 30 },
                 { paneID: f.paneID, cols: 120, rows: 40 }
             ]);
+        });
+    });
+
+    describe('an owner that renders nothing lets go after the grace (§5.1, the chip clears)', () => {
+        beforeEach(() => {
+            vi.useFakeTimers();
+        });
+        afterEach(() => {
+            vi.useRealTimers();
+        });
+
+        const ptyResizes = (...clients: ReadonlyArray<{ resizes: BridgeLog['resizes'] }>) => clients.flatMap((client) => client.resizes);
+
+        /** The Mac sizes the pane, then a phone opens it in Terminal: its first attach claims. */
+        function macThenPhone() {
+            const f = fixture();
+            const mac = connectWithBridge(f);
+            send(mac.session, { type: 'attach-pane', paneID: f.paneID, cols: 160, rows: 48 });
+            const phone = connectWithBridge(f);
+            send(phone.session, { type: 'attach-pane', paneID: f.paneID, cols: 44, rows: 30 });
+            expect(controlMessages(mac.transport).at(-1)).toBe(phone.session.clientID);
+            return { f, mac, phone };
+        }
+
+        it("the phone's last detach hands size control back to the Mac once the grace runs out", () => {
+            const { f, mac, phone } = macThenPhone();
+            const macHeard = controlMessages(mac.transport).length;
+            const phoneHeard = controlMessages(phone.transport).length;
+
+            // Back to Chat: the pane is at the Mac's grid at once (C6), but the label waits.
+            send(phone.session, { type: 'detach-pane', paneID: f.paneID });
+            expect(mac.resizes).toEqual([{ paneID: f.paneID, cols: 160, rows: 48 }]);
+            vi.advanceTimersByTime(SIZE_RELEASE_GRACE_MS - 1);
+            expect(controlMessages(mac.transport)).toHaveLength(macHeard);
+
+            // The grace runs out: ONE broadcast, naming the Mac, to everyone. The Mac now owns,
+            // so its top bar has no chip; the phone hears it too.
+            vi.advanceTimersByTime(1);
+            expect(controlMessages(mac.transport).slice(macHeard)).toEqual([mac.session.clientID]);
+            expect(controlMessages(phone.transport).slice(phoneHeard)).toEqual([mac.session.clientID]);
+            // Nothing changes size: the pane already followed the Mac.
+            expect(ptyResizes(mac, phone)).toEqual([{ paneID: f.paneID, cols: 160, rows: 48 }]);
+
+            // The Mac is the owner in every sense: its reports apply, and nothing more is said.
+            send(mac.session, { type: 'resize-pane', paneID: f.paneID, cols: 150, rows: 46 });
+            expect(mac.resizes.at(-1)).toEqual({ paneID: f.paneID, cols: 150, rows: 46 });
+            vi.advanceTimersByTime(10 * SIZE_RELEASE_GRACE_MS);
+            expect(controlMessages(mac.transport).slice(macHeard)).toEqual([mac.session.clientID]);
+        });
+
+        it('a phone that still renders some pane keeps ownership, however long', () => {
+            const { f, mac, phone } = macThenPhone();
+            send(phone.session, { type: 'attach-pane', paneID: 'pane-b', cols: 44, rows: 30 });
+            const heard = controlMessages(mac.transport).length;
+            send(phone.session, { type: 'detach-pane', paneID: f.paneID });
+            vi.advanceTimersByTime(10 * SIZE_RELEASE_GRACE_MS);
+            expect(controlMessages(mac.transport)).toHaveLength(heard);
+            expect(controlMessages(mac.transport).at(-1)).toBe(phone.session.clientID);
+            // The pane it let go of is the Mac's to size (C6); the one it shows is still its own.
+            send(mac.session, { type: 'resize-pane', paneID: f.paneID, cols: 150, rows: 46 });
+            expect(mac.resizes.at(-1)).toEqual({ paneID: f.paneID, cols: 150, rows: 46 });
+            send(phone.session, { type: 'resize-pane', paneID: 'pane-b', cols: 45, rows: 30 });
+            expect(phone.resizes.at(-1)).toEqual({ paneID: 'pane-b', cols: 45, rows: 30 });
+        });
+
+        it('the next attach re-claims through the first-attach rule, every time round', () => {
+            const { f, mac, phone } = macThenPhone();
+            for (let round = 0; round < 2; round += 1) {
+                send(phone.session, { type: 'detach-pane', paneID: f.paneID });
+                vi.advanceTimersByTime(SIZE_RELEASE_GRACE_MS);
+                expect(controlMessages(mac.transport).at(-1)).toBe(mac.session.clientID);
+
+                // Terminal again: the claim is armed again, so this attach is a first one.
+                const heard = controlMessages(mac.transport).length;
+                send(phone.session, { type: 'attach-pane', paneID: f.paneID, cols: 44, rows: 30 });
+                expect(controlMessages(mac.transport).slice(heard)).toEqual([phone.session.clientID]);
+                expect(phone.attaches.at(-1)).toEqual({ paneID: f.paneID, size: { cols: 44, rows: 30 } });
+                // …and the Mac is a non-owner again: its report is cached and re-seeds, never applied.
+                const macResizes = mac.resizes.length;
+                send(mac.session, { type: 'resize-pane', paneID: f.paneID, cols: 140 + round, rows: 44 });
+                expect(mac.resizes).toHaveLength(macResizes);
+            }
+        });
+
+        it('no flapping: Terminal, Chat, Terminal inside the grace broadcasts nothing', () => {
+            const { f, mac, phone } = macThenPhone();
+            const heard = controlMessages(mac.transport).length;
+            // Five quick round trips, each away for most of the grace.
+            for (let round = 0; round < 5; round += 1) {
+                send(phone.session, { type: 'detach-pane', paneID: f.paneID });
+                vi.advanceTimersByTime(SIZE_RELEASE_GRACE_MS - 100);
+                send(phone.session, { type: 'attach-pane', paneID: f.paneID, cols: 44, rows: 30 });
+                vi.advanceTimersByTime(50);
+            }
+            vi.advanceTimersByTime(10 * SIZE_RELEASE_GRACE_MS);
+            expect(controlMessages(mac.transport)).toHaveLength(heard);
+            expect(controlMessages(phone.transport).at(-1)).toBe(phone.session.clientID);
+        });
+
+        it('the grace runs from when the owner STOPPED rendering: a later detach does not push it back', () => {
+            const { f, mac, phone } = macThenPhone();
+            send(phone.session, { type: 'detach-pane', paneID: f.paneID });
+            vi.advanceTimersByTime(SIZE_RELEASE_GRACE_MS / 2);
+            // A second detach (a pane it was not showing) changes nothing it renders.
+            send(phone.session, { type: 'detach-pane', paneID: 'pane-b' });
+            vi.advanceTimersByTime(SIZE_RELEASE_GRACE_MS / 2);
+            expect(controlMessages(mac.transport).at(-1)).toBe(mac.session.clientID);
+        });
+
+        it('an owner that claimed with no geometry lets go unless a measurement follows inside the grace', () => {
+            const f = fixture();
+            const mac = connectWithBridge(f);
+            send(mac.session, { type: 'attach-pane', paneID: f.paneID, cols: 160, rows: 48 });
+            // A hidden attach still claims (it is the first), but renders nothing yet…
+            const measured = connectWithBridge(f);
+            send(measured.session, { type: 'attach-pane', paneID: f.paneID });
+            vi.advanceTimersByTime(SIZE_RELEASE_GRACE_MS / 2);
+            // …until its first measurement, which keeps the claim.
+            send(measured.session, { type: 'resize-pane', paneID: f.paneID, cols: 120, rows: 40 });
+            vi.advanceTimersByTime(10 * SIZE_RELEASE_GRACE_MS);
+            expect(controlMessages(mac.transport).at(-1)).toBe(measured.session.clientID);
+
+            // One that never measures renders nothing, and lets go after the grace.
+            const hidden = connectWithBridge(f);
+            send(hidden.session, { type: 'attach-pane', paneID: 'pane-b' });
+            expect(controlMessages(mac.transport).at(-1)).toBe(hidden.session.clientID);
+            vi.advanceTimersByTime(SIZE_RELEASE_GRACE_MS);
+            expect(controlMessages(mac.transport).at(-1)).toBe(measured.session.clientID);
+        });
+
+        it('with several clients, control goes to the most recent OTHER client that renders a pane', () => {
+            const f = fixture();
+            const mac = connectWithBridge(f);
+            send(mac.session, { type: 'attach-pane', paneID: f.paneID, cols: 160, rows: 48 });
+            const browser = connectWithBridge(f);
+            send(browser.session, { type: 'attach-pane', paneID: 'pane-b', cols: 100, rows: 30 });
+            // More recent than both, but it renders nothing (a content-only workspace), so it is skipped.
+            const idle = connectWithBridge(f);
+            const phone = connectWithBridge(f);
+            send(phone.session, { type: 'attach-pane', paneID: f.paneID, cols: 44, rows: 30 });
+            const resizesBefore = ptyResizes(mac, browser, idle, phone).length;
+
+            send(phone.session, { type: 'detach-pane', paneID: f.paneID });
+            vi.advanceTimersByTime(SIZE_RELEASE_GRACE_MS);
+            for (const client of [mac, browser, idle, phone]) {
+                expect(controlMessages(client.transport).at(-1)).toBe(browser.session.clientID);
+            }
+            // The release itself resizes nothing: f.paneID went to the Mac on the detach (C6),
+            // and pane-b was already following the browser, its only renderer.
+            expect(ptyResizes(mac, browser, idle, phone).slice(resizesBefore)).toEqual([{ paneID: f.paneID, cols: 160, rows: 48 }]);
+
+            // The browser in turn shows nothing: control goes on to the Mac, the one renderer left.
+            send(browser.session, { type: 'detach-pane', paneID: 'pane-b' });
+            vi.advanceTimersByTime(SIZE_RELEASE_GRACE_MS);
+            expect(controlMessages(idle.transport).at(-1)).toBe(mac.session.clientID);
+        });
+
+        it('with nobody else rendering, the owner clears to null: no chip anywhere until the next claim', () => {
+            const f = fixture();
+            const idle = connectWithBridge(f);
+            const phone = connectWithBridge(f);
+            send(phone.session, { type: 'attach-pane', paneID: f.paneID, cols: 44, rows: 30 });
+            send(phone.session, { type: 'detach-pane', paneID: f.paneID });
+            vi.advanceTimersByTime(SIZE_RELEASE_GRACE_MS);
+            expect(controlMessages(idle.transport).at(-1)).toBeNull();
+            expect(controlMessages(phone.transport).at(-1)).toBeNull();
+            // The phone's next Terminal claims again.
+            send(phone.session, { type: 'attach-pane', paneID: f.paneID, cols: 44, rows: 30 });
+            expect(controlMessages(idle.transport).at(-1)).toBe(phone.session.clientID);
+        });
+
+        it('a take inside the grace wins, and nothing is released after it', () => {
+            const { f, mac, phone } = macThenPhone();
+            send(phone.session, { type: 'detach-pane', paneID: f.paneID });
+            vi.advanceTimersByTime(SIZE_RELEASE_GRACE_MS / 2);
+            const heard = controlMessages(phone.transport).length;
+            send(mac.session, { type: 'take-size-control' });
+            vi.advanceTimersByTime(10 * SIZE_RELEASE_GRACE_MS);
+            expect(controlMessages(phone.transport).slice(heard)).toEqual([mac.session.clientID]);
+            // An explicit take is not a release: the phone's claim stays spent, as for any deposed owner.
+            send(phone.session, { type: 'attach-pane', paneID: f.paneID, cols: 44, rows: 30 });
+            expect(controlMessages(phone.transport).at(-1)).toBe(mac.session.clientID);
+        });
+
+        it('an owner that disconnects inside the grace hands off at once, and the grace ends with it', () => {
+            const { f, mac, phone } = macThenPhone();
+            send(phone.session, { type: 'detach-pane', paneID: f.paneID });
+            const heard = controlMessages(mac.transport).length;
+            phone.session.close();
+            expect(controlMessages(mac.transport).slice(heard)).toEqual([mac.session.clientID]);
+            vi.advanceTimersByTime(10 * SIZE_RELEASE_GRACE_MS);
+            expect(controlMessages(mac.transport).slice(heard)).toEqual([mac.session.clientID]);
+        });
+
+        it('closing the hub cancels a pending release', () => {
+            const { f, phone } = macThenPhone();
+            send(phone.session, { type: 'detach-pane', paneID: f.paneID });
+            f.hub.close();
+            expect(vi.getTimerCount()).toBe(0);
         });
     });
 });

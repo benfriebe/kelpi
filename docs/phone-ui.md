@@ -1137,8 +1137,11 @@ the session uses them.
   back to the Mac's grid at once**: the size owner sizes only the panes it renders, so the
   daemon hands a pane the phone stops rendering to the most recent other client that still
   renders it, at that client's cached geometry (terminal-surface.md §5.1, `ws/sync.ts`
-  `paneSizer`). Nobody takes size control back and ownership does not move; the Mac's later
-  resizes of that pane apply too, until the phone shows its terminal again.
+  `paneSizer`). Nobody takes size control back, and the Mac's later resizes of that pane apply
+  too, until the phone shows its terminal again. Once the phone has rendered no terminal for 2 s,
+  size control itself goes back to the Mac and the Mac's "Take size control" chip goes with it
+  (terminal-surface.md §5.1, "an owner that renders nothing lets go"); a quicker Terminal, Chat,
+  Terminal moves nothing. The phone's next Terminal claims size control again, as a first attach.
 - **The header** says the agent and the transcript's title while Chat shows ("Claude · Round
   grazing days down", the mockups' header): the chat tells the shell its window's `title`
   (Claude's `ai-title`), and the shell uses what this page last read for the pane while the chat

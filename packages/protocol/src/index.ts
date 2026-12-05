@@ -20,5 +20,6 @@ export * from './plugin-dependencies.js';
 export * from './documents.js';
 export * from './csv.js';
 export * from './transcript.js';
+export * from './upload.js';
 export * from './image.js';
 export * from './browser.js';

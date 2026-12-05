@@ -71,6 +71,7 @@ import {
     decodeTranscriptUnfollowRequest,
     decodeTranscriptWindowRequest,
     isTranscriptCommand,
+    isUploadCommand,
     isViewerCommand,
     decodeViewerRequest,
     decodeCsvEditOps,
@@ -87,6 +88,7 @@ import {
     type CsvCommand,
     type CsvPaneState,
     type TranscriptCommand,
+    type UploadCommand,
     type ViewerCommand,
     type JsonObject,
     type WsClientInfo,
@@ -106,6 +108,7 @@ import { ratioAtPath } from '@kelpi/core/layout';
 import type { ContentMode, ContentPaneState, ContentSubscription } from '../content/index.js';
 import type { TranscriptChannel, TranscriptFollowHandle } from '../transcripts/service.js';
 import type { ViewerPanes } from '../transcripts/viewers.js';
+import type { UploadChannel } from './upload.js';
 import { VIEWER_READ_ONLY } from '../content/viewer-source.js';
 import type { CsvChannel, CsvSubscription } from '../content/csv/channel.js';
 import { renderReleaseNotes } from '../content/markdown.js';
@@ -255,6 +258,11 @@ export interface SyncHubOptions {
      * they close with it. Absent = `viewer-*` answer "file viewers are not available".
      */
     readonly viewers?: Pick<ViewerPanes, 'ownerOf' | 'seen' | 'close' | 'closeOwnedBy' | 'touch'> | undefined;
+    /**
+     * Phone T9 (`upload-file`, socket-handlers.md §15.7a): a file the phone's composer attaches,
+     * written to the temp folder. Absent = it answers "uploads are not available".
+     */
+    readonly uploads?: UploadChannel | undefined;
     /**
      * M6 web panes. This is where the Electron shell claims the host role and where its RPC
      * replies + console/page events arrive, so it MUST be the same service instance the
@@ -2962,6 +2970,7 @@ export function createSyncHub(options: SyncHubOptions): SyncHub {
             if (isRecord(payload) && (isContentCommand(name) || isCsvCommand(name)) && options.viewers?.ownerOf(text(payload['pane_id']) ?? '') != null) { this.commandNow(message); return; }
             // The `transcript-*` verbs are deliberately absent: an operation hook sees a verb's
             // reply, and a transcript holds command output and secrets (CHAT-VIEW.md §4 rule 2).
+            // So is `upload-file`, whose payload is the person's own file.
             const supported = isContentCommand(name) || isCsvCommand(name) || isWebCommand(name) || isAgentCommand(name) || isRemoteCommand(name) || isWsSettingsCommand(name) || isWsOnlyCommand(name) || isRepoCommand(name) || isGraftUiCommand(name) || isTerminalSearchCommand(name) || isPaneLifecycleCommand(name) || isDesktopCommand(name) || name === GUI_DELETE_WORKSPACE_COMMAND || name === WORKSPACE_CREATE_CANCEL_COMMAND || decodeWireObject(payload).ok;
             if (!supported) { this.commandNow(message); return; }
             if (this.pendingHookCommands.has(id)) { this.send({ type: 'command-reply', id, reply: failure('command id is already in use') }); return; }
@@ -3022,6 +3031,10 @@ export function createSyncHub(options: SyncHubOptions): SyncHub {
                 }
                 if (name !== undefined && isViewerCommand(name)) {
                     this.viewerCommand(id, name, payload);
+                    return;
+                }
+                if (name !== undefined && isUploadCommand(name)) {
+                    this.uploadCommand(id, name, payload);
                     return;
                 }
                 if (name !== undefined && isContentCommand(name)) {
@@ -3624,6 +3637,32 @@ export function createSyncHub(options: SyncHubOptions): SyncHub {
                     return;
                 }
             }
+        }
+
+        // ── uploads (phone T9, socket-handlers.md §15.7a) ──────────────────────────
+
+        /**
+         * `upload-file`: a file from the phone's composer, written new in the temp folder
+         * (`ws/upload.ts`). Never a plugin's session: a plugin view's commands run on an internal
+         * session with a lease, and writing the person's files is not a view's to do. Matched
+         * before the plugin operation hooks (`command` leaves it out of `supported`), so no hook
+         * sees the bytes.
+         */
+        private uploadCommand(id: string, command: UploadCommand, payload: Record<string, unknown>): void {
+            const reply = (answer: JsonObject): void => this.send({ type: 'command-reply', id, reply: answer });
+            const channel = options.uploads;
+            if (channel === undefined) {
+                reply({ ok: false, error: 'uploads are not available', code: 'failed' });
+                return;
+            }
+            if (this.commandSource === 'plugin') {
+                reply({ ok: false, error: 'uploads are not available to plugins', code: 'not-allowed' });
+                return;
+            }
+            channel.run(command, payload).then(reply, (error: unknown) => {
+                report(error, `ws-command ${command}`);
+                reply({ ok: false, error: toError(error).message, code: 'failed' });
+            });
         }
 
         // ── viewer panes (phone Chat T6, CHAT-VIEW.md C5) ───────────────────────────

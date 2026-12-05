@@ -2296,7 +2296,8 @@ The phone's Chat view reads an agent pane's own transcript (Claude Code's sessio
 Codex's rollout) as normalised chat items (`docs/chat-transcripts.md`). Four verbs and two
 events carry it, and a fifth verb with two of its own (`transcript-file`, `viewer-seen`,
 `viewer-close`, §15.9 and §15.10) opens the files it names, on the client WebSocket only, like
-the `content-*` and `csv-*` verbs: the
+the `content-*` and `csv-*` verbs; the phone's composer writes the files it attaches with one more
+(`upload-file`, §15.7a), WebSocket only as well: the
 control socket's vocabulary (wire-protocol.md) is unchanged, the CLI needs nothing new, and
 they are matched before the wire decode, so `kelpi` could not send them if it tried.
 Implementation: `packages/daemon/src/transcripts/service.ts` (`follower.ts`, `threads.ts`,
@@ -2474,9 +2475,83 @@ Either way the name is minted by the daemon, the file is written new (`wx`, mode
 daemon's temp folder, never in the workspace, and an image over 24 MB is refused before it is
 decoded.
 
-The phone's composer is the caller of `type: false` (phone-ui.md, "Photos"): it uploads each
-photo as soon as it is picked, prepared on the phone as a JPEG of at most 1568 px with no metadata,
-and pastes the answered paths ahead of the message's words when the person sends it.
+The phone's composer is the caller of `type: false` (phone-ui.md, "Photos and files"): it uploads
+each photo as soon as it is picked, prepared on the phone as a JPEG of at most 1568 px with no
+metadata, and pastes the answered paths ahead of the message's words when the person sends it.
+
+### 15.7a `upload-file` (phone file attachments, T9)
+
+A file the phone's composer attaches to a message for an agent pane, written unchanged to the
+daemon's temp folder (CHAT-VIEW.md C9) under the name the person knows it by. WebSocket only, like
+the `transcript-*` verbs: matched before the wire decode, so `kelpi` cannot send it, and the
+control socket's vocabulary is unchanged. Implementation: `packages/daemon/src/ws/upload.ts`
+(`createUploadChannel`, `safeUploadName`) behind `ws/sync.ts` `uploadCommand`; the name, the
+request decoder, the limits and the error codes are `packages/protocol/src/upload.ts`.
+
+```json
+{"type":"command","id":"c12","payload":{"command":"upload-file","pane_id":"1B4E…","name":"Gate survey.pdf","mime":"application/pdf","data":"JVBERi0xLjQK…"}}
+{"type":"command-reply","id":"c12","reply":{"ok":true,"pane_id":"1B4E…","path":"/var/folders/x1/abc/T/kelpi-phone-files/6f1e2d3c-…/Gate survey.pdf","name":"Gate survey.pdf","bytes":48213}}
+```
+
+Inputs:
+
+- `pane_id`: a terminal pane in a layout (the same check as `paste-image`). Missing, over 128
+  characters or containing `/`, `\` or NUL is `bad-request`; a pane that is not there, or not a
+  terminal pane, is `no-pane` (`"pane not found: <id>"`, `"pane '<id>' is not a terminal pane"`).
+- `name`: the file's name as it was picked or shared, a non-empty string of at most 1024
+  characters (`"upload-file requires name"`). Only ever made safe, never used as a path.
+- `mime` (optional): the phone's type for it. Lower-cased and its parameters dropped
+  (`text/plain; charset=utf-8` is `text/plain`); empty is none; anything that is not a MIME type is
+  `"upload-file: mime must be a MIME type"`. It only names a file that has no extension.
+- `data`: the bytes, base64; an empty string is an empty file.
+
+**Where.** `os.tmpdir()/kelpi-phone-files/<uuid>/<safe name>`: a folder of its own for each file,
+so the agent sees a meaningful name and two files of the same name never meet. The shared
+`kelpi-phone-files` folder is made with mode 0700 and must be a directory this process owns (on a
+machine whose temp folder is shared, someone else could have made it first); a wider mode is
+narrowed to 0700, and a link or another user's folder is refused (`failed`, `"could not write the
+file: <folder> is not a folder"`). The `<uuid>` folder is made new with mode 0700 (one that
+exists is never written into), and the file is created new (`wx`) with mode 0600. Nothing is ever
+written in the workspace, so nothing appears in `git status`; nothing is typed into the pane.
+
+**The safe name** (`safeUploadName`), in order:
+
+1. NFC, so the name the agent reads is the one the phone showed.
+2. Control characters (C0, DEL, C1) removed, and the invisible marks that reorder or disguise a
+   name (bidi embeddings, overrides and isolates, zero-width spaces and joiners, the BOM).
+3. The base name only: everything up to the last `/` or `\` dropped, so no separator is left.
+4. White space at either end, and every leading dot, removed: no hidden file, no `.` or `..`.
+5. Nothing left is `file`.
+6. No extension, and a type on a short list, gains that type's extension (`notes` with
+   `text/plain` is `notes.txt`; `application/pdf`, `text/markdown`, `text/csv`, `application/json`,
+   `application/zip`, the common images and a few more).
+7. Longer than 120 bytes in UTF-8 is shortened from the end of its stem, keeping the extension and
+   never splitting a character.
+
+**Caps.** At most 25 MB decoded (`UPLOAD_LIMITS.fileBytes`, 26,214,400 bytes). Judged first on the
+base64 length, before anything is decoded (`too-large`, `"the file is over the 25 MB limit"`), then
+on the decoded length for one just over (`"the file is 25.0 MB, over the 25 MB limit"`). The WS
+server's 64 MB frame limit is above the largest such frame. Data whose length is not a multiple of
+four, or that decodes shorter than its length promises (anything that is not base64: white space,
+another alphabet, padding in the middle), is `bad-request`, `"upload-file data is not base64"`.
+
+**Who may call it.** A session that authenticated with the owner's token or a live paired device's,
+as for the transcript verbs (§15.1): the asset credential never opens a WebSocket. Never a plugin's
+session: `{ok: false, error: "uploads are not available to plugins", code: "not-allowed"}`. It is
+left out of the plugin operation hooks (`supported` in `ws/sync.ts`), because a hook sees the
+payload, and the payload is the person's file. A daemon composed without it answers `{ok: false,
+error: "uploads are not available", code: "failed"}`; one older than it answers `unknown
+command`, which the phone shows as "This Mac runs a Kelpi from before file attachments".
+
+Reply: `{ok, pane_id, path, name, bytes}`: `path` where it was written, `name` the safe name,
+`bytes` the decoded length. Every refusal is `{ok: false, error, code}`, the codes being
+`UPLOAD_ERROR_CODES`: `bad-request`, `not-allowed`, `no-pane`, `too-large`, `failed`.
+
+The phone's composer is its caller (phone-ui.md, "Photos and files"): a file picked through the
+`+`'s Files, an image the phone could not decode, or a file shared from another app, uploaded as
+soon as it is attached and its path pasted ahead of the message's words when the person sends it.
+Photos keep `paste-image` (§15.7), because an agent attaches a pasted `.jpg` path as a picture. A
+file stays in the temp folder after the message, as the pasted images do.
 
 ### 15.8 The phone's side
 
@@ -2639,6 +2714,7 @@ person asked for it. Nothing else in this section changes what the Mac shows.
 | viewer-seen | `pane_id` |
 | viewer-close | `pane_id`, `closed` |
 | paste-image | `pane_id`, `path`, `bytes` |
+| upload-file | `pane_id`, `path`, `name`, `bytes` |
 
 ---
 

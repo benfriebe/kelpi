@@ -202,3 +202,11 @@ export {
     type DesktopCommand,
     type ShellAction
 } from './desktop.js';
+
+export {
+    UPLOAD_NAME_FALLBACK,
+    createUploadChannel,
+    safeUploadName,
+    type UploadChannel,
+    type UploadChannelOptions
+} from './upload.js';

@@ -193,6 +193,7 @@ import {
     createPaneAssetsRoute,
     createPaneLifecycleChannel,
     createDesktopChannel,
+    createUploadChannel,
     createWsServer,
     resolveClientDistDir,
     WEB_BATCH_MESSAGE,
@@ -2909,6 +2910,12 @@ export function createDaemon(options: DaemonOptions = {}): Daemon {
                     ctx,
                     editor: editorResolver,
                     restartControl: restartControlServers,
+                    ...(onError !== undefined ? { onError } : {})
+                }),
+                // Phone T9: a file the phone's composer attaches, written to the temp folder
+                // (`ws/upload.ts`, socket-handlers.md §15.7a).
+                uploads: createUploadChannel({
+                    store: ctx.store,
                     ...(onError !== undefined ? { onError } : {})
                 }),
                 // …and its graft toggle / swap prompt / orphan banner verbs.

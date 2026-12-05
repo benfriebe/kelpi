@@ -92,9 +92,12 @@ export function viewerLabel(viewer: ViewerOpened['viewer'] | null): string {
     }
 }
 
-/** "docs · written by Claude": the folder it sits in and what the agent did to it. */
+/** "docs · written by Claude": the folder it sits in and what the agent did to it; a picture's size. */
 export function viewerSubtitle(target: ViewerTarget): string {
-    if (target.kind === 'image') return target.image.source;
+    if (target.kind === 'image') {
+        const { width, height } = target.image;
+        return width === null || height === null ? 'a picture in the chat' : `${String(width)} × ${String(height)} · a picture in the chat`;
+    }
     const folder = folderOf(target.file.display).replace(/\/$/, '');
     return [folder, target.provenance].filter((part): part is string => part !== null && part !== '').join(' · ');
 }

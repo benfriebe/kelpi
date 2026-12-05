@@ -123,7 +123,8 @@ describe('the words', () => {
     it('says where the file came from and what it is', () => {
         expect(viewerSubtitle({ kind: 'file', file: file('docs/rotation.md'), provenance: 'written by Claude' })).toBe('docs · written by Claude');
         expect(viewerSubtitle({ kind: 'file', file: file('README.md'), provenance: null })).toBe('');
-        expect(viewerSubtitle({ kind: 'image', image: { ref: '1.c0', mediaType: 'image/png', bytes: 1, width: 1, height: 1, source: 'Browser screenshot' } })).toBe('Browser screenshot');
+        expect(viewerSubtitle({ kind: 'image', image: { ref: '1.c0', mediaType: 'image/png', bytes: 1, width: 1280, height: 800, source: 'Browser screenshot' } })).toBe('1280 × 800 · a picture in the chat');
+        expect(viewerSubtitle({ kind: 'image', image: { ref: '1.c0', mediaType: 'image/png', bytes: 1, width: null, height: null, source: 'Pasted' } })).toBe('a picture in the chat');
         expect(viewerLabel('markdown')).toBe('Markdown preview · read only');
         expect(viewerLabel('text')).toBe('Text · read only');
         expect(viewerLabel('csv')).toBe('Table · read only');

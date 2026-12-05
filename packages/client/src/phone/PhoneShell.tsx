@@ -93,6 +93,7 @@ import { usePhoneAppBadge } from './badge';
 import { lastReply } from './chat/feed';
 import { PhoneChatThreadScreen } from './chat/PhoneChatThreadScreen';
 import { CHAT_TEXT_PX } from './chat/style';
+import { subagentThread } from './chat/tool-facts';
 import { CHAT_TEXT_MAX, CHAT_TEXT_MIN, stepChatTextSize, useChatTextSize, writeChatTextSize } from './chat/text-size';
 import { beginChatSend, settleChatSend } from './chat/sends';
 import type { ChatTransport } from './chat/transport';
@@ -1466,7 +1467,8 @@ export function PhoneShell(props: PhoneShellProps): ReactElement {
     const openChatThread = view.openChatThread;
     const chatOpenSubagent = useCallback(
         (item: ToolItem): void => {
-            if (shownPaneKey !== null && item.subagent !== undefined) openChatThread(shownPaneKey, item.subagent.thread, item.id);
+            const thread = subagentThread(item);
+            if (shownPaneKey !== null && thread !== null) openChatThread(shownPaneKey, thread, item.id);
         },
         [openChatThread, shownPaneKey]
     );

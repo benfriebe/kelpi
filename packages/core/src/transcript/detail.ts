@@ -325,8 +325,18 @@ function splitFileIndex(id: string): { readonly base: string; readonly index: nu
     return m === null ? { base: id, index: 0 } : { base: m[1] as string, index: Number(m[2]) };
 }
 
+/** Whether a change's key (absolute, or relative to the session's folder) names the file at `path`. */
+function namesPath(key: string, path: string): boolean {
+    if (key === path) return true;
+    const relative = key.replace(/^\.\//, '');
+    return !key.startsWith('/') && relative !== '' && path.endsWith(`/${relative}`);
+}
+
 function codexChangeDiff(changes: Json | undefined, index: number, path: string): Diff | null {
-    const entry = Object.entries(changes ?? {})[index];
+    // By the file first (T8: older patch rows are matched by path, and a change map's order is the
+    // writer's), by position only when no key names it.
+    const entries = Object.entries(changes ?? {});
+    const entry = entries.find(([key, raw]) => namesPath(key, path) || namesPath(str(obj(raw)?.move_path) ?? '', path)) ?? entries[index];
     if (entry === undefined) return null;
     const change = obj(entry[1]) ?? {};
     const type = str(change.type);
@@ -407,6 +417,18 @@ function codexMessageText(records: readonly Json[], id: string): string | null {
     for (const record of records) {
         const payload = obj(record.payload);
         if (str(record.type) === 'response_item' && str(payload?.type) === 'message' && str(payload?.id) === id) return itemsText(payload?.content);
+    }
+    // An older reply (no items): its id is a byte offset, and the records are only its own (the
+    // `agent_message` event and its `response_item` twin), so either one is its text (T8).
+    if (id.startsWith('@')) {
+        for (const record of records) {
+            const payload = obj(record.payload);
+            if (str(record.type) === 'response_item' && str(payload?.type) === 'message' && str(payload?.role) === 'assistant') return itemsText(payload?.content);
+        }
+        for (const record of records) {
+            const payload = obj(record.payload);
+            if (str(record.type) === 'event_msg' && str(payload?.type) === 'agent_message') return str(payload?.message) ?? null;
+        }
     }
     return null;
 }

@@ -8,7 +8,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { detailSubject, itemDetail, type DetailPart, type ItemDetail } from './detail.js';
-import { ClaudeTranscriptBuilder, CodexRolloutBuilder, ORIGINAL_FILE_MARKER, claudeResults, outputLines } from './fixtures.js';
+import { ClaudeTranscriptBuilder, CodexRolloutBuilder, GRAZING_APPLY_PATCH, GRAZING_PATCH_CHANGES, ORIGINAL_FILE_MARKER, claudeResults, outputLines } from './fixtures.js';
 import { TRANSCRIPT_LIMITS } from './limits.js';
 import { offsetsOf, reduce } from './test-helpers.js';
 import type { ChatItem, TranscriptAgent } from './types.js';
@@ -191,5 +191,35 @@ describe('Codex', () => {
         const reply = y.agentMessage('c'.repeat(70 * 1024));
         expect(text(detailOf('codex', y.lines, reasoning, 'text').detail)).toBe('First idea.\n\nSecond idea.');
         expect(text(detailOf('codex', y.lines, reply, 'text').detail)).toHaveLength(70 * 1024);
+    });
+
+    it("an older reply's whole text, though its id is an offset (T8)", () => {
+        const x = new CodexRolloutBuilder({ seed: 'w', ordinals: false });
+        x.sessionMeta();
+        x.taskStarted();
+        x.legacyUserMessage('Explain the rotation');
+        x.legacyAgentMessage('r'.repeat(70 * 1024), { phase: 'final_answer' });
+        const reply = reduce('codex', x.lines)
+            .items()
+            .find((item) => item.kind === 'agent-text');
+        expect(reply?.id.startsWith('@')).toBe(true);
+        expect(text(detailOf('codex', x.lines, reply?.id as string, 'text').detail)).toHaveLength(70 * 1024);
+    });
+
+    it("an older patch's diff for each file is the file's own, whatever order the end event keeps them in (T8)", () => {
+        const x = new CodexRolloutBuilder({ seed: 'z', ordinals: false });
+        x.sessionMeta();
+        x.taskStarted();
+        x.legacyUserMessage('Label the paddocks');
+        x.legacyApplyPatchEnd(GRAZING_APPLY_PATCH, GRAZING_PATCH_CHANGES);
+        const rows = reduce('codex', x.lines)
+            .items()
+            .filter((item): item is Extract<ChatItem, { kind: 'tool' }> => item.kind === 'tool' && item.diff !== undefined);
+        expect(rows.length).toBeGreaterThan(1);
+        for (const row of rows) {
+            const detail = detailOf('codex', x.lines, row.id, 'diff').detail;
+            expect(detail !== null && 'diff' in detail ? detail.diff.path : null, row.id).toBe(row.diff?.path);
+            expect(detail !== null && 'diff' in detail ? detail.diff.added : null, row.id).toBe(row.diff?.added);
+        }
     });
 });

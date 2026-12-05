@@ -860,7 +860,7 @@ export function chatFlows(ctx, helpers) {
                     await hook(paneID, 'stop', { session_id: sessionID, transcript_path: file, hook_event_name: 'Stop' });
 
                     await view.eval(
-                        `(() => { window.__chatLongTasks = []; try { new PerformanceObserver((list) => { for (const entry of list.getEntries()) window.__chatLongTasks.push(Math.round(entry.duration)); }).observe({ type: 'longtask', buffered: false }); } catch {} return true; })()`
+                        `(() => { window.__chatLongTasks = []; try { window.__chatLongTasksProbe = new PerformanceObserver((list) => { for (const entry of list.getEntries()) window.__chatLongTasks?.push(Math.round(entry.duration)); }); window.__chatLongTasksProbe.observe({ type: 'longtask', buffered: false }); } catch {} return true; })()`
                     );
                     const openedAt = Date.now();
                     await openPhoneOn(view, paneID);
@@ -1040,7 +1040,7 @@ export function chatFlows(ctx, helpers) {
                         `long tasks over the whole step: ${String(longTasks.length)}, worst ${String(longTasks.length === 0 ? 0 : Math.max(...longTasks))} ms (a hidden window under load; recorded, not asserted)`
                     );
                 } finally {
-                    await view.eval(`(() => { delete window.__chatLongTasks; return true; })()`).catch(() => {});
+                    await view.eval(`(() => { window.__chatLongTasksProbe?.disconnect(); delete window.__chatLongTasksProbe; delete window.__chatLongTasks; return true; })()`).catch(() => {});
                     await release(view, recorder, held);
                 }
             }
@@ -1315,7 +1315,7 @@ export function chatFlows(ctx, helpers) {
                     const file = await startSession(recorder, paneID, sessionID, cwd, c.lines);
                     await hook(paneID, 'stop', { session_id: sessionID, transcript_path: file, hook_event_name: 'Stop' });
                     await view.eval(
-                        `(() => { window.__chatPerfTasks = []; try { new PerformanceObserver((list) => { for (const entry of list.getEntries()) window.__chatPerfTasks.push(Math.round(entry.duration)); }).observe({ type: 'longtask', buffered: false }); } catch {} return true; })()`
+                        `(() => { window.__chatPerfTasks = []; try { window.__chatPerfTasksProbe = new PerformanceObserver((list) => { for (const entry of list.getEntries()) window.__chatPerfTasks?.push(Math.round(entry.duration)); }); window.__chatPerfTasksProbe.observe({ type: 'longtask', buffered: false }); } catch {} return true; })()`
                     );
                     await view.send('Emulation.setCPUThrottlingRate', { rate: 4 });
                     report.open = await measure('the long chat, open', () => openPhoneOn(view, paneID), `document.querySelectorAll('[data-testid="phone-chat-list"] [data-row-key]').length > 0`);
@@ -1513,7 +1513,7 @@ export function chatFlows(ctx, helpers) {
                     );
                 } finally {
                     await view.send('Emulation.setCPUThrottlingRate', { rate: 1 }).catch(() => {});
-                    await view.eval(`(() => { delete window.__chatPerfTasks; return true; })()`).catch(() => {});
+                    await view.eval(`(() => { window.__chatPerfTasksProbe?.disconnect(); delete window.__chatPerfTasksProbe; delete window.__chatPerfTasks; return true; })()`).catch(() => {});
                     if (second !== null) {
                         await clearPhoneEmulation(view).catch(() => {});
                         await cli.run(['pane', 'close', '--target', second]).catch(() => {});

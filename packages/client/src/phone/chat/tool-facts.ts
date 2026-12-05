@@ -371,8 +371,19 @@ export function toolKindWord(item: Pick<ToolItem, 'tool' | 'name'>): string {
 /** What opening a row shows, for its name and for whether it opens at all. */
 export type ToolOpens = 'diff' | 'output' | 'input' | 'subagent' | null;
 
+/**
+ * The thread a subagent row opens: the one its result named, or (T8) for Claude's Agent call still
+ * running, the call's own id, which the daemon resolves through the subagent's `.meta.json`
+ * (`daemon/src/transcripts/threads.ts`). Null when the row opens no chat.
+ */
+export function subagentThread(item: ToolItem): string | null {
+    if (item.subagent !== undefined) return item.subagent.thread;
+    if (item.tool === 'agent' && (item.name === 'Agent' || item.name === 'Task') && (item.status === 'running' || item.status === 'pending-permission') && /^[A-Za-z0-9_-]{1,64}$/.test(item.id)) return item.id;
+    return null;
+}
+
 export function toolOpens(item: ToolItem): ToolOpens {
-    if (item.subagent !== undefined) return 'subagent';
+    if (subagentThread(item) !== null) return 'subagent';
     if (item.diff !== undefined) return 'diff';
     if (item.output !== undefined && (item.output.head !== '' || item.output.tail !== null)) return 'output';
     if (item.command !== undefined && item.command !== '') return 'input';

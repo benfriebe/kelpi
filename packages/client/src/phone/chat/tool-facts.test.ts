@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { OutputPreview, ToolItem } from '@kelpi/core/transcript';
 
 import { createdDiff, diffOf, fileRef, longTestOutput } from './fixtures';
-import { firstErrorLine, outputView, summaryParts, testCounts, toolFact, toolIcon, toolKindWord, toolOpens, toolRowLabel, subagentReport, subagentType } from './tool-facts';
+import { firstErrorLine, outputView, summaryParts, testCounts, toolFact, toolIcon, toolKindWord, toolOpens, toolRowLabel, subagentReport, subagentThread, subagentType } from './tool-facts';
 
 const AT = 1_000_000;
 
@@ -144,6 +144,15 @@ describe('toolFact (the trailing fact)', () => {
         // The generic kind says nothing "Agent: …" does not.
         expect(toolFact(tool({ tool: 'agent', summary: 'Agent: Explore', durationMs: 120_000, subagent: { thread: 'a', type: 'general-purpose', steps: 3 } }), AT)).toEqual({ kind: 'text', text: '3 steps · 2m', tone: 'plain' });
         expect(subagentType({ subagent: { thread: 'a', type: 'subagent', steps: null } })).toBeNull();
+    });
+
+    it("opens a Claude Agent row's chat while it runs, by its call id, and its named thread once it finished", () => {
+        expect(subagentThread(tool({ tool: 'agent', name: 'Agent', status: 'running', id: 'toolu_01Abc', summary: 'Agent working: x' }))).toBe('toolu_01Abc');
+        expect(toolOpens(tool({ tool: 'agent', name: 'Agent', status: 'running', id: 'toolu_01Abc', summary: 'Agent working: x' }))).toBe('subagent');
+        expect(subagentThread(tool({ tool: 'agent', name: 'Agent', summary: 'Agent: x', subagent: { thread: 'a1', type: 'Explore', steps: 2 } }))).toBe('a1');
+        // A finished call whose result named no agent, or another tool's call, opens nothing.
+        expect(subagentThread(tool({ tool: 'agent', name: 'Agent', summary: 'Agent: x' }))).toBeNull();
+        expect(subagentThread(tool({ tool: 'agent', name: 'wait_agent', status: 'running', summary: 'Waiting for agents' }))).toBeNull();
     });
 
     it("puts what a finished subagent reported under its row, and nothing while it runs or after it failed", () => {

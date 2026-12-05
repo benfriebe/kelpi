@@ -490,6 +490,33 @@ describe('subagent threads', () => {
         }
     });
 
+    it("reads a RUNNING Claude subagent by its parent's Agent call id, through its .meta.json (T8)", async () => {
+        const f = setup({ lines: claudeScenario().lines });
+        const folder = join(f.h.home, '.claude', 'projects', '-work-app', CHAT_SESSION, 'subagents');
+        fs.mkdirSync(folder, { recursive: true });
+        const sub = new ClaudeTranscriptBuilder({ seed: 's', sessionId: CHAT_SESSION, agentId: 'e5f6a7b8' });
+        sub.prompt('Explore the fences');
+        sub.reply([{ type: 'text', text: 'The north fence is loose.' }]);
+        fs.writeFileSync(join(folder, 'agent-e5f6a7b8.jsonl'), `${sub.lines.join('\n')}\n`);
+        fs.writeFileSync(join(folder, 'agent-e5f6a7b8.meta.json'), JSON.stringify({ agentType: 'Explore', description: 'Explore the fences', toolUseId: 'toolu_01Fence', spawnDepth: 1 }));
+        // A meta file naming another call, one that is not JSON, and one far too big are passed over.
+        fs.writeFileSync(join(folder, 'agent-f0.meta.json'), JSON.stringify({ toolUseId: 'toolu_01Other' }));
+        fs.writeFileSync(join(folder, 'agent-f1.meta.json'), '{not json');
+        fs.writeFileSync(join(folder, 'agent-f2.meta.json'), JSON.stringify({ toolUseId: 'toolu_01Big', pad: 'x'.repeat(70 * 1024) }));
+        const reply = await window(f, { thread: 'toolu_01Fence' });
+        expect(reply).toMatchObject({ ok: true, thread: 'toolu_01Fence' });
+        expect(items(reply).some((item) => item.kind === 'agent-text' && item.markdown.includes('north fence'))).toBe(true);
+        // A call no meta file names, a meta naming an agent with no file, and a meta too big: none.
+        for (const thread of ['toolu_01Nobody', 'toolu_01Other', 'toolu_01Big']) {
+            expect(await window(f, { thread }), thread).toMatchObject({ ok: false, code: 'no-transcript' });
+        }
+        // A meta file in ANOTHER session's folder never answers for this one.
+        const elsewhere = join(f.h.home, '.claude', 'projects', '-work-app', 'another-session', 'subagents');
+        fs.mkdirSync(elsewhere, { recursive: true });
+        fs.writeFileSync(join(elsewhere, 'agent-e5f6a7b8.meta.json'), JSON.stringify({ toolUseId: 'toolu_01Elsewhere' }));
+        expect(await window(f, { thread: 'toolu_01Elsewhere' })).toMatchObject({ ok: false, code: 'no-transcript' });
+    });
+
     it('reads a Codex subagent rollout only when it names this session as its root', async () => {
         const main = new CodexRolloutBuilder({ seed: 'u', threadId: CHAT_CODEX_THREAD });
         main.sessionMeta();
@@ -511,5 +538,22 @@ describe('subagent threads', () => {
         write(stranger, '0199a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a99');
         expect(await window(f, { thread: child })).toMatchObject({ ok: true, agent: 'codex' });
         expect(await window(f, { thread: stranger })).toMatchObject({ ok: false, code: 'no-transcript' });
+
+        // An older child (T8's survey) names its parent only under `source.subagent.thread_spawn`.
+        const older = '0199a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a66';
+        const olderStranger = '0199a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a55';
+        const writeOlder = (id: string, parent: string): void => {
+            const head = JSON.stringify({ timestamp: '2026-12-05T08:00:00.000Z', type: 'session_meta', payload: { id, cwd: '/work/app', source: { subagent: { thread_spawn: { parent_thread_id: parent, depth: 1 } } } } });
+            const body = new CodexRolloutBuilder({ seed: 'o', threadId: id, ordinals: false });
+            body.taskStarted();
+            body.legacyAgentMessage('Older helper reporting.');
+            fs.writeFileSync(f.h.codex(id), `${[head, ...body.lines].join('\n')}\n`);
+        };
+        writeOlder(older, CHAT_CODEX_THREAD);
+        writeOlder(olderStranger, '0199a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a99');
+        const read = await window(f, { thread: older });
+        expect(read).toMatchObject({ ok: true, agent: 'codex' });
+        expect(items(read).some((item) => item.kind === 'agent-text' && item.markdown === 'Older helper reporting.')).toBe(true);
+        expect(await window(f, { thread: olderStranger })).toMatchObject({ ok: false, code: 'no-transcript' });
     });
 });

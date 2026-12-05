@@ -1538,7 +1538,13 @@ never sees.
   is gone, or when the link comes back (a dropped connection closes its viewer panes).
 - **Open on the Mac** is the existing `open` verb, beside the agent's pane, without moving the
   Mac's focus (`focus: false`): the one thing in the viewer that changes the Mac, because the
-  person asked for it. "Opened on the Mac, beside the agent." says it happened.
+  person asked for it. "Opened on the Mac, beside the agent." says it happened. It names the path
+  as the chat does (the daemon resolves links and opens what it checked) and the subagent's
+  `thread` for a subagent's file. The daemon holds a paired phone's `open` to the viewer's own
+  rules (socket-handlers.md §8.1.1): every file the viewer could open goes to the Mac, the ones
+  too large or not text included, and nothing else. So the button is off when the viewer was
+  refused the file (`not-allowed`), and any other refusal shows as "Couldn't open it on the Mac:
+  <the daemon's sentence>".
 - **The markdown in phone type** (`viewer/markdown-type.ts`, mockup 05): the daemon renders one
   document at the desktop preview's sizes, so the viewer lays its own sheet over it inside the
   frame (`MarkdownPane`'s `documentStyle`, placed after the daemon's sheet by

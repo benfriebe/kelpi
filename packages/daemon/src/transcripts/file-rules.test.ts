@@ -2,7 +2,8 @@
  * The files a phone may open from Chat (`transcript-file`, CHAT-VIEW.md §4 rule 4, phone Chat
  * T6): the secret list, the path shape, and the whole check over a real folder of synthetic
  * files: named or inside the workspace, symlinks out and into secrets, traversal, size caps,
- * what is not a regular file, and the kind each file is shown as.
+ * what is not a regular file, and the kind each file is shown as. And `checkOpenFile`, the same
+ * rules for a paired device's `open` ("Open on the Mac"): no cap and no sniffing, a regular file.
  */
 
 import { execFileSync } from 'node:child_process';
@@ -14,7 +15,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 
 import { TRANSCRIPT_WIRE_LIMITS } from '@kelpi/protocol';
 
-import { checkViewerFile, isPlainAbsolutePath, readViewerFile, secretReason, usableRoots, type SecretRules } from './file-rules.js';
+import { checkOpenFile, checkViewerFile, isPlainAbsolutePath, readViewerFile, secretReason, usableRoots, type SecretRules } from './file-rules.js';
 
 const PNG = Buffer.from(
     'iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAFUlEQVR4nGP8z8Dwn4GBgYGJAQoAKAkBAQ1ZYWkAAAAASUVORK5CYII=',
@@ -230,5 +231,61 @@ describe('checkViewerFile', () => {
         if (!again.ok) throw new Error(again.error);
         fs.appendFileSync(file, 'y'.repeat(64));
         await expect(readViewerFile(again, 16)).rejects.toThrow(/too large/);
+    });
+});
+
+describe('checkOpenFile (open from a paired device)', () => {
+    it("takes what the viewer takes, in the open verb's words", async () => {
+        const s = sandbox();
+        const named = s.write(join(s.outside, 'notes.md'), '# Notes\n');
+        const inside = s.write(join(s.workspace, 'docs', 'rotation.md'), '# Rotation\n');
+        expect(await checkOpenFile({ path: named, named: namedSet(named), roots: [s.workspace], rules: s.rules })).toEqual({ ok: true, real: named });
+        expect(await checkOpenFile({ path: inside, named: never, roots: [s.workspace], rules: s.rules })).toEqual({ ok: true, real: inside });
+        expect(await checkOpenFile({ path: named, named: never, roots: [s.workspace], rules: s.rules })).toEqual({ ok: false, code: 'not-allowed', error: 'notes.md is not a file this session named or one in its workspace.' });
+        expect(await checkOpenFile({ path: `${s.workspace}/docs/../docs/rotation.md`, named: never, roots: [s.workspace], rules: s.rules })).toEqual({
+            ok: false,
+            code: 'bad-request',
+            error: 'open: path must be a plain absolute path, with no . or .. in it'
+        });
+        const env = s.write(join(s.workspace, '.env.production'), 'TOKEN=synthetic');
+        expect(await checkOpenFile({ path: env, named: namedSet(env), roots: [s.workspace], rules: s.rules })).toEqual({
+            ok: false,
+            code: 'not-allowed',
+            error: 'Kelpi does not open .env.production from a paired device: files with that name hold secrets.'
+        });
+    });
+
+    it('resolves links and answers the real path; a secret behind one is refused', async () => {
+        const s = sandbox();
+        const target = s.write(join(s.workspace, 'docs', 'rotation.md'), '# Rotation\n');
+        const link = join(s.workspace, 'plan.md');
+        fs.symlinkSync(target, link);
+        expect(await checkOpenFile({ path: link, named: never, roots: [s.workspace], rules: s.rules })).toEqual({ ok: true, real: target });
+        const key = s.write(join(s.home, '.aws', 'credentials'), '[default]');
+        const toKey = join(s.workspace, 'aws-notes.txt');
+        fs.symlinkSync(key, toKey);
+        expect(await checkOpenFile({ path: toKey, named: namedSet(toKey), roots: [s.workspace], rules: s.rules })).toEqual({
+            ok: false,
+            code: 'not-allowed',
+            error: 'Kelpi does not open aws-notes.txt from a paired device: it is inside a .aws folder.'
+        });
+    });
+
+    it('has no size cap and opens binary files: the Mac shows them', async () => {
+        const s = sandbox();
+        const big = s.write(join(s.workspace, 'big.md'), 'a'.repeat(TRANSCRIPT_WIRE_LIMITS.viewerBytes.markdown + 1));
+        expect(await checkOpenFile({ path: big, named: never, roots: [s.workspace], rules: s.rules })).toMatchObject({ ok: true });
+        const blob = s.write(join(s.workspace, 'blob.dat'), Buffer.from([0, 1, 2, 0]));
+        expect(await checkOpenFile({ path: blob, named: never, roots: [s.workspace], rules: s.rules })).toMatchObject({ ok: true });
+    });
+
+    it('refuses a folder, a FIFO and a named file that is gone', async () => {
+        const s = sandbox();
+        expect(await checkOpenFile({ path: join(s.workspace, 'docs'), named: never, roots: [s.workspace], rules: s.rules })).toEqual({ ok: false, code: 'no-file', error: 'docs is not a regular file.' });
+        const fifo = join(s.workspace, 'pipe.txt');
+        execFileSync('mkfifo', [fifo]);
+        expect(await checkOpenFile({ path: fifo, named: never, roots: [s.workspace], rules: s.rules })).toMatchObject({ ok: false, code: 'no-file' });
+        const gone = join(s.outside, 'gone.md');
+        expect(await checkOpenFile({ path: gone, named: namedSet(gone), roots: [], rules: s.rules })).toEqual({ ok: false, code: 'no-file', error: 'gone.md is not there any more.' });
     });
 });

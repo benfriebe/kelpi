@@ -50,7 +50,8 @@ interface FakeHost extends ViewerHost {
     readonly opens: ViewerOpenRequest[];
     readonly closes: string[];
     readonly seens: string[];
-    readonly macs: { path: string; pane: string }[];
+    readonly macs: { path: string; pane: string; thread?: string }[];
+    macAnswer: (() => Promise<void>) | null;
     answer: (request: ViewerOpenRequest, count: number) => Promise<ViewerOpened>;
     seenAnswer: boolean;
     readonly runtime: KelpiRuntime & { emit(event: string, payload?: unknown): void };
@@ -77,6 +78,7 @@ function fakeHost(): FakeHost {
         seens: [],
         macs: [],
         seenAnswer: true,
+        macAnswer: null,
         answer: async (request, count) => opened(request.source.kind === 'path' ? request.source.path.slice(ROOT.length + 1) : 'picture.png', 'markdown', `V${String(count)}`),
         async open(request) {
             host.opens.push(request);
@@ -89,8 +91,9 @@ function fakeHost(): FakeHost {
         close(id) {
             host.closes.push(id);
         },
-        async openOnMac(path, pane) {
-            host.macs.push({ path, pane });
+        async openOnMac(path, pane, thread) {
+            host.macs.push({ path, pane, ...(thread === undefined ? {} : { thread }) });
+            await host.macAnswer?.();
         }
     };
     return host;
@@ -219,6 +222,61 @@ describe('the viewer screen', () => {
         expect(error.textContent).toContain('files with that name hold secrets');
         expect(screen.getByTestId('phone-file-viewer-kind').textContent).toBe('Not shown here');
         expect(screen.queryByTestId('phone-file-viewer-retry')).toBeNull();
+        // The Mac would refuse it for the same reason (socket-handlers.md §8.1.1): the button is off.
+        const mac = screen.getByTestId('phone-file-viewer-mac') as HTMLButtonElement;
+        expect(mac.disabled).toBe(true);
+        fireEvent.click(mac);
+        await settle();
+        expect(host.macs).toEqual([]);
+    });
+
+    it('still offers the Mac for a file too large to show here, by the path the chat names', async () => {
+        const host = fakeHost();
+        host.answer = async () => {
+            throw new ViewerError('too-large', 'big.log is too large to show on a phone (over 2 MB). Open it on the Mac.');
+        };
+        draw(host, { kind: 'file', file: file('logs/big.log', 'text'), provenance: 'read by Claude' }, { thread: 'a1b2c3d4' });
+        await settle();
+        const mac = screen.getByTestId('phone-file-viewer-mac') as HTMLButtonElement;
+        expect(mac.disabled).toBe(false);
+        fireEvent.click(mac);
+        await settle();
+        // The thread it came from rides along, so the daemon judges it by that thread's names.
+        expect(host.macs).toEqual([{ path: `${ROOT}/logs/big.log`, pane: AGENT, thread: 'a1b2c3d4' }]);
+    });
+
+    it("shows the host's words when the Mac refuses", async () => {
+        const host = fakeHost();
+        host.macAnswer = async () => {
+            throw new ViewerError('missing', 'rotation.md is not there any more.');
+        };
+        draw(host, { kind: 'file', file: file('docs/rotation.md'), provenance: null });
+        await settle();
+        fireEvent.click(screen.getByTestId('phone-file-viewer-mac'));
+        await settle();
+        expect(screen.getByTestId('phone-file-viewer-notice').textContent).toBe("Couldn't open it on the Mac: rotation.md is not there any more.");
+        expect((screen.getByTestId('phone-file-viewer-mac') as HTMLButtonElement).disabled).toBe(false);
+    });
+
+    it('opens on the Mac the path the chat names, not where a link led the viewer', async () => {
+        const host = fakeHost();
+        // The viewer answers the real path; the chat named a link (as `/tmp` is on macOS).
+        host.answer = async () => opened('real/plan.md', 'markdown');
+        draw(host, { kind: 'file', file: file('docs/plan.md'), provenance: null });
+        await settle();
+        fireEvent.click(screen.getByTestId('phone-file-viewer-mac'));
+        await settle();
+        expect(host.macs).toEqual([{ path: `${ROOT}/docs/plan.md`, pane: AGENT }]);
+    });
+
+    it("opens a picture's copy on the Mac, once the viewer has it", async () => {
+        const host = fakeHost();
+        host.answer = async () => opened('transcript-images/ab.png', 'image');
+        draw(host, { kind: 'image', image: { ref: '1834.c2.i0', mediaType: 'image/png', bytes: 9, width: 64, height: 40, source: 'Read map.png' } });
+        await settle();
+        fireEvent.click(screen.getByTestId('phone-file-viewer-mac'));
+        await settle();
+        expect(host.macs).toEqual([{ path: `${ROOT}/transcript-images/ab.png`, pane: AGENT }]);
     });
 
     it('opens a picture of the chat as an image pane, by its ref', async () => {

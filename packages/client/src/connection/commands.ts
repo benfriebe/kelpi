@@ -1131,9 +1131,13 @@ export class CommandClient {
         return this.raw(wirePayload('layout-select', { pane_id: input.paneID, name: input.layout }), options ?? {});
     }
 
-    /** #295: a gesture's open, so it focuses by default; see `splitPane`. */
+    /**
+     * #295: a gesture's open, so it focuses by default; see `splitPane`. `thread` is the phone
+     * viewer's: a paired device's open is judged by what that thread of the pane's session named
+     * (socket-handlers.md §8.1.1); every other caller leaves it out.
+     */
     openFile(
-        input: { path: string; paneID?: string; reuse?: boolean; focus?: boolean },
+        input: { path: string; paneID?: string; reuse?: boolean; focus?: boolean; thread?: string },
         options?: SendOptions
     ): Promise<CommandReply> {
         return this.raw(
@@ -1141,7 +1145,8 @@ export class CommandClient {
                 path: input.path,
                 pane_id: input.paneID,
                 reuse: input.reuse ?? false,
-                focus: input.focus ?? true
+                focus: input.focus ?? true,
+                thread: input.thread
             }),
             options ?? {}
         );

@@ -19,7 +19,10 @@
  * again when the link is back.
  *
  * "Open on the Mac" is the existing `open` verb, beside the agent's pane in the background: it DOES
- * put the file on the Mac, which is what the person asked for.
+ * put the file on the Mac, which is what the person asked for. It names the path as the transcript
+ * does and the thread it came from: a paired device's `open` is held to the viewer's own rules
+ * (socket-handlers.md §8.1.1), so it opens every file the viewer could, and nothing else. A
+ * refusal is `{ok: false, error, code}` in the same codes.
  */
 
 import { TRANSCRIPT_MAIN_THREAD, VIEWER_KINDS, type JsonObject, type TranscriptFileReply, type ViewerKind } from '@kelpi/protocol';
@@ -80,8 +83,11 @@ export interface ViewerHost {
     seen(viewerPaneID: string): Promise<boolean>;
     /** `viewer-close`. Fire and forget: a pane already gone is fine. */
     close(viewerPaneID: string): void;
-    /** "Open on the Mac": the `open` verb, beside the agent pane, without moving the Mac's focus. */
-    openOnMac(path: string, agentPaneID: string): Promise<void>;
+    /**
+     * "Open on the Mac": the `open` verb, beside the agent pane, without moving the Mac's focus.
+     * `path` as the transcript names it (or the picture's copy), `thread` the one it came from.
+     */
+    openOnMac(path: string, agentPaneID: string, thread?: string): Promise<void>;
 }
 
 type WireRuntime = Pick<KelpiRuntime, 'commands' | 'connection'>;
@@ -168,10 +174,10 @@ export function viewerHostFor(runtime: KelpiRuntime): ViewerHost {
         close(viewerPaneID) {
             void raw({ command: 'viewer-close', pane_id: viewerPaneID }).catch(() => undefined);
         },
-        async openOnMac(path, agentPaneID) {
+        async openOnMac(path, agentPaneID, thread) {
             let reply: CommandReply;
             try {
-                reply = await wire.commands.openFile({ path, paneID: agentPaneID, focus: false });
+                reply = await wire.commands.openFile({ path, paneID: agentPaneID, focus: false, ...(thread === undefined || thread === TRANSCRIPT_MAIN_THREAD ? {} : { thread }) });
             } catch (error) {
                 throw failure(error);
             }

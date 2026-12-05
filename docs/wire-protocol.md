@@ -1923,6 +1923,12 @@ false, issue #295) = take the focus. Without it the preview opens in the backgro
 the originating pane, and a background `reuse` keeps the focus where it was unless the
 originating pane was the focused one (then the preview inherits it).
 
+On the control socket `open` takes any path, as above. On the client WebSocket a session that
+authenticated with a paired-device token (a phone) may open only what its file viewer could:
+socket-handlers.md §8.1.1, refused with `{ok: false, error, code}`. That session may add
+`thread` (`"main"` or a subagent id), the transcript thread that named the file; every other
+caller leaves it out, and the decoder ignores it.
+
 ```json
 {"command":"open","path":"/Users/ben/notes/plan.md","pane_id":"1B4E…","reuse":true}
 {"command":"open","path":"/Users/ben/data/sales.csv","as":"markdown"}

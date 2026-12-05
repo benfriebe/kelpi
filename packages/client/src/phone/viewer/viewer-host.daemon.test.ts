@@ -9,7 +9,10 @@
  *     change: the Mac never sees the viewer pane;
  *   - `viewer-seen` keeps it, `viewer-close` ends it, and its content goes with it;
  *   - a file the session never named outside the workspace is refused;
- *   - "Open on the Mac" is the `open` verb, which DOES put a pane on the Mac, beside the agent.
+ *   - "Open on the Mac" is the `open` verb, which DOES put a pane on the Mac, beside the agent;
+ *   - from a PAIRED device it opens what the viewer could, and is refused, with the viewer's
+ *     codes and nothing opened, for a file the session never named outside the workspace or a
+ *     secret (socket-handlers.md §8.1.1).
  *
  * No real transcript or file is read: every record and file here is invented.
  */
@@ -20,7 +23,7 @@ import path from 'node:path';
 
 import { ClaudeTranscriptBuilder, claudeResults, paddockPng } from '@kelpi/core/transcript/fixtures';
 import { createDaemon, type Daemon } from '@kelpi/daemon';
-import { readToken } from '@kelpi/daemon/lifecycle';
+import { mintDevice, readToken } from '@kelpi/daemon/lifecycle';
 import { IMAGE_CHANGED_MESSAGE } from '@kelpi/protocol';
 import { afterEach, describe, expect, it } from 'vitest';
 
@@ -159,6 +162,44 @@ describe("the phone's file viewer against a booted daemon", () => {
         await host.openOnMac(doc, paneID);
         await until(() => daemon.store.getState().workspaces[0]?.panes.some((pane) => pane.filePath === doc) === true, 'a pane on the Mac');
         expect(daemon.store.getState().workspaces[0]?.focusedPaneID).toBe(JSON.parse(before)[0].focus);
+
+        // From a paired phone, "Open on the Mac" is held to the viewer's rules.
+        const env = path.join(fs.realpathSync(work), '.env');
+        fs.writeFileSync(env, 'TOKEN=synthetic-not-a-secret\n');
+        const minted = mintDevice(path.join(root, 'devices.json'), 'phone');
+        const phone: KelpiRuntime = createKelpiRuntime({
+            url: `ws://127.0.0.1:${String(daemon.ws?.port ?? 0)}/ws`,
+            token: minted.token,
+            client: { kind: 'browser', name: 'viewer e2e phone' },
+            store: createKelpiStore(),
+            notifications: null,
+            shellWindowID: null,
+            tokenStorage: null,
+            heartbeatIntervalMs: 0
+        });
+        cleanups.push(() => phone.dispose());
+        phone.connect();
+        await until(() => phone.connection.isConnected, 'the phone connected');
+        const phoneHost = viewerHostFor(phone);
+        const filesOnMac = (): string[] => (daemon.store.getState().workspaces[0]?.panes ?? []).map((pane) => pane.filePath ?? '').filter((file) => file !== '');
+        const onMacBefore = filesOnMac();
+        for (const [file, code] of [
+            [diary, 'not-allowed'],
+            [env, 'not-allowed']
+        ] as const) {
+            const refusedOnMac = await phoneHost.openOnMac(file, paneID).then(
+                () => null,
+                (error: unknown) => error
+            );
+            expect(refusedOnMac, file).toBeInstanceOf(ViewerError);
+            expect((refusedOnMac as ViewerError).code, file).toBe(code);
+        }
+        expect(filesOnMac()).toEqual(onMacBefore);
+        // The file the session wrote opens beside the agent, as it did for the owner.
+        await phoneHost.openOnMac(doc, paneID);
+        await until(() => filesOnMac().filter((file) => file === doc).length === onMacBefore.filter((file) => file === doc).length + 1, 'a second pane on the Mac');
+        expect(filesOnMac()).not.toContain(diary);
+        expect(filesOnMac()).not.toContain(env);
     }, 30_000);
 
     it("refreshes an image viewer when its picture is rewritten, telling the phone that opened it and nobody else", async () => {

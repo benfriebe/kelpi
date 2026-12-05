@@ -212,6 +212,7 @@ describe('following', () => {
             window: async () => ({ ok: true }),
             item: async () => ({ ok: true }),
             file: async () => ({ ok: true }),
+            checkOpen: async () => ({ ok: false, code: 'not-allowed', error: 'stub' }),
             follow: async (_request, sink) => {
                 sink.reply({ ok: true });
                 return { close: () => {} };

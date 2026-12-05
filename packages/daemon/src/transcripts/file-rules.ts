@@ -23,6 +23,11 @@
  * The order is deliberate: a path that is neither named nor inside the workspace is refused
  * before the daemon looks at the disk, so the verb is no oracle for what exists elsewhere.
  *
+ * The same rules 1 to 3 hold for the `open` verb when a paired device sends it ("Open on the
+ * Mac", `checkOpenFile`, socket-handlers.md §8.1.1), followed by "a regular file" and nothing
+ * else: the Mac's own pane shows the file, so the phone's caps do not apply, and every file the
+ * viewer could open can be opened on the Mac too.
+ *
  * ## The secret list, and why
  *
  * A paired phone already holds the owner's shells (CHAT-VIEW.md §4, "the trust model"), so this
@@ -232,32 +237,84 @@ async function realRoots(roots: readonly string[]): Promise<string[]> {
     return out;
 }
 
+/** The words a refusal is said in: the viewer's (`transcript-file`) or `open`'s. */
+interface RuleWords {
+    /** The verb a `bad-request` names. */
+    readonly verb: string;
+    /** The sentence for a secret, as named or as resolved. */
+    readonly secret: (name: string, why: string) => string;
+}
+
+const VIEWER_WORDS: RuleWords = {
+    verb: 'transcript-file',
+    secret: (name, why) => `Kelpi does not show ${name} on a phone: ${why}.`
+};
+
+const OPEN_WORDS: RuleWords = {
+    verb: 'open',
+    secret: (name, why) => `Kelpi does not open ${name} from a paired device: ${why}.`
+};
+
+type Located = { readonly ok: true; readonly real: string } | { readonly ok: false; readonly code: TranscriptErrorCode; readonly error: string };
+
 /**
- * The checks above, in order. Resolves the real path, opens it to compare, sniffs its first bytes
- * and closes it again: the viewer pane reads the file through `readViewerFile` each time.
+ * Rules 1 to 3 of the module note, shared by the viewer and by `open` from a paired device: a
+ * plain absolute path, not a secret as named, named by the session or inside the workspace, and
+ * not a secret as resolved. Answers the real path, or the refusal in `words`.
  */
-export async function checkViewerFile(input: ViewerFileCheckInput): Promise<ViewerFileCheck> {
+async function locate(input: ViewerFileCheckInput, words: RuleWords): Promise<Located> {
     const named = input.path;
-    if (!isPlainAbsolutePath(named)) return refuse('bad-request', 'transcript-file: path must be a plain absolute path, with no . or .. in it');
+    if (!isPlainAbsolutePath(named)) return { ok: false, code: 'bad-request', error: `${words.verb}: path must be a plain absolute path, with no . or .. in it` };
     const name = path.basename(named);
     const lexical = secretReason(named, input.rules);
-    if (lexical !== null) return refuse('not-allowed', `Kelpi does not show ${name} on a phone: ${lexical}.`);
+    if (lexical !== null) return { ok: false, code: 'not-allowed', error: words.secret(name, lexical) };
 
     const roots = usableRoots(input.roots, input.rules.home);
-    const notOurs = refuse('not-allowed', `${name} is not a file this session named or one in its workspace.`);
+    const notOurs: Located = { ok: false, code: 'not-allowed', error: `${name} is not a file this session named or one in its workspace.` };
     let real: string;
     try {
         real = await fsp.realpath(named);
     } catch {
         // Existence is said only about a file the session named or one in its workspace.
         if (!roots.some((root) => isInside(root, named)) && !(await input.named(named))) return notOurs;
-        return refuse('no-file', `${name} is not there any more.`);
+        return { ok: false, code: 'no-file', error: `${name} is not there any more.` };
     }
     // Inside the workspace needs no search of the transcript; anything else must be named in it.
     const inside = (await realRoots(roots)).some((root) => isInside(root, real));
     if (!inside && !(await input.named(named)) && !(real !== named && (await input.named(real)))) return notOurs;
     const resolved = secretReason(real, input.rules);
-    if (resolved !== null) return refuse('not-allowed', `Kelpi does not show ${name} on a phone: ${resolved}.`);
+    if (resolved !== null) return { ok: false, code: 'not-allowed', error: words.secret(name, resolved) };
+    return { ok: true, real };
+}
+
+export type OpenFileCheck = { readonly ok: true; readonly real: string } | { readonly ok: false; readonly code: TranscriptErrorCode; readonly error: string };
+
+/**
+ * `open` from a paired device (socket-handlers.md §8.1.1): the viewer's rules 1 to 3, then a
+ * regular file. No size cap and no sniffing: the Mac's own pane shows it, so "Open on the Mac"
+ * works for every file the viewer could open, the ones too large or not text to show on a phone
+ * included. Answers the real path, which is what the Mac then opens.
+ */
+export async function checkOpenFile(input: ViewerFileCheckInput): Promise<OpenFileCheck> {
+    const located = await locate(input, OPEN_WORDS);
+    if (!located.ok) return located;
+    const name = path.basename(input.path);
+    // Not followed: a link swapped in since the real path was resolved is not a file.
+    const stat = await fsp.lstat(located.real).catch(() => null);
+    if (stat === null) return { ok: false, code: 'no-file', error: `${name} is not there any more.` };
+    if (!stat.isFile()) return { ok: false, code: 'no-file', error: `${name} is not a regular file.` };
+    return { ok: true, real: located.real };
+}
+
+/**
+ * The checks above, in order. Resolves the real path, opens it to compare, sniffs its first bytes
+ * and closes it again: the viewer pane reads the file through `readViewerFile` each time.
+ */
+export async function checkViewerFile(input: ViewerFileCheckInput): Promise<ViewerFileCheck> {
+    const located = await locate(input, VIEWER_WORDS);
+    if (!located.ok) return located;
+    const { real } = located;
+    const name = path.basename(input.path);
 
     let handle: fsp.FileHandle;
     try {

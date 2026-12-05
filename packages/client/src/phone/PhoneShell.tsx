@@ -79,6 +79,7 @@ import { selectGroupForWorkspace, type KelpiRuntime, type KelpiState } from '../
 import {
     DEFAULT_FONT_SIZE,
     PhoneKeyBar,
+    keyBarSetFor,
     mirrorClipPhrase,
     mirroredPaneClip,
     paneHandle,
@@ -2037,6 +2038,8 @@ export function PhoneShell(props: PhoneShellProps): ReactElement {
                         onAllSettings={() => actions.openSettings()}
                         onAppearance={() => actions.openSettings('appearance')}
                         macFontSize={props.state.settings.value.appearance.fontSize ?? DEFAULT_FONT_SIZE}
+                        // Key bar keys opens at the kind of the pane Settings came from.
+                        keyBarSet={inSession && keyBarPane !== null ? keyBarSetFor(keyBarPane.agentKind) : 'claude'}
                         storage={props.hostStorage}
                     />
                 </div>

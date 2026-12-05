@@ -278,6 +278,30 @@ export function fileCardsScene(): ChatScene {
     };
 }
 
+// ── A turn that only read (the owner's report of a fold that restyled its steps) ─────────
+
+/**
+ * A finished turn that listed the repo's files, read six of them (a doc, JSON, code, scripts),
+ * thought, and answered: seven steps, so "4 earlier steps" holds the first four and the last three
+ * Reads are rows. SYNTHETIC, shaped like the turn of the owner's report (2026-12-05, "tapping the
+ * 'worked 15s' makes all the icons above the messages change"): its steps must look the same
+ * whether a fold is open or not.
+ */
+export function readTurnScene(): ChatScene {
+    const c = new Conversation(FIXTURE_EPOCH, 'reads');
+    c.prompt('What is paddock-planner for? Two lines, and only read.');
+    const tracked = ['README.md', 'package.json', 'src/grazing.js', 'test/grazing.test.js', 'scripts/seed.sh', 'scripts/backup.sh'];
+    c.tool({ tool: 'shell', name: 'Bash', summary: 'List tracked files in the repo', command: 'git ls-files', durationMs: 300, output: output(tracked.join('\n'), { exitCode: 0 }) });
+    for (const display of tracked) c.tool({ tool: 'read', name: 'Read', summary: `Read ${display.split('/').pop() ?? display}`, file: fileRef(display), durationMs: 200 });
+    c.thinking(2_000, null);
+    c.text(
+        'paddock-planner works out how many days each mob can graze a paddock and plans the week of moves from that. It comes with a seed script for demo paddocks and a nightly backup script.',
+        '<p>paddock-planner works out how many days each mob can graze a paddock and plans the week of moves from that. It comes with a seed script for demo paddocks and a nightly backup script.</p>\n'
+    );
+    c.end(18_000, 7);
+    return { name: 'read-turn', title: 'Claude · What paddock-planner is for', agent: 'claude', status: 'finished', items: c.items, pending: null, running: false, workingSince: null, now: c.now + 30_000 };
+}
+
 // ── 06: waiting on a permission ──────────────────────────────────────────────────────────
 
 export function permissionScene(): ChatScene {
@@ -660,6 +684,7 @@ export const CHAT_SCENES: Readonly<Record<string, () => ChatScene>> = {
     '01-claude-chat': claudeChatScene,
     '02-image-inline': imageInlineScene,
     '04-file-cards': fileCardsScene,
+    'read-turn': readTurnScene,
     '06-permission-tray': permissionScene,
     '08-codex-chat': codexChatScene,
     parts: partsScene,

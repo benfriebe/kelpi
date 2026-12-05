@@ -78,9 +78,8 @@ export function searchableParts(item: ChatItem, fullParts?: ReadonlyMap<string, 
     }
 }
 
-/** How many times `needle` (already lower-cased, not empty) occurs in `haystack`, case-insensitively. */
-function occurrences(haystack: string, needle: string): number {
-    const text = haystack.toLowerCase();
+/** How many times `needle` (already lower-cased, not empty) occurs in `text` (lower-cased). */
+function occurrences(text: string, needle: string): number {
     let count = 0;
     let at = text.indexOf(needle);
     while (at !== -1) {
@@ -90,6 +89,23 @@ function occurrences(haystack: string, needle: string): number {
     return count;
 }
 
+/**
+ * Each item's searchable parts, lower-cased, kept per item object (T8's performance pass): an item
+ * is replaced, never changed, when it updates, so the object is the version, and a query typed
+ * a key at a time over 5,200 items reads each item's text once instead of on every key. An item
+ * whose rest "Show all" fetched is read afresh, since that changes what it holds.
+ */
+const LOWERED = new WeakMap<ChatItem, readonly { readonly part: ChatFindPart; readonly text: string }[]>();
+
+function loweredParts(item: ChatItem, fullParts: ReadonlyMap<string, FullPart> | undefined): readonly { readonly part: ChatFindPart; readonly text: string }[] {
+    const fetched = fullParts !== undefined && (fullParts.has(fullPartKey(item.id, 'output')) || fullParts.has(fullPartKey(item.id, 'text')));
+    const held = fetched ? undefined : LOWERED.get(item);
+    if (held !== undefined) return held;
+    const parts = searchableParts(item, fullParts).map(({ part, text }) => ({ part, text: text.toLowerCase() }));
+    if (!fetched) LOWERED.set(item, parts);
+    return parts;
+}
+
 /** Every occurrence of `query` in the loaded items, in file order. An empty query finds nothing. */
 export function findInChat(items: readonly ChatItem[], query: string, fullParts?: ReadonlyMap<string, FullPart>): ChatFindMatch[] {
     const needle = query.trim().toLowerCase();
@@ -97,7 +113,7 @@ export function findInChat(items: readonly ChatItem[], query: string, fullParts?
     const matches: ChatFindMatch[] = [];
     for (const item of items) {
         let occurrence = 0;
-        for (const { part, text } of searchableParts(item, fullParts)) {
+        for (const { part, text } of loweredParts(item, fullParts)) {
             const count = occurrences(text, needle);
             for (let at = 0; at < count; at += 1) matches.push({ item: item.id, part, occurrence: occurrence++ });
         }

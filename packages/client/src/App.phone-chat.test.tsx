@@ -440,6 +440,20 @@ describe('T8: subagent chats, Find and text size in the shell', () => {
         expect(navHistoryDepth(window.history.state)).toBe(depth);
     });
 
+    it('⌨ from Chat takes the caret inside the tap with the keyboard proxy, and Done lets it go (iOS)', async () => {
+        setup();
+        await settle();
+        fireEvent.click(screen.getByTestId('phone-composer-keys'));
+        // Inside the tap, with no engine input yet (Chat mounted none, C6): the shell's hidden text
+        // field has the caret, which is what lets iOS raise its keyboard. The hand-off to the
+        // engine's input is `session/keyboard-proxy.test.tsx`'s (this fake engine opens none).
+        expect(document.activeElement).toBe(screen.getByTestId('phone-keyboard-proxy'));
+        expect(screen.getByTestId('phone-content').getAttribute('data-phone-typing')).toBe('raw');
+        await waitFor(() => expect(document.querySelector('[data-terminal-key="done"]')).not.toBeNull());
+        fireEvent.click(document.querySelector('[data-terminal-key="done"]') as HTMLElement);
+        expect(document.activeElement).not.toBe(screen.getByTestId('phone-keyboard-proxy'));
+    });
+
     it('steps the chat text size with A− and A+ in ⋯, keeps it on the phone, and keeps the sheet open', async () => {
         setup();
         await settle();

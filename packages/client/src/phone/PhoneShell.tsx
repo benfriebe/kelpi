@@ -123,6 +123,7 @@ import { sendPushTests, turnPushOff, unregisterPushHost, useHostsDocumentVisibil
 import type { QrCamera } from './qr-camera';
 import type { PhoneComposerSending } from './session/PhoneComposer';
 import { PhoneDock } from './session/PhoneDock';
+import { KeyboardProxyField, useKeyboardProxy } from './session/keyboard-proxy';
 import { PhoneKeyboardSpacer } from './session/PhoneKeyboardSpacer';
 import {
     PHONE_TYPING_ATTR,
@@ -1401,6 +1402,12 @@ export function PhoneShell(props: PhoneShellProps): ReactElement {
      * iOS raises the keyboard inside the gesture.
      */
     const keysPaneID = shownPane?.id ?? null;
+    /*
+     * T8 - from Chat there is no engine to take the caret inside the tap (C6 mounts none), so the
+     * keyboard proxy (`session/keyboard-proxy.tsx`) takes it, which is what lets iOS raise the
+     * keyboard, and hands it to the engine as soon as the pane's renderer is up.
+     */
+    const keyboardProxy = useKeyboardProxy();
     const enterRawMode = useCallback((): void => {
         if (keysPaneID === null) return;
         flushSync(() => {
@@ -1408,13 +1415,14 @@ export function PhoneShell(props: PhoneShellProps): ReactElement {
             setTypingMode('raw');
             setComposerFocused(false);
         });
-        paneHandle(keysPaneID)?.showKeyboard();
-    }, [keysPaneID, textOn, closeText, setTypingMode]);
+        keyboardProxy.raise(keysPaneID);
+    }, [keysPaneID, textOn, closeText, setTypingMode, keyboardProxy]);
     /** Done: the engine lets go (the keyboard goes down with it) and the composer is back. */
     const exitRawMode = useCallback((): void => {
+        keyboardProxy.cancel();
         if (keysPaneID !== null) paneHandle(keysPaneID)?.hideKeyboard();
         setTypingMode('compose');
-    }, [keysPaneID, setTypingMode]);
+    }, [keysPaneID, setTypingMode, keyboardProxy]);
     /*
      * Phase 2 - the header's toggle: the place is remembered for the agent kind (C1), raw keys end
      * (Chat has nothing to type into: the composer is the way to type there), and a Text view over
@@ -1880,6 +1888,7 @@ export function PhoneShell(props: PhoneShellProps): ReactElement {
                     onNext={goNext}
                 />
             )}
+            <KeyboardProxyField proxy={keyboardProxy} />
             {/* The home indicator's inset, in the toolbar's own colour; the keyboard's height while
                 a field in the chrome has it (B2). */}
             {chromeKeyboard ? (

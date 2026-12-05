@@ -25,6 +25,8 @@
 
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 
+import { TRANSCRIPT_WIRE_LIMITS } from '@kelpi/protocol';
+
 import { fullPartKey, type FullPart, type ShowAllItem, type ShowAllPart } from './actions';
 import { EMPTY_FEED, feedAppended, feedFailed, feedGone, feedPaged, feedPaging, feedResetting, feedWindow, type ChatFeed } from './feed';
 import { MAIN_THREAD, chatErrorCode, type ChatFollow, type ChatThread, type ChatTransport } from './transport';
@@ -34,6 +36,16 @@ export const CHAT_FEED_CACHE_SIZE = 4;
 
 /** How often a transcript that is not there yet is looked for again. */
 export const CHAT_MISSING_RETRY_MS = 4_000;
+
+/**
+ * Turns asked for per page back (T8's performance pass): the wire's most (`TRANSCRIPT_WIRE_LIMITS
+ * .maxTurns`), with the daemon still capping a page at 200 items. The first window stays §3.2's two
+ * turns, so a pane opens on as little as it can. Paging two turns at a time made a conversation of
+ * short turns (a peer's message is a turn of its own) one round trip per handful of rows: 5,200
+ * items took some 400 pages and 36 s to read back at 4x CPU throttling. Twenty turns fill a page
+ * of short turns and change nothing for long ones, which reach the 200-item cap first.
+ */
+export const CHAT_PAGE_TURNS = TRANSCRIPT_WIRE_LIMITS.maxTurns;
 
 const cache = new Map<string, ChatFeed>();
 /** Who reads a kept feed as it changes (`useCachedChatFeed`), per key. */
@@ -259,7 +271,7 @@ export function useChatFeed(options: UseChatFeedOptions): ChatFeedHandle {
         if (held.status !== 'ready' || held.older === null || held.paging === 'loading') return;
         const before = held.older;
         setFeed((feed) => feedPaging(feed, 'loading'));
-        transport.window({ paneID, thread, before }).then(
+        transport.window({ paneID, thread, before, limit: CHAT_PAGE_TURNS }).then(
             (window) => {
                 // A reset or a newer page since: this page is not the one before any more.
                 if (feedRef.current.older !== before) return;

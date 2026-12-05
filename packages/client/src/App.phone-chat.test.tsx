@@ -20,7 +20,7 @@ import { completeHandshake, createFakeSocketFactory } from './connection';
 import { AGENT_VIEW_KEY, PHONE_PLACE_KEY, navHistoryDepth } from './phone';
 import { resetAgentSignals } from './phone/agent-signals';
 import { createFakeChatTransport, type FakeChatTransport } from './phone/chat/fake-transport';
-import { Conversation, image } from './phone/chat/fixtures';
+import { Conversation, fileRef, image } from './phone/chat/fixtures';
 import { resetChatSends } from './phone/chat/sends';
 import { resetChatFeedCache } from './phone/chat/use-chat-feed';
 import { resetPrompts } from './phone/prompt-capture';
@@ -437,6 +437,51 @@ describe('T8: subagent chats, Find and text size in the shell', () => {
         fireEvent.click(screen.getByTestId('phone-chat-thread-back'));
         await settle();
         expect(screen.queryByTestId('phone-chat-thread')).toBeNull();
+        expect(navHistoryDepth(window.history.state)).toBe(depth);
+    });
+
+    it("opens a file from a subagent's chat with its thread, and Back lands on that subagent's chat (wave 3)", async () => {
+        const h = setup();
+        withSubagent(h);
+        const child = new Conversation(Date.UTC(2026, 11, 8, 9), 'child');
+        child.prompt('Find where rotation is decided');
+        child.tool({ tool: 'read', name: 'Read', summary: 'Read grazing.js', file: fileRef('src/grazing.js') });
+        child.text('Rotation is decided in grazing.js.', '<p>Rotation is decided in grazing.js.</p>');
+        child.end(30_000, 1);
+        child.prompt('And where is it called?');
+        child.text('From plan.js.', '<p>From plan.js.</p>');
+        child.end(5_000, 0);
+        h.transport.set(PANE_A, { agent: 'claude', items: child.items }, 'a1b2c3');
+        await settle();
+        const depth = navHistoryDepth(window.history.state);
+        fireEvent.click(screen.getByRole('button', { name: /^Agent: Explore the rotation code/ }));
+        await settle();
+        const thread = screen.getByTestId('phone-chat-thread');
+        // An earlier turn's steps are folded; opened, the Read is a file card.
+        fireEvent.click(within(thread).getByRole('button', { name: /^Worked/ }));
+        await settle();
+        fireEvent.click(within(thread).getByRole('button', { name: /^grazing\.js in src\/, read/ }));
+        await settle();
+        const asked = h.commands('transcript-file');
+        expect(asked).toHaveLength(1);
+        expect(asked[0]).toMatchObject({ pane_id: PANE_A, thread: 'a1b2c3', path: '/Users/sam/paddock/src/grazing.js' });
+        h.answer('transcript-file', { ok: true, pane_id: PANE_A, thread: 'a1b2c3', path: '/Users/sam/paddock/src/grazing.js', name: 'grazing.js', display: 'src/grazing.js', viewer: 'none', size: 12, mtime: 0, viewer_pane: null });
+        await settle();
+        expect(screen.getByTestId('phone-file-viewer-title').textContent).toBe('grazing.js');
+        expect(navHistoryDepth(window.history.state)).toBe(depth + 2);
+        act(() => {
+            window.history.back();
+        });
+        await settle();
+        expect(screen.queryByTestId('phone-file-viewer')).toBeNull();
+        expect(screen.getByTestId('phone-chat-thread').getAttribute('data-thread')).toBe('a1b2c3');
+        expect(navHistoryDepth(window.history.state)).toBe(depth + 1);
+        act(() => {
+            window.history.back();
+        });
+        await settle();
+        expect(screen.queryByTestId('phone-chat-thread')).toBeNull();
+        expect(viewOf()).toBe('chat');
         expect(navHistoryDepth(window.history.state)).toBe(depth);
     });
 

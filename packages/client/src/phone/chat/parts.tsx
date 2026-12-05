@@ -285,16 +285,23 @@ export const NoticeRow = memo(function NoticeRow(props: { readonly item: NoticeI
     const detailKey = `detail:${item.id}`;
     if (item.notice === 'slash-command') return <CommandChip text={item.text} />;
     if (item.notice === 'away-summary') {
+        // §5.2: a card titled "While you were away" whose body is the recap itself. The normaliser
+        // keeps the recap as the notice's `detail` (its `text` is the title); a long one shows its
+        // first lines and Show more.
+        const recap = item.detail ?? (item.text === AWAY_TITLE ? '' : item.text);
+        const long = recap.length > AWAY_FOLD_CHARS || recap.split('\n').length > AWAY_FOLD_LINES;
+        const shown = long && !open ? awayExcerpt(recap) : recap;
         return (
-            <section data-chat-part="notice" data-notice={item.notice} aria-label="While you were away" className="rounded-[14px] border px-[12px] py-[10px]" style={{ borderColor: chatStyle.cardBorder, background: chatStyle.card }}>
+            <section data-chat-part="notice" data-notice={item.notice} aria-label={AWAY_TITLE} className="rounded-[14px] border px-[12px] py-[10px]" style={{ borderColor: chatStyle.cardBorder, background: chatStyle.card }}>
                 <h3 className="m-0 font-bold tracking-[0.04em] uppercase" style={{ fontSize: chatFont(11.5), color: chatStyle.dim }}>
-                    While you were away
+                    {AWAY_TITLE}
                 </h3>
-                <p className="mt-[5px] mb-0 whitespace-pre-wrap" style={{ fontSize: chatFont(14), lineHeight: 1.45, color: chatStyle.text }}>
-                    {item.text}
-                </p>
-                {item.detail === undefined ? null : <DetailToggle open={open} onToggle={() => props.onToggle(detailKey, !open)} label="Show more" />}
-                {open && item.detail !== undefined ? <Detail text={item.detail} /> : null}
+                {shown === '' ? null : (
+                    <p data-chat-part="away-recap" className="mt-[5px] mb-0 whitespace-pre-wrap" style={{ fontSize: chatFont(14), lineHeight: 1.45, color: chatStyle.text }}>
+                        {shown}
+                    </p>
+                )}
+                {long ? <DetailToggle open={open} onToggle={() => props.onToggle(detailKey, !open)} label="Show more" /> : null}
             </section>
         );
     }
@@ -327,6 +334,20 @@ export const NoticeRow = memo(function NoticeRow(props: { readonly item: NoticeI
         </div>
     );
 });
+
+const AWAY_TITLE = 'While you were away';
+/** A recap longer than this shows its start and Show more. */
+const AWAY_FOLD_CHARS = 480;
+const AWAY_FOLD_LINES = 6;
+
+/** The start of a long recap: its first lines, cut at a word, with an ellipsis. */
+function awayExcerpt(recap: string): string {
+    const lines = recap.split('\n').slice(0, AWAY_FOLD_LINES).join('\n');
+    if (lines.length <= AWAY_FOLD_CHARS) return `${lines.trimEnd()}…`;
+    const cut = lines.slice(0, AWAY_FOLD_CHARS);
+    const space = cut.lastIndexOf(' ');
+    return `${(space > AWAY_FOLD_CHARS / 2 ? cut.slice(0, space) : cut).trimEnd()}…`;
+}
 
 function DetailToggle(props: { readonly open: boolean; readonly onToggle: () => void; readonly label: string }): ReactElement {
     return (

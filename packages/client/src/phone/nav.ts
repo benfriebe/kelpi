@@ -18,6 +18,10 @@
  *                           to the terminal, not to the root
  *               `lightbox`  Chat's image viewer over the session (phase 2, CHAT-VIEW.md §5.1): an
  *                           entry so Back closes the picture and leaves the chat where it was
+ *               `chat-thread` a subagent's chat pushed over the session's Chat (phase 2, §5.1 and
+ *                           §5.2 "Subagents"): read only, no dock, and Back returns to the chat
+ *                           that opened it, scrolled where it was. One per level, so a subagent's
+ *                           own subagent pushes another
  *               `settings`  the phone's Settings screen
  *               `sheet`     a sheet over whatever is under it; at most one, always on top
  *               `picker`    a chip's choices, drawn as a sheet of their own over the sheet that
@@ -49,8 +53,16 @@ export type PhoneNavEntry =
     | { readonly kind: 'layout' }
     /** `pane` is the pane it reads (`host/pane`): the mode ends when the session shows another. */
     | { readonly kind: 'text'; readonly pane: string }
-    /** The Chat's image viewer, over the pane (`host/pane`) whose chat opened it (CHAT-VIEW.md §5.1). */
+    /**
+     * The Chat's image viewer, over the chat that opened it: the pane's (`host/pane`), or a
+     * subagent's (`host/pane#thread`, `chatThreadKey`) (CHAT-VIEW.md §5.1).
+     */
     | { readonly kind: 'lightbox'; readonly pane: string }
+    /**
+     * A subagent's chat over the pane's (`host/pane`) Chat: `thread` is the id the daemon resolves
+     * (§3.2), `item` the parent's Agent row, whose summary and status the screen's header shows.
+     */
+    | { readonly kind: 'chat-thread'; readonly pane: string; readonly thread: string; readonly item: string }
     | { readonly kind: 'settings' }
     | { readonly kind: 'sheet'; readonly sheet: string }
     /** `picker` names the chip whose choices are open (a React id): only that chip draws them. */
@@ -262,6 +274,40 @@ export function navWithLightbox(nav: PhoneNav, pane: string): PhoneNav {
 /** The viewer closed: it and anything above it go. */
 export function navWithoutLightbox(nav: PhoneNav): PhoneNav {
     const at = nav.stack.findIndex((entry) => entry.kind === 'lightbox');
+    if (at < 0) return nav;
+    return { root: nav.root, stack: nav.stack.slice(0, at) };
+}
+
+/** Where a subagent's chat is kept, and what its image viewer names: `host/pane#thread`. */
+export function chatThreadKey(pane: string, thread: string): string {
+    return `${pane}#${thread}`;
+}
+
+/** The subagent chat on top of the stack's chat threads (the one on screen), or null. */
+export function navChatThread(nav: PhoneNav): Extract<PhoneNavEntry, { kind: 'chat-thread' }> | null {
+    for (let at = nav.stack.length - 1; at >= 0; at -= 1) {
+        const entry = nav.stack[at];
+        if (entry?.kind === 'chat-thread') return entry;
+    }
+    return null;
+}
+
+/**
+ * A subagent's chat (CHAT-VIEW.md §5.1: what Chat opens on top is "one level of the stack, so Back
+ * closes it"), pushed on top. A sheet or the image viewer cannot be open while a row is tapped, so
+ * either is let go first; the same thread on top already is a no-op. A no-op with no session.
+ */
+export function navWithChatThread(nav: PhoneNav, pane: string, thread: string, item: string): PhoneNav {
+    if (!navInSession(nav)) return nav;
+    const under = withoutTopSheet(nav.stack).filter((entry) => entry.kind !== 'lightbox');
+    const top = under[under.length - 1];
+    if (top?.kind === 'chat-thread' && top.pane === pane && top.thread === thread) return under.length === nav.stack.length ? nav : { root: nav.root, stack: under };
+    return { root: nav.root, stack: [...under, { kind: 'chat-thread', pane, thread, item }] };
+}
+
+/** Every subagent chat goes, and anything above them: back to the pane's own Chat. */
+export function navWithoutChatThreads(nav: PhoneNav): PhoneNav {
+    const at = nav.stack.findIndex((entry) => entry.kind === 'chat-thread');
     if (at < 0) return nav;
     return { root: nav.root, stack: nav.stack.slice(0, at) };
 }

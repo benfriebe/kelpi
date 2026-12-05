@@ -341,6 +341,36 @@ function briefTurn(
     return rows;
 }
 
+/** The key of the row that draws `itemID` (its own row, the pending card, or the working row's line). */
+export function rowKeyForItem(rows: readonly ChatRow[], itemID: string): string | null {
+    for (const row of rows) {
+        if (row.key === itemID || row.key === `pending:${itemID}`) return row.key;
+        if (row.kind === 'working' && row.tool?.id === itemID) return row.key;
+    }
+    return null;
+}
+
+/**
+ * The folds that must be open for `itemID` to be drawn as a row of its own (Find in Chat, T8): none
+ * when it already is, a turn's Worked fold, its "N earlier steps", or both; null when no fold holds
+ * it (a turn's end has no row of its own). Tried in that order, so as little as possible opens.
+ */
+export function foldsToReveal(input: ChatLayoutInput, itemID: string): readonly string[] | null {
+    if (rowKeyForItem(layoutChat(input), itemID) !== null) return [];
+    const at = input.items.findIndex((item) => item.id === itemID);
+    if (at < 0) return null;
+    const segment = segments(input.items).find((each) => each.items.some((item) => item.id === itemID));
+    if (segment === undefined) return null;
+    const worked = workedFoldKey(segment.key);
+    const earlier = earlierFoldKey(segment.key);
+    for (const keys of [[worked], [earlier], [worked, earlier]]) {
+        const folds = new Map(input.folds);
+        for (const key of keys) folds.set(key, true);
+        if (rowKeyForItem(layoutChat({ ...input, folds }), itemID) !== null) return keys;
+    }
+    return null;
+}
+
 /**
  * The height a row is guessed at before it is drawn (§5.7, `contain-intrinsic-size`), so rows off
  * screen cost no layout and the scroll bar does not jump much when they are. `auto` in the CSS

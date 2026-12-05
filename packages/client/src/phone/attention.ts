@@ -73,6 +73,11 @@ export interface PhoneAttentionItem {
     readonly taskTitle: string | null;
     /** `claude`, `codex`, or null for a pane that is not an agent. */
     readonly agentKind: string | null;
+    /**
+     * Whose transcript the daemon found for the pane (`PaneModel.transcript`, phase 2), or null:
+     * a Finished card whose Stop this phone did not hear reads its words from it (C10).
+     */
+    readonly transcript?: 'claude' | 'codex' | null;
     readonly workingDirectory: string | null;
     readonly branch: string | null;
     readonly backgroundTaskCount: number;
@@ -207,6 +212,7 @@ function item(
         paneTitle: name.name,
         taskTitle: name.task,
         agentKind: pane.agentKind,
+        transcript: pane.transcript === 'claude' || pane.transcript === 'codex' ? pane.transcript : null,
         workingDirectory: pane.workingDirectory,
         branch: pane.gitBranch,
         backgroundTaskCount: pane.backgroundTaskCount,

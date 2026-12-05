@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { OutputPreview, ToolItem } from '@kelpi/core/transcript';
 
 import { createdDiff, diffOf, fileRef, longTestOutput } from './fixtures';
-import { firstErrorLine, outputView, summaryParts, testCounts, toolFact, toolIcon, toolKindWord, toolOpens, toolRowLabel } from './tool-facts';
+import { firstErrorLine, outputView, summaryParts, testCounts, toolFact, toolIcon, toolKindWord, toolOpens, toolRowLabel, subagentReport, subagentType } from './tool-facts';
 
 const AT = 1_000_000;
 
@@ -139,8 +139,19 @@ describe('toolFact (the trailing fact)', () => {
         expect(toolFact(tool({ tool: 'search', summary: 'Searched for "x"', output: out('', { lines: 0 }) }), AT)).toEqual({ kind: 'text', text: 'no matches', tone: 'plain' });
     });
 
-    it('gives a subagent its steps and time', () => {
-        expect(toolFact(tool({ tool: 'agent', summary: 'Agent: Explore', durationMs: 120_000, subagent: { thread: 'a', type: 'Explore', steps: 41 } }), AT)).toEqual({ kind: 'text', text: '41 steps · 2m', tone: 'plain' });
+    it('gives a subagent its kind, steps and time (§5.2 "Explore · 41 steps · 2m")', () => {
+        expect(toolFact(tool({ tool: 'agent', summary: 'Agent: Explore', durationMs: 120_000, subagent: { thread: 'a', type: 'Explore', steps: 41 } }), AT)).toEqual({ kind: 'text', text: 'Explore · 41 steps · 2m', tone: 'plain' });
+        // The generic kind says nothing "Agent: …" does not.
+        expect(toolFact(tool({ tool: 'agent', summary: 'Agent: Explore', durationMs: 120_000, subagent: { thread: 'a', type: 'general-purpose', steps: 3 } }), AT)).toEqual({ kind: 'text', text: '3 steps · 2m', tone: 'plain' });
+        expect(subagentType({ subagent: { thread: 'a', type: 'subagent', steps: null } })).toBeNull();
+    });
+
+    it("puts what a finished subagent reported under its row, and nothing while it runs or after it failed", () => {
+        const output = { head: '## Found it\n\nThe rotation is decided in grazing.js.', tail: null, lines: 3, exitCode: null, more: false };
+        expect(subagentReport(tool({ tool: 'agent', summary: 'Agent: Explore', output, subagent: { thread: 'a', type: 'Explore', steps: 4 } }))).toBe('Found it');
+        expect(subagentReport(tool({ tool: 'agent', status: 'running', summary: 'Agent working: Explore', output }))).toBeNull();
+        expect(subagentReport(tool({ tool: 'agent', status: 'error', summary: 'Agent: Explore', output }))).toBeNull();
+        expect(subagentReport(tool({ tool: 'shell', summary: 'Ran ls', output }))).toBeNull();
     });
 
     it('says what happened to a call that did not finish', () => {

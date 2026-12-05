@@ -72,3 +72,14 @@ export function pageLater(keys: readonly string[], state: MountState, limits: Mo
     const start = Math.max(range.start, end - limits.max);
     return { top: keys[start] ?? null, bottom: end >= keys.length ? null : (keys[end - 1] ?? null) };
 }
+
+/**
+ * A window around row `index` (Find in Chat, T8): the row with half a first window either side, so
+ * a match far back is mounted without mounting everything between it and the end.
+ */
+export function mountAround(keys: readonly string[], index: number, limits: MountLimits = MOUNT_LIMITS): MountState {
+    const half = Math.floor(limits.initial / 2);
+    const start = Math.max(0, index - half);
+    const end = Math.min(keys.length, Math.max(index + half, start + limits.initial));
+    return { top: keys[start] ?? null, bottom: end >= keys.length ? null : (keys[end - 1] ?? null) };
+}

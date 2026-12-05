@@ -30,6 +30,7 @@ import { useWaitClock, type PhoneAttention, type PhoneAttentionItem } from '../a
 import type { PhoneHostReading } from '../fleet';
 import { PhoneRootScreen } from '../PhoneRootScreen';
 import { NeedsYouCard, type PhoneOpenOptions } from './cards';
+import type { ChatTransport } from '../chat/transport';
 import { FinishedCard } from './FinishedCard';
 import { AllClear, Checking, HostChips, RecentList, Snackbar, Unreachable, WORKING_PULSE_CSS, WorkingRow, recentWorkspaces } from './parts';
 import { useInboxSeen } from './seen';
@@ -50,6 +51,11 @@ export interface PhoneInboxProps {
     readonly onRetryHost: (hostKey: string) => void;
     /** Where the seen marks are remembered; the page's `localStorage` by default. */
     readonly storage?: StorageLike | null | undefined;
+    /**
+     * How a host's transcripts are read, for a Finished card whose Stop was not heard (C10). Left
+     * out, over the host's own runtime (`chatTransportFor`).
+     */
+    readonly chatTransport?: ((host: PhoneHostReading['host']) => ChatTransport) | undefined;
 }
 
 /** What the live region says about a new Needs you item: "api: grazing days, needs permission". */
@@ -168,12 +174,14 @@ export function PhoneInbox(props: PhoneInboxProps): ReactElement {
                     {finished.map((item) => {
                         const runtime = runtimeOf(item);
                         if (runtime === null) return null;
+                        const host = props.chatTransport === undefined ? undefined : fleet.find((reading) => reading.host.key === item.hostKey)?.host;
                         return (
                             <FinishedCard
                                 key={item.key}
                                 item={item}
                                 hosts={hostCount}
                                 runtime={runtime}
+                                transport={host === undefined || props.chatTransport === undefined ? undefined : props.chatTransport(host)}
                                 onOpen={(options) => open(item, options)}
                                 onSeen={() => {
                                     seen.markSeen(item);

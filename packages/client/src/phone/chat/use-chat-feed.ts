@@ -23,7 +23,7 @@
  * resolves late is unfollowed at once.
  */
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 
 import { fullPartKey, type FullPart, type ShowAllItem, type ShowAllPart } from './actions';
 import { EMPTY_FEED, feedAppended, feedFailed, feedGone, feedPaged, feedPaging, feedResetting, feedWindow, type ChatFeed } from './feed';
@@ -36,6 +36,8 @@ export const CHAT_FEED_CACHE_SIZE = 4;
 export const CHAT_MISSING_RETRY_MS = 4_000;
 
 const cache = new Map<string, ChatFeed>();
+/** Who reads a kept feed as it changes (`useCachedChatFeed`), per key. */
+const watchers = new Map<string, Set<() => void>>();
 
 function remember(key: string, feed: ChatFeed): void {
     cache.delete(key);
@@ -45,11 +47,41 @@ function remember(key: string, feed: ChatFeed): void {
         if (oldest === undefined) break;
         cache.delete(oldest);
     }
+    for (const watcher of [...(watchers.get(key) ?? [])]) watcher();
 }
 
-/** The feed this page last held for a pane (`host/pane`, with a thread past `main`), if any. */
+/** The feed this page last held for a pane (`host/pane`, with `#thread` past `main`), if any. */
 export function cachedChatFeed(key: string): ChatFeed | undefined {
     return cache.get(key);
+}
+
+/** Told whenever the feed kept under `key` changes. */
+export function watchChatFeed(key: string, watcher: () => void): () => void {
+    let set = watchers.get(key);
+    if (set === undefined) {
+        set = new Set();
+        watchers.set(key, set);
+    }
+    set.add(watcher);
+    return () => {
+        const held = watchers.get(key);
+        held?.delete(watcher);
+        if (held?.size === 0) watchers.delete(key);
+    };
+}
+
+/**
+ * The feed kept under `key`, as it changes, for a screen that shows something of a chat it does not
+ * draw: a subagent's chat reads its parent's Agent row from the pane's chat mounted under it (T8).
+ * Undefined while no view has held one.
+ */
+export function useCachedChatFeed(key: string | null): ChatFeed | undefined {
+    const subscribe = useCallback((onChange: () => void) => (key === null ? () => undefined : watchChatFeed(key, onChange)), [key]);
+    return useSyncExternalStore(
+        subscribe,
+        () => (key === null ? undefined : cache.get(key)),
+        () => undefined
+    );
 }
 
 /** Forget every kept feed (tests). */

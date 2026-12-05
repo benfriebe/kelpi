@@ -29,8 +29,19 @@ export interface IndexedItem {
 /** An item rebuilt from more lines than this keeps its last ones (a reply of hundreds of blocks). */
 export const MAX_ITEM_SOURCES = 64;
 
+/** Paths a session named, kept per file (`transcript-file`'s first rule); a session names a few hundred. */
+export const MAX_NAMED_PATHS = 20_000;
+
 export class ItemIndex {
     private readonly files = new Map<string, Map<string, IndexedItem>>();
+    /**
+     * Phone Chat T6: every absolute path the session named in what was read of the file (the
+     * reducer's `paths`: a Read, Write or Edit, a Codex file change or image view), so
+     * `transcript-file` can tell a file the session named from any other without reading again.
+     * Every file reference a phone holds came in an item this index recorded, so the set covers
+     * them; one it has forgotten is looked for by paging back, as an item is.
+     */
+    private readonly named = new Map<string, Set<string>>();
 
     constructor(
         private readonly maxFiles = 8,
@@ -45,12 +56,16 @@ export class ItemIndex {
             file = new Map();
             if (this.files.size >= this.maxFiles) {
                 const oldest = this.files.keys().next().value;
-                if (oldest !== undefined) this.files.delete(oldest);
+                if (oldest !== undefined) {
+                    this.files.delete(oldest);
+                    this.named.delete(oldest);
+                }
             }
         } else {
             this.files.delete(identity);
         }
         this.files.set(identity, file);
+        this.notePaths(identity, normaliser.paths);
         for (const item of items) {
             const sources = normaliser.sourcesOf(item.id);
             if (sources.length === 0) continue;
@@ -63,6 +78,24 @@ export class ItemIndex {
             if (oldest === undefined) break;
             file.delete(oldest);
         }
+    }
+
+    /** Remembers paths the session named in the file with this identity. */
+    notePaths(identity: string, paths: Iterable<string>): void {
+        let set = this.named.get(identity);
+        if (set === undefined) {
+            set = new Set();
+            this.named.set(identity, set);
+        }
+        for (const path of paths) {
+            if (set.size >= MAX_NAMED_PATHS) break;
+            set.add(path);
+        }
+    }
+
+    /** Did the session in the file with this identity name `path`, in anything read so far? */
+    names(identity: string, path: string): boolean {
+        return this.named.get(identity)?.has(path) === true;
     }
 
     get(identity: string, id: string): IndexedItem | undefined {

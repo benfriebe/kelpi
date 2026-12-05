@@ -211,6 +211,7 @@ describe('following', () => {
         const stub: TranscriptChannel = {
             window: async () => ({ ok: true }),
             item: async () => ({ ok: true }),
+            file: async () => ({ ok: true }),
             follow: async (_request, sink) => {
                 sink.reply({ ok: true });
                 return { close: () => {} };

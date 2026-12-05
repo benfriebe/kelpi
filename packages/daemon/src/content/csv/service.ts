@@ -39,6 +39,7 @@ import {
 import type { DomainStore } from '../../seams.js';
 import { findPaneAnywhere } from '../../store/derived.js';
 import type { DaemonState, DomainAction, DomainEvent } from '../../store/types.js';
+import { VIEWER_READ_ONLY, type ViewerPaneSource } from '../viewer-source.js';
 import type { CsvChannel, CsvRawTarget, CsvSubscription } from './channel.js';
 import { CsvDocument, type CsvChange, type CsvDocumentOptions } from './document.js';
 import { stepIndex, toViewOrder, type FindIndex, type ViewOrder } from './find.js';
@@ -77,6 +78,12 @@ export interface CsvServiceOptions {
     readonly idleDropMs?: number | undefined;
     readonly memoryBudgetBytes?: number | undefined;
     readonly progressThrottleMs?: number | undefined;
+    /**
+     * Phone Chat T6 (CHAT-VIEW.md C5): viewer panes, found here when the store has no pane by an
+     * id. Read only: their state says so (`readOnly: viewer`), and an edit, a header-row change
+     * or a discard is refused.
+     */
+    readonly viewers?: ViewerPaneSource | undefined;
 }
 
 interface PaneSort {
@@ -127,6 +134,7 @@ export class CsvService implements CsvChannel {
     private readonly lastUsed = new Map<CsvDocument, number>();
     private useClock = 0;
     private readonly unsubscribeStore: () => void;
+    private readonly unsubscribeViewers: () => void;
     private readonly sortRoot: string;
     private revisionSeq = 0;
     private disposed = false;
@@ -140,6 +148,19 @@ export class CsvService implements CsvChannel {
             this.report(error, 'csv sort spill sweep');
         }
         this.unsubscribeStore = this.store.subscribe(events => this.onStoreEvents(events));
+        // A viewer pane that closes is a pane removed.
+        this.unsubscribeViewers = options.viewers?.onClosed(paneID => {
+            if (!this.disposed) this.closeEntry(paneID);
+        }) ?? (() => undefined);
+    }
+
+    /** A viewer pane (C5): in no lane of the store, found through `options.viewers`. */
+    private isViewer(paneID: string): boolean {
+        return findPaneAnywhere(this.store.getState(), paneID) === null && this.options.viewers?.find(paneID) != null;
+    }
+
+    private refuseViewer(paneID: string): void {
+        if (this.isViewer(paneID)) throw csvError('CSV_READ_ONLY', VIEWER_READ_ONLY);
     }
 
     private report(error: unknown, context: string): void {
@@ -153,7 +174,7 @@ export class CsvService implements CsvChannel {
     // ── entries and documents ────────────────────────────────────────────────────
 
     private locate(paneID: string): { workspaceID: string; filePath: string | null; headerRow: boolean; isEditing: boolean } {
-        const found = findPaneAnywhere(this.store.getState(), paneID);
+        const found = findPaneAnywhere(this.store.getState(), paneID) ?? this.options.viewers?.find(paneID) ?? null;
         if (found === null) throw new Error(`no pane matches '${paneID}'`);
         if (found.pane.type !== 'csv') throw new Error(`pane '${paneID}' is a ${found.pane.type} pane, not a csv pane`);
         return {
@@ -453,7 +474,8 @@ export class CsvService implements CsvChannel {
                 notice: null
             };
         }
-        const readOnly = document.fileReadOnly ??
+        const readOnly = (this.isViewer(entry.paneID) ? { code: 'viewer' as const, message: 'Opened from a phone, to read.' } : null) ??
+            document.fileReadOnly ??
             (document.rawOwner !== null && document.rawOwner !== entry.paneID
                 ? { code: 'raw-elsewhere' as const, message: 'This file is open as raw text in another pane.' }
                 : null);
@@ -712,6 +734,7 @@ export class CsvService implements CsvChannel {
     }
 
     async edit(paneID: string, generation: string, ops: readonly CsvEditOp[]): Promise<CsvPaneState> {
+        this.refuseViewer(paneID);
         const entry = await this.ensure(paneID);
         const document = this.requireDoc(entry);
         if (this.locate(paneID).isEditing) throw csvError('CSV_READ_ONLY', 'This pane is showing raw text.');
@@ -792,6 +815,7 @@ export class CsvService implements CsvChannel {
     }
 
     async setHeaderRow(paneID: string, on: boolean): Promise<CsvPaneState> {
+        this.refuseViewer(paneID);
         const entry = await this.ensure(paneID);
         this.store.dispatch({ type: 'set-csv-header-row', workspaceID: entry.workspaceID, paneID, on });
         // The store event applies it too; an unchanged value produces no event.
@@ -800,12 +824,14 @@ export class CsvService implements CsvChannel {
     }
 
     async discard(paneID: string): Promise<CsvPaneState> {
+        this.refuseViewer(paneID);
         const entry = await this.ensure(paneID);
         await this.requireDoc(entry).discard();
         return this.snapshot(entry);
     }
 
     async prepareRaw(paneID: string): Promise<CsvRawTarget> {
+        this.refuseViewer(paneID);
         const entry = await this.ensure(paneID);
         const document = this.requireDoc(entry);
         await document.enterRaw(paneID);
@@ -864,6 +890,7 @@ export class CsvService implements CsvChannel {
         if (this.disposed) return;
         this.disposed = true;
         this.unsubscribeStore();
+        this.unsubscribeViewers();
         for (const entry of this.entries.values()) {
             this.cancelSort(entry);
             if (entry.emitTimer !== null) clearTimeout(entry.emitTimer);

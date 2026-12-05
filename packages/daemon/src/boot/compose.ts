@@ -88,7 +88,7 @@ import {
 import { createGhRunner, createPullRequestGit, createPullRequestPoller } from '../github/index.js';
 import { createAppHandlers, listedWorkspaceIDs, type WorktreeCreator } from '../handlers/app/index.js';
 import { createAgentTurns } from '../handlers/app/agent-turns.js';
-import { createThumbnailCache, createTranscriptAssetsRoute, createTranscriptLocator, createTranscriptService } from '../transcripts/index.js';
+import { createThumbnailCache, createTranscriptAssetsRoute, createTranscriptLocator, createTranscriptService, createViewerPanes } from '../transcripts/index.js';
 import { renderChatMarkdown } from '../content/markdown.js';
 import {
     buildScanContext,
@@ -540,6 +540,11 @@ export function createDaemon(options: DaemonOptions = {}): Daemon {
         ...(tcpDefault !== undefined ? { tcpPort: tcpDefault } : {})
     });
     const dbPath = options.dbPath ?? resolveDatabasePath({ env, home });
+    /**
+     * Phone Chat T6: Kelpi's own folders (the run folder with the owner token, the data folder
+     * with the database and `devices.json`), which a phone's file viewer never shows.
+     */
+    const viewerSecretDirs = [paths.dir, dirname(resolveDevicesPath(env)), ...(dbPath === ':memory:' ? [] : [dirname(dbPath)])];
     const httpHost = options.httpHost ?? env[HTTP_HOST_ENV]?.trim() ?? '127.0.0.1';
     const distDir = options.clientDistDir ?? resolveClientDistDir(env);
     const readProfiles = createProfileReader({
@@ -864,8 +869,20 @@ export function createDaemon(options: DaemonOptions = {}): Daemon {
      * #324: csv panes. Composed before content, whose raw-text (⌘E) hand-off calls
      * `prepareRaw`/`afterRaw`. Sweeps orphaned external-sort spill directories at boot.
      */
+    /*
+     * Phone Chat T6 (CHAT-VIEW.md C5): viewer panes, the panes a phone's file viewer shows,
+     * outside the store and every layout, each owned by the connection that opened it. The csv
+     * and content services find them when the store has no pane by an id. A transcript picture
+     * opened as an image pane is copied beside the database (`transcript-images`).
+     */
+    const viewers = createViewerPanes({
+        rules: () => ({ home, agentConfigDirs: [], kelpiDirs: viewerSecretDirs }),
+        imageCacheDir: join(dbPath === ':memory:' ? tmpdir() : dirname(dbPath), 'transcript-images'),
+        log: (message) => log(message)
+    });
     const csv = createCsvService({
         store,
+        viewers,
         // External-sort spill files live under the user cache dir of THIS daemon's home.
         sortCacheRoot: defaultSortCacheRoot(env, process.platform, home),
         /*
@@ -889,6 +906,7 @@ export function createDaemon(options: DaemonOptions = {}): Daemon {
     const content = createContentService({
         store,
         csv,
+        viewers,
         git,
         services: () => pluginHost,
         appearance: contentAppearanceOf(settings.snapshot),
@@ -1309,6 +1327,8 @@ export function createDaemon(options: DaemonOptions = {}): Daemon {
         home,
         env,
         profiles: readProfiles,
+        viewers,
+        kelpiDirs: viewerSecretDirs,
         renderMarkdown: renderChatMarkdown,
         log: (message) => log(message)
     });
@@ -2520,6 +2540,7 @@ export function createDaemon(options: DaemonOptions = {}): Daemon {
         unsubscribe();
         transcripts.dispose();
         transcriptReader.dispose();
+        viewers.dispose();
         offOldHosts();
         offData();
         offExit();
@@ -2840,6 +2861,7 @@ export function createDaemon(options: DaemonOptions = {}): Daemon {
                 csv,
                 // Phone Chat: the `transcript-*` verbs (`transcripts/service.ts`).
                 transcripts: transcriptReader,
+                viewers,
                 webPanes,
                 settings,
                 // §SET-021: `welcome.transport` — Settings ▸ Network shows what the listener

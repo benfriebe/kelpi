@@ -12,6 +12,10 @@
  *   transcript-follow    `pane_id`, `thread?`, `after`              → the gap since `after`, then events
  *   transcript-unfollow  `pane_id`, `thread?`                       → `{ok}`, events stop
  *   transcript-item      `pane_id`, `thread?`, `item_id`, `part`    → one item's whole output, input, text or diff
+ *   transcript-file      `pane_id`, `thread?`, `path` or `image`    → a file the session named, checked, in a viewer pane
+ *
+ *   viewer-seen          `pane_id` (a viewer pane's)                → `{ok}`, the viewer is still on screen
+ *   viewer-close         `pane_id` (a viewer pane's)                → `{ok, closed}`, the viewer pane is gone
  *
  *   transcript-appended  `{paneID, thread, items, removed, newer, pending}`  to followers only
  *   transcript-reset     `{paneID, thread, reason}`                          to followers only
@@ -28,7 +32,7 @@
  * the diff. A client instantiates them: `TranscriptWindowReply<ChatItem>`.
  */
 
-export const TRANSCRIPT_COMMANDS = ['transcript-window', 'transcript-follow', 'transcript-unfollow', 'transcript-item'] as const;
+export const TRANSCRIPT_COMMANDS = ['transcript-window', 'transcript-follow', 'transcript-unfollow', 'transcript-item', 'transcript-file'] as const;
 export type TranscriptCommand = (typeof TRANSCRIPT_COMMANDS)[number];
 
 export function isTranscriptCommand(command: string): command is TranscriptCommand {
@@ -78,7 +82,11 @@ export type TranscriptResetReason = (typeof TRANSCRIPT_RESET_REASONS)[number];
  *   stale         the follow cursor is too far behind to catch up from: take a fresh window
  *   unknown-item  no item with that id in this transcript (within what the daemon searched)
  *   no-detail     the item has no such part
- *   too-many      this connection follows too many transcripts already
+ *   too-many      this connection follows too many transcripts already, or holds too many viewers
+ *   no-file       `transcript-file`: the file is not there, is not a regular file, or changed while
+ *                 it was opened
+ *   too-large     `transcript-file`: the file is over its viewer's cap (`TRANSCRIPT_WIRE_LIMITS.viewerBytes`)
+ *   closed        `viewer-seen`: the viewer pane is gone (closed, or reaped); open the file again
  *   failed        anything else (an I/O error); the sentence says what
  */
 export const TRANSCRIPT_ERROR_CODES = [
@@ -91,6 +99,9 @@ export const TRANSCRIPT_ERROR_CODES = [
     'unknown-item',
     'no-detail',
     'too-many',
+    'no-file',
+    'too-large',
+    'closed',
     'failed'
 ] as const;
 export type TranscriptErrorCode = (typeof TRANSCRIPT_ERROR_CODES)[number];
@@ -123,7 +134,22 @@ export const TRANSCRIPT_WIRE_LIMITS = {
     /** An `item_id` longer than this is refused. Ids are uuids, `tool_use` ids and the like. */
     itemIDLength: 256,
     /** A cursor longer than this is refused. */
-    cursorLength: 128
+    cursorLength: 128,
+    /** A `transcript-file` path longer than this is refused (macOS's `PATH_MAX` is 1024). */
+    filePathLength: 4096,
+    /** Viewer panes one connection holds at once; opening one more closes its oldest. */
+    viewersPerConnection: 8,
+    /** A viewer pane nobody has said is on screen for this long is closed (CHAT-VIEW.md C5). */
+    viewerUnseenMs: 10 * 60 * 1000,
+    /** How often a phone says its viewer is still on screen (`viewer-seen`). */
+    viewerSeenEveryMs: 60 * 1000,
+    /** The largest file each viewer shows. Over it: `too-large`. */
+    viewerBytes: {
+        markdown: 2 * MIB,
+        text: 2 * MIB,
+        image: 20 * MIB,
+        csv: 64 * MIB
+    }
 } as const;
 
 // ── the image route (§3.4) ──────────────────────────────────────────────────────────
@@ -278,6 +304,66 @@ export function decodeTranscriptItemRequest(payload: unknown): TranscriptDecoded
     return { ok: true, value: { ...target.value, itemID, part: part as TranscriptItemPart } };
 }
 
+/**
+ * What `transcript-file` opens: a file by `path`, which must be one the pane's session named (a
+ * Read, Write or Edit, a Codex file change or image view) or one inside the pane's workspace; or a
+ * picture inside the transcript by its `ImageRef.ref`, for the image viewer's "Image pane".
+ */
+export type TranscriptFileSource =
+    | { readonly kind: 'path'; readonly path: string }
+    | { readonly kind: 'image'; readonly ref: string };
+
+export interface TranscriptFileRequest {
+    readonly paneID: string;
+    readonly thread: string;
+    readonly source: TranscriptFileSource;
+}
+
+/** An `ImageRef.ref`: a line's byte offset, then one to four steps (`18843201.c2.i0`). */
+const IMAGE_REF = /^[0-9]{1,16}(\.[a-z][0-9]{1,6}){1,4}$/;
+
+export function decodeTranscriptFileRequest(payload: unknown): TranscriptDecoded<TranscriptFileRequest> {
+    const target = decodeTarget('transcript-file', payload);
+    if (!target.ok) return target;
+    const record = payload as Record<string, unknown>;
+    const path = record['path'];
+    const image = record['image'];
+    const hasPath = path !== undefined && path !== null;
+    const hasImage = image !== undefined && image !== null;
+    if (hasPath === hasImage) return refuse('transcript-file requires path or image (one of them)');
+    if (hasPath) {
+        if (typeof path !== 'string' || path === '') return refuse('transcript-file: path must be a string');
+        if (path.length > TRANSCRIPT_WIRE_LIMITS.filePathLength || path.includes('\0')) return refuse('transcript-file: path is not a path');
+        if (!path.startsWith('/')) return refuse('transcript-file: path must be absolute, as the transcript names it');
+        return { ok: true, value: { ...target.value, source: { kind: 'path', path } } };
+    }
+    if (typeof image !== 'string' || !IMAGE_REF.test(image)) return refuse("transcript-file: image must be an image's ref");
+    return { ok: true, value: { ...target.value, source: { kind: 'image', ref: image } } };
+}
+
+/**
+ * The viewer pane verbs (CHAT-VIEW.md C5). A viewer pane is opened by `transcript-file` for the
+ * connection that asked, outside every layout, and belongs to that connection alone: these name
+ * one of its own viewer panes, and any other id is answered as a pane that does not exist.
+ *
+ *   viewer-seen    `pane_id` → `{ok, pane_id}`, or `closed` when it is gone (reaped, or closed)
+ *   viewer-close   `pane_id` → `{ok, pane_id, closed}`; idempotent, `closed` says whether it was open
+ */
+export const VIEWER_COMMANDS = ['viewer-seen', 'viewer-close'] as const;
+export type ViewerCommand = (typeof VIEWER_COMMANDS)[number];
+
+export function isViewerCommand(command: string): command is ViewerCommand {
+    return (VIEWER_COMMANDS as readonly string[]).includes(command);
+}
+
+export function decodeViewerRequest(command: ViewerCommand, payload: unknown): TranscriptDecoded<{ readonly paneID: string }> {
+    if (!isRecord(payload)) return refuse(`${command} requires pane_id`);
+    const paneID = payload['pane_id'];
+    if (typeof paneID !== 'string' || paneID === '') return refuse(`${command} requires pane_id`);
+    if (paneID.length > 128 || /[/\\\0]/.test(paneID)) return refuse(`${command}: pane_id is not a pane id`);
+    return { ok: true, value: { paneID } };
+}
+
 // ── replies and events ──────────────────────────────────────────────────────────────
 
 export interface TranscriptFailure {
@@ -358,6 +444,55 @@ export interface TranscriptAppendedMessage<Item = unknown> {
     readonly removed: readonly string[];
     readonly newer: string;
     readonly pending: string | null;
+}
+
+/**
+ * How a file is shown: the markdown preview, the image pane, the csv grid, a read-only text view
+ * (code and plain text), or `none` (binary: the phone says so and offers the Mac).
+ */
+export const VIEWER_KINDS = ['markdown', 'image', 'csv', 'text', 'none'] as const;
+export type ViewerKind = (typeof VIEWER_KINDS)[number];
+
+/**
+ * The viewer pane `transcript-file` opened: a pane outside every layout, owned by the connection
+ * that asked, shown with the existing components. `type` is the pane type the content verbs see:
+ * `markdown` for the markdown preview AND the text view (whose text is the content state's
+ * `text`, never rendered), `image` for the image pane, `csv` for the grid. Read only.
+ */
+export interface TranscriptViewerPane {
+    readonly pane_id: string;
+    readonly type: 'markdown' | 'image' | 'csv';
+    /** The file the pane shows: the checked real path, or a picture's cached copy. */
+    readonly file_path: string;
+}
+
+/**
+ * `transcript-file`'s answer. `path` is the real path that was checked, `name` the name to show,
+ * `display` where it sits (relative to the workspace when inside it), `viewer` how it shows,
+ * `size` in bytes and `mtime` in epoch ms. `viewer_pane` is null exactly for `viewer: 'none'`.
+ */
+export interface TranscriptFileReply {
+    readonly ok: true;
+    readonly pane_id: string;
+    readonly thread: string;
+    readonly path: string;
+    readonly name: string;
+    readonly display: string;
+    readonly viewer: ViewerKind;
+    readonly size: number;
+    readonly mtime: number;
+    readonly viewer_pane: TranscriptViewerPane | null;
+}
+
+export interface ViewerSeenReply {
+    readonly ok: true;
+    readonly pane_id: string;
+}
+
+export interface ViewerCloseReply {
+    readonly ok: true;
+    readonly pane_id: string;
+    readonly closed: boolean;
 }
 
 /** Sent only to followers; the follow is over, and the client takes a fresh window. */

@@ -14,6 +14,10 @@ import {
     decodeTranscriptWindowRequest,
     isTranscriptCommand,
     isTranscriptThread,
+    isViewerCommand,
+    decodeTranscriptFileRequest,
+    decodeViewerRequest,
+    VIEWER_COMMANDS,
     parseTranscriptAssetPath,
     transcriptAssetPath
 } from './transcript.js';
@@ -22,11 +26,14 @@ const PANE = '11111111-2222-4333-8444-555555555555';
 const CURSOR = '16777220:1234:1733400000000@4096';
 
 describe('the verbs', () => {
-    it('are four, all WS-only names the control socket never had', () => {
-        expect(TRANSCRIPT_COMMANDS).toEqual(['transcript-window', 'transcript-follow', 'transcript-unfollow', 'transcript-item']);
+    it('are five, all WS-only names the control socket never had', () => {
+        expect(TRANSCRIPT_COMMANDS).toEqual(['transcript-window', 'transcript-follow', 'transcript-unfollow', 'transcript-item', 'transcript-file']);
         for (const command of TRANSCRIPT_COMMANDS) expect(isTranscriptCommand(command)).toBe(true);
-        expect(isTranscriptCommand('transcript-file')).toBe(false);
         expect(isTranscriptCommand('content-subscribe')).toBe(false);
+        expect(isTranscriptCommand('viewer-close')).toBe(false);
+        expect(VIEWER_COMMANDS).toEqual(['viewer-seen', 'viewer-close']);
+        for (const command of VIEWER_COMMANDS) expect(isViewerCommand(command)).toBe(true);
+        expect(isViewerCommand('transcript-file')).toBe(false);
     });
 
     it('take a thread that is main or a subagent id, never a path', () => {
@@ -121,6 +128,46 @@ describe('the image route', () => {
             '/transcript-assets/c//pane/main/1.c0'
         ]) {
             expect(parseTranscriptAssetPath(pathname), pathname).toBeNull();
+        }
+    });
+});
+
+describe('transcript-file', () => {
+    it('names a pane and a path the transcript holds, or a picture by its ref', () => {
+        expect(decodeTranscriptFileRequest({ pane_id: PANE, path: '/Users/drover/paddock-map/docs/rotation.md' })).toEqual({
+            ok: true,
+            value: { paneID: PANE, thread: 'main', source: { kind: 'path', path: '/Users/drover/paddock-map/docs/rotation.md' } }
+        });
+        expect(decodeTranscriptFileRequest({ pane_id: PANE, thread: 'agent_2', image: '18843201.c2.i0' })).toEqual({
+            ok: true,
+            value: { paneID: PANE, thread: 'agent_2', source: { kind: 'image', ref: '18843201.c2.i0' } }
+        });
+    });
+
+    it('refuses neither or both, a relative path, a NUL, an oversized path and a ref that is not one', () => {
+        for (const payload of [
+            { pane_id: PANE },
+            { pane_id: PANE, path: '/a.md', image: '1.c0' },
+            { pane_id: PANE, path: 'docs/rotation.md' },
+            { pane_id: PANE, path: '' },
+            { pane_id: PANE, path: 7 },
+            { pane_id: PANE, path: '/a\0b' },
+            { pane_id: PANE, path: `/${'a'.repeat(TRANSCRIPT_WIRE_LIMITS.filePathLength)}` },
+            { pane_id: PANE, image: '../x' },
+            { pane_id: PANE, image: '1' },
+            { pane_id: PANE, image: '1.c0.c0.c0.c0.c0' },
+            { pane_id: '/Users/me/notes.md', path: '/a.md' }
+        ]) {
+            expect(decodeTranscriptFileRequest(payload).ok, JSON.stringify(payload)).toBe(false);
+        }
+    });
+});
+
+describe('the viewer verbs', () => {
+    it('name a pane id, never a path', () => {
+        expect(decodeViewerRequest('viewer-close', { pane_id: PANE })).toEqual({ ok: true, value: { paneID: PANE } });
+        for (const payload of [{}, { pane_id: '' }, { pane_id: '/tmp/x' }, { pane_id: 'a\\b' }, 'x']) {
+            expect(decodeViewerRequest('viewer-seen', payload).ok, JSON.stringify(payload)).toBe(false);
         }
     });
 });

@@ -32,6 +32,7 @@ import {
 } from './PhoneKeyBar';
 import { ENGINE_AUTOFOCUS_WINDOW_MS, TerminalPane } from './TerminalPane';
 import { isPhysicalKeyEvent, isSoftKeyEvent } from './hardware-keyboard';
+import { resetKeyBarLayoutForTests, writeKeyBarIds } from './key-bar-layout';
 import { PHONE_KEYBOARD_SETTLE_MS } from './keyboard-inset';
 import {
     createFakePhoneWindow,
@@ -678,11 +679,39 @@ describe('B3: the key set, and a hardware keyboard', () => {
         cleanup();
         const claude = await mount([{ id: 'a', focused: true }], { agentKind: 'claude' });
         expect(claude.bar()?.getAttribute('data-key-set')).toBe('claude');
-        expect(claude.key('shift-tab')).toBeTruthy();
+        expect(claude.key('tab')).toBeTruthy();
+        expect(claude.key('shift')).toBeTruthy();
         cleanup();
         const codex = await mount([{ id: 'a', focused: true }], { agentKind: 'codex' });
         expect(codex.bar()?.getAttribute('data-key-set')).toBe('codex');
         expect(codex.key('ctrl-g')).toBeTruthy();
+    });
+
+    /**
+     * The customisable bar (2026-12-05): the middle is the one this phone's person arranged for the
+     * set (`key-bar-layout.ts`), read from the store and followed live, so the bar under Settings is
+     * already the new one when the sheet closes. A set nobody touched is the default.
+     */
+    it('draws the middle this phone stored for the set, follows a change live, and goes back on Reset', async () => {
+        resetKeyBarLayoutForTests();
+        writeKeyBarIds('shell', ['pgup', 'tab', 'nonsense', 'esc', 'dollar']);
+        const h = await mount([{ id: 'a', focused: true }]);
+        const middle = (): string[] =>
+            [...(h.bar()?.querySelector('[data-terminal-key-middle]')?.querySelectorAll('[data-terminal-key]') ?? [])].map((el) => el.getAttribute('data-terminal-key') ?? '');
+        // An id the catalog does not know, and a fixed end, are dropped.
+        expect(middle()).toEqual(['pgup', 'tab', 'dollar']);
+        // The ends are where they always are.
+        expect(h.key('esc')).toBeTruthy();
+        expect(h.key('enter')).toBeTruthy();
+        act(() => writeKeyBarIds('shell', ['tab', 'shift']));
+        expect(middle()).toEqual(['tab', 'shift']);
+        // Another set's layout is not this one's.
+        act(() => writeKeyBarIds('claude', ['paste']));
+        expect(middle()).toEqual(['tab', 'shift']);
+        act(() => writeKeyBarIds('shell', null));
+        expect(middle()[0]).toBe('tab');
+        expect(middle()).toContain('alt');
+        resetKeyBarLayoutForTests();
     });
 
     it('puts the bar away on a hardware key, gives the row its height back, and returns for a software one', async () => {

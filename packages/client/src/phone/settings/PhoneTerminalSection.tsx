@@ -9,6 +9,9 @@
  *   Key bar    Auto, Always or Never (`terminal/phone-key-bar-mode.ts`). The shell honours it
  *              (`PhoneShell.tsx`, `PhoneKeyBar`'s `show`): Auto in raw mode only (the composer's
  *              ⌨), Always in compose mode too with the keyboard down, Never never.
+ *   Key bar keys  the customisable bar (2026-12-05): opens Settings' `settings-key-bar` sheet
+ *              (`PhoneKeyBarEditor.tsx`), where each kind of pane's middle is arranged. The row
+ *              says which sets are the person's own (`terminal/key-bar-layout.ts`).
  *
  * B5 kept this section's place between Notifications and More; the integration filled it.
  */
@@ -17,16 +20,20 @@ import type { ReactElement } from 'react';
 
 import { tokens } from '../../chrome/tokens';
 import {
+    KEY_BAR_SET_LABEL,
     PHONE_KEY_BAR_MODES,
     PHONE_TERMINAL_FONT_SIZE_MAX,
     PHONE_TERMINAL_FONT_SIZE_MIN,
+    useKeyBarMiddle,
     usePhoneKeyBarMode,
     usePhoneTerminalFontSize,
     writePhoneKeyBarMode,
     writePhoneTerminalFontSize,
+    type KeyBarSet,
     type PhoneKeyBarMode
 } from '../../terminal';
-import { Card, RowDivider, SectionLabel } from '../kit';
+import { PhoneGlyph } from '../glyphs';
+import { Card, Row, RowDivider, SectionLabel } from '../kit';
 import { phoneStyle } from '../style';
 import { InfoRow, SettingsButton, SettingsNote } from './parts';
 
@@ -35,6 +42,16 @@ export interface PhoneTerminalSectionProps {
     readonly macFontSize: number;
     /** The origin's name, for "Same as Studio". */
     readonly originName: string;
+    /** Open Key bar keys, the editor for each set's middle (Settings' `settings-key-bar` sheet). */
+    readonly onEditKeyBar?: (() => void) | undefined;
+}
+
+/** "Your keys for Shell", "Your keys for Claude Code and Shell", or the defaults' line. */
+export function keyBarKeysSubtitle(own: readonly KeyBarSet[]): string {
+    if (own.length === 0) return 'Tab, ⇧ and the rest, for each kind of pane';
+    const names = own.map((set) => KEY_BAR_SET_LABEL[set]);
+    const list = names.length === 1 ? names[0] : `${names.slice(0, -1).join(', ')} and ${String(names.at(-1))}`;
+    return `Your keys for ${String(list)}`;
 }
 
 const MODE_LABEL: Readonly<Record<PhoneKeyBarMode, string>> = { auto: 'Auto', always: 'Always', never: 'Never' };
@@ -68,6 +85,15 @@ export function PhoneTerminalSection(props: PhoneTerminalSectionProps): ReactEle
     const size = own ?? props.macFontSize;
     const mode = usePhoneKeyBarMode();
     const step = (by: number): void => writePhoneTerminalFontSize(size + by);
+    // Which sets the person has made their own: three reads of one store, in a fixed order.
+    const claude = useKeyBarMiddle('claude');
+    const codex = useKeyBarMiddle('codex');
+    const shell = useKeyBarMiddle('shell');
+    const ownSets: readonly KeyBarSet[] = [
+        ...(claude.isDefault ? [] : (['claude'] as const)),
+        ...(codex.isDefault ? [] : (['codex'] as const)),
+        ...(shell.isDefault ? [] : (['shell'] as const))
+    ];
     return (
         <section data-testid="phone-terminal-settings" aria-label="Terminal on this phone">
             <SectionLabel as="h2">Terminal on this phone</SectionLabel>
@@ -134,6 +160,23 @@ export function PhoneTerminalSection(props: PhoneTerminalSectionProps): ReactEle
                             </span>
                         }
                     />
+                    {props.onEditKeyBar === undefined ? null : (
+                        <>
+                            <RowDivider />
+                            <Row
+                                testID="phone-terminal-key-bar-keys"
+                                dataAttributes={{ 'data-own-sets': ownSets.join(' ') }}
+                                onClick={props.onEditKeyBar}
+                                title="Key bar keys"
+                                subtitle={keyBarKeysSubtitle(ownSets)}
+                                trailing={
+                                    <span className="flex shrink-0" style={{ color: tokens.textTertiary }}>
+                                        <PhoneGlyph name="chevron-right" size={16} weight={2.4} />
+                                    </span>
+                                }
+                            />
+                        </>
+                    )}
                 </Card>
             </div>
             <SettingsNote testID="phone-terminal-key-bar-note">{MODE_NOTE[mode]}</SettingsNote>

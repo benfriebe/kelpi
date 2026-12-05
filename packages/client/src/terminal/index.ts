@@ -77,17 +77,28 @@ export {
     COPY_PILL_TIMEOUT_MS,
     KEY_ATTR,
     KEY_BAR_ATTR,
+    KEY_BAR_CATALOG,
+    KEY_BAR_CATALOG_GROUPS,
     KEY_BAR_HEIGHT_PX,
     KEY_BAR_KEYS,
     KEY_BAR_KEY_SIZE_PX,
+    KEY_BAR_LEFT_KEYS,
     KEY_BAR_MIDDLE_KEYS,
+    KEY_BAR_RIGHT_KEYS,
+    KEY_BAR_SETS,
+    KEY_BAR_SET_LABEL,
     KEY_CAP_HEIGHT_PX,
     KEY_PANEL_ATTR,
     KeyBar,
+    KeyCap,
     PASTE_FIELD_ATTR,
     dispatchPaste,
+    keyBarMiddleFromIds,
     keyBarSetFor,
+    shiftApplies,
     withSticky,
+    type InputModifiers,
+    type KeyBarCatalogGroup,
     type KeyBarKey,
     type KeyBarProps,
     type KeyBarSet,
@@ -95,6 +106,24 @@ export {
     type StickyModifier,
     type StickyModifiers
 } from './KeyBar';
+
+// The customisable bar (2026-12-05): each set's middle as this phone's person arranged it, and the
+// bar drawn inert for the editor's preview (Settings ▸ Terminal on this phone ▸ Key bar keys).
+export {
+    KEY_BAR_LAYOUT_KEY,
+    currentKeyBarIds,
+    currentKeyBarLayout,
+    defaultKeyBarIds,
+    isDefaultKeyBar,
+    parseKeyBarLayout,
+    resetKeyBarLayoutForTests,
+    serializeKeyBarLayout,
+    subscribeKeyBarLayout,
+    useKeyBarMiddle,
+    writeKeyBarIds,
+    type KeyBarLayout
+} from './key-bar-layout';
+export { KEY_BAR_PREVIEW_ATTR, KeyBarPreview, keyBarPreviewLabel, type KeyBarPreviewProps } from './KeyBarPreview';
 
 export {
     KEYBOARD_INSET_ATTRIBUTE,

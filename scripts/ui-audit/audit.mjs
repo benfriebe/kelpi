@@ -1418,6 +1418,13 @@ async function seedPhonePlace(page, place) {
  */
 const PHONE_KEY_BAR_KEY = 'kelpi.phone.key-bar';
 
+/**
+ * The customisable bar's layout (2026-12-05, `terminal/key-bar-layout.ts`): each set's middle as
+ * the phone's person arranged it in Settings. `phone-key-bar` edits it through Settings and
+ * `clearPhoneEmulation` removes it, so no step inherits an edited bar.
+ */
+const PHONE_KEY_BAR_LAYOUT_KEY = 'kelpi.phone.key-bar-layout.v1';
+
 async function seedPhoneKeyBar(page, mode) {
     await page.eval(
         `(() => {
@@ -1506,6 +1513,13 @@ async function clearPhoneEmulation(page) {
     // Device round 1: a pane a step left in raw mode is remembered on the phone; the next phone
     // step starts every pane in compose mode, as a phone that never pressed ⌨ does.
     await page.eval(`(() => { try { localStorage.removeItem(${JSON.stringify(PHONE_TYPING_MODE_KEY)}); return 'ok'; } catch (error) { return String(error); } })()`).catch(() => {});
+    // The customisable bar: an edited layout is phone state too, and every phone step reads the
+    // default sets. The `storage` event is raised by hand, as `seedPhoneKeyBar` does.
+    await page
+        .eval(
+            `(() => { try { localStorage.removeItem(${JSON.stringify(PHONE_KEY_BAR_LAYOUT_KEY)}); window.dispatchEvent(new StorageEvent('storage', { key: ${JSON.stringify(PHONE_KEY_BAR_LAYOUT_KEY)} })); return 'ok'; } catch (error) { return String(error); } })()`
+        )
+        .catch(() => {});
     await sleep(400);
 }
 
@@ -31056,7 +31070,7 @@ function buildFlows(ctx) {
         {
             id: 'phone-key-bar',
             expect:
-                'Under a 390x844 phone viewport the window grows exactly ONE key bar, at the bottom of the content area rather than inside a pane (C9), in B3\'s three zones: Esc and Ctrl fixed on the left, the four arrows and Enter fixed on the right, and the shell set (it is a shell pane) scrolling between them, every key a target at least 44 CSS px tall and 28 wide with the fixed seven (and raw mode\'s Done after Enter) inside the bar\'s box and at least two and a half keys of the middle on screen beside them (device round 3), spanning the area, with the area padded by the bar\'s height so the terminal SHRINKS by the bar instead of being covered by it. The session opens in compose mode (device round 1): the composer on screen, the engine holding no caret, and under Auto, the default, no bar with or without a keyboard; the composer\'s ⌨ is raw mode, which takes the composer away, brings the bar with a Done key after Enter and puts the caret on the engine inside the tap; Done is compose again (no bar, the composer back, the caret off the engine); ⌨ once more, and the rest of the step runs in raw mode under Always, the rule it drives the bar by. Tapping Ctrl latches it (aria-pressed) without taking the caret off the engine textarea, and the next key typed reaches the PTY as an interrupt - a running `cat` dies and the shell is back at a prompt. The two shapes an Android soft keyboard actually sends work too: a keydown with `key` Enter and an EMPTY `code` runs the command in front of it, and a letter delivered by `Input.insertText` after a keyCode 229 placeholder keydown spends a latched Ctrl and arrives as the interrupt rather than as a letter. The keyboard-viewport detector is probed before anything is tapped (none, resizes-visual under a fake keyboard, none again), so a label failure below can never be confused with a baseline inherited from the step before. The keyboard key names the KEYBOARD and not the caret: it opens on Show with the caret on the engine textarea and nothing taking viewport space, turns into Hide the moment a keyboard faked at the visual viewport does take space, stays Hide across the tap that drops the caret (a tap is a request; the label is what is on screen) and reads Show again when that keyboard goes, including when it goes with the caret STILL in the textarea, which is Android\'s back gesture. The bar works with the keyboard down throughout: Esc and an arrow tapped with the caret off the engine still reach the PTY without the caret coming back, and tapping Show returns it. B3\'s key gestures reach the PTY through the real touch recognizer: a swipe up on ↑ is Page Up, holding Ctrl opens the Ctrl panel and choosing its F5 sends F5 and closes it, and holding ← repeats it. With the emulation cleared the bar is gone and the desktop pane is exactly what it was.',
+                'Under a 390x844 phone viewport the window grows exactly ONE key bar, at the bottom of the content area rather than inside a pane (C9), in B3\'s three zones: Esc and Ctrl fixed on the left, the four arrows and Enter fixed on the right, and the shell set (it is a shell pane) scrolling between them, every key a target at least 44 CSS px tall and 28 wide with the fixed seven (and raw mode\'s Done after Enter) inside the bar\'s box and at least two and a half keys of the middle on screen beside them (device round 3), spanning the area, with the area padded by the bar\'s height so the terminal SHRINKS by the bar instead of being covered by it. The session opens in compose mode (device round 1): the composer on screen, the engine holding no caret, and under Auto, the default, no bar with or without a keyboard; the composer\'s ⌨ is raw mode, which takes the composer away, brings the bar with a Done key after Enter and puts the caret on the engine inside the tap; Done is compose again (no bar, the composer back, the caret off the engine); ⌨ once more, and the rest of the step runs in raw mode under Always, the rule it drives the bar by. Tapping Ctrl latches it (aria-pressed) without taking the caret off the engine textarea, and the next key typed reaches the PTY as an interrupt - a running `cat` dies and the shell is back at a prompt. The two shapes an Android soft keyboard actually sends work too: a keydown with `key` Enter and an EMPTY `code` runs the command in front of it, and a letter delivered by `Input.insertText` after a keyCode 229 placeholder keydown spends a latched Ctrl and arrives as the interrupt rather than as a letter. The keyboard-viewport detector is probed before anything is tapped (none, resizes-visual under a fake keyboard, none again), so a label failure below can never be confused with a baseline inherited from the step before. The keyboard key names the KEYBOARD and not the caret: it opens on Show with the caret on the engine textarea and nothing taking viewport space, turns into Hide the moment a keyboard faked at the visual viewport does take space, stays Hide across the tap that drops the caret (a tap is a request; the label is what is on screen) and reads Show again when that keyboard goes, including when it goes with the caret STILL in the textarea, which is Android\'s back gesture. The bar works with the keyboard down throughout: Esc and an arrow tapped with the caret off the engine still reach the PTY without the caret coming back, and tapping Show returns it. B3\'s key gestures reach the PTY through the real touch recognizer: a swipe up on ↑ is Page Up, holding Ctrl opens the Ctrl panel and choosing its F5 sends F5 and closes it, and holding ← repeats it. The customisable bar (2026-12-05): the shell set opens on Tab, ⇧ and Alt; tapping ⇧ latches it as Ctrl latches, the Tab after it reaches the PTY as back-tab (ESC [ Z) and spends the latch, and a swipe up on Tab is back-tab too. Settings ▸ Terminal on this phone ▸ Key bar keys, opened from the session\'s ⋯, opens at Shell (the shown pane\'s kind), lists the middle in the bar\'s order and says the fixed ends stay fixed; removing |, adding $ (it lands before the keyboard toggle), moving Tab down with its button and dragging / up two rows by its handle with a real touch each land in the list and the preview, back in the session the bar\'s middle is exactly that with Esc, Ctrl, the arrows and Enter where they were, and a second visit\'s Reset puts the default back with nothing kept on the phone. With the emulation cleared the bar is gone and the desktop pane is exactly what it was.',
             needsEyes: true,
             async run(recorder) {
                 // `reattach-after-relaunch` replaces the CDP session, and this step is after it.
@@ -31321,9 +31335,13 @@ function buildFlows(ctx) {
                      * leaves the bar for the composer.
                      */
                     const ids = layout.keys.map((key) => key.id).join(' ');
+                    /*
+                     * The customisable bar (2026-12-05) gave every set Tab first and put ⇧ beside
+                     * it in the shell's: Tab, ⇧, Alt, then the symbols as before.
+                     */
                     const expectedIds = [
                         'esc', 'ctrl',
-                        'tab', 'alt', 'pipe', 'slash', 'minus', 'tilde', 'backtick', 'ctrl-r', 'ctrl-d', 'ctrl-z', 'ctrl-l',
+                        'tab', 'shift', 'alt', 'pipe', 'slash', 'minus', 'tilde', 'backtick', 'ctrl-r', 'ctrl-d', 'ctrl-z', 'ctrl-l',
                         'home', 'end', 'pgup', 'pgdn', 'paste', 'hide-keyboard',
                         'left', 'down', 'up', 'right', 'enter', 'done'
                     ].join(' ');
@@ -31353,7 +31371,8 @@ function buildFlows(ctx) {
                      * scrolling middle"): in raw mode, with Done on the bar, round 1 left the
                      * middle one agent key at 393 pt. With the ends at their narrowest (36, 28 and
                      * 34, Done a check) this 390 px phone's shell set shows two and a half keys or
-                     * more; Claude Code's, whose first key is the wide ⇧Tab, measured 2.6 at 393.
+                     * more. Since the customisable bar every default set opens on Tab (39 px with
+                     * the ⇧ in its corner) and two keys at the 34 px floor, about 2.7 at 390.
                      */
                     recorder.check(
                         'in raw mode, with Done on the bar, the middle shows at least two and a half keys',
@@ -31802,8 +31821,55 @@ function buildFlows(ctx) {
                     recorder.check('choosing a key in the panel closes it', panelClosed === true, `panel gone=${String(panelClosed)}`);
                     await view.longPress(`[data-terminal-key="left"]`, { ms: 760 });
                     await sleep(500);
+                    /*
+                     * The customisable bar's ⇧ (2026-12-05), the owner's "shift tab should be a
+                     * modifier + tab": tapping ⇧ latches it as Ctrl latches, the Tab after it is
+                     * back-tab (`^[[Z`), and the latch is spent; a swipe up on Tab is back-tab in
+                     * one gesture, the ⇧ in its corner.
+                     *
+                     * The middle is scrolled to its end by now (the keyboard key's checks above
+                     * brought Show into view), and a tap at a key the middle has clipped lands on
+                     * whatever is under that point, Ctrl or Esc. So the middle goes back to its
+                     * first key, where a set opens, and the hit test says the finger lands on ⇧.
+                     */
+                    await view.eval(
+                        `(() => {
+                            const middle = document.querySelector('[data-terminal-key-middle]');
+                            if (middle !== null) middle.scrollLeft = 0;
+                            return true;
+                        })()`
+                    );
+                    await sleep(250);
+                    const shiftBox = await view.box(`[data-terminal-key="shift"]`);
+                    const shiftHit = String(
+                        await view.eval(
+                            `(() => {
+                                const el = document.elementFromPoint(${String(Math.round(shiftBox.cx))}, ${String(Math.round(shiftBox.cy))});
+                                return el === null ? '(none)' : (el.closest('[data-terminal-key]')?.getAttribute('data-terminal-key') ?? el.tagName.toLowerCase());
+                            })()`
+                        )
+                    );
+                    recorder.check('the ⇧ key is what a finger at its centre hits, on the set’s first screen', shiftHit === 'shift', `elementFromPoint says ${shiftHit}`);
+                    await view.tap(`[data-terminal-key="shift"]`);
+                    await sleep(200);
+                    const shiftLatched = String(await view.eval(`document.querySelector('[data-terminal-key="shift"]')?.getAttribute('data-modifier-state') ?? '(none)'`));
+                    recorder.check('tapping ⇧ latches it, as Ctrl latches', shiftLatched === 'once', `data-modifier-state=${shiftLatched}`);
+                    await recorder.shot(view, 'shift-latched');
+                    await view.tap(`[data-terminal-key="tab"]`);
+                    await sleep(250);
+                    const shiftSpent = String(await view.eval(`document.querySelector('[data-terminal-key="shift"]')?.getAttribute('data-modifier-state') ?? '(none)'`));
+                    recorder.check('the Tab after it spends the one-shot ⇧', shiftSpent === 'off', `data-modifier-state=${shiftSpent}`);
+                    const tabBox = await view.box(`[data-terminal-key="tab"]`);
+                    await view.swipe({ x: tabBox.cx, y: tabBox.cy }, { x: tabBox.cx, y: tabBox.cy - 32 }, { steps: 8, durationMs: 120 });
+                    await sleep(500);
                     const gestured = await cli.ok(['pane', 'capture', '--target', paneID]);
-                    recorder.block('kelpi pane capture (a swipe up on ↑, F5 from the panel, ← held)', gestured.slice(-400));
+                    recorder.block('kelpi pane capture (a swipe up on ↑, F5 from the panel, ← held, ⇧ then Tab, a swipe up on Tab)', gestured.slice(-400));
+                    const backTabs = gestured.split('^[[Z').length - 1;
+                    recorder.check(
+                        '⇧ then Tab, and a swipe up on Tab, each reach the PTY as back-tab (ESC [ Z)',
+                        backTabs >= 2,
+                        `${String(backTabs)} ^[[Z echoed for ⇧ Tab and a swipe up on Tab`
+                    );
                     recorder.check(
                         'a swipe up on ↑ sends Page Up',
                         gestured.includes('^[[5~'),
@@ -31841,6 +31907,137 @@ function buildFlows(ctx) {
                         'the pane is back at a prompt with the keyboard back up',
                         afterToggle.includes('KB-64'),
                         afterToggle.includes('KB-64') ? 'the shell evaluated $((8*8))' : 'no KB-64 - cat is probably still running'
+                    );
+
+                    /*
+                     * ── THE CUSTOMISABLE BAR, EDITED IN SETTINGS (2026-12-05) ──────────────
+                     *
+                     * Settings ▸ Terminal on this phone ▸ Key bar keys, driven by a thumb from the
+                     * session's ⋯: it opens at the shown pane's kind (a shell pane, so Shell),
+                     * removes `|` with a row's remove button, adds `$` from the palette (before the
+                     * keyboard toggle, which stays last), moves Tab down with its button and drags
+                     * `/` up two rows by its handle with a real touch. The preview follows each
+                     * change, and back in the session the bar's middle is the edited one with the
+                     * fixed ends where they were. A second visit's Reset puts the default back.
+                     * The layout is the phone's own (`kelpi.phone.key-bar-layout.v1`), and the
+                     * `finally`'s `clearPhoneEmulation` removes it whatever happens here.
+                     */
+                    const readMiddle = async (selector) =>
+                        JSON.parse(
+                            String(
+                                await view.eval(
+                                    `JSON.stringify(Array.from(document.querySelectorAll('${selector}')).map((el) => el.getAttribute('data-terminal-key') ?? el.getAttribute('data-preview-key')))`
+                                )
+                            )
+                        );
+                    const barMiddle = () => readMiddle('[data-terminal-key-middle] [data-terminal-key]');
+                    const barEnds = async () =>
+                        String(
+                            await view.eval(
+                                `Array.from(document.querySelectorAll('[data-terminal-key-bar] [data-terminal-key]')).filter((el) => el.closest('[data-terminal-key-middle]') === null).map((el) => el.getAttribute('data-terminal-key')).join(' ')`
+                            )
+                        );
+                    const previewMiddle = () => readMiddle('[data-testid="phone-key-bar-editor-preview"] [data-preview-middle] [data-preview-key]');
+                    const defaultMiddle = await barMiddle();
+                    const endsBefore = await barEnds();
+                    const openKeyBarKeys = async (label) => {
+                        await view.tap('[data-testid="phone-more"]');
+                        await view.waitFor(`document.querySelector('[data-testid="phone-menu-settings"]') !== null`, { timeoutMs: 8000, label: `${label}: the pane's actions` });
+                        await sleep(300);
+                        await view.tap('[data-testid="phone-menu-settings"]');
+                        await view.waitFor(`document.querySelector('[data-testid="phone-terminal-key-bar-keys"]') !== null`, { timeoutMs: 8000, label: `${label}: Settings` });
+                        // The row is below the fold on a 390x844 phone; a thumb scrolls to it first.
+                        await view.eval(`document.querySelector('[data-testid="phone-terminal-key-bar-keys"]')?.scrollIntoView({ block: 'center' }) ?? null`);
+                        await sleep(300);
+                        await view.tap('[data-testid="phone-terminal-key-bar-keys"]');
+                        await view.waitFor(`document.querySelector('[data-testid="phone-key-bar-editor-panel"]') !== null`, { timeoutMs: 8000, label: `${label}: Key bar keys` });
+                        await sleep(400);
+                    };
+                    const leaveKeyBarKeys = async (label) => {
+                        await view.tap('[data-testid="phone-key-bar-editor-close"]');
+                        await view.waitFor(`document.querySelector('[data-testid="phone-key-bar-editor"]') === null`, { timeoutMs: 8000, label: `${label}: Key bar keys to close` });
+                        await sleep(200);
+                        await view.tap('[data-testid="phone-settings-back"]');
+                        await view.waitFor(`document.querySelector('[data-testid="phone-settings"]') === null && document.querySelector('[data-terminal-key-bar]') !== null`, {
+                            timeoutMs: 8000,
+                            label: `${label}: back in the session, with its bar`
+                        });
+                        await sleep(400);
+                    };
+                    /** Bring a control inside the sheet's scrolling body into view, then tap it as a thumb does. */
+                    const tapInSheet = async (selector) => {
+                        await view.eval(`document.querySelector('${selector}')?.scrollIntoView({ block: 'center' }) ?? null`);
+                        await sleep(200);
+                        await view.tap(selector);
+                        await sleep(250);
+                    };
+
+                    await openKeyBarKeys('edit');
+                    const opened = JSON.parse(
+                        String(
+                            await view.eval(
+                                `JSON.stringify({
+                                    set: document.querySelector('[data-key-bar-editor-set]')?.getAttribute('data-key-bar-editor-set') ?? '(none)',
+                                    rows: Array.from(document.querySelectorAll('[data-key-bar-editor-row]')).map((el) => el.getAttribute('data-key-bar-editor-row')),
+                                    fixed: (document.querySelector('[data-testid="phone-key-bar-editor-fixed-note"]')?.textContent ?? '').includes('stay where they are'),
+                                    endsInList: Array.from(document.querySelectorAll('[data-key-bar-editor-row]')).some((el) => ['esc', 'ctrl', 'left', 'down', 'up', 'right', 'enter'].includes(el.getAttribute('data-key-bar-editor-row')))
+                                })`
+                            )
+                        )
+                    );
+                    recorder.note(`Key bar keys as it opens: ${JSON.stringify(opened)}`);
+                    recorder.check(
+                        'Key bar keys opens at the shown pane’s kind (Shell), lists the bar’s middle in order, and says the fixed ends stay fixed',
+                        opened.set === 'shell' && opened.rows.join(' ') === defaultMiddle.join(' ') && opened.fixed === true && opened.endsInList === false,
+                        `set=${String(opened.set)} rows=${opened.rows.join(' ')} fixed note=${String(opened.fixed)} ends in the list=${String(opened.endsInList)}`
+                    );
+                    await recorder.shot(view, 'key-bar-editor');
+
+                    await tapInSheet('[data-testid="phone-key-bar-editor-remove-pipe"]');
+                    await tapInSheet('[data-testid="phone-key-bar-editor-add-dollar"]');
+                    await tapInSheet('[data-testid="phone-key-bar-editor-down-tab"]');
+                    // The drag: `/`'s handle, two rows up, with a real touch (the handle takes the
+                    // finger with `touch-action: none`, so the sheet does not scroll under it).
+                    await view.eval(`document.querySelector('[data-testid="phone-key-bar-editor-row-slash"]')?.scrollIntoView({ block: 'center' }) ?? null`);
+                    await sleep(250);
+                    const handle = await view.box('[data-testid="phone-key-bar-editor-handle-slash"]');
+                    const rowHeight = Number(await view.eval(`Math.round(document.querySelector('[data-testid="phone-key-bar-editor-row-slash"]')?.getBoundingClientRect().height ?? 52)`));
+                    await view.swipe({ x: handle.cx, y: handle.cy }, { x: handle.cx, y: handle.cy - rowHeight * 2 - 4 }, { steps: 14, durationMs: 420 });
+                    await sleep(400);
+                    const edited = ['shift', 'slash', 'tab', 'alt', ...defaultMiddle.filter((id) => !['tab', 'shift', 'alt', 'pipe', 'slash', 'hide-keyboard'].includes(id)), 'dollar', 'hide-keyboard'];
+                    const rowsNow = JSON.parse(String(await view.eval(`JSON.stringify(Array.from(document.querySelectorAll('[data-key-bar-editor-row]')).map((el) => el.getAttribute('data-key-bar-editor-row')))`)));
+                    const previewNow = await previewMiddle();
+                    recorder.note(`after remove |, add $, Tab down and a drag of / up two rows: rows ${rowsNow.join(' ')}; preview ${previewNow.join(' ')}`);
+                    recorder.check(
+                        'remove, add (before the keyboard toggle), a move by button and a move by drag each land, and the preview follows',
+                        rowsNow.join(' ') === edited.join(' ') && previewNow.join(' ') === edited.join(' '),
+                        `rows=${rowsNow.join(' ')} preview=${previewNow.join(' ')} expected=${edited.join(' ')}`
+                    );
+                    await view.eval(`document.querySelector('[data-testid="phone-key-bar-editor-preview"]')?.scrollIntoView({ block: 'start' }) ?? null`);
+                    await sleep(250);
+                    await recorder.shot(view, 'key-bar-editor-edited');
+                    await leaveKeyBarKeys('edit');
+
+                    const editedMiddle = await barMiddle();
+                    const endsAfter = await barEnds();
+                    recorder.note(`the bar after the edit: ${editedMiddle.join(' ')} | ends ${endsAfter}`);
+                    recorder.check(
+                        'back in the session the bar’s middle is the edited one, and the fixed ends are exactly where they were',
+                        editedMiddle.join(' ') === edited.join(' ') && endsAfter === endsBefore,
+                        `middle=${editedMiddle.join(' ')} ends ${endsBefore} -> ${endsAfter}`
+                    );
+                    await recorder.shot(view, 'key-bar-edited');
+
+                    await openKeyBarKeys('reset');
+                    await tapInSheet('[data-testid="phone-key-bar-editor-reset"]');
+                    const resetRows = JSON.parse(String(await view.eval(`JSON.stringify(Array.from(document.querySelectorAll('[data-key-bar-editor-row]')).map((el) => el.getAttribute('data-key-bar-editor-row')))`)));
+                    const stored = String(await view.eval(`(() => { try { return String(localStorage.getItem(${JSON.stringify(PHONE_KEY_BAR_LAYOUT_KEY)})); } catch (error) { return 'blocked'; } })()`));
+                    await leaveKeyBarKeys('reset');
+                    const resetMiddle = await barMiddle();
+                    recorder.check(
+                        'Reset puts the set’s default back, keeps nothing on the phone, and the bar follows',
+                        resetRows.join(' ') === defaultMiddle.join(' ') && stored === 'null' && resetMiddle.join(' ') === defaultMiddle.join(' '),
+                        `rows=${resetRows.join(' ')} stored=${stored} bar=${resetMiddle.join(' ')}`
                     );
                 } finally {
                     // Belt and braces (C8): an assertion that threw between raising and dropping

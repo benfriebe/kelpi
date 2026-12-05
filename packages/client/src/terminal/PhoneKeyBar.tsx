@@ -90,6 +90,12 @@
  * it ({@link PhoneKeyBarProps.agentKind}), and a shell that passes nothing gets the shell set,
  * which is the safe default for a pane nobody has said anything about.
  *
+ * The customisable bar (2026-12-05): the set's middle is the one this phone's person arranged in
+ * Settings (`key-bar-layout.ts`), read here and handed to the bar, and followed live, so the bar
+ * under Settings is already the new one when the sheet closes. A set nobody touched is the
+ * default. Read and subscribed only on a phone, like everything else here. The pane's kitty state
+ * is handed over too, read when a key goes: a latched ⇧ reaches Enter only under that protocol.
+ *
  * And the bar steps aside while a HARDWARE keyboard is in use (`terminal/hardware-keyboard.ts`
  * says how that is detected): the person has Esc, Ctrl and the arrows under their fingers, and the
  * row the bar takes goes back to the terminal. The row's room goes with it, exactly as it does for
@@ -139,7 +145,8 @@ import { defaultFormFactorWindow, useFormFactor, type FormFactorWindow } from '.
 import { readKeyboardViewportMode, watchKeyboardViewportMode } from '../chrome/keyboard-viewport';
 import { TOAST_FLOOR_ATTR } from '../chrome/toast-floor';
 import { watchHardwareKeyboard } from './hardware-keyboard';
-import { KEY_BAR_HEIGHT_PX, KeyBar, keyBarSetFor, type StickyModifiers } from './KeyBar';
+import { KEY_BAR_HEIGHT_PX, KeyBar, keyBarSetFor, type InputModifiers } from './KeyBar';
+import { useKeyBarMiddle } from './key-bar-layout';
 import { PHONE_KEYBOARD_SETTLE_MS, keyboardBoxInset, watchSoftKeyboardMotion } from './keyboard-inset';
 import { paneHandle, subscribeTerminalPanes, terminalPanesVersion, type TerminalPaneHandle } from './pane-registry';
 import type { TerminalKeyInit } from './renderer';
@@ -552,7 +559,13 @@ export function PhoneKeyBar({
     const showKeyboard = useCallback((): void => targetRef.current?.showKeyboard(), []);
     const hideKeyboard = useCallback((): void => targetRef.current?.hideKeyboard(), []);
     // Capture this handle so a rebind can clear the old renderer's modifier state.
-    const setInputModifiers = useCallback((modifiers: StickyModifiers): void => target?.setModifiers?.(modifiers), [target]);
+    const setInputModifiers = useCallback((modifiers: InputModifiers): void => target?.setModifiers?.(modifiers), [target]);
+    // Whether the pane's application negotiated the kitty protocol, read when a key goes: a latched
+    // ⇧ reaches Enter only then (`KeyBar.tsx` `shiftApplies`).
+    const kittyKeyboardActive = useCallback((): boolean => targetRef.current?.kittyKeyboardActive?.() ?? false, []);
+    // The customisable bar: the middle this phone's person arranged for the set (Settings).
+    const keySet = keyBarSetFor(agentKind);
+    const middle = useKeyBarMiddle(keySet, { enabled: phone });
 
     // AND NOT ON DESKTOP: no element, no attributes, no bar. The content row is exactly the row
     // the app rendered before this component existed.
@@ -577,7 +590,9 @@ export function PhoneKeyBar({
         >
             <KeyBar
                 paneID={paneID}
-                keySet={keyBarSetFor(agentKind)}
+                keySet={keySet}
+                middleKeys={middle.keys}
+                kittyKeyboardActive={kittyKeyboardActive}
                 sendKey={sendKey}
                 captureRoot={captureRoot}
                 setInputModifiers={setInputModifiers}

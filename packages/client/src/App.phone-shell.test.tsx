@@ -2864,7 +2864,7 @@ describe('the session dock, views and banner (B2)', () => {
         await waitFor(() => expect(bar()?.getAttribute('data-key-set')).toBe('shell'));
         agentPane(h, { agentKind: 'claude' });
         await waitFor(() => expect(bar()?.getAttribute('data-key-set')).toBe('claude'));
-        expect(document.querySelector('[data-terminal-key="shift-tab"]')).not.toBeNull();
+        expect(document.querySelector('[data-terminal-key="shift"]')).not.toBeNull();
         agentPane(h, { agentKind: 'codex' });
         await waitFor(() => expect(bar()?.getAttribute('data-key-set')).toBe('codex'));
         expect(document.querySelector('[data-terminal-key="ctrl-g"]')).not.toBeNull();

@@ -21,6 +21,7 @@ import {
     KEY_CAP_HEIGHT_PX,
     KEY_CAP_PADDING_PX,
     KEY_CAP_WIDTH_PX,
+    KEY_CORNER_ROOM_PX,
     KEY_HAPTIC_MS,
     KEY_HOLD_MS,
     KEY_MIDDLE_ATTR,
@@ -32,10 +33,13 @@ import {
     MODIFIER_LOCK_WINDOW_MS,
     armedModifiers,
     classifyKeyGesture,
+    keyBarMiddleFromIds,
     keyBarSetFor,
     nextModifierLatch,
     repeatIntervalMs,
+    shiftApplies,
     spentLatches,
+    type KeyBarKey,
     type KeyBarSet,
     type KeyPanelHistoryLike
 } from './KeyBar';
@@ -94,10 +98,25 @@ describe('modifier latches: one-shot, and a double tap locks', () => {
         expect(nextModifierLatch('locked', 10)).toBe('off');
     });
 
-    it('spends a one-shot and keeps a lock', () => {
-        expect(spentLatches({ ctrl: 'once', alt: 'locked' })).toEqual({ ctrl: 'off', alt: 'locked' });
-        expect(armedModifiers({ ctrl: 'locked', alt: 'off' })).toEqual({ ctrl: true, alt: false });
-        expect(armedModifiers({ ctrl: 'off', alt: 'once' })).toEqual({ ctrl: false, alt: true });
+    it('spends a one-shot and keeps a lock, ⇧ included', () => {
+        expect(spentLatches({ ctrl: 'once', alt: 'locked', shift: 'once' })).toEqual({ ctrl: 'off', alt: 'locked', shift: 'off' });
+        expect(spentLatches({ ctrl: 'off', alt: 'off', shift: 'locked' })).toEqual({ ctrl: 'off', alt: 'off', shift: 'locked' });
+        expect(armedModifiers({ ctrl: 'locked', alt: 'off', shift: 'off' })).toEqual({ ctrl: true, alt: false, shift: false });
+        expect(armedModifiers({ ctrl: 'off', alt: 'once', shift: 'once' })).toEqual({ ctrl: false, alt: true, shift: true });
+    });
+});
+
+describe('shiftApplies: ⇧ reaches the keys whose shifted form is a key of its own', () => {
+    it('reaches Tab, the arrows, Home, End, PgUp, PgDn, Insert, Delete and the F-keys', () => {
+        for (const key of ['Tab', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Home', 'End', 'PageUp', 'PageDown', 'Insert', 'Delete', 'F1', 'F12']) {
+            expect(`${key}: ${String(shiftApplies(key, false))}`).toBe(`${key}: true`);
+        }
+    });
+
+    it('leaves Esc, Backspace and every printable alone, and Enter unless the kitty protocol is on', () => {
+        for (const key of ['Escape', 'Backspace', 'a', '/', '|', 'j', 'F13']) expect(`${key}: ${String(shiftApplies(key, true))}`).toBe(`${key}: false`);
+        expect(shiftApplies('Enter', false)).toBe(false);
+        expect(shiftApplies('Enter', true)).toBe(true);
     });
 });
 
@@ -140,7 +159,10 @@ interface Bar {
     rerender(set: KeyBarSet): void;
 }
 
-function mountBar(set: KeyBarSet = 'shell', options: { readonly onDone?: () => void } = {}): Bar {
+function mountBar(
+    set: KeyBarSet = 'shell',
+    options: { readonly onDone?: () => void; readonly middleKeys?: readonly KeyBarKey[]; readonly kitty?: () => boolean } = {}
+): Bar {
     const root = document.createElement('div');
     document.body.appendChild(root);
     const area = document.createElement('textarea');
@@ -169,6 +191,8 @@ function mountBar(set: KeyBarSet = 'shell', options: { readonly onDone?: () => v
             vibrate={(ms) => vibrations.push(ms)}
             panelHistory={history}
             onDone={options.onDone}
+            middleKeys={options.middleKeys}
+            kittyKeyboardActive={options.kitty}
         />
     );
     const view = render(element(set));
@@ -245,14 +269,20 @@ describe('the three zones and the sets', () => {
         for (const id of ['esc', 'ctrl', 'left', 'down', 'up', 'right', 'enter']) expect(middle.contains(bar.key(id))).toBe(false);
     });
 
-    it('shows each set the brief lists, with Paste and the keyboard toggle at the end of every one', () => {
+    /*
+     * The customisable bar's defaults (2026-12-05): Tab first in every set (the owner's "add back
+     * tab"), Claude's ⇧Tab key now Tab plus ⇧, and ⇧ beside Tab in the shell's.
+     */
+    it('shows each default set, Tab first, with Paste and the keyboard toggle at the end of every one', () => {
         expect(KEY_BAR_MIDDLE_KEYS.claude.map((key) => key.label)).toEqual([
-            '⇧Tab', '⌃C', '/', '@', '⌃J', '⌃O', '⌃R', '!', 'PgUp', 'PgDn', 'Paste', 'Hide'
+            'Tab', '⇧', '⌃C', '/', '@', '⌃J', '⌃O', '⌃R', '!', 'PgUp', 'PgDn', 'Paste', 'Hide'
         ]);
-        expect(KEY_BAR_MIDDLE_KEYS.codex.map((key) => key.label)).toEqual(['⌃C', '/', '@', '⌃J', '⌃G', '⌃O', '⌃R', 'Paste', 'Hide']);
+        expect(KEY_BAR_MIDDLE_KEYS.codex.map((key) => key.label)).toEqual(['Tab', '⌃C', '/', '@', '⌃J', '⌃G', '⌃O', '⌃R', 'Paste', 'Hide']);
         expect(KEY_BAR_MIDDLE_KEYS.shell.map((key) => key.label)).toEqual([
-            'Tab', 'Alt', '|', '/', '-', '~', '`', '⌃R', '⌃D', '⌃Z', '⌃L', 'Home', 'End', 'PgUp', 'PgDn', 'Paste', 'Hide'
+            'Tab', '⇧', 'Alt', '|', '/', '-', '~', '`', '⌃R', '⌃D', '⌃Z', '⌃L', 'Home', 'End', 'PgUp', 'PgDn', 'Paste', 'Hide'
         ]);
+        // No set leads with the old dedicated ⇧Tab key any more; it is in the catalog only.
+        for (const set of ['claude', 'codex', 'shell'] as const) expect(KEY_BAR_MIDDLE_KEYS[set].map((key) => key.id)).not.toContain('shift-tab');
     });
 
     it('swaps the middle when the pane kind changes, and starts it at its first key', () => {
@@ -262,12 +292,13 @@ describe('the three zones and the sets', () => {
         bar.rerender('claude');
         expect(document.querySelector(`[${KEY_MIDDLE_ATTR}]`)?.getAttribute(KEY_MIDDLE_ATTR)).toBe('claude');
         expect(bar.ids()).not.toContain('alt');
-        expect(bar.ids().slice(0, 4)).toEqual(['esc', 'ctrl', 'shift-tab', 'ctrl-c']);
+        expect(bar.ids().slice(0, 5)).toEqual(['esc', 'ctrl', 'tab', 'shift', 'ctrl-c']);
     });
 
-    it('sends what each agent key is: ⇧Tab, ⌃C and @ as the keys a keyboard raises', () => {
+    it('sends what each agent key is: ⇧ then Tab, ⌃C and @ as the keys a keyboard raises', () => {
         const bar = mountBar('claude');
-        tap(bar.key('shift-tab'));
+        tap(bar.key('shift'));
+        tap(bar.key('tab'));
         tap(bar.key('ctrl-c'));
         tap(bar.key('at'));
         expect(bar.sent).toEqual([
@@ -275,6 +306,65 @@ describe('the three zones and the sets', () => {
             expect.objectContaining({ key: 'c', code: 'KeyC', ctrlKey: true }),
             expect.objectContaining({ key: '@', code: 'Digit2', shiftKey: true })
         ]);
+        expect(keysOf(bar.sent)).toEqual(['S-Tab', 'C-c', 'S-@']);
+    });
+
+    it('keeps the one-gesture ⇧Tab in the Claude set: a swipe up on Tab, with ⇧ in its corner', () => {
+        const bar = mountBar('claude');
+        expect(bar.key('tab').textContent).toBe('Tab⇧');
+        drag(bar.key('tab'), 2, -26);
+        expect(bar.sent).toEqual([expect.objectContaining({ key: 'Tab', code: 'Tab', shiftKey: true })]);
+        // …and a plain tap is a plain Tab.
+        tap(bar.key('tab'));
+        expect(keysOf(bar.sent)).toEqual(['S-Tab', 'Tab']);
+    });
+});
+
+/** The customisable bar (2026-12-05): the host hands the bar the person's middle. */
+describe('a customised middle', () => {
+    const middleIds = (): string[] =>
+        [...(document.querySelector(`[${KEY_MIDDLE_ATTR}]`)?.querySelectorAll('[data-terminal-key]') ?? [])].map((el) => el.getAttribute('data-terminal-key') ?? '');
+
+    it('draws the middle it is given, in that order, between the same fixed ends', () => {
+        const bar = mountBar('shell', { middleKeys: keyBarMiddleFromIds(['dollar', 'tab', 'f5', 'shift', 'hide-keyboard']) });
+        expect(bar.ids()).toEqual(['esc', 'ctrl', 'dollar', 'tab', 'f5', 'shift', 'hide-keyboard', 'left', 'down', 'up', 'right', 'enter']);
+        expect(middleIds()).toEqual(['dollar', 'tab', 'f5', 'shift', 'hide-keyboard']);
+        tap(bar.key('dollar'));
+        tap(bar.key('shift'));
+        tap(bar.key('f5'));
+        expect(bar.sent).toEqual([
+            expect.objectContaining({ key: '$', code: 'Digit4', shiftKey: true }),
+            expect.objectContaining({ key: 'F5', code: 'F5', shiftKey: true })
+        ]);
+    });
+
+    it('draws an empty middle as the two fixed ends and nothing else', () => {
+        const bar = mountBar('claude', { middleKeys: [] });
+        expect(bar.ids()).toEqual(['esc', 'ctrl', 'left', 'down', 'up', 'right', 'enter']);
+    });
+
+    it('drops the keyboard toggle from a customised middle in compose mode, as from a default one', () => {
+        const root = document.createElement('div');
+        document.body.appendChild(root);
+        render(
+            <KeyBar
+                paneID="compose"
+                middleKeys={keyBarMiddleFromIds(['tab', 'hide-keyboard', 'paste'])}
+                keyboardToggle={false}
+                sendKey={() => true}
+                captureRoot={{ current: root }}
+                hideKeyboard={() => undefined}
+                showKeyboard={() => undefined}
+                pasteText={() => true}
+                vibrate={null}
+                panelHistory={null}
+            />
+        );
+        expect(middleIds()).toEqual(['tab', 'paste']);
+    });
+
+    it('drops an id it does not know, a fixed end and a repeat, keeping the order of the rest', () => {
+        expect(keyBarMiddleFromIds(['pipe', 'nonsense', 'esc', 'enter', 'up', 'pipe', 'tab']).map((key) => key.id)).toEqual(['pipe', 'tab']);
     });
 });
 
@@ -318,7 +408,7 @@ describe('room for the middle (device round 3)', () => {
         expect(capOf(bar.key('pipe')).style.paddingRight).toBe(`${String(KEY_CAP_PADDING_PX)}px`);
     });
 
-    it('leaves the middle 112 px at 393 pt in raw mode: about two and a half of Claude Code’s keys', () => {
+    it('leaves the middle 112 px at 393 pt in raw mode: two and a half keys or more of every default set', () => {
         const { modifier, arrow, enter } = KEY_CAP_WIDTH_PX;
         const gap = KEY_BAR_GAP_PX;
         // The bar's two sides, Esc and Ctrl, the two zone gaps and the middle's two dividers, the
@@ -327,10 +417,24 @@ describe('room for the middle (device round 3)', () => {
         const right = 1 + gap + (4 * arrow + 3 * KEY_ARROW_GAP_PX) + gap + enter + gap + enter + gap;
         const middle = 393 - left - right;
         expect(middle).toBe(112);
-        // ⇧Tab (its 38 px word and the padding either side) and ⌃C at the floor, with the middle's
-        // own padding and gaps, leave at least half of `/` on screen. Round 1: 65 px, one key.
-        const shiftTab = 38 + 2 * KEY_CAP_PADDING_PX + 2;
-        expect(middle - (gap + shiftTab + gap + KEY_CAP_WIDTH_PX.key + gap)).toBeGreaterThanOrEqual(KEY_CAP_WIDTH_PX.key / 2);
+        /*
+         * Every default set opens on Tab (its 26 px word, 4 px before it, the 10 px column for the ⇧
+         * in its corner and the 1 px border either side) and then keys at the 34 px floor (⇧, ⌃C,
+         * Alt, `/`). With the middle's own padding and gaps that is Tab, a second key whole and
+         * most of a third: about 2.8 keys (Claude Code's: Tab, ⇧ and ⌃C; the shell's: Tab, ⇧ and
+         * Alt; Codex's: Tab, ⌃C and `/`). Round 1 was 65 px, one key; the ⇧Tab-first set was 2.6.
+         */
+        const tab = 26 + KEY_CAP_PADDING_PX + KEY_CORNER_ROOM_PX + 2;
+        const floor = KEY_CAP_WIDTH_PX.key;
+        const third = middle - (gap + tab + gap + floor + gap);
+        expect(third).toBeGreaterThanOrEqual(floor / 2);
+        expect(2 + Math.min(1, third / floor)).toBeGreaterThanOrEqual(2.5);
+        for (const set of ['claude', 'codex', 'shell'] as const) {
+            const [first, second, next] = KEY_BAR_MIDDLE_KEYS[set];
+            expect(`${set}: ${String(first?.id)}`).toBe(`${set}: tab`);
+            // The second and third keys are a glyph or two, drawn at the floor.
+            for (const key of [second, next]) expect(`${set}/${String(key?.id)}: ${String(Array.from(key?.label ?? '').length <= 3)}`).toBe(`${set}/${String(key?.id)}: true`);
+        }
         // Out of raw mode there is no Done: one more key's room.
         expect(middle + gap + enter).toBe(149);
     });
@@ -610,6 +714,154 @@ describe('modifiers: one-shot, and a double tap locks', () => {
         tap(key('ctrl'));
         tap(key('up'));
         expect(keysOf(sent)).toEqual(['C-ArrowUp']);
+    });
+});
+
+/**
+ * ⇧, the customisable bar's third sticky modifier (2026-12-05): the owner's "shift tab should be a
+ * modifier + tab". The same latch as Ctrl and Alt, applied only where a shifted key is a key of
+ * its own (`shiftApplies`). `KeyBar.test.tsx` measures the bytes each answer encodes to.
+ */
+describe('⇧: the third sticky modifier', () => {
+    const area = (): HTMLTextAreaElement => document.querySelector('textarea') as HTMLTextAreaElement;
+
+    it('latches like Ctrl: one-shot, tinted, spent by the next key', () => {
+        const bar = mountBar();
+        expect(bar.key('shift').getAttribute('data-modifier-state')).toBe('off');
+        expect(bar.key('shift').getAttribute('aria-pressed')).toBe('false');
+        tap(bar.key('shift'));
+        expect(bar.key('shift').getAttribute('data-modifier-state')).toBe('once');
+        expect(bar.key('shift').getAttribute('aria-pressed')).toBe('true');
+        tap(bar.key('tab'));
+        tap(bar.key('tab'));
+        expect(keysOf(bar.sent)).toEqual(['S-Tab', 'Tab']);
+        expect(bar.key('shift').getAttribute('data-modifier-state')).toBe('off');
+        expect(bar.key('shift').getAttribute('aria-label')).toBe('Shift');
+    });
+
+    it('a double tap locks it for every key until it is tapped off, and a slow second tap releases it', () => {
+        const bar = mountBar();
+        tap(bar.key('shift'));
+        tap(bar.key('shift'));
+        expect(bar.key('shift').getAttribute('data-modifier-state')).toBe('locked');
+        expect(bar.key('shift').getAttribute('title')).toBe('Shift is locked; tap to release it');
+        for (const id of ['up', 'down', 'home', 'end', 'pgup', 'pgdn']) tap(bar.key(id));
+        expect(keysOf(bar.sent)).toEqual(['S-ArrowUp', 'S-ArrowDown', 'S-Home', 'S-End', 'S-PageUp', 'S-PageDown']);
+        expect(bar.key('shift').getAttribute('data-modifier-state')).toBe('locked');
+        tap(bar.key('shift'));
+        expect(bar.key('shift').getAttribute('data-modifier-state')).toBe('off');
+        tap(bar.key('up'));
+        expect(keysOf(bar.sent).at(-1)).toBe('ArrowUp');
+        // A second tap after the lock window is the cancel, as for Ctrl.
+        tap(bar.key('shift'));
+        advance(MODIFIER_LOCK_WINDOW_MS + 1);
+        tap(bar.key('shift'));
+        expect(bar.key('shift').getAttribute('data-modifier-state')).toBe('off');
+    });
+
+    it('reaches a held arrow’s every repeat, and the PgUp swiped off ↑', () => {
+        const bar = mountBar();
+        tap(bar.key('shift'));
+        pointer(bar.key('left'), 'pointerdown');
+        advance(KEY_REPEAT_DELAY_MS + 80);
+        pointer(bar.key('left'), 'pointerup');
+        expect(keysOf(bar.sent)).toEqual(['S-ArrowLeft', 'S-ArrowLeft']);
+        expect(bar.key('shift').getAttribute('data-modifier-state')).toBe('off');
+        tap(bar.key('shift'));
+        drag(bar.key('up'), 0, -30);
+        expect(keysOf(bar.sent).at(-1)).toBe('S-PageUp');
+    });
+
+    it('leaves a symbol, a ⌃ key, Esc and Enter as they are, and a one-shot is spent by each', () => {
+        const bar = mountBar();
+        for (const id of ['slash', 'pipe', 'ctrl-r', 'esc', 'enter']) {
+            tap(bar.key('shift'));
+            tap(bar.key(id));
+            expect(`${id}: ${bar.key('shift').getAttribute('data-modifier-state') ?? ''}`).toBe(`${id}: off`);
+        }
+        // `|` keeps its OWN shift (it is Shift+Backslash); nothing else gains one.
+        expect(keysOf(bar.sent)).toEqual(['/', 'S-|', 'C-r', 'Escape', 'Enter']);
+    });
+
+    it('reaches Enter only while the pane’s application has negotiated the kitty protocol', () => {
+        let kitty = false;
+        const bar = mountBar('shell', { kitty: () => kitty });
+        tap(bar.key('shift'));
+        tap(bar.key('enter'));
+        kitty = true;
+        tap(bar.key('shift'));
+        tap(bar.key('enter'));
+        expect(keysOf(bar.sent)).toEqual(['Enter', 'S-Enter']);
+    });
+
+    it('composes with Ctrl and Alt: ⌃⇧Tab, then ⌃ alone on a letter', () => {
+        const bar = mountBar();
+        tap(bar.key('ctrl'));
+        tap(bar.key('shift'));
+        tap(bar.key('tab'));
+        expect(keysOf(bar.sent)).toEqual(['C-S-Tab']);
+        expect([bar.key('ctrl'), bar.key('shift')].map((el) => el.getAttribute('data-modifier-state'))).toEqual(['off', 'off']);
+        tap(bar.key('ctrl'));
+        tap(bar.key('shift'));
+        act(() => {
+            fireEvent.keyDown(area(), { key: 'Unidentified', code: '', keyCode: 229 });
+            fireEvent(area(), new InputEvent('beforeinput', { bubbles: true, cancelable: true, data: 'c', inputType: 'insertText' }));
+        });
+        expect(keysOf(bar.sent).at(-1)).toBe('C-c');
+        expect(bar.key('shift').getAttribute('data-modifier-state')).toBe('off');
+    });
+
+    it('reaches the software keyboard’s Tab and arrows, which arrive with no code, and a key with a code', () => {
+        const bar = mountBar();
+        tap(bar.key('shift'));
+        act(() => {
+            fireEvent.keyDown(area(), { key: 'Tab', code: '', keyCode: 9 });
+        });
+        tap(bar.key('shift'));
+        act(() => {
+            fireEvent.keyDown(area(), { key: 'ArrowRight', code: 'ArrowRight', keyCode: 39 });
+        });
+        expect(bar.sent).toEqual([
+            expect.objectContaining({ key: 'Tab', code: 'Tab', shiftKey: true }),
+            expect.objectContaining({ key: 'ArrowRight', code: 'ArrowRight', shiftKey: true })
+        ]);
+        expect(bar.key('shift').getAttribute('data-modifier-state')).toBe('off');
+    });
+
+    it('leaves the software keyboard’s letters to it (it has its own ⇧), spending a one-shot on them', () => {
+        const bar = mountBar();
+        const typed: (string | null)[] = [];
+        area().addEventListener('beforeinput', (event) => typed.push((event as InputEvent).data));
+        tap(bar.key('shift'));
+        let delivered = false;
+        act(() => {
+            fireEvent.keyDown(area(), { key: 'Unidentified', code: '', keyCode: 229 });
+            delivered = fireEvent(area(), new InputEvent('beforeinput', { bubbles: true, cancelable: true, data: 'a', inputType: 'insertText' }));
+        });
+        expect(delivered).toBe(true);
+        expect(typed).toEqual(['a']);
+        expect(bar.sent).toEqual([]);
+        expect(bar.key('shift').getAttribute('data-modifier-state')).toBe('off');
+        // A physical letter with a code is left alone the same way.
+        tap(bar.key('shift'));
+        act(() => {
+            delivered = fireEvent.keyDown(area(), { key: 'x', code: 'KeyX', keyCode: 88 });
+        });
+        expect(delivered).toBe(true);
+        expect(bar.sent).toEqual([]);
+        expect(bar.key('shift').getAttribute('data-modifier-state')).toBe('off');
+    });
+
+    it('a locked ⇧ survives a letter, and still reaches the next Tab', () => {
+        const bar = mountBar();
+        tap(bar.key('shift'));
+        tap(bar.key('shift'));
+        act(() => {
+            fireEvent(area(), new InputEvent('beforeinput', { bubbles: true, cancelable: true, data: 'q', inputType: 'insertText' }));
+        });
+        expect(bar.key('shift').getAttribute('data-modifier-state')).toBe('locked');
+        tap(bar.key('tab'));
+        expect(keysOf(bar.sent)).toEqual(['S-Tab']);
     });
 });
 

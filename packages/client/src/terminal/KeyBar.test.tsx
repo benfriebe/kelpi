@@ -28,6 +28,7 @@ import { bindKeyboardViewport } from '../chrome/keyboard-viewport';
 import { CLIPBOARD_WRITE_MESSAGE, createClipboardWriteHandler, offerLink, resetClipboardOffersForTests } from '../state/clipboard';
 import {
     COPY_PILL_TIMEOUT_MS,
+    KEY_BAR_CATALOG,
     KEY_BAR_HEIGHT_PX,
     KEY_BAR_KEYS,
     KEY_CAP_HEIGHT_PX,
@@ -702,12 +703,23 @@ describe('B3: the new keys, end to end at the engine', () => {
         expect(key('ctrl').getAttribute('data-modifier-state')).toBe('locked');
     });
 
-    it('the agent keys are the bytes an agent reads: ⇧Tab, ⌃C, ⌃J', () => {
+    it('the agent keys are the bytes an agent reads: ⇧ then Tab, ⌃C, ⌃J', () => {
         mount('claude');
-        tap(key('shift-tab'));
+        tap(key('shift'));
+        tap(key('tab'));
         tap(key('ctrl-c'));
         tap(key('ctrl-j'));
         expect(hex(out.join(''))).toBe(hex(`${ESC}[Z\u0003\n`));
+    });
+
+    /** The one-gesture ⇧Tab the Claude set keeps: a swipe up on Tab is back-tab, `ESC [ Z`. */
+    it('a swipe up on the Claude set’s Tab is Shift-Tab, ESC [ Z, and a tap is a tab', () => {
+        mount('claude');
+        drag(key('tab'), 0, -(KEY_SWIPE_MIN_PX + 10));
+        expect(hex(out.join(''))).toBe(hex(`${ESC}[Z`));
+        out.length = 0;
+        tap(key('tab'));
+        expect(hex(out.join(''))).toBe('09');
     });
 
     it('the panel sends F5, and types a slash command without Enter', async () => {
@@ -749,6 +761,187 @@ describe('B3: the new keys, end to end at the engine', () => {
                 // engine could not map, which is the `code` rule in the header.
                 expect(`${set}/${entry.id}: ${String(focused.length > 0)}`).toBe(`${set}/${entry.id}: true`);
             }
+        }
+    });
+});
+
+/**
+ * ⇧, the customisable bar's third sticky modifier (2026-12-05), measured where Ctrl is: as BYTES
+ * off the real engine. The owner's "shift tab should be a modifier + tab" is only true if ⇧ then
+ * Tab is exactly back-tab, and the latch is only worth having on the other keys if each shifted
+ * form is the one a physical Shift raises. Measured 2026-12-05 on this engine: Shift+Tab is
+ * `ESC [ Z`, a shifted arrow `ESC [ 1 ; 2 A` (normal mode and DECCKM alike), Home and End
+ * `ESC [ 1 ; 2 H` / `F`, PgUp and PgDn `ESC [ 5 ; 2 ~` / `6`, F5 `ESC [ 15 ; 2 ~`. Shift+Enter
+ * would be `ESC [ 27 ; 2 ; 13 ~` and Shift+Esc `ESC [ 27 ; 2 ; 27 ~`, which is why the latch leaves
+ * both alone (`shiftApplies`).
+ */
+describe('⇧: the Shift latch, end to end at the engine', () => {
+    beforeAll(installStubCanvas);
+    afterAll(restoreCanvas);
+
+    let root: HTMLElement;
+    let host: HTMLElement;
+    let area: HTMLTextAreaElement;
+    let renderer: ReturnType<typeof createTerminalRenderer>;
+    let out: string[];
+
+    function mount(set: 'claude' | 'codex' | 'shell'): void {
+        render(
+            <KeyBar
+                paneID="engine-shift"
+                keySet={set}
+                sendKey={(init) => renderer.dispatchKey(init)}
+                captureRoot={{ current: root }}
+                hideKeyboard={() => area.blur()}
+                showKeyboard={() => area.focus()}
+                pasteText={() => true}
+                vibrate={null}
+                panelHistory={null}
+            />
+        );
+    }
+
+    beforeEach(async () => {
+        root = document.createElement('div');
+        document.body.appendChild(root);
+        host = document.createElement('div');
+        root.appendChild(host);
+        renderer = createTerminalRenderer({ cols: 40, rows: 8 });
+        await renderer.open(host);
+        area = host.querySelector('textarea') as HTMLTextAreaElement;
+        out = [];
+        renderer.onData((data) => out.push(data));
+    });
+
+    afterEach(() => {
+        cleanup();
+        renderer.dispose();
+        root.remove();
+    });
+
+    function key(id: string): HTMLElement {
+        const button = document.querySelector(`[data-terminal-key="${id}"]`);
+        if (button === null) throw new Error(`no key bar button for ${id}`);
+        return button as HTMLElement;
+    }
+
+    const state = (): string | null => key('shift').getAttribute('data-modifier-state');
+
+    it('⇧ then Tab is back-tab, ESC [ Z, and the one-shot is spent by it', () => {
+        mount('claude');
+        tap(key('shift'));
+        tap(key('tab'));
+        tap(key('tab'));
+        expect(hex(out.join(''))).toBe(hex(`${ESC}[Z\t`));
+        expect(state()).toBe('off');
+    });
+
+    it('a shifted arrow is the xterm modifier form, in normal mode and under DECCKM alike', async () => {
+        mount('shell');
+        for (const [id, letter] of [
+            ['up', 'A'],
+            ['down', 'B'],
+            ['right', 'C'],
+            ['left', 'D']
+        ] as const) {
+            out.length = 0;
+            tap(key('shift'));
+            tap(key(id));
+            expect(`${id}: ${hex(out.join(''))}`).toBe(`${id}: ${hex(`${ESC}[1;2${letter}`)}`);
+        }
+        renderer.write(`${ESC}[?1h`);
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        out.length = 0;
+        tap(key('up'));
+        expect(hex(out.join(''))).toBe(hex(`${ESC}OA`));
+        out.length = 0;
+        tap(key('shift'));
+        tap(key('up'));
+        expect(hex(out.join(''))).toBe(hex(`${ESC}[1;2A`));
+    });
+
+    it('a LOCKED ⇧ shifts Home, End, PgUp and PgDn, each once, and stays locked', () => {
+        mount('shell');
+        tap(key('shift'));
+        tap(key('shift'));
+        expect(state()).toBe('locked');
+        for (const id of ['home', 'end', 'pgup', 'pgdn']) tap(key(id));
+        expect(hex(out.join(''))).toBe(hex(`${ESC}[1;2H${ESC}[1;2F${ESC}[5;2~${ESC}[6;2~`));
+        expect(state()).toBe('locked');
+    });
+
+    it('a swipe up on ↑ with ⇧ latched is Shift+PgUp', () => {
+        mount('shell');
+        tap(key('shift'));
+        drag(key('up'), 0, -(KEY_SWIPE_MIN_PX + 10));
+        expect(hex(out.join(''))).toBe(hex(`${ESC}[5;2~`));
+    });
+
+    it('Enter is left alone with ⇧ latched: a carriage return, and the one-shot is spent', () => {
+        mount('claude');
+        tap(key('shift'));
+        tap(key('enter'));
+        expect(hex(out.join(''))).toBe('0d');
+        expect(state()).toBe('off');
+        out.length = 0;
+        tap(key('tab'));
+        expect(hex(out.join(''))).toBe('09');
+    });
+
+    it('a bar symbol is the character it shows, and so is Esc', () => {
+        mount('shell');
+        tap(key('shift'));
+        tap(key('slash'));
+        tap(key('shift'));
+        tap(key('esc'));
+        expect(hex(out.join(''))).toBe(hex(`/${ESC}`));
+    });
+
+    it('F5 from the Ctrl panel with ⇧ latched is Shift+F5', async () => {
+        mount('claude');
+        tap(key('shift'));
+        act(() => pointer(key('ctrl'), 'pointerdown'));
+        await act(async () => {
+            await new Promise((resolve) => setTimeout(resolve, KEY_HOLD_MS + 40));
+        });
+        act(() => pointer(key('ctrl'), 'pointerup'));
+        act(() => {
+            fireEvent.click(document.querySelector('[data-terminal-panel-key="f5"]') as HTMLElement);
+        });
+        expect(hex(out.join(''))).toBe(hex(`${ESC}[15;2~`));
+    });
+
+    it('the soft keyboard’s Tab, arriving with no code, is back-tab with ⇧ latched; its letters stay its own', () => {
+        mount('shell');
+        tap(key('shift'));
+        act(() => {
+            fireEvent.keyDown(area, { key: 'Tab', code: '', keyCode: 9 });
+        });
+        expect(hex(out.join(''))).toBe(hex(`${ESC}[Z`));
+        out.length = 0;
+        tap(key('shift'));
+        act(() => {
+            fireEvent.keyDown(area, { key: 'Unidentified', code: '', keyCode: 229 });
+            fireEvent(area, new InputEvent('beforeinput', { bubbles: true, cancelable: true, data: 'a', inputType: 'insertText' }));
+        });
+        expect(hex(out.join(''))).toBe(hex('a'));
+        expect(state()).toBe('off');
+    });
+
+    /**
+     * Every key the catalog offers Settings is a real keystroke: the same bytes as the event a
+     * physical key raises, and never none (a key with no bytes is a `code` the engine cannot map).
+     */
+    it('every catalog key with a keystroke encodes as a hand-raised event does, and to something', () => {
+        for (const entry of KEY_BAR_CATALOG.values()) {
+            if (entry.init === undefined) continue;
+            out.length = 0;
+            renderer.dispatchKey(entry.init);
+            const viaBar = out.join('');
+            out.length = 0;
+            area.dispatchEvent(new KeyboardEvent('keydown', { ...entry.init, bubbles: true, cancelable: true }));
+            expect(`${entry.id}: ${hex(viaBar)}`).toBe(`${entry.id}: ${hex(out.join(''))}`);
+            expect(`${entry.id}: ${String(viaBar.length > 0)}`).toBe(`${entry.id}: true`);
         }
     });
 });
@@ -948,6 +1141,7 @@ describe('KeyBar in a terminal pane', () => {
             'esc',
             'ctrl',
             'tab',
+            'shift',
             'alt',
             'pipe',
             'slash',
@@ -1379,6 +1573,37 @@ describe('KeyBar in a terminal pane', () => {
             fireEvent.keyDown(h.area, { key: 'Enter', code: '', keyCode: 13 });
         });
         expect(h.pty.last().input).toEqual(['[13u']);
+    });
+
+    /**
+     * ⇧ AND ENTER: left alone until the application asks for a protocol in which Shift+Enter is a
+     * key of its own. With the kitty protocol negotiated (disambiguation alone is enough: a chorded
+     * Enter leaves the legacy clause) the pane encodes it as `ESC [ 13 ; 2 u`, the key an agent can
+     * bind to a newline; with nothing negotiated the bar sends Enter, never the engine's
+     * `ESC [ 27 ; 2 ; 13 ~`.
+     */
+    it('⇧ reaches Enter only once the pane’s application has negotiated the kitty protocol', async () => {
+        const h = await mountPane();
+        tap(h.key('shift'));
+        tap(h.key('enter'));
+        expect(h.renderers.last().keys).toEqual([expect.objectContaining({ key: 'Enter', code: 'Enter' })]);
+        expect(h.renderers.last().keys[0]?.shiftKey).toBeUndefined();
+        expect(h.key('shift').getAttribute('data-modifier-state')).toBe('off');
+
+        h.setKittyFlags(KITTY_DISAMBIGUATE);
+        tap(h.key('shift'));
+        tap(h.key('enter'));
+        expect(h.renderers.last().keys.at(-1)).toEqual(expect.objectContaining({ key: 'Enter', code: 'Enter', shiftKey: true }));
+        expect(h.pty.last().input.at(-1)).toBe('\u001b[13;2u');
+    });
+
+    /** …and a ⇧ latched onto Tab under the same protocol is the protocol's Shift+Tab. */
+    it('⇧ then Tab under the kitty protocol is the pane’s own Shift+Tab encoding', async () => {
+        const h = await mountPane();
+        h.setKittyFlags(KITTY_DISAMBIGUATE);
+        tap(h.key('shift'));
+        tap(h.key('tab'));
+        expect(h.pty.last().input.at(-1)).toBe('\u001b[9;2u');
     });
 
     it('AND NOT ON DESKTOP: a keydown with no code is nobody’s business', async () => {
@@ -2172,18 +2397,28 @@ describe('characterKey', () => {
 
 describe('withSticky', () => {
     it('adds the latched modifiers and never takes a key’s own away', () => {
-        expect(withSticky({ key: '|', code: 'Backslash', shiftKey: true }, { ctrl: true, alt: false })).toEqual({
+        expect(withSticky({ key: '|', code: 'Backslash', shiftKey: true }, { ctrl: true, alt: false, shift: false })).toEqual({
             key: '|',
             code: 'Backslash',
             shiftKey: true,
             ctrlKey: true,
             altKey: false
         });
-        expect(withSticky({ key: 'c', code: 'KeyC', ctrlKey: true }, { ctrl: false, alt: true })).toEqual({
+        expect(withSticky({ key: 'c', code: 'KeyC', ctrlKey: true }, { ctrl: false, alt: true, shift: false })).toEqual({
             key: 'c',
             code: 'KeyC',
             ctrlKey: true,
             altKey: true
         });
+    });
+
+    it('adds a latched ⇧ to Tab and the arrows, to Enter only under the kitty protocol, and to no printable', () => {
+        const shift = { ctrl: false, alt: false, shift: true };
+        expect(withSticky({ key: 'Tab', code: 'Tab' }, shift)).toEqual({ key: 'Tab', code: 'Tab', ctrlKey: false, altKey: false, shiftKey: true });
+        expect(withSticky({ key: 'ArrowUp', code: 'ArrowUp' }, shift).shiftKey).toBe(true);
+        expect(withSticky({ key: 'Enter', code: 'Enter' }, shift).shiftKey).toBeUndefined();
+        expect(withSticky({ key: 'Enter', code: 'Enter' }, shift, true).shiftKey).toBe(true);
+        expect(withSticky({ key: '/', code: 'Slash' }, shift)).toEqual({ key: '/', code: 'Slash', ctrlKey: false, altKey: false });
+        expect(withSticky({ key: 'Escape', code: 'Escape' }, shift).shiftKey).toBeUndefined();
     });
 });

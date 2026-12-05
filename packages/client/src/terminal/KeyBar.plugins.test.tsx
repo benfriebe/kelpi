@@ -44,6 +44,24 @@ describe('phone modifiers in isolated terminal renderers', () => {
         expect(ctrl.getAttribute('aria-pressed')).toBe('false');
     });
 
+    /**
+     * ⇧ (2026-12-05) is not part of the plugin SDK's `modifiers` action, which carries Ctrl and Alt:
+     * an isolated renderer is told exactly that pair, in exactly that shape, whatever ⇧ is doing.
+     */
+    it('tells an isolated renderer Ctrl and Alt only, never ⇧', () => {
+        const target = props();
+        const view = render(<KeyBar {...target} />);
+        fireEvent.click(view.getByTestId('terminal-key-shift-pane'));
+        expect(view.getByTestId('terminal-key-shift-pane').getAttribute('aria-pressed')).toBe('true');
+        expect(target.setInputModifiers).toHaveBeenLastCalledWith(released);
+        fireEvent.click(view.getByTestId('terminal-key-alt-pane'));
+        expect(target.setInputModifiers).toHaveBeenLastCalledWith({ ctrl: false, alt: true });
+        // Frame input spends the one-shots on this side, ⇧ included.
+        fireEvent(target.captureRoot.current, new Event('kelpi-terminal-input'));
+        expect(view.getByTestId('terminal-key-shift-pane').getAttribute('aria-pressed')).toBe('false');
+        expect(target.setInputModifiers).toHaveBeenLastCalledWith(released);
+    });
+
     it('clears the renderer when the phone bar unmounts', () => {
         const target = props();
         const view = render(<KeyBar {...target} />);

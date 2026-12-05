@@ -493,6 +493,18 @@ notifications instead. Everything is feature-checked: without the API nothing ru
   - **Key bar**: Auto (the default), Always or Never (`terminal/phone-key-bar-mode.ts`,
     `kelpi.phone.key-bar`), with a line under it saying what the choice does. See
     [The key bar](#the-key-bar) for what the shell does with it.
+  - **Key bar keys** (`settings/PhoneKeyBarEditor.tsx`, one of Settings' own sheets,
+    `settings-key-bar`, so Back closes it): the bar's middle for Claude Code, Codex and Shell,
+    each arranged on its own. It opens at the kind of the pane Settings came from (Claude Code from
+    the Workspaces root). From the top: the three sets; a live preview of the bar at the phone's
+    width in raw mode, with the middle outlined; a line saying that Esc and Ctrl, and the arrows
+    and Enter, stay where they are; the set's keys in order, each with a drag handle, up and down
+    buttons (the accessible way to move one) and a remove button; **Add a key**, every key the
+    bar knows that the set does not hold, grouped (keys and modifiers, Control, Symbols, Moving,
+    Function keys, Actions), added before the keyboard toggle when that is the set's last key;
+    and **Reset Shell to default** (or the set on screen). The row in the Terminal section says
+    which sets are the person's own. Kept on the phone; see
+    [The key bar](#the-key-bar), "The middle is yours".
 - **More.** All settings is the desktop Settings as the phone sheet; Appearance is the same
   sheet opened at its Appearance tab (`PhoneShellActions.openSettings('appearance')`), since
   the phone follows the Mac's theme; About lists this app's version (the origin's: the app is
@@ -1728,13 +1740,22 @@ shell passes (`agentKind`). It has three zones:
   | Round 1 | 40 | 30 | 36 | 50, the word | 4 | 65 px: 1.0 key of Claude Code's |
   | Round 3 | 36 | 28, 2 apart | 34 | 34, a check | 3 | 112 px: 2.6 of Claude Code's, 3.0 of Codex's, 2.8 of a shell's |
 
-  A word on a key has 4 px either side (8 before), so ⇧Tab is 48 px rather than 56; the shell's
-  Tab keeps a 10 px column on its right for the ⇧ in its corner. Out of raw mode there is no Done,
-  and the middle is 149 px (about three and a half keys). The audit's `phone-key-bar` measures the
-  raw-mode middle at 390 px and fails under two and a half keys.
+  A word on a key has 4 px either side (8 before); Tab keeps a 10 px column on its right for the
+  ⇧ in its corner, about 42 px in all. Since the customisable bar (2026-12-05) every default set
+  opens on Tab and two keys at the 34 px floor, so the raw-mode middle at 393 pt shows about 2.8
+  keys (Claude Code: Tab, ⇧ and most of ⌃C; Codex: Tab, ⌃C and most of `/`; Shell: Tab, ⇧ and most
+  of Alt). Out of raw mode there is no Done, and the middle is 149 px (about three and a half
+  keys). The audit's `phone-key-bar` measures the raw-mode middle at 390 px and fails under two
+  and a half keys.
 - **The middle follows the pane's agent kind** (`keyBarSetFor`), which the shell passes to
-  `PhoneKeyBar` as `agentKind` (omitted is the shell set). Claude Code: ⇧Tab ⌃C / @ ⌃J ⌃O ⌃R !
-  PgUp PgDn. Codex: ⌃C / @ ⌃J ⌃G ⌃O ⌃R. Shell: Tab Alt | / - ~ ` ⌃R ⌃D ⌃Z ⌃L Home End PgUp PgDn.
+  `PhoneKeyBar` as `agentKind` (omitted is the shell set). The defaults (`KEY_BAR_MIDDLE_KEYS`,
+  2026-12-05, the owner's "add back tab to the bar, shift tab should be a modifier + tab"):
+  Claude Code: Tab ⇧ ⌃C / @ ⌃J ⌃O ⌃R ! PgUp PgDn. Codex: Tab ⌃C / @ ⌃J ⌃G ⌃O ⌃R. Shell: Tab ⇧ Alt |
+  / - ~ `` ` `` ⌃R ⌃D ⌃Z ⌃L Home End PgUp PgDn. Tab is first in every set, in the same place whatever the
+  pane. Claude Code's old first key, ⇧Tab (its permission-mode cycle), is now ⇧ then Tab, or one
+  swipe up on Tab. The first screen holds keys a phone keyboard cannot send at all; the symbols a
+  keyboard has on its second page come after. Codex leaves ⇧ to the catalog rather than pushing
+  ⌃C to the first screen's faded edge.
   Every set ends with Paste and then the keyboard toggle (Show or Hide, by what the viewport
   measures), except in the session's compose mode, where ⌨ is the way into raw typing and the bar
   has no toggle. In raw mode a **Done** key follows Enter at the trailing end: a check at Enter's
@@ -1743,15 +1764,38 @@ shell passes (`agentKind`). It has three zones:
 - **Gestures, decided when the finger lifts**, so a tap stays a tap (under 16 px of travel):
   - hold an arrow to repeat it: after 400 ms, then every 80 ms, then faster;
   - swipe up (16 px, mostly vertical) for the alternate: PgUp, PgDn, Home and End off the arrows,
-    and the small symbol in a symbol key's corner (`/` gives `\`, `-` gives `_`, `|` gives `&`);
+    the small symbol in a symbol key's corner (`/` gives `\`, `-` gives `_`, `|` gives `&`), and
+    Shift-Tab off Tab (the ⇧ in its corner), the one-gesture ⇧Tab;
   - hold Enter for ⌃J, a newline that does not submit (the key shows ⌃J while held);
   - hold Ctrl for the Ctrl panel: ⌃C ⌃D ⌃Z ⌃L ⌃R ⌃A ⌃E ⌃K ⌃U ⌃W, Alt, Paste, F1 to F12, and for an
     agent pane its slash commands (typed, never submitted). It closes on a choice, a tap outside
     it and the back gesture: it owns one history entry while open, and that entry carries the
     state of the one under it, so the shell's stack (`nav-history.ts`) reads it at the session's
     depth. Back therefore closes the panel first, then a sheet, then the session.
+- **The middle is yours** (`terminal/key-bar-layout.ts`, edited in Settings ▸ Terminal on this
+  phone ▸ Key bar keys). Per set and per phone, in `localStorage` under
+  `kelpi.phone.key-bar-layout.v1` as `{ "sets": { "shell": ["tab", …] } }`: only a set the person
+  changed is kept, so the rest follow the defaults as they change, and a set edited back to its
+  default (or Reset) is removed. A stored id the catalog (`KEY_BAR_CATALOG`) does not know, a
+  repeat, or a fixed end is dropped. Every read and write is wrapped: a store that throws keeps
+  the page's last write in memory. The catalog is every key the bar knows: Tab, ⇧, Alt, the old
+  ⇧Tab key; ⌃C ⌃D ⌃Z ⌃L ⌃R ⌃A ⌃E ⌃K ⌃U ⌃W ⌃J ⌃O ⌃G; the symbols
+  `` / | ~ ` - _ : ; ' " < > [ ] { } $ & * @ # \ ! ? = % ^ ``; Home End PgUp PgDn; F1 to F12;
+  Paste and the keyboard toggle. **The ends are not in it:** Esc
+  and Ctrl, the arrows and Enter stay where device rounds 1 to 3 put them, and the editor says so.
 - **Modifiers are one-shot.** A double tap within 400 ms locks one: a locked modifier is filled and
   underlined and applies to every key, the soft keyboard's included, until it is tapped off.
+- **⇧ is the third modifier** (2026-12-05), latched, locked and drawn as Ctrl and Alt are. It
+  applies where a shifted key is a key of its own (`shiftApplies`), from the bar and from the soft
+  keyboard alike: Tab is back-tab, `ESC [ Z`; an arrow `ESC [ 1 ; 2 A` (B, C, D), DECCKM or not;
+  Home and End `ESC [ 1 ; 2 H` and `F`; PgUp and PgDn `ESC [ 5 ; 2 ~` and `6`; Insert, Delete and
+  F1 to F12 their `;2` forms (F5 `ESC [ 15 ; 2 ~`). Under the kitty protocol the pane encodes them
+  (Shift+Tab `ESC [ 9 ; 2 u`). **Enter is left alone** unless the pane's application negotiated
+  the kitty protocol, where Shift+Enter is `ESC [ 13 ; 2 u`; the legacy encoding would be
+  `ESC [ 27 ; 2 ; 13 ~`, which no shell asked for. Esc, Backspace and every printable are never
+  shifted by it (a soft keyboard has its own ⇧ for letters, and a bar symbol is the character it
+  shows), but a one-shot ⇧ is spent by them. An isolated (plugin) renderer is told about Ctrl and
+  Alt only, the plugin SDK's `modifiers` action as it stands.
 - **Feedback.** Every key draws a pressed state; on Android a key also ticks `navigator.vibrate(8)`
   (iOS has no vibration for a page).
 - **A hardware keyboard puts the bar away.** The signal is a trusted keydown of a modifier key on its

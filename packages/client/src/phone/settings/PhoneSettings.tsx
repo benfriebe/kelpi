@@ -10,12 +10,14 @@
  *                           the line about the tailnet
  *   Notifications           `PhoneNotificationsSection.tsx`: push on or off, "When an agent
  *                           finishes", each host's registration, Send a test
- *   Terminal on this phone  `PhoneTerminalSection.tsx`: the phone's text size and the key bar
+ *   Terminal on this phone  `PhoneTerminalSection.tsx`: the phone's text size, the key bar, and
+ *                           Key bar keys, which opens `PhoneKeyBarEditor.tsx` (each kind of
+ *                           pane's middle, the customisable bar of 2026-12-05)
  *   More                    All settings (the desktop Settings as the phone sheet), Appearance
  *                           (that sheet, opened at its Appearance tab: the phone follows the Mac's
  *                           theme), About (this app's and each host's Kelpi version)
  *
- * The host's sheet and About are Settings' own sheets, but they are entries in the shell's one
+ * The host's sheet, Key bar keys and About are Settings' own sheets, but they are entries in the shell's one
  * stack like every other sheet (`nav.ts`), so Back and the system's back gesture close them: the
  * shell hands down the open sheet's name and the verbs to open and close one.
  *
@@ -32,7 +34,7 @@ import type { PushStateStore } from '../../pwa/push-state';
 import { needsYouOnHost, useWaitClock, type PhoneAttention } from '../attention';
 import type { PhoneHostReading } from '../fleet';
 import { PhoneGlyph, type PhoneGlyphName } from '../glyphs';
-import { DEFAULT_FONT_SIZE } from '../../terminal';
+import { DEFAULT_FONT_SIZE, type KeyBarSet } from '../../terminal';
 import { Card, Row, RowDivider, SectionLabel } from '../kit';
 import { ORIGIN_HOST_KEY } from '../model';
 import type { PushHostStatus, PushTestOutcome } from '../push-hosts';
@@ -42,12 +44,13 @@ import { hostAddress, hostCanRetry, hostFailedThisPage, hostState, hostStatusLin
 import { useFinishedAlerts } from './notify-prefs';
 import { PhoneAboutSheet } from './PhoneAboutSheet';
 import { PhoneHostDetailSheet } from './PhoneHostDetailSheet';
+import { PhoneKeyBarEditor } from './PhoneKeyBarEditor';
 import { PhoneNotificationsSection } from './PhoneNotificationsSection';
 import { PhoneTerminalSection } from './PhoneTerminalSection';
 import { HostStateDot, SettingsButton } from './parts';
 
 /** Settings' own sheets, by the names they have in the shell's stack. */
-export const PHONE_SETTINGS_SHEETS = ['settings-host', 'settings-about'] as const;
+export const PHONE_SETTINGS_SHEETS = ['settings-host', 'settings-about', 'settings-key-bar'] as const;
 export type PhoneSettingsSheet = (typeof PHONE_SETTINGS_SHEETS)[number];
 
 /** This phone's push, as the shell holds it (`pwa/push.ts`, `push-hosts.ts`). */
@@ -83,6 +86,11 @@ export interface PhoneSettingsProps {
     readonly onAppearance: () => void;
     /** The size the phone's terminals draw at when it has none of its own: the Mac's. */
     readonly macFontSize?: number | undefined;
+    /**
+     * The key bar set Key bar keys opens at: the kind of the pane Settings was opened over (its
+     * ⋯ menu), or Claude Code from the Workspaces root.
+     */
+    readonly keyBarSet?: KeyBarSet | undefined;
     /** Test seams: where the phone remembers its choices, the worker's record, the clipboard. */
     readonly storage?: StorageLike | null | undefined;
     readonly pushStateStore?: PushStateStore | null | undefined;
@@ -242,7 +250,11 @@ export function PhoneSettings(props: PhoneSettingsProps): ReactElement {
                 />
 
                 {/* The phone's terminal text size and key bar (B3's stores, filled at integration). */}
-                <PhoneTerminalSection macFontSize={props.macFontSize ?? DEFAULT_FONT_SIZE} originName={originName} />
+                <PhoneTerminalSection
+                    macFontSize={props.macFontSize ?? DEFAULT_FONT_SIZE}
+                    originName={originName}
+                    onEditKeyBar={() => props.onOpenSheet('settings-key-bar')}
+                />
 
                 <SectionLabel as="h2">More</SectionLabel>
                 <div className="mx-3">
@@ -299,6 +311,7 @@ export function PhoneSettings(props: PhoneSettingsProps): ReactElement {
                 writeClipboard={props.writeClipboard}
             />
             <PhoneAboutSheet open={props.sheet === 'settings-about'} fleet={props.fleet} versions={versions} originName={originName} onClose={props.onCloseSheet} />
+            <PhoneKeyBarEditor open={props.sheet === 'settings-key-bar'} initialSet={props.keyBarSet} onClose={props.onCloseSheet} />
         </div>
     );
 }

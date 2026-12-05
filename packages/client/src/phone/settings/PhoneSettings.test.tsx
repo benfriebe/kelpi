@@ -11,7 +11,15 @@ import { fakeHost } from '../testing-hosts';
 import { HOST_SEEN_KEY, resetHostsSeen } from './host-status';
 import { PUSH_FINISHED_KEY } from './notify-prefs';
 import { PhoneSettings, type PhoneSettingsProps } from './PhoneSettings';
-import { PHONE_KEY_BAR_MODE_KEY, currentPhoneKeyBarMode, currentPhoneTerminalFontSize, resetPhoneKeyBarModeForTests, writePhoneTerminalFontSize } from '../../terminal';
+import {
+    PHONE_KEY_BAR_MODE_KEY,
+    currentPhoneKeyBarMode,
+    currentPhoneTerminalFontSize,
+    resetKeyBarLayoutForTests,
+    resetPhoneKeyBarModeForTests,
+    writeKeyBarIds,
+    writePhoneTerminalFontSize
+} from '../../terminal';
 
 afterEach(() => {
     resetPhoneKeyBarModeForTests();
@@ -373,5 +381,26 @@ describe('more', () => {
         fireEvent.click(screen.getByTestId('phone-terminal-key-bar-auto'));
         expect(localStorage.getItem(PHONE_KEY_BAR_MODE_KEY)).toBeNull();
         expect(checked()).toEqual(['auto']);
+    });
+
+    /** The customisable bar (2026-12-05): Key bar keys is one of Settings' own sheets. */
+    it('opens Key bar keys from Terminal on this phone, at the set it is given, and says which sets are the person’s', () => {
+        resetKeyBarLayoutForTests();
+        const props = setup({ keyBarSet: 'codex' });
+        const row = (): HTMLElement => screen.getByTestId('phone-terminal-key-bar-keys');
+        expect(row().textContent).toContain('Key bar keys');
+        expect(row().textContent).toContain('for each kind of pane');
+        fireEvent.click(row());
+        expect(props.onOpenSheet).toHaveBeenCalledWith('settings-key-bar');
+        props.rerender({ sheet: 'settings-key-bar' });
+        expect(screen.getByTestId('phone-key-bar-editor-set-codex').getAttribute('aria-checked')).toBe('true');
+        fireEvent.click(screen.getByTestId('phone-key-bar-editor-remove-ctrl-g'));
+        expect(row().getAttribute('data-own-sets')).toBe('codex');
+        expect(row().textContent).toContain('Your keys for Codex');
+        act(() => writeKeyBarIds('shell', ['tab']));
+        expect(row().textContent).toContain('Your keys for Codex and Shell');
+        fireEvent.click(screen.getByTestId('phone-key-bar-editor-close'));
+        expect(props.onCloseSheet).toHaveBeenCalled();
+        resetKeyBarLayoutForTests();
     });
 });

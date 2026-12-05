@@ -54,7 +54,11 @@ export type PhoneGlyphName =
     | 'ring'
     | 'inbox'
     | 'sidebar'
-    | 'sliders';
+    | 'sliders'
+    // The key bar editor (Settings ▸ Terminal on this phone ▸ Key bar keys): a row's drag handle
+    // (two columns of dots) and its remove control.
+    | 'grip'
+    | 'minus';
 
 const PATHS: Readonly<Record<PhoneGlyphName, string>> = {
     agent: 'M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z',
@@ -98,7 +102,9 @@ const PATHS: Readonly<Record<PhoneGlyphName, string>> = {
     ring: 'M12 7a5 5 0 1 0 0 10a5 5 0 1 0 0-10',
     inbox: 'M3 13h5l1.5 3h5L16 13h5M5 5h14l2 8v6H3v-6z',
     sidebar: 'M3 4h18v16H3zM9 4v16',
-    sliders: 'M4 7h10M18 7h2M4 17h2M10 17h10M16 5a2 2 0 1 0 0 4a2 2 0 1 0 0-4M8 15a2 2 0 1 0 0 4a2 2 0 1 0 0-4'
+    sliders: 'M4 7h10M18 7h2M4 17h2M10 17h10M16 5a2 2 0 1 0 0 4a2 2 0 1 0 0-4M8 15a2 2 0 1 0 0 4a2 2 0 1 0 0-4',
+    grip: 'M9 6h.01M15 6h.01M9 12h.01M15 12h.01M9 18h.01M15 18h.01',
+    minus: 'M5 12h14'
 };
 
 export interface PhoneGlyphProps {
@@ -113,7 +119,7 @@ export interface PhoneGlyphProps {
 export function PhoneGlyph(props: PhoneGlyphProps): ReactElement {
     const size = props.size ?? 18;
     // The ellipsis is three dots, which only show at a heavier stroke.
-    const weight = props.weight ?? (props.name === 'ellipsis' ? 3 : 1.9);
+    const weight = props.weight ?? (props.name === 'ellipsis' || props.name === 'grip' ? 3 : 1.9);
     return (
         <svg
             width={size}

@@ -11,6 +11,7 @@ export type Writer = (text: string) => void;
 
 export const globalUsage = `Usage:
   kelpi --version
+  kelpi --skill [<topic>]                               # the agent manual; agents: read it first
   kelpi document get|watch|edit|save|refresh|mode|csv-state|rows|csv-edit|sort|find|header-row [--help]
   kelpi plugin init|validate|pack|dev [--help]
   kelpi plugin list|contributions|install|enable|disable|reload|remove|history|rollback|logs [--help]

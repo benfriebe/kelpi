@@ -101,11 +101,12 @@ kelpi <subcommand> [args...]
 Top-level subcommands: `event`, `pane`, `workspace`, `group`, `tab` (§12a), `layout`, `open`, `md`,
 `diff`, `document`, `graft`, `web`, `ps` ([running services](#running-services-kelpi-ps)),
 `plugin` ([plugin commands](#plugin-commands)), `doctor`, `install-hooks` (section 17), plus the pseudo-subcommands
-`--version`/`version` (`packages/cli/src/cli.ts:43`) and `--help`/`-h`/`help`
-(`packages/cli/src/cli.ts:47`, via `isHelpToken`, `packages/cli/src/args.ts:103`).
+`--version`/`version`, `--skill` and `--help`/`-h`/`help` (`packages/cli/src/cli.ts`, the last via
+`isHelpToken`, `packages/cli/src/args.ts`).
 
 - No arguments at all: print the global usage block to **stderr**, exit 1.
 - `kelpi --version` or `kelpi version`: print `kelpi <version>` to stdout, exit 0.
+- `kelpi --skill [<topic>]`: print the agent manual to stdout, exit 0 (section 3.2).
 - `kelpi --help` / `-h` / `help`: print the global usage block (note: it is written to
   **stderr**, an existing quirk), exit 0.
 - Unknown subcommand: `Unknown command: <x>\n` to stderr, then the usage block, exit 1.
@@ -130,6 +131,25 @@ the identity `kelpi doctor`'s `version` check (16.5) compares against the daemon
 reply.
 
 ---
+
+### 3.2 The agent manual (`kelpi --skill`)
+
+`kelpi --skill` prints the bundled `kelpi-agentic` skill's `SKILL.md` without its front matter;
+`kelpi --skill <topic>` prints `topics/<topic>.md` from the same directory, byte for byte
+(`packages/cli/src/commands/skill.ts`). The directory is found as `install-hooks` finds it
+(section 17): `<bundle dir>/skills/kelpi-agentic`, else
+`<bundle dir>/../resources/skills/kelpi-agentic`. No daemon and no pane are needed.
+
+- A topic is one word matching `[a-z][a-z0-9-]*`; anything else, or a name with no file, is
+  `kelpi --skill: unknown topic "<x>" (topics: <a>, <b>, ...)` on stderr, exit 1.
+- More than one argument: `kelpi --skill: takes one topic, got: <args>` on stderr, exit 1.
+- `kelpi --skill --help` (`-h`, `help`): a usage block that lists the topics, stdout, exit 0.
+- No bundled skill found: `kelpi --skill: this build carries no bundled manual`, exit 1.
+
+`SKILL.md` is the only file `install-hooks` copies into `<claude-dir>/skills/`. It is loaded
+whole each time the skill triggers, so it names every command and holds the rules, and the
+detail only some tasks need lives in the topics it points at. `packages/cli/src/agent-skill.test.ts`
+holds the size budget, the command coverage and the topic list.
 
 ## 4. Environment variables
 

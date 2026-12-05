@@ -156,6 +156,15 @@ where the items leave a gap. How the two line up, as surveyed (structure only):
 - A `UserMessage` item does not share an id with the `response_item` user message (which also
   carries injected context), so prompts come only from `UserMessage` items, or from the older
   `event_msg` / `user_message` in a file with no items.
+- **A photo pasted as a file** (T7's §8 check, Codex 0.172) is in both: the user `response_item`
+  just before the item carries its bytes as an `input_image` data URL, and the `UserMessage` item
+  names only the file, as a `local_image`. The reader holds the copy's pictures as refs into the
+  copy's line and gives the prompt those, one for each of its pictures in order (`image` and
+  `local_image` alike), so the picture is served from inside the transcript (§6). It does so only
+  when the copy has exactly as many pictures as the prompt (a file Codex could not read is a line
+  of text in the copy, and a wrong picture is worse than a missing one). Injected context between
+  the two leaves them held; any other user message replaces them, and a new turn lets them go. An
+  older `user_message` event gets the same when all of its pictures are `local_images`.
 - Commands run inside the `exec` custom tool, a script that can run several, each its own
   `CommandExecution` item with its own id. The `exec` call is therefore not an item; it frames
   the `ImageView` items that arrive between the call and its output, whose output holds the
@@ -168,9 +177,17 @@ where the items leave a gap. How the two line up, as surveyed (structure only):
   `ContextCompaction`) and is one notice. The `compacted` line is read from its first 64 KB
   only: its `replacement_history` is the whole new context.
 
-The older shapes (`exec_command` calls with `exec_command_end`, `apply_patch` in patch grammar,
-`patch_apply_end`, `user_message`, `web_search_call`) have a first reading, active only while
-the file has shown no items, and are T8's to finish.
+The older format (T8): files with no items (interactive and `exec` sessions up to 0.147, review
+threads up to 0.153, every subagent thread before 0.150) are read in full, and only while the
+file has shown no items, so nothing is shown twice. Prompts are `user_message` events (a
+`response_item` user message only in the oldest files, which have no events); replies are
+`agent_message` events, whose `response_item` twin only adds a source; commands are
+`exec_command` (or `shell`, `local_shell_call`) calls finished by `exec_command_end` or by their
+output's header, with `write_stdin` polls folded into the command they poll; patches are
+`apply_patch` with `patch_apply_end`; MCP calls end with `mcp_tool_call_end`; a subagent is
+`spawn_agent` with `collab_agent_spawn_end`, and its thread is an ordinary older file. The
+survey behind each is `codex.ts`'s header. Show all has two gaps there still: a patch applied
+through the shell, and a command's polled output.
 
 ## 5. The prefix classifier
 
@@ -200,8 +217,9 @@ older `user_message`'s data URLs and local paths, `c` a response item's content 
 four steps; nothing else parses. Width and height come from the picture's own header, decoded
 from the first 64 KB of its base64 (PNG, GIF, WebP, JPEG), and the media type is the one its
 magic number says, so a record cannot mislabel what the route will serve. `locateImage` follows
-a ref and returns the inline base64 or, for a Codex local image, the path the daemon must check
-first.
+a ref and returns the inline base64 or, for a Codex local image, the path; the daemon serves
+only the first. A Codex photo pasted as a file is named by a `c` ref into the model's copy of the
+prompt, which holds its bytes (§4), never by its path.
 
 ## 7. Reading files
 
@@ -254,7 +272,9 @@ depends on). `claudeScenario()` and `codexScenario()` hold every shape of `CHAT-
 least once: noise and oversized lines, split replies sharing a `message.id`, parallel calls
 branching the chain, images in prompts and in tool results, Edit `structuredPatch` with an
 `originalFile`, thinking, compaction, queued messages, interrupts, peers, Codex items and
-`compacted`. `writeTranscript` can leave the last line cut mid-write. `writeLargeClaudeTranscript`
+`compacted`; `codexLegacyScenario()`, `codexLegacySubagentScenario()` and `codexOldestScenario()`
+the older format's (§4). A Codex prompt can carry `pasted` photos, written as 0.172 writes them.
+`writeTranscript` can leave the last line cut mid-write. `writeLargeClaudeTranscript`
 and `writeLargeCodexTranscript` stream a file of any size. The pictures are real PNGs; every
 word, path and id is invented. **No real transcript is ever copied into the repository.**
 
@@ -270,8 +290,9 @@ each part of `transcript-item` for both agents. The daemon's side is tested in
 `packages/daemon/src/transcripts/*.test.ts`, `ws/transcripts.test.ts`, `boot/compose-chat.test.ts`
 and the `chat-transcript` scenario. The phone's side reads it through one adapter,
 `packages/client/src/phone/chat/ws-transport.ts` (phone-ui.md, Chat), tested against a booted
-daemon in `ws-transport.daemon.test.ts` and in a real window by the UI audit's `phone-chat`,
-`phone-chat-tray` and `phone-chat-long` steps, all of them on synthetic transcripts from §9.
+daemon in `ws-transport.daemon.test.ts` and in a real window by the UI audit's `phone-chat*`
+steps (`phone-chat`, `-tray`, `-attach`, `-long`, `-threads`, `-perf`, `-files`), all of them on
+synthetic transcripts from §9.
 
 ## 11. The daemon side (phone Chat T4)
 
@@ -306,8 +327,9 @@ The daemon serves this model to phones through the WebSocket verbs of socket-han
   hundred bytes of an item that this needs, so the daemon keeps it instead of the item.
 - **Images** are `parseImageRef`, `readRecordAt` (one line at a line start, at most 8 MB) and
   `locateImage`; only an inline picture is served, its type taken from `sniffImage` on the
-  decoded bytes. A `file` location (a Codex `local_images` path) names a file outside the
-  transcript and is not served.
+  decoded bytes. A `file` location (a Codex `local_image` or `local_images` path) names a file
+  outside the transcript and is not served; a photo pasted into Codex as a file has an inline ref
+  instead (§4, §6), so it is served like any other.
 - **`transcript-file`** (phone Chat T6, socket-handlers.md §15.9) asks whether the session named
   a path from `reducer.paths`: every reducer whose items go out (a window, the follower, a
   catch-up) adds its `paths` to a set kept per file identity beside the item index

@@ -2340,7 +2340,12 @@ Every verb names `pane_id` and optionally `thread`. Neither is ever a path:
   `<session>/subagents/agent-<id>.jsonl`, checked like a hook's path (inside that folder after
   symlinks, named for the thread, a regular file opened without following a link, its first
   record that agent's); a Codex rollout found by its id under the profile's `sessions` folder
-  whose `session_meta` names this pane's session as its root or parent.
+  whose `session_meta` names this pane's session as its root or parent (an older child names its
+  parent only in `source.subagent.thread_spawn.parent_thread_id`, which counts the same). A
+  Claude subagent still running has no agent id in the parent's file yet, so its thread may also
+  be the parent's Agent call id (`toolu_…`): the `agent-<id>.meta.json` files of that session's
+  `subagents` folder whose `toolUseId` names the call give the agent id (64 KiB each at most, the
+  listing cached by the folder's mtime), and that agent's file is then checked as above.
 
 The file is always the pane's `agentTranscriptPath`, re-checked by the locator on every call
 (agent-lifecycle.md §1.5) and then opened with `O_NOFOLLOW | O_NONBLOCK` and compared by device
@@ -2444,8 +2449,10 @@ original where none can be made or it is no larger already.
 The ref must name a line start inside the pane's current transcript (or the thread's), the line
 at most 8 MB, and a block path of the ref grammar ending on an image block whose bytes are a PNG,
 JPEG, GIF or WebP by their magic number, at most 20 MB decoded. A picture a record names only by
-a path (a Codex `local_images` entry) is not served. Everything wrong is the same `404 not
-found`. A picture is answered with its own `content-type`, `Cache-Control: private,
+a path (a Codex `local_image` or `local_images` entry) is not served. A photo pasted into Codex
+as a file is served all the same: Codex also writes its bytes into the model's copy of the
+prompt, and the reader points the prompt's ref at that copy (chat-transcripts.md, "Images"), so
+the route never reads the file. Everything wrong is the same `404 not found`. A picture is answered with its own `content-type`, `Cache-Control: private,
 max-age=31536000, immutable`, an ETag of the bytes' sha256 (`"<hash>-thumb"` for a thumbnail;
 `If-None-Match` answers 304), `nosniff`, and the pane assets' sandbox CSP.
 

@@ -15,11 +15,15 @@ UI rebuild's `DESIGN.md` (kelpi-docs, `mobile-ui-rebuild/`); this page says what
 | Bottom bar | On the roots only: Inbox (badged with its Needs you count, in the needs-you amber) and Workspaces as one capsule, then Search, then New (the accent, trailing) | `PhoneBottomBar.tsx` |
 | Session (pushed) | One pane: the 48 pt header (the pane's glyph and name in words, its status in words and colour, for an agent pane with a transcript the Chat and Terminal toggle, ⋯ for the pane's actions, which start with Find…, Copy last output and Select text), the content (the live terminal, with the wide-pane banner when it is sized for another window; or the agent's Chat, [below](#chat); or the Text view while Find… or Select text has it open, [below](#reading-the-pane-find-copy-select)), the dock (the composer, and the prompt tray over it while a prompt waits; in raw mode the key bar with Done instead, [below](#one-way-to-type)), and the 52 pt toolbar (Back, the switcher pill showing the group on a small line above the workspace, which a sideways swipe flips to the previous or next workspace, Next) | `PhoneShell.tsx`, `session/` |
 | Layout grid | The session's workspace as its `PaneGrid`, from the switcher's Show layout, with Done to go back to one pane (DESIGN.md D2) | `PhoneShell.tsx`, `session/PhoneSessionHeader.tsx` |
+| Image viewer (pushed) | A chat's pictures full screen on black, with Share, Copy and Image pane ([Chat](#chat)) | `chat/Lightbox.tsx` |
+| File viewer (pushed) | A file the chat names (a file card, a diff's header, a Files changed chip, Image pane), drawn by the desktop's own bodies over a viewer pane the Mac never sees, with Open on the Mac ([below](#the-file-viewer)) | `viewer/PhoneFileViewer.tsx` |
+| Subagent chat (pushed) | A subagent's chat from its Agent row, read only, under "Explore · subagent" and its status ([Chat](#chat)) | `chat/PhoneChatThreadScreen.tsx` |
 | Settings (pushed) | Hosts (a dot and a status line per host, Retry where it applies, a tap for the host's sheet; Scan a Mac's code, Paste a link), Notifications (push on or off, "When an agent finishes", each host's registration, Send a test), Terminal on this phone (the phone's text size, the key bar's Auto, Always or Never), More (All settings, Appearance, About). See [Settings](#settings) | `settings/` |
 | A host (sheet) | From a host's row in Settings: its status, address (Copy, without the token), kind, push state and Kelpi version; Remove (a second tap) for a host this phone added | `settings/PhoneHostDetailSheet.tsx` |
 | About (sheet) | Kelpi on this phone (the origin's version) and each host's | `settings/PhoneAboutSheet.tsx` |
 | Switcher (sheet) | From the session's pill ([below](#the-switcher)). The path (host › group › workspace, branch); Recent (the last five workspaces this phone opened, across hosts); This workspace (a chip per pane, this tab's first, then each other tab behind a chip naming it, and + for + Agent, + Terminal, + Tab, Services, Show layout); All workspaces, grouped exactly as the Workspaces root groups them (one shared component); a field that opens Search. A tab chip's long press (or any of its panes') opens the tab's actions | `switcher/PhoneSwitcherSheet.tsx`, `workspaces/PhoneWorkspaceList.tsx` |
-| Pane actions (sheet) | ⋯ in the header: Rename, New terminal, New tab, Services (origin), Take size control (when another client owns the size), Settings, Close pane | `PhoneShell.tsx`, `PhoneMenuSheet.tsx` |
+| Pane actions (sheet) | ⋯ in the header: Rename, New terminal, New tab, Services (origin), Take size control (when another client owns the size), Settings, Close pane; over Chat, Chat text size with A− and A+ | `PhoneShell.tsx`, `PhoneMenuSheet.tsx` |
+| Attach to… (sheet) | Photos shared from another app (Android), and the agent panes to attach them to ([Photos](#photos)) | `attach/PhoneShareSheet.tsx` |
 | Tab actions (sheet) | Rename tab, Duplicate tab, Move to workspace, Close tab (asks first when the tab holds agents, the desktop's close-tab gate). Every tab verb goes over the connection of the host on screen | `PhoneShell.tsx`, `PhoneMenuSheet.tsx`, `PhonePromptSheet.tsx` |
 | Search (full screen) | The field at the bottom, above the keyboard, the results stacked above it. Empty: Waiting, Recent, Hosts. A query: workspaces, panes, tabs and the phone's actions on every host that answers, the top result with a Go chip (below, Search) | `search/` |
 | New (sheet) | "What do you want to do?": Agent (a prompt, then where and with what; #454), Terminal, Workspace (below, New) | `create/` |
@@ -1004,8 +1008,10 @@ message carries their paths ahead of its words. The code is `phone/attach/`, wir
     the meta record.
   - Codex 0.172 shows `[Image #N]` too. Its rollout has the pictures twice: inline as
     `input_image` data URLs in the user `response_item`, and as `local_image` paths in the
-    `UserMessage` item, which is the one T1 reads. The transcript image route does not serve a
-    path (T4), so Chat draws Codex's prompt with broken picture tiles until it does.
+    `UserMessage` item, which is the one T1 reads. The transcript image route never serves a path
+    (T4), so the reader points each `local_image` at its picture in the `response_item`
+    (chat-transcripts.md §4), and Chat draws Codex's prompt with the photos, served from the
+    transcript as Claude's are. Codex stays in `ATTACH_AGENTS` for C4's device check.
   - Still for a device: an iPhone's picker handing over JPEG or HEIC, an image paste reaching the
     field in a Home Screen app, and both agents on the owner's real sessions.
 - **The lane step** `phone-chat-attach` picks a synthetic 4032 × 3024 photo, stored sideways with
@@ -1298,7 +1304,13 @@ the session uses them.
   have left. "Load earlier", "Loading earlier…" and "Start of the conversation" are one height,
   so asking moves nothing. The audit's `phone-chat-long` measures all of it page by page. Within one screen of the top it asks for the
   page before (`transcript-window` with `before`), says "Loading earlier…", and ends at "Start of
-  the conversation"; a page that failed offers itself again.
+  the conversation"; a page that failed offers itself again. When the dock under the list grows (a
+  photo's chips coming in, the draft taking another line), a reader at the end is held at the end,
+  and one further up keeps their place (`keep-place.ts` observes the list's own box too).
+- **Paging** asks the daemon for the wire's twenty turns a page (`CHAT_PAGE_TURNS`; items still
+  capped at 200), the first window two. Two at a time made a chat of short turns (a peer's
+  message is a turn of its own) one round trip per handful of rows. The audit's `phone-chat-perf`
+  records the costs under CDP CPU throttling 4x: a 5,200-item chat and a 100 MB transcript.
 - **The pending card over the tray** (§5.4). While the pane waits, its newest unanswered call (the
   window's `pending`, or the last call of the turn with no result: the file alone never says a
   call waits) is drawn last as the amber card: the diff for an Edit or Write, the command for a
@@ -1324,7 +1336,7 @@ the session uses them.
   browser can. A sideways swipe moves between the turn's pictures, a
   swipe down closes, a pinch or a double tap zooms and one finger pans a zoomed picture
   (`chat/lightbox-gestures.ts`). It is the stack's `lightbox` entry, so Back, ✕ and Escape close
-  it; it is let go when the session shows another pane. The arrow keys and hidden Previous and
+  it; it is let go when the session shows another pane or leaves Chat. The arrow keys and hidden Previous and
   Next buttons do what a swipe does; reduced motion turns off the easing.
 - **Copy last output** in Chat copies the agent's last reply, inside the tap.
 - **Find in Chat** (T8, `chat/find.ts`). Find… in ⋯ opens a Find bar under the chat, its field
@@ -1364,7 +1376,10 @@ the session uses them.
   Claude subagent opens too: the parent's file names its agent only in the result, so the row
   asks for the thread by its Agent call id (`toolu_…`), which the daemon resolves through the
   subagent's `agent-<id>.meta.json` (`toolUseId`) in the session's own `subagents` folder. An older
-  Codex child, which names its parent only in `source.subagent.thread_spawn`, is accepted too.
+  Codex child, which names its parent only in `source.subagent.thread_spawn`, is accepted too. A
+  subagent's pictures and files open the image viewer and [the file viewer](#the-file-viewer) over
+  its chat (named `host/pane#thread`, the file asked for with its `thread`), and Back from either
+  lands on the subagent's chat.
 - **Notices** (§5.2): centred, dim and small ("Context compacted · 182k to 31k tokens" with Show
   summary, "New conversation" between rules, "Stopped by you", a background task's line); an API
   error in red; a slash command as a chip; an away summary as a card titled "While you were away"
@@ -1397,10 +1412,6 @@ the session uses them.
   through T1's normaliser (`t1-claude`, `t1-codex`, kept as `chat/lab/t1-scenes.json` and checked
   against the normaliser by `chat/t1-scenes.test.ts`); `&chat-lab-live=1` replays the last turn a
   step a second.
-- **Paging** asks the daemon for the wire's twenty turns a page (`CHAT_PAGE_TURNS`; items still
-  capped at 200), the first window two. Two at a time made a chat of short turns (a peer's
-  message is a turn of its own) one round trip per handful of rows. The audit's `phone-chat-perf`
-  records the costs under CDP CPU throttling 4x: a 5,200-item chat and a 100 MB transcript.
 
 ### The file viewer
 
@@ -1413,7 +1424,8 @@ never sees.
   "Image pane". `PhoneChatView` holds what is open (its `files` prop is the host's
   `viewer/viewer-host.ts`; with none, as in the lab or on a host from before, the cards open
   nothing and "Image pane" is not offered) and the shell holds that it is open: the stack's
-  `viewer` entry, let go when the session shows another pane or leaves Chat.
+  `viewer` entry, naming the chat that opened it (the pane's, or a subagent's, whose `thread` the
+  request carries), let go when the session shows another pane or leaves Chat.
 - **The screen** (`viewer/PhoneFileViewer.tsx`), full screen over the session, its dock and the
   bottom bar:
   - the header: "‹ Chat" (Back), the file's name, and where it came from: its folder and what the
@@ -1686,8 +1698,8 @@ touch `PhoneShell.tsx`:
 | Anyone naming a pane | `naming.ts` | `phonePaneName(pane, home)` (`{ name, task }`), `phonePaneLine` ("Claude · Fix the flaky tests"), `phonePaneContext({ workspaceName, branch, hostName, hostCount })`, `agentTaskTitle` |
 | Anyone reading an agent's words | `agent-signals.ts` | `signalFor(key, agentStartedAt)`: the agent's last hook event in the pane's current turn (a Stop's `lastAssistantMessage`, a notification's type, title and body, an error's message) |
 | The dock | `session/PhoneDock.tsx` | `pane`, `hostKey`, `runtime` (the pane's host), `status` (its kit kind), `waitingKey`, `prompt` (read once per wait by the shell and shared with the header), `keyboardUp`, `softKeyboard` (any software keyboard up: the accessory row rides it), `viewMode`, `workspaceName`, `home`, `autoFocusComposer` with `onAutoFocusComposerDone`, `onComposerFocusChange`, `onKeys` (⌨ and the tray's Keys: raw mode), `raw` (the dock steps aside) |
-| The views | `session/session-view.ts`, `session/PhoneSessionAltView.tsx`, `nav.ts` | `sessionViewModes(pane)`, `sessionPlaces(pane)`, `chatAgentOf(pane)` and `sessionOffersText(pane)` say what a pane can be shown as (Terminal; Chat for an agent pane with a transcript; Text for a terminal pane); `usePhoneAgentPlace(pane)` is the remembered place (`kelpi.phone.agent-view`); the Text view is the stack's `text` entry (`PhoneView`'s `textPane`, `openText(pane)`, `closeText()`) and Chat's image viewer its `lightbox` entry (`lightboxPane`, `openLightbox(pane)`, `closeLightbox()`) and its file viewer its `viewer` entry (`viewerPane`, `openViewer(pane)`, `closeViewer()`); the alt view is drawn OVER the content box and gets `mode`, `pane`, `runtime`, `hostKey`, `workspaceID`, `onInputFocusChange`, `opening`, `onDone`, and for Chat `chat` (`PhoneChatView`'s props). Text keeps the terminal mounted and attached under it; Chat mounts none (C6) |
-| Chat | `chat/transport.ts`, `chat/PhoneChatView.tsx`, `chat/actions.tsx` | A `ChatTransport` (the shell's `chatTransport` seam, else `chatTransportFor(runtime)`); `ChatActions`' hooks for what later tasks open: `onOpenFile` and `onOpenImagePane` (filled by the file viewer when `files` is given), `onOpenSubagent` (T8) |
+| The views | `session/session-view.ts`, `session/PhoneSessionAltView.tsx`, `nav.ts` | `sessionViewModes(pane)`, `sessionPlaces(pane)`, `chatAgentOf(pane)` and `sessionOffersText(pane)` say what a pane can be shown as (Terminal; Chat for an agent pane with a transcript; Text for a terminal pane); `usePhoneAgentPlace(pane)` is the remembered place (`kelpi.phone.agent-view`); the Text view is the stack's `text` entry (`PhoneView`'s `textPane`, `openText(pane)`, `closeText()`) and Chat's image viewer its `lightbox` entry (`lightboxPane`, `openLightbox(pane)`, `closeLightbox()`) and its file viewer its `viewer` entry (`viewerPane`, `openViewer(pane)`, `closeViewer()`), each naming the chat that opened it (`host/pane`, or a subagent's `chatThreadKey(pane, thread)`), and a subagent's chat its `chat-thread` entry (`chatThread`, `openChatThread(pane, thread, item)`, `closeChatThreads()`); the alt view is drawn OVER the content box and gets `mode`, `pane`, `runtime`, `hostKey`, `workspaceID`, `onInputFocusChange`, `opening`, `onDone`, and for Chat `chat` (`PhoneChatView`'s props). Text keeps the terminal mounted and attached under it; Chat mounts none (C6) |
+| Chat | `chat/transport.ts`, `chat/PhoneChatView.tsx`, `chat/actions.tsx` | A `ChatTransport` (the shell's `chatTransport` seam, else `chatTransportFor(runtime)`); `ChatActions`' hooks for what the chat opens: `onOpenFile` and `onOpenImagePane` (filled by the file viewer when `files` is given), `onOpenSubagent` (the shell's, pushing `chat-thread`); `findRequest`, `selectRequest` and `textSize` for ⋯'s Find…, Select text and text size (T8). A subagent's chat is `chat/PhoneChatThreadScreen.tsx`, the same view with its `thread` and read only |
 | The file viewer | `viewer/viewer-host.ts`, `viewer/PhoneFileViewer.tsx`, `nav.ts` | A `ViewerHost` (`viewerHostFor(runtime)`: `transcript-file`, `viewer-seen`, `viewer-close`, and `open` for Open on the Mac), passed to the chat as `files`; the stack's `viewer` entry (`PhoneView`'s `viewerPane`, `openViewer(pane)`, `closeViewer()`), passed as `viewerOpen`, `onOpenViewer`, `onCloseViewer`. Test seams: `clients` (the content and csv clients), `seenEveryMs`, `copyText` |
 | Search and New | `openSearch`, `openNew` and `openCreate(intent)` in `PhoneShell.tsx` | One callback each, used by the bottom bar, the switcher's field and anything else that offers them; both open inside the tap (`flushSync`). `openCreate` takes a `PhoneCreateIntent` (`create/create-model.ts`): the kind, the workspace an agent starts in, the host a workspace is made on. Search's rows come back through `onPlace`, `onHost` and `onAction` (the shell runs the phone's verbs) |
 | Settings | `settings/PhoneSettings.tsx` | `fleet`, `attention`, `backLabel`, `onBack`, the host verbs (`onRetryHost`, `onRemoveHost`, `onScanHost`, `onPasteHost`), `hostURLs`, `push` (the device state, each host's registration, `onEnable`, `onDisable`, `onTest`), `sheet` with `onOpenSheet` and `onCloseSheet` for its own two sheets, `onAllSettings`, `onAppearance` |
@@ -1748,18 +1760,32 @@ touch `PhoneShell.tsx`:
   assembly, `App.phone-chat.test.tsx`: the default place, the toggle and its memory, C6 (no
   `attach-pane` or `resize-pane` while Chat shows, attach on Terminal, detach back in Chat, none
   under a Text view over Chat), raw keys through Terminal, Watch in Terminal, the image viewer as a
-  history entry, the dock's bubble and a failed send, Copy last output and a pane switch.
+  history entry, the dock's bubble and a failed send, Copy last output and a pane switch. Wave 3
+  adds `PhoneChatView.t8.test.tsx` (subagent chats, Find in Chat, Select text, the text size),
+  `find.test.ts`, `plain-text.test.ts`, `text-size.test.ts`, `session/keyboard-proxy.test.tsx`
+  and `inbox/transcript-reply.test.ts` (C10); the file viewer's own ([The file
+  viewer](#the-file-viewer)); and the photos' `attach/*.test.ts` (preparation, the metadata strip,
+  uploads, the share target), `session/PhoneComposer.test.tsx`, `composer-send.test.ts` and
+  `composer-memory.test.ts` (the `+`, the chips, the send order, the draft), with
+  `pwa/manifest.test.ts` and `pwa/sw.test.ts` for the share target's manifest and worker.
 - Real browser: the UI audit's phone lane (`phone-shell`, `phone-view-toggle`, `phone-landing`,
-  `phone-keyboard-inset`, `phone-key-bar*`, and Chat's `phone-chat`, `phone-chat-tray` and
-  `phone-chat-long`, `scripts/ui-audit/lib/chat-steps.mjs`) and the phone halves of the plugin
+  `phone-keyboard-inset`, `phone-key-bar*`, and Chat's `phone-chat`, `phone-chat-tray`,
+  `phone-chat-attach`, `phone-chat-long`, `phone-chat-threads`, `phone-chat-perf` and
+  `phone-chat-files`, `scripts/ui-audit/lib/chat-steps.mjs`) and the phone halves of the plugin
   scenarios. The Chat steps write SYNTHETIC transcripts (T1's fixture builders) into the audit
   sandbox's own `~/.claude/projects/`, send the hooks through the sandbox CLI, and stand a raw
   second client in for the Mac: `phone-chat` drives C1, the header's title, the window, the
   thumbnail on the route, Show all, paging, a live append, the image viewer and Back, and C6 both
   ways (no attach in Chat, attach on Terminal, the Mac's grid back on the way back);
   `phone-chat-tray` the amber card above the real tray only while the pane waits on a permission
-  menu drawn on its screen; `phone-chat-long` a transcript of over 5,000 items paged to its start
-  with at most 1,000 rows mounted and the reader's row held through every page.
+  menu drawn on its screen; `phone-chat-attach` a synthetic photo picked into the composer,
+  uploaded, prepared (upright, no EXIF or GPS) and sent ([Photos](#photos)); `phone-chat-long` a
+  transcript of over 5,000 items paged to its start with at most 1,000 rows mounted and the
+  reader's row held through every page; `phone-chat-threads` a subagent's chat pushed and Back,
+  Find in Chat to a folded match, the text size, and C10's Finished card from the transcript;
+  `phone-chat-perf` the long session's costs under CPU throttling, written to
+  `phone-chat-perf.json`; `phone-chat-files` a file card's markdown viewer, Back both ways, and
+  the Mac told nothing ([The file viewer](#the-file-viewer)).
   `phoneShowLayout` (in `audit.mjs`) reaches the grid the way a person does, and `phoneToRoot` and
   `phoneRevealWorkspace` in `scripts/ui-audit/lib/workbench.mjs` take a scenario back to a root and
   bring a workspace's row on screen. The `phone-new-workspace` scenario drives New's Workspace and

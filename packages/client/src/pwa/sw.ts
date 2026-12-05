@@ -11,7 +11,9 @@
  * no retry, no branding and no way to tell a sleeping Mac from a revoked pairing. Everything
  * past that first paint needs the daemon, and this worker never pretends otherwise: there is no
  * offline mode, no queued command, no cached pane content. Second, since phone push: it shows
- * the notifications a host pushes while Kelpi is closed, and opens the pane on a tap.
+ * the notifications a host pushes while Kelpi is closed, and opens the pane on a tap. Third, since
+ * phase 2's attachments: it receives photos shared to Kelpi from another app (Android's share
+ * sheet), keeps them, and opens the app to ask which agent pane they go to (`share-target.ts`).
  *
  * The decision of what to do with a request is `sw-routing.ts`, two pure functions with their
  * own tests, because this file runs in a global vitest cannot mount. Read the guardrail there:
@@ -50,6 +52,7 @@ import {
     pushOpenRecord,
     type PushDisplay
 } from './push-payload';
+import { isShareTargetPost, receiveShare } from './share-target';
 import { SHELL_PATH, networkAnswer, rootPrecachePaths, routeRequest } from './sw-routing';
 import {
     PUSH_BADGE_PATH,
@@ -296,6 +299,12 @@ worker.addEventListener('notificationclick', (event) => {
 // ── fetch ───────────────────────────────────────────────────────────────────────────
 
 worker.addEventListener('fetch', (event) => {
+    // A share from another app (`share-target.ts`): answered here, before the routing, which
+    // passes every POST by.
+    if (isShareTargetPost({ method: event.request.method, url: event.request.url, origin: worker.location.origin })) {
+        event.respondWith(receiveShare(event.request, caches, worker.location.origin, Date.now(), Math.random()));
+        return;
+    }
     const route = routeRequest(
         {
             method: event.request.method,

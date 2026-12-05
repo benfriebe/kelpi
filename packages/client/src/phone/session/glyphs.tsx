@@ -9,7 +9,7 @@
 
 import type { ReactElement } from 'react';
 
-export type SessionGlyphName = 'send' | 'stop' | 'chevron-up' | 'chevron-down' | 'x' | 'search' | 'copy' | 'keyboard';
+export type SessionGlyphName = 'send' | 'stop' | 'chevron-up' | 'chevron-down' | 'x' | 'search' | 'copy' | 'keyboard' | 'plus' | 'check' | 'retry' | 'alert';
 
 const PATHS: Readonly<Record<SessionGlyphName, string>> = {
     send: 'M12 19V5M5 12l7-7 7 7',
@@ -20,7 +20,12 @@ const PATHS: Readonly<Record<SessionGlyphName, string>> = {
     search: 'M11 4a7 7 0 1 0 0 14a7 7 0 1 0 0-14M16.5 16.5L20 20',
     copy: 'M9 9h11v11H9zM5 15H4V4h11v1',
     // A keyboard: its body, two rows of keys and the space bar (device round 1's ⌨).
-    keyboard: 'M3 6h18v12H3zM6.5 9.5h1M10 9.5h1M13.5 9.5h1M17 9.5h.5M6.5 12.5h1M10 12.5h1M13.5 12.5h1M17 12.5h.5M8 15.5h8'
+    keyboard: 'M3 6h18v12H3zM6.5 9.5h1M10 9.5h1M13.5 9.5h1M17 9.5h.5M6.5 12.5h1M10 12.5h1M13.5 12.5h1M17 12.5h.5M8 15.5h8',
+    // Phase 2 attachments (CHAT-VIEW.md §5.5, mockup 07): the composer's +, and a chip's states.
+    plus: 'M12 5v14M5 12h14',
+    check: 'M5 12.5l4.5 4.5L19 7',
+    retry: 'M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7',
+    alert: 'M12 4l9 16H3zM12 10v4M12 17h.01'
 };
 
 export function SessionGlyph(props: {

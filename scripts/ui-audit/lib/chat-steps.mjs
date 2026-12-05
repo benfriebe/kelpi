@@ -1,8 +1,8 @@
 /**
  * The phone lane's Chat steps (phone UI phase 2, CHAT-VIEW.md §5 and §6, wave 2 integration):
- * `phone-chat`, `phone-chat-tray`, `phone-chat-long`, T8's `phone-chat-threads` and
- * `phone-chat-perf`, and T6's `phone-chat-files`, built by `buildFlows` (`audit.mjs`) from
- * here so the 2 MB harness grows by one import.
+ * `phone-chat`, `phone-chat-tray`, T7's `phone-chat-attach`, `phone-chat-long`, T8's
+ * `phone-chat-threads` and `phone-chat-perf`, and T6's `phone-chat-files`, built by `buildFlows`
+ * (`audit.mjs`) from here so the 2 MB harness grows by one import.
  *
  * Every step drives the REAL daemon and the real phone shell in the audit's own window, emulated
  * at 390x844 as the other phone steps are:
@@ -23,7 +23,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-import { claudeTranscriptFile, countItems, loadChatFixtures, openMacClient, permissionMenuScript } from './chat-audit.mjs';
+import { claudeTranscriptFile, countItems, jpegMarkers, lineReaderScript, loadAttachWriter, loadChatFixtures, openMacClient, permissionMenuScript } from './chat-audit.mjs';
 import { WS_PROTOCOL_VERSION } from './stack.mjs';
 
 /** The Mac's grid in every step: wider and taller than any phone. */
@@ -828,6 +828,228 @@ export function chatFlows(ctx, helpers) {
                     recorder.artifact('phone-chat-tray-folds.json', JSON.stringify({ size, trayWorked, shortOpen, shortClose }, null, 2));
                 } finally {
                     await cli.run(['pane', 'send-key', '--target', paneID, 'ctrl-c']).catch(() => {});
+                    await release(view, recorder, held);
+                }
+            }
+        },
+
+        /**
+         * Photos from the composer (§5.5): a synthetic phone photo, picked, prepared on the phone,
+         * uploaded to the host, and sent as `<path> <text>`.
+         */
+        {
+            id: 'phone-chat-attach',
+            expect:
+                'On a Claude pane in Chat the composer has a + that opens the system photo picker (a file input taking image/*, several at once). A SYNTHETIC 4032 x 3024 phone photo, stored sideways with EXIF orientation 6, a camera maker and a GPS position, is picked into it: a chip appears and reaches ✓ (uploaded) through `paste-image` with `type: false`, the hint under the field says the photos went to the host and the agent gets their paths, nothing has been typed into the pane yet, and the chat (long enough to scroll) is still at its end with the taller dock under it. On Send the pane receives exactly "<path> <text>" (the path the host minted under its temp folder, then the words) and Enter; Chat shows the sent bubble with the photo\'s thumbnail at once; the chip and the draft\'s record of it are gone. The file the host wrote is a JPEG of 1176 x 1568 (upright, 1568 on its long edge), its stored top-left corner turned to the top right, with no EXIF, no GPS, no maker and no APP segment but JFIF, mode 0600.',
+            async run(recorder) {
+                const view = viewOf();
+                const fixtures = await loadChatFixtures(sandbox.root, repoRoot);
+                const writer = await loadAttachWriter(sandbox.root, repoRoot);
+                const held = await provision(view, 'phone-chat-attach');
+                const { paneID } = held;
+                const remembered = await view.eval(
+                    `JSON.stringify({ composer: localStorage.getItem('kelpi.phone.composer'), last: localStorage.getItem('kelpi.phone.last-agent-pane') })`
+                );
+                const logFile = path.join(sandbox.root, `chat-attach-line-${paneID.slice(0, 8)}.log`);
+                const scriptFile = path.join(sandbox.root, 'chat-attach-line.mjs');
+                const photoFile = path.join(sandbox.root, 'chat-attach-gate.jpg');
+                const words = 'Which way does this gate open?';
+                const make = 'Synthetic Camera Co';
+                let uploaded = null;
+                try {
+                    fs.writeFileSync(scriptFile, lineReaderScript());
+                    const sessionID = '5c4b3a29-1807-4f6e-9d5c-4b3a29180716';
+                    const cwd = '/work/paddock-map';
+                    const c = new fixtures.ClaudeTranscriptBuilder({ seed: 'audit-attach', sessionId: sessionID, cwd });
+                    c.title('Map the north block');
+                    // Enough turns that the list scrolls, so holding its end means something.
+                    for (const paddock of ['North', 'Creek', 'Hill', 'Gate', 'Ridge', 'Flat']) {
+                        c.prompt(`Draw the ${paddock} paddock's fence line on the map.`);
+                        c.reply([{ type: 'text', text: `Drew the ${paddock} fence line from the survey points, and labelled its two gates on the shared fences.` }]);
+                        c.turnDuration(30_000, 2);
+                    }
+                    c.prompt("Add the gates to the map. I'll send photos.");
+                    c.reply([{ type: 'text', text: 'Ready. Send a photo of each gate and I will place it.' }]);
+                    c.turnDuration(65_000, 4);
+                    await startSession(recorder, paneID, sessionID, cwd, c.lines);
+
+                    // The pane stands in for the agent's input line: it reads one line, as typed.
+                    await cli.ok(['pane', 'send', '--target', paneID, `clear; ${process.execPath} ${scriptFile} ${logFile}`]);
+                    const reading = await (async () => {
+                        for (let i = 0; i < 60; i += 1) {
+                            if (fs.existsSync(logFile) && fs.readFileSync(logFile, 'utf8').includes('READY')) return true;
+                            await sleep(100);
+                        }
+                        return false;
+                    })();
+                    recorder.check("the pane's line reader is running, waiting for one line", reading);
+
+                    await openPhoneOn(view, paneID);
+                    const offered = JSON.parse(
+                        String(
+                            await view.eval(`(() => {
+                                const input = document.querySelector('[data-testid="phone-composer-file"]');
+                                return JSON.stringify({
+                                    plus: document.querySelector('[data-testid="phone-composer-attach"]')?.getAttribute('aria-label') ?? null,
+                                    type: input?.type ?? null, accept: input?.accept ?? null, multiple: input?.multiple ?? null
+                                });
+                            })()`)
+                        )
+                    );
+                    recorder.check(
+                        "the composer over Chat offers + for photos: the system's picker, images, several at once",
+                        offered.plus === 'Attach photos' && offered.type === 'file' && offered.accept === 'image/*' && offered.multiple === true,
+                        JSON.stringify(offered)
+                    );
+
+                    // A synthetic phone photo: drawn in the page, stored sideways, with what a camera adds.
+                    const drawn = String(
+                        await view.eval(`(async () => {
+                            const canvas = document.createElement('canvas');
+                            canvas.width = 4032;
+                            canvas.height = 3024;
+                            const g = canvas.getContext('2d');
+                            const sky = g.createLinearGradient(0, 0, 0, 3024);
+                            sky.addColorStop(0, '#8fb6d9'); sky.addColorStop(0.55, '#d7e4ec'); sky.addColorStop(0.56, '#7f9d55'); sky.addColorStop(1, '#5d7a3a');
+                            g.fillStyle = sky; g.fillRect(0, 0, 4032, 3024);
+                            g.fillStyle = '#6b5236'; g.fillRect(800, 1300, 160, 1300); g.fillRect(3070, 1300, 160, 1300);
+                            g.strokeStyle = '#c9cdd0'; g.lineWidth = 90;
+                            for (const y of [1500, 1800, 2100, 2400]) { g.beginPath(); g.moveTo(960, y); g.lineTo(3070, y); g.stroke(); }
+                            // The stored top-left corner, to see where it is turned to.
+                            g.fillStyle = '#e0201c'; g.fillRect(0, 0, 600, 600);
+                            const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.9));
+                            const bytes = new Uint8Array(await blob.arrayBuffer());
+                            let binary = '';
+                            for (let at = 0; at < bytes.length; at += 0x8000) binary += String.fromCharCode(...bytes.subarray(at, at + 0x8000));
+                            return btoa(binary);
+                        })()`, { timeoutMs: 60_000 })
+                    );
+                    const photo = writer.insertExif(new Uint8Array(Buffer.from(drawn, 'base64')), { orientation: 6, gps: { latitude: -43.5321, longitude: 172.6362 }, make });
+                    fs.writeFileSync(photoFile, photo);
+                    const source = jpegMarkers(Buffer.from(photo));
+                    recorder.check(
+                        'the synthetic photo carries what a phone writes: EXIF with orientation 6, a maker and a GPS position, at 4032 x 3024',
+                        writer.readJpegOrientation(photo) === 6 && writer.jpegMetadata(photo).gps === true && Buffer.from(photo).includes(make) && source?.frame?.width === 4032 && source?.frame?.height === 3024,
+                        JSON.stringify({ orientation: writer.readJpegOrientation(photo), gps: writer.jpegMetadata(photo).gps, frame: source?.frame, bytes: photo.length })
+                    );
+
+                    // Picked, as the system picker hands a file to the input.
+                    const { root } = await view.send('DOM.getDocument', { depth: 0 });
+                    const { nodeId } = await view.send('DOM.querySelector', { nodeId: root.nodeId, selector: '[data-testid="phone-composer-file"]' });
+                    await view.send('DOM.setFileInputFiles', { nodeId, files: [photoFile] });
+                    const done = await view
+                        .waitFor(`document.querySelector('[data-testid="phone-attach-chip"][data-state="uploaded"]') !== null`, { timeoutMs: 30_000, label: 'the chip to reach uploaded' })
+                        .then(() => true, () => false);
+                    const record = JSON.parse(String(await view.eval(`localStorage.getItem('kelpi.phone.composer') ?? '{}'`)))[`origin/${paneID}`] ?? null;
+                    uploaded = record?.attachments?.[0]?.path ?? null;
+                    const hint = String(await view.eval(`document.querySelector('[data-testid="phone-attach-hint"]')?.textContent ?? ''`));
+                    const typedEarly = fs.readFileSync(logFile, 'utf8').includes('LINE');
+                    recorder.note(`chip uploaded=${String(done)} path=${String(uploaded)} hint=${JSON.stringify(hint)} record=${JSON.stringify(record?.attachments?.map((entry) => ({ ...entry, thumb: `${String(entry.thumb.length)} chars` })))}`);
+                    await recorder.shot(view, 'phone-chat-attach-chip');
+                    recorder.check(
+                        "the photo's chip reaches ✓: the host wrote it under its own temp folder and said where, and the draft keeps the path and a small thumbnail",
+                        done && typeof uploaded === 'string' && /kelpi-clipboard-images\/phone-[0-9a-f-]+\.jpg$/.test(uploaded) && typeof record?.attachments?.[0]?.thumb === 'string' && record.attachments[0].thumb.startsWith('data:image/jpeg;base64,') && record.attachments[0].thumb.length <= 20_000,
+                        `done=${String(done)} path=${String(uploaded)}`
+                    );
+                    recorder.check('the hint says where the photo went and that the agent gets the path', /^Sent to .+ · Claude gets the paths$/.test(hint), hint);
+                    recorder.check('nothing reached the pane before Send', !typedEarly);
+                    const gap = JSON.parse(
+                        String(
+                            await view.eval(
+                                `(() => { const list = document.querySelector('[data-testid="phone-chat-list"]'); return JSON.stringify(list === null ? null : { gap: Math.round(list.scrollHeight - list.scrollTop - list.clientHeight), scrolls: list.scrollHeight > list.clientHeight + 4 }); })()`
+                            )
+                        )
+                    );
+                    recorder.check(
+                        'the chat stays at its end as the chips row grows the dock under it: the last message is not left under the dock',
+                        gap !== null && gap.scrolls && gap.gap >= 0 && gap.gap <= 2,
+                        JSON.stringify(gap)
+                    );
+
+                    // ── what the host wrote: upright, 1568 on the long edge, no metadata ──
+                    const written = uploaded !== null && fs.existsSync(uploaded) ? fs.readFileSync(uploaded) : null;
+                    const markers = written === null ? null : jpegMarkers(written);
+                    const mode = written === null ? null : (fs.statSync(uploaded).mode & 0o777).toString(8);
+                    recorder.note(`written: ${JSON.stringify({ bytes: written?.length ?? null, mode, markers })}`);
+                    recorder.check(
+                        'the file on the host is a JPEG of 1176 x 1568: upright, and 1568 on its long edge',
+                        markers !== null && markers.frame?.width === 1176 && markers.frame?.height === 1568,
+                        JSON.stringify(markers?.frame ?? null)
+                    );
+                    recorder.check(
+                        'and it carries no EXIF, no GPS, no maker and no APP segment but JFIF: the location never left the phone',
+                        markers !== null &&
+                            markers.segments.every((segment) => !/^ffe[1-9a-f]$/.test(segment.marker) && segment.marker !== 'fffe') &&
+                            !markers.header.includes('Exif') &&
+                            !markers.header.includes(make) &&
+                            !markers.header.includes('GPS'),
+                        JSON.stringify(markers?.segments.map((segment) => `${segment.marker}:${segment.head}`) ?? null)
+                    );
+                    recorder.check('the host wrote it for its owner only (mode 0600)', mode === '600', String(mode));
+                    const corners = written === null ? null : JSON.parse(
+                        String(
+                            await view.eval(`(async () => {
+                                const image = new Image();
+                                image.src = 'data:image/jpeg;base64,${written.toString('base64')}';
+                                await image.decode();
+                                const canvas = document.createElement('canvas');
+                                canvas.width = image.naturalWidth; canvas.height = image.naturalHeight;
+                                const g = canvas.getContext('2d');
+                                g.drawImage(image, 0, 0);
+                                const at = (x, y) => Array.from(g.getImageData(x, y, 1, 1).data.slice(0, 3));
+                                const w = canvas.width, h = canvas.height;
+                                return JSON.stringify({ topRight: at(w - 60, 60), topLeft: at(60, 60), bottomRight: at(w - 60, h - 60) });
+                            })()`, { timeoutMs: 30_000 })
+                        )
+                    );
+                    const red = (rgb) => rgb !== undefined && rgb[0] > 180 && rgb[1] < 90 && rgb[2] < 90;
+                    recorder.check(
+                        "the photo was turned by its orientation before the EXIF went: the stored top-left corner is now the top right",
+                        corners !== null && red(corners.topRight) && !red(corners.topLeft) && !red(corners.bottomRight),
+                        JSON.stringify(corners)
+                    );
+
+                    // ── Send: the path, then the words, then Enter ──
+                    await view.tap('[data-testid="phone-composer-field"]');
+                    await view.insertText(words);
+                    await view.waitFor(`document.querySelector('[data-testid="phone-composer-send"]')?.disabled === false`, { timeoutMs: 5_000, label: 'Send to be ready' }).catch(() => {});
+                    await view.tap('[data-testid="phone-composer-send"]');
+                    const bubble = await view
+                        .waitFor(`document.querySelector('[data-chat-part="sending"][data-photos="1"] [data-chat-part="sending-photo"] img') !== null`, { timeoutMs: 5_000, label: 'the sent bubble with its photo' })
+                        .then(() => true, () => false);
+                    await recorder.shot(view, 'phone-chat-attach-sent');
+                    recorder.check("Chat shows the sent message at once as a bubble with the photo's thumbnail over the words", bubble);
+                    const line = await (async () => {
+                        for (let i = 0; i < 120; i += 1) {
+                            const text = fs.readFileSync(logFile, 'utf8');
+                            const match = /LINE (.*)/.exec(text);
+                            if (match !== null) return JSON.parse(match[1]);
+                            await sleep(100);
+                        }
+                        return null;
+                    })();
+                    recorder.note(`the pane received: ${JSON.stringify(line)}`);
+                    recorder.check('the pane receives "<path> <text>" and Enter: the photo\'s path on the host, then the words', line !== null && uploaded !== null && line === `${uploaded} ${words}`, JSON.stringify(line));
+                    const after = JSON.parse(
+                        String(
+                            await view.eval(`JSON.stringify({ chips: document.querySelectorAll('[data-testid="phone-attach-chip"]').length, record: (JSON.parse(localStorage.getItem('kelpi.phone.composer') ?? '{}')['origin/${paneID}'] ?? null) })`)
+                        )
+                    );
+                    recorder.check(
+                        'after the send the chip is gone, and so is the draft\'s record of the photo',
+                        after.chips === 0 && (after.record === null || ((after.record.attachments ?? []).length === 0 && (after.record.sendingAttachments ?? []).length === 0)),
+                        JSON.stringify({ chips: after.chips, attachments: after.record?.attachments?.length ?? 0, sending: after.record?.sendingAttachments?.length ?? 0 })
+                    );
+                } finally {
+                    await cli.run(['pane', 'send-key', '--target', paneID, 'ctrl-c']).catch(() => {});
+                    // The photo the step made and the one the host wrote for it; nothing else.
+                    for (const file of [photoFile, uploaded]) if (typeof file === 'string') fs.rmSync(file, { force: true });
+                    const was = JSON.parse(String(remembered));
+                    await view
+                        .eval(
+                            `(() => { const put = (key, value) => value === null ? localStorage.removeItem(key) : localStorage.setItem(key, value); put('kelpi.phone.composer', ${JSON.stringify(was.composer)}); put('kelpi.phone.last-agent-pane', ${JSON.stringify(was.last)}); return 'ok'; })()`
+                        )
+                        .catch(() => {});
                     await release(view, recorder, held);
                 }
             }

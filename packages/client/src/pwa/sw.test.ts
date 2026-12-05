@@ -70,6 +70,21 @@ describe('the worker, as source', () => {
         expect(handler).not.toMatch(/return;/);
     });
 
+    /**
+     * Phase 2 (CHAT-VIEW.md §5.5): a share from another app is a POST the routing would pass by, so
+     * the fetch handler takes it first and hands it to `share-target.ts` `receiveShare` (tested
+     * end to end in `phone/attach/share.test.ts`) with the worker's own cache storage and origin.
+     */
+    it('takes a share before the routing, and nothing else before it', () => {
+        const handler = source.slice(source.indexOf("addEventListener('fetch'"), source.indexOf('async function shellResponse'));
+        const share = handler.indexOf('if (isShareTargetPost({ method: event.request.method, url: event.request.url, origin: worker.location.origin })) {');
+        const respond = handler.indexOf('event.respondWith(receiveShare(event.request, caches, worker.location.origin, Date.now(), Math.random()));');
+        const route = handler.indexOf('const route = routeRequest(');
+        expect(share).toBeGreaterThan(0);
+        expect(respond).toBeGreaterThan(share);
+        expect(route).toBeGreaterThan(respond);
+    });
+
     /** The bypass rule is a `return` with no `respondWith`, not a fetch-and-return. */
     it('lets a bypassed request leave the worker untouched', () => {
         expect(source).toMatch(/if \(route === 'bypass'\) return;/);

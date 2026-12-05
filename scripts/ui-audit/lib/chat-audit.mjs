@@ -1,6 +1,7 @@
 /**
- * What the phone lane's Chat steps (`phone-chat`, `phone-chat-tray`, `phone-chat-long`, `phone-chat-files`) need
- * beyond the audit's own helpers: SYNTHETIC transcripts in the sandbox's own config dir, and a
+ * What the phone lane's Chat steps (`phone-chat`, `phone-chat-tray`, `phone-chat-attach`,
+ * `phone-chat-long`, `phone-chat-threads`, `phone-chat-perf`, `phone-chat-files`) need beyond the
+ * audit's own helpers: SYNTHETIC transcripts in the sandbox's own config dir, and a
  * second client that stands in for the Mac.
  *
  *   - `loadChatFixtures` bundles T1's fixture builders (`@kelpi/core/transcript/fixtures`) and the
@@ -178,6 +179,83 @@ process.stdin.once('data', (chunk) => {
   fs.appendFileSync(log, 'ANSWER ' + JSON.stringify(chunk.toString('utf8')) + '\\n');
   process.stdin.setRawMode?.(false);
   process.stdout.write('\\r\\n');
+  process.exit(0);
+});
+`;
+}
+
+// ── phone-chat-attach (CHAT-VIEW.md §5.5) ─────────────────────────────────────────────
+
+/**
+ * The client's own JPEG writer (`phone/attach/jpeg.ts`), bundled like the fixtures, so the step
+ * can give a SYNTHETIC photo what a phone camera writes: an orientation, a maker and a GPS
+ * position. Only for making the photo; what the Mac receives is read with `jpegMarkers` below,
+ * which shares no code with the strip it checks.
+ */
+export async function loadAttachWriter(outDir, repoRoot) {
+    const outfile = path.join(outDir, 'chat-audit-attach.mjs');
+    if (!fs.existsSync(outfile)) {
+        const daemonRequire = createRequire(path.join(repoRoot, 'packages/daemon/package.json'));
+        const { build } = daemonRequire('esbuild');
+        await build({
+            entryPoints: [path.join(repoRoot, 'packages/client/src/phone/attach/jpeg.ts')],
+            absWorkingDir: repoRoot,
+            bundle: true,
+            platform: 'node',
+            format: 'esm',
+            target: 'node22',
+            outfile,
+            logLevel: 'warning'
+        });
+    }
+    return import(pathToFileURL(outfile).href);
+}
+
+/**
+ * Every marker segment of a JPEG up to its scan, read independently of the client: the marker,
+ * the first bytes of its payload as text, the frame's size from its SOF, and where the scan's
+ * data starts (`header` is every byte before it, where metadata could be; the scan itself is
+ * compressed pixels, in which any short string can turn up by chance). `null` for bytes that are
+ * not a walkable JPEG.
+ */
+export function jpegMarkers(bytes) {
+    if (bytes.length < 4 || bytes[0] !== 0xff || bytes[1] !== 0xd8) return null;
+    const segments = [];
+    let frame = null;
+    let at = 2;
+    while (at + 4 <= bytes.length) {
+        if (bytes[at] !== 0xff) return null;
+        while (bytes[at + 1] === 0xff) at += 1;
+        const marker = bytes[at + 1];
+        if (marker === 0xd9) break;
+        if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) {
+            at += 2;
+            continue;
+        }
+        const length = bytes.readUInt16BE(at + 2);
+        const payload = bytes.subarray(at + 4, at + 2 + length);
+        segments.push({ marker: `ff${marker.toString(16)}`, head: payload.subarray(0, 14).toString('latin1').replace(/[^\x20-\x7e]/g, '.') });
+        if (marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc) frame = { height: payload.readUInt16BE(1), width: payload.readUInt16BE(3) };
+        at += 2 + length;
+        if (marker === 0xda) break;
+    }
+    return { segments, frame, header: bytes.subarray(0, at) };
+}
+
+/**
+ * A stand-in for an agent's input line: the step types it into the pane, it waits for one line
+ * (the composer's paste, then its Enter), writes that line to `log` as JSON, and exits. What it
+ * gets is exactly what an agent that does not attach images would read: `<path> <text>`.
+ */
+export function lineReaderScript() {
+    return `import fs from 'node:fs';
+import readline from 'node:readline';
+const log = process.argv[2];
+fs.writeFileSync(log, 'READY\\n');
+const lines = readline.createInterface({ input: process.stdin });
+lines.once('line', (line) => {
+  fs.appendFileSync(log, 'LINE ' + JSON.stringify(line) + '\\n');
+  lines.close();
   process.exit(0);
 });
 `;

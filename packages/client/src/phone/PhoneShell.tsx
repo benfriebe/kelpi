@@ -88,6 +88,8 @@ import {
     type PhoneKeyBarShow,
     type TerminalRendererFactory
 } from '../terminal';
+import { PhoneShareSheet } from './attach/PhoneShareSheet';
+import { usePhoneShare } from './attach/use-share';
 import { noteWaiting, usePhoneAttention, waitingSince, type PhoneAttentionItem } from './attention';
 import { usePhoneAppBadge } from './badge';
 import { lastReply } from './chat/feed';
@@ -125,6 +127,7 @@ import { sendPushTests, turnPushOff, unregisterPushHost, useHostsDocumentVisibil
 import type { QrCamera } from './qr-camera';
 import type { PhoneComposerSending } from './session/PhoneComposer';
 import { PhoneDock } from './session/PhoneDock';
+import { attachableAgent, composerAgent } from './session/composer-send';
 import { KeyboardProxyField, useKeyboardProxy } from './session/keyboard-proxy';
 import { PhoneKeyboardSpacer } from './session/PhoneKeyboardSpacer';
 import {
@@ -259,6 +262,7 @@ type Sheet =
     | 'rename-tab'
     | 'move-tab'
     | 'services'
+    | 'attach-to'
     | (typeof PHONE_SETTINGS_SHEETS)[number];
 
 const SHEETS: ReadonlySet<string> = new Set<Sheet>([
@@ -273,6 +277,7 @@ const SHEETS: ReadonlySet<string> = new Set<Sheet>([
     'rename-tab',
     'move-tab',
     'services',
+    'attach-to',
     ...PHONE_SETTINGS_SHEETS
 ]);
 
@@ -1060,6 +1065,20 @@ export function PhoneShell(props: PhoneShellProps): ReactElement {
         },
         [hosts, onSelectWorkspace]
     );
+    /*
+     * Photos shared to Kelpi from another app (CHAT-VIEW.md §5.5, Android's share sheet): the
+     * service worker kept them, and "Attach to…" asks which agent pane they go to
+     * (`attach/use-share.ts`). The agent pane on screen is noted as the last one opened.
+     */
+    const share = usePhoneShare({
+        fleet,
+        hosts,
+        ready: props.ready,
+        shownAgentPane: inSession && view.mode === 'pane' && shownPane !== null && shownPane.type === 'shell' && attachableAgent(composerAgent(shownPane.agentKind)) ? placePaneKey : null,
+        openSheet: () => openSheet('attach-to'),
+        closeSheet,
+        openPane
+    });
     /**
      * An Inbox item's pane. `{ autoFocusComposer: true }` (the Finished card's "Reply to Claude", a
      * "No, tell Claude…") opens the session with its composer focused, through `openPane` above.
@@ -1506,7 +1525,7 @@ export function PhoneShell(props: PhoneShellProps): ReactElement {
     const onSendStart = useCallback(
         (send: PhoneComposerSending): void => {
             if (!chatOn || shownPaneKey === null) return;
-            chatSendIDs.current.set(send.id, { pane: shownPaneKey, bubble: beginChatSend(shownPaneKey, send.text) });
+            chatSendIDs.current.set(send.id, { pane: shownPaneKey, bubble: beginChatSend(shownPaneKey, send.text, send.photos) });
         },
         [chatOn, shownPaneKey]
     );
@@ -1898,6 +1917,7 @@ export function PhoneShell(props: PhoneShellProps): ReactElement {
                     onSendStart={onSendStart}
                     onSendSettled={onSendSettled}
                     onTrayCover={setTrayCover}
+                    hostName={onScreenHost?.name}
                 />
             ) : null}
             {/* Under a keyboard that shrinks the window (the terminal's in raw mode included), or
@@ -2078,6 +2098,16 @@ export function PhoneShell(props: PhoneShellProps): ReactElement {
                     onClose={closeSheet}
                 />
             )}
+            <PhoneShareSheet
+                open={sheet === 'attach-to'}
+                photos={share.photos}
+                targets={share.targets}
+                looking={share.looking}
+                failed={share.failed}
+                hostCount={share.hostCount}
+                onPick={share.onPick}
+                onClose={share.onClose}
+            />
             {sheet === 'search' ? (
                 <PhoneSearchSheet
                     fleet={fleet}

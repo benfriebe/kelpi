@@ -1537,14 +1537,17 @@ export class CommandClient {
      * filesystem to write to at all).
      */
     pasteImage(
-        input: { paneID: string; data: string; mime?: string },
+        input: { paneID: string; data: string; mime?: string; type?: boolean },
         options?: SendOptions
     ): Promise<CommandReply> {
         return this.raw(
             wirePayload('paste-image', {
                 pane_id: input.paneID,
                 data: input.data,
-                mime: input.mime ?? 'image/png'
+                mime: input.mime ?? 'image/png',
+                // Phase 2 (CHAT-VIEW.md §3.5): `false` writes the file and answers its path without
+                // typing it, so the phone's composer decides when the path goes in.
+                ...(input.type === undefined ? {} : { type: input.type })
             }),
             options ?? {}
         );

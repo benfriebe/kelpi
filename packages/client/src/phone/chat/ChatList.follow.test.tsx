@@ -16,7 +16,9 @@ import { LIST_PAD_PX } from './keep-place';
 import { earlierFoldKey, workedFoldKey } from './layout';
 
 const ROW_PX = 100;
-const VIEW_PX = 600;
+/** The scroller's height: 600 px, less when a test grows the dock under it. */
+const VIEW_DEFAULT_PX = 600;
+let VIEW_PX = VIEW_DEFAULT_PX;
 const LIST = 'phone-chat-list';
 
 const positions = new WeakMap<Element, number>();
@@ -74,6 +76,7 @@ function footOf(scroller: Element): number {
 }
 
 beforeEach(() => {
+    VIEW_PX = VIEW_DEFAULT_PX;
     patch(HTMLElement.prototype, 'scrollTop', {
         get(this: HTMLElement) {
             if (!isScroller(this)) return 0;
@@ -259,6 +262,11 @@ function fakeResizeObserver() {
         report(): void {
             const entries = [...observed].map((target) => ({ target, borderBoxSize: [{ blockSize: heightOf(target), inlineSize: 393 }], contentRect: { height: heightOf(target) } }));
             act(() => callback?.(entries as unknown as ResizeObserverEntry[], {} as ResizeObserver));
+        },
+        /** Only this element changed size, as a browser reports it, and only if it is observed. */
+        reportOnly(target: Element, height: number): void {
+            if (!observed.has(target)) return;
+            act(() => callback?.([{ target, borderBoxSize: [{ blockSize: height, inlineSize: 393 }], contentRect: { height } }] as unknown as ResizeObserverEntry[], {} as ResizeObserver));
         }
     };
 }
@@ -306,6 +314,33 @@ function workedConversation(earlier: number, steps: number): Conversation {
 }
 
 const turnOf = (c: Conversation, index: number): string => c.items.filter((item) => item.kind === 'prompt')[index]?.turn ?? '';
+
+describe('the list cut from below: the dock under it grew (§5.5, a photo\'s chips)', () => {
+    it('holds a reader at the end at the end, so the last message is not left under the dock', () => {
+        const observer = fakeResizeObserver();
+        const { scroller } = list({ items: turns(10) });
+        observer.report();
+        expect(scroller.scrollTop).toBe(maxScroll(scroller));
+        // The chips row and its hint: the list is 90 px shorter, and nothing in it changed.
+        VIEW_PX = VIEW_DEFAULT_PX - 90;
+        observer.reportOnly(scroller, VIEW_PX);
+        expect(scroller.scrollTop).toBe(maxScroll(scroller));
+        // And back when the photos are sent.
+        VIEW_PX = VIEW_DEFAULT_PX;
+        observer.reportOnly(scroller, VIEW_PX);
+        expect(scroller.scrollTop).toBe(maxScroll(scroller));
+    });
+
+    it('leaves a reader further up where they were: a box cut from below moves nothing they see', () => {
+        const observer = fakeResizeObserver();
+        const { scroller } = list({ items: turns(10) });
+        observer.report();
+        readerScrollsTo(scroller, 300);
+        VIEW_PX = VIEW_DEFAULT_PX - 90;
+        observer.reportOnly(scroller, VIEW_PX);
+        expect(scroller.scrollTop).toBe(300);
+    });
+});
 
 describe('a fold the person taps stays under the finger, opening and closing (§5.3)', () => {
     it('the newest turn\'s Worked fold: its hidden steps open above it, each once, and it does not move', () => {

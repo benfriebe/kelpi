@@ -20,9 +20,28 @@
  * Splitting them also makes the failure honest: a paste the host refused typed nothing, and the
  * text goes back in the field; a paste that went in but whose Enter failed is in the pane's input,
  * unsent, and the composer says so and offers Enter rather than typing it a second time.
+ *
+ * PHOTOS (phase 2, CHAT-VIEW.md §5.5). A message with photos is each photo's path on the host,
+ * then the text, then Enter: `<path> <path> <text>`. Each path is its own paste, shell-escaped,
+ * 30 ms apart, because Claude Code (read from the installed 2.1.337 binary, and seen in a sandbox)
+ * turns a paste into an image attachment only when the paste is image paths and nothing else: it
+ * trims the paste, takes the quotes and backslashes off, and reads a path that ends in `.png`,
+ * `.jpg`, `.jpeg`, `.gif` or `.webp`; a paste with words in it stays text. The space between pieces
+ * leads the NEXT paste rather than trailing a path: Claude drops whatever else was in a path's
+ * paste, so a trailing space would leave its prompt reading `[Image #1]Which way…`, where a leading
+ * one gives `[Image #1] Which way…`. Codex 0.172 attaches a pasted image path the same way
+ * (`attach_image`, shown as `[Image #1]`). An agent that does not attach it gets the path as text
+ * and can read the file; a shell gets `<path> <text>`.
+ *
+ * Claude reads the file asynchronously, and an Enter that arrives before the read has finished
+ * submits the message without the image (the picture then lands in the NEXT message). So after the
+ * paths the send waits for the agent to show them, `[Image #N]` placeholders appearing on the
+ * pane's screen (`settleAttachments`), at most `ATTACH_SETTLE_MAX_MS`, and only then pastes the text
+ * and presses Enter. Codex attaches synchronously, so its wait ends on the first look.
  */
 
 import { isOkReply, replyError, type CommandReply } from '../../connection';
+import { shellEscapePath } from '../../app/open-file';
 
 export type ComposerAgent = 'claude' | 'codex' | null;
 export type ComposerPaneStatus = 'idle' | 'running' | 'waitingForInput';
@@ -35,6 +54,46 @@ export const STEER_WAIT_MS = 1500;
  * host so close that the round trip is under a millisecond.
  */
 export const ENTER_DELAY_MS = 30;
+
+/** How long the send waits for the agent to show a message's photos as attachments. */
+export const ATTACH_SETTLE_MAX_MS = 2500;
+
+/**
+ * The agents whose composer offers photos (§5.5: agent panes, never a shell). C4 ships Codex's
+ * attachments once a device check has shown the picture arrives (CHAT-VIEW.md §8); Codex 0.172
+ * attaches a pasted image path as Claude Code does, so both are on for that check, and taking
+ * `'codex'` out of this list is the whole of turning it off.
+ */
+export const ATTACH_AGENTS: readonly ComposerAgent[] = ['claude', 'codex'];
+
+export function attachableAgent(agent: ComposerAgent): boolean {
+    return agent !== null && ATTACH_AGENTS.includes(agent);
+}
+
+/**
+ * The attachments an agent's input shows on its screen: Claude Code and Codex both draw a pasted
+ * image as `[Image #N]`.
+ */
+export function countImagePlaceholders(screen: string): number {
+    return (screen.match(/\[Image #\d+\]/g) ?? []).length;
+}
+
+/** One photo's paste: its path on the host, shell-escaped, after the space that separates it from the one before. */
+export function attachmentPaste(path: string, index: number): string {
+    return `${index === 0 ? '' : ' '}${shellEscapePath(path)}`;
+}
+
+/** The pastes of a message, in order: each path, then the words after a space. */
+export function messagePieces(text: string, paths: readonly string[]): string[] {
+    const pieces = paths.map((path, index) => attachmentPaste(path, index));
+    if (text !== '') pieces.push(paths.length === 0 ? text : ` ${text}`);
+    return pieces;
+}
+
+/** What the pane receives for a message, before its Enter: `<path> <path> <text>`. */
+export function messageWithAttachments(text: string, paths: readonly string[]): string {
+    return messagePieces(text, paths).join('');
+}
 
 /** The pane's agent, from the daemon's `agentKind` (anything unknown is treated as a shell). */
 export function composerAgent(kind: string | null | undefined): ComposerAgent {
@@ -69,9 +128,9 @@ export function stopKeyFor(agent: ComposerAgent): 'escape' | 'ctrl-c' {
  */
 export type ComposerLayout = 'send' | 'stop' | 'steer-or-queue';
 
-export function composerLayout(status: ComposerPaneStatus, text: string): ComposerLayout {
+export function composerLayout(status: ComposerPaneStatus, text: string, attachments = 0): ComposerLayout {
     if (status !== 'running') return 'send';
-    return text.trim() === '' ? 'stop' : 'steer-or-queue';
+    return text.trim() === '' && attachments === 0 ? 'stop' : 'steer-or-queue';
 }
 
 /**
@@ -99,6 +158,16 @@ export interface DeliveryPorts {
     waitUntilNotRunning(ms: number): Promise<boolean>;
     delay(ms: number): Promise<void>;
     onPhase?(phase: DeliveryPhase): void;
+    /**
+     * Photos: how many attachments the pane's screen shows now (`[Image #N]`), read before the
+     * paths go in; null when the screen cannot be read.
+     */
+    countAttachments?(): Promise<number | null>;
+    /**
+     * Photos: resolves once the screen shows `count` more attachments than `baseline`, or after
+     * at most `ATTACH_SETTLE_MAX_MS` (a fixed wait when the screen cannot be read).
+     */
+    settleAttachments?(baseline: number | null, count: number): Promise<void>;
 }
 
 /**
@@ -128,8 +197,12 @@ function refusal(reply: CommandReply): string {
  * interrupted (its Stop hook skips user interrupts), so for Claude the pane usually stays
  * `running` and the wait runs its full 1.5 s; Esc is handled at once, so the message lands at the
  * "What should Claude do instead?" prompt.
+ *
+ * `paths` are the message's photos on the host, pasted first (see the header). A refusal after
+ * one of them went in has typed part of the message, so it counts as `maybe`: everything comes
+ * back to the composer, with a note to clear the pane's input first.
  */
-export async function deliver(mode: SendMode, text: string, agent: ComposerAgent, ports: DeliveryPorts): Promise<DeliveryOutcome> {
+export async function deliver(mode: SendMode, text: string, agent: ComposerAgent, ports: DeliveryPorts, paths: readonly string[] = []): Promise<DeliveryOutcome> {
     const name = agentName(agent);
     if (mode === 'steer') {
         ports.onPhase?.('interrupting');
@@ -146,12 +219,21 @@ export async function deliver(mode: SendMode, text: string, agent: ComposerAgent
     }
 
     ports.onPhase?.('pasting');
-    try {
-        const reply = await ports.paste(text);
-        if (!isOkReply(reply)) return { ok: false, reach: 'none', message: `Not sent: ${refusal(reply)}.` };
-    } catch {
-        return { ok: false, reach: 'maybe', message: 'No answer from the host. It may have reached the pane, so check before sending again.' };
+    const partial = 'Part of this message reached the pane. Clear its input before sending again.';
+    const pieces = messagePieces(text, paths);
+    const baseline = paths.length > 0 ? ((await ports.countAttachments?.().catch(() => null)) ?? null) : null;
+    for (const [index, piece] of pieces.entries()) {
+        if (index > 0) await ports.delay(ENTER_DELAY_MS);
+        // The photos are in: wait for the agent to show them before the text and the Enter.
+        if (index === paths.length && index > 0) await ports.settleAttachments?.(baseline, paths.length);
+        try {
+            const reply = await ports.paste(piece);
+            if (!isOkReply(reply)) return index === 0 ? { ok: false, reach: 'none', message: `Not sent: ${refusal(reply)}.` } : { ok: false, reach: 'maybe', message: partial };
+        } catch {
+            return { ok: false, reach: 'maybe', message: index === 0 ? 'No answer from the host. It may have reached the pane, so check before sending again.' : partial };
+        }
     }
+    if (text === '' && paths.length > 0) await ports.settleAttachments?.(baseline, paths.length);
 
     ports.onPhase?.('submitting');
     await ports.delay(ENTER_DELAY_MS);

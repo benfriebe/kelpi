@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 
-import { Conversation } from './fixtures';
-import { SEND_MATCH_MS, beginChatSend, chatSends, noteChatPrompts, reconcileChatSends, reconcileSends, resetChatSends, settleChatSend, waitingSends } from './sends';
+import { Conversation, image } from './fixtures';
+import { SEND_MATCH_MS, beginChatSend, chatSends, noteChatPrompts, promptWords, reconcileChatSends, reconcileSends, resetChatSends, settleChatSend, waitingSends } from './sends';
 
 const PANE = 'origin/p1';
 
@@ -54,10 +54,10 @@ describe('a message sent from the dock while Chat shows (§5.4, C2)', () => {
     });
 
     it('goes 30 s after it was sent when the transcript never showed it, and a matched one is let go then too', () => {
-        const unmatched = [{ id: 1, text: 'lost', phase: 'sent' as const, sentAt: 0, matched: null, before: new Set<string>() }];
+        const unmatched = [{ id: 1, text: 'lost', photos: [], phase: 'sent' as const, sentAt: 0, matched: null, before: new Set<string>() }];
         expect(reconcileSends(unmatched, [], SEND_MATCH_MS)).toBe(unmatched);
         expect(reconcileSends(unmatched, [], SEND_MATCH_MS + 1)).toEqual([]);
-        const sending = [{ id: 2, text: 'slow', phase: 'sending' as const, sentAt: null, matched: null, before: new Set<string>() }];
+        const sending = [{ id: 2, text: 'slow', photos: [], phase: 'sending' as const, sentAt: null, matched: null, before: new Set<string>() }];
         expect(reconcileSends(sending, [], 10 * SEND_MATCH_MS)).toBe(sending);
     });
 
@@ -68,5 +68,55 @@ describe('a message sent from the dock while Chat shows (§5.4, C2)', () => {
         c.prompt('/compact', { origin: 'command' });
         reconcileChatSends(PANE, c.items, 0);
         expect(chatSends(PANE)[0]?.matched).toBeNull();
+    });
+});
+
+describe('a message with photos (§5.5)', () => {
+    const thumb = { thumb: 'data:image/jpeg;base64,AAAA', width: 1568, height: 1176 };
+
+    it("carries the photos' thumbnails for its bubble", () => {
+        beginChatSend(PANE, 'Which way does this gate open?', [thumb]);
+        expect(chatSends(PANE)[0]?.photos).toEqual([thumb]);
+        beginChatSend(PANE, 'no photos');
+        expect(chatSends(PANE)[1]?.photos).toEqual([]);
+    });
+
+    it("gives way to Claude's prompt, which keeps the [Image #1] placeholder in its words", () => {
+        const c = new Conversation();
+        noteChatPrompts(PANE, c.items);
+        const id = beginChatSend(PANE, 'Which way does this gate open?', [thumb]);
+        settleChatSend(PANE, id, true, 1_000);
+        const own = c.prompt('[Image #1] Which way does this gate open?', { images: [image('r', 'Pasted', 1568, 1176)] });
+        reconcileChatSends(PANE, c.items, 2_000);
+        expect(chatSends(PANE)[0]).toMatchObject({ id, matched: own.id });
+    });
+
+    it('gives way to a prompt that kept the path as text, and matches photos sent with no words', () => {
+        const c = new Conversation();
+        noteChatPrompts(PANE, c.items);
+        const words = beginChatSend(PANE, 'the gate', [thumb]);
+        const alone = beginChatSend(PANE, '', [thumb, thumb]);
+        const asText = c.prompt('/var/folders/x1/T/kelpi-clipboard-images/phone-0b1c2d3e-aaaa-4bbb-8ccc-123456789abc.jpg the gate');
+        const pictures = c.prompt('[Image #1] [Image #2]', { images: [image('r1', 'Pasted', 10, 10), image('r2', 'Pasted', 10, 10)] });
+        reconcileChatSends(PANE, c.items, 1_000);
+        expect(chatSends(PANE)).toMatchObject([
+            { id: words, matched: asText.id },
+            { id: alone, matched: pictures.id }
+        ]);
+    });
+
+    it('sets aside only what attaching put in the words', () => {
+        expect(promptWords('[Image #1] [Image #12]  Which   way?')).toBe('Which way?');
+        expect(promptWords('/tmp/kelpi-clipboard-images/clipboard-ab12.png see')).toBe('see');
+        expect(promptWords('my image #1 is [Image] here')).toBe('my image #1 is [Image] here');
+    });
+
+    it('still matches a message with no photos by its exact words', () => {
+        const c = new Conversation();
+        noteChatPrompts(PANE, c.items);
+        const id = beginChatSend(PANE, 'look at [Image #1]');
+        c.prompt('look at');
+        reconcileChatSends(PANE, c.items, 1_000);
+        expect(chatSends(PANE)[0]).toMatchObject({ id, matched: null });
     });
 });

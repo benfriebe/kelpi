@@ -13,7 +13,8 @@
  * none, is untouched, and so is the daemon's HTML. Only type and spacing change here: the colours
  * stay the daemon's, which follow the document's light or dark verdict (the frame is a separate
  * origin, so the chrome's variables cannot reach into it). The selectors are the daemon's own
- * (`daemon/src/content/markdown.ts`, `markdownStylesheet`), one for one.
+ * (`daemon/src/content/markdown.ts`, `markdownStylesheet`), one for one, plus `li > p`: the daemon
+ * wraps even a tight list item's words in a `<p>`, whose margin would open the list up.
  */
 
 /** The body text size: the chat's agent text (15 px). */
@@ -30,6 +31,8 @@ h4, h5, h6 { font-size: 15px; margin: 14px 0 6px; }
 p { margin: 0 0 10px; }
 ul, ol { padding-left: 20px; margin: 0 0 10px; }
 li { margin: 2px 0; }
+li > p { margin: 0 0 6px; }
+li > p:last-child { margin-bottom: 0; }
 li > ul, li > ol { margin: 2px 0 0; }
 table { font-size: 13.5px; margin: 6px 0 12px; }
 th, td { padding: 6px 8px; }

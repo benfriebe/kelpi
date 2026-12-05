@@ -200,8 +200,8 @@ export function PhoneChatView(props: PhoneChatViewProps): ReactElement {
     const viewerOpen = props.viewerOpen === true;
     const agentKind = props.agent;
     const openFile = useCallback(
-        (file: FileRef): void => {
-            setViewerTarget({ kind: 'file', file, provenance: fileProvenance(items.current, file.path, agentKind) });
+        (file: FileRef, line?: number | null): void => {
+            setViewerTarget({ kind: 'file', file, provenance: fileProvenance(items.current, file.path, agentKind), line: line ?? null });
             onOpenViewer?.();
         },
         [onOpenViewer, agentKind]

@@ -571,12 +571,24 @@ follows exactly **one client at a time**, the *size owner*:
   time. The daemon applies the taker's cached geometry to every pane it is attached to in
   one step — no re-measure round trip.
 - **Caching**: every client's geometry reports (`attach-pane` sizes and `resize-pane`) are
-  always CACHED per connection; only the owner's are APPLIED. The cache mirrors what the
-  client currently renders (entries drop on `detach-pane`).
+  always CACHED per connection; only the pane's SIZER's are APPLIED (next rule). The cache
+  mirrors what the client currently renders (entries drop on `detach-pane`).
+- **The owner sizes what it renders** (phone Chat, CHAT-VIEW.md C6; `ws/sync.ts` `paneSizer`).
+  A pane follows the owner while the owner renders it (has a cached geometry for it). A pane the
+  owner does NOT render follows the most recent other ready client that does, and that client's
+  reports for it apply. Whenever a pane's sizer changes (the owner detaches it, a takeover, a
+  claim, a client going away) the pane is put at its new sizer's cached geometry at once. The
+  case that made this a rule: a phone that showed an agent's terminal (its first attach claimed
+  size control) and went back to Chat detaches the pane, and the pane returns to the Mac's grid
+  straight away instead of keeping the phone's until someone takes size control back.
+  Ownership does not move on a detach: the broadcast, the chip and the phone's menu row are
+  unchanged, and the owner's grid applies again the moment it renders the pane again. A pane
+  nobody else renders keeps the grid it has.
 - **Owner disconnect**: ownership transfers to the most recent remaining ready client that
   has reported any geometry, and that client's cached layout applies immediately — panes
   must not stay frozen at a window that no longer exists. With no candidate the owner is
-  null and the next geometry report from anyone claims.
+  null and the next geometry report from anyone claims. A pane the new owner does not render
+  goes to its own most recent renderer, by the rule above.
 - **Broadcast**: every ownership change fans out as `size-control
   {ownerClientID}`, and the standing value is replayed to each client at handshake
   completion. A client compares it against its own `welcome.clientID`.
@@ -584,7 +596,10 @@ follows exactly **one client at a time**, the *size owner*:
   a client that knows the owner is someone else. The owner — and a client with no owner
   known — sees nothing.
 - A non-owner's `attach-pane` subscribes at the pane's **current** geometry (its measured
-  size is cached, not applied), so the replay it receives matches what the owner set.
+  size is cached, not applied), so the replay it receives matches what the owner set. The one
+  exception is the rule above: attaching a pane the owner does not render makes this client
+  that pane's sizer, and its size applies as it attaches. Its renderer still mirrors (it is
+  not the owner), and since the grid it mirrors is its own, nothing is clipped.
 - **The bundled non-owner renderer MIRRORS the owner's grid** (issue #166, `packages/client/src/terminal/TerminalPane.tsx`
   ▸ `ownsSize` / `adoptReplayGrid`). Every replay states the grid it was serialized at (section
   4.1), and the bundled client that does not own PTY sizing resizes its ENGINE to that grid before applying

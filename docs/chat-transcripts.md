@@ -268,7 +268,10 @@ follower fed the same file in random-sized pieces that must end equal to a windo
 `perf.test.ts` the 150 MB gate (skip it with `KELPI_SKIP_TRANSCRIPT_PERF=1`); `detail.test.ts`
 each part of `transcript-item` for both agents. The daemon's side is tested in
 `packages/daemon/src/transcripts/*.test.ts`, `ws/transcripts.test.ts`, `boot/compose-chat.test.ts`
-and the `chat-transcript` scenario.
+and the `chat-transcript` scenario. The phone's side reads it through one adapter,
+`packages/client/src/phone/chat/ws-transport.ts` (phone-ui.md, Chat), tested against a booted
+daemon in `ws-transport.daemon.test.ts` and in a real window by the UI audit's `phone-chat`,
+`phone-chat-tray` and `phone-chat-long` steps, all of them on synthetic transcripts from §9.
 
 ## 11. The daemon side (phone Chat T4)
 
@@ -308,3 +311,8 @@ The daemon serves this model to phones through the WebSocket verbs of socket-han
 - **`pending`** goes to the phone as the file says it, in windows and in every
   `transcript-appended`; the phone draws it as awaiting permission only while the pane is
   `waitingForInput`, so the reducer never has to set `pending-permission`.
+- **`title`** is the newest `ai-title` the window read, else, for the window at the file's end,
+  the newest within 2 MB before it (`findTitleBefore`); Claude Code writes one every turn or two, so a long session keeps its
+  name. The phone says it in the session header while Chat shows ("Claude · Round grazing days
+  down"). A follow carries no title: the phone takes a new one from its next window (a reset, a
+  reconnect, a pane opened again).

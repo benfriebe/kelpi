@@ -2109,7 +2109,7 @@ export function createSyncHub(options: SyncHubOptions): SyncHub {
                     // No owner (the previous one left without a successor): the first client
                     // to breathe geometry claims. Otherwise only the pane's sizer's reports land
                     // (the owner's, or for a pane the owner does not render, its most recent
-                    // renderer's) — anyone else's are cached above for an eventual takeover.
+                    // renderer's); anyone else's are cached above for an eventual takeover.
                     if (sizeOwnerID === null) {
                         sizeOwnerID = this.clientID;
                         broadcastSizeControl();
@@ -2778,7 +2778,7 @@ export function createSyncHub(options: SyncHubOptions): SyncHub {
             handOffSizes(() => {
                 if (size !== undefined) this.paneSizes.set(paneID, size);
                 // The once-per-connection implicit claim (terminal-surface.md §5.1): a UI's FIRST attach takes size
-                // control — a freshly opened window sizes the panes, exactly the last-connected
+                // control: a freshly opened window sizes the panes, exactly the last-connected
                 // behaviour that always held. LATER attaches (workspace switches remounting
                 // panes) respect whoever owns; ownership only moves again explicitly
                 // (`take-size-control`) or on the owner's disconnect.
@@ -2794,7 +2794,7 @@ export function createSyncHub(options: SyncHubOptions): SyncHub {
             try {
                 // A client that does not size the pane (the owner renders it, or a more recent
                 // client does) attaches at the pane's CURRENT geometry: its measured size is
-                // cached above, never applied — the replay it gets matches what the sizer set.
+                // cached above, never applied, so the replay it gets matches what the sizer set.
                 const result = this.panes.attach(paneID, this.sizesPane(paneID) ? size : undefined);
                 if (result instanceof Promise) result.catch((error: unknown) => report(error, `attach-pane ${paneID}`));
             } catch (error) {

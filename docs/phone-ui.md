@@ -1113,9 +1113,10 @@ pane's actions ([above](#reading-the-pane-find-copy-select)).
 
 ## Chat
 
-Phase 2 (kelpi-docs `mobile-ui-rebuild/phase2/CHAT-VIEW.md` §5.1 to §5.7, task T5): an agent pane's
-own transcript drawn as a conversation, in the session's alt-view slot. The parts are
-[below](#chat-parts); this is how the session uses them.
+Phase 2 (kelpi-docs `mobile-ui-rebuild/phase2/CHAT-VIEW.md` §5.1 to §5.7, task T5, on the daemon's
+transcript verbs from task T4 since the wave 2 integration): an agent pane's own transcript drawn
+as a conversation, in the session's alt-view slot. The parts are [below](#chat-parts); this is how
+the session uses them.
 
 - **Places** (`session/session-view.ts`). For a Claude Code or Codex pane whose transcript the
   daemon found (`PaneModel.transcript`, never a path), the header has a segmented control left of
@@ -1131,11 +1132,18 @@ own transcript drawn as a conversation, in the session's alt-view slot. The part
   phone and the phone claims no size on the Mac's pane (terminal-surface.md §5.1: a connection's
   first attach takes size control). A paired host's pane is the same (`PhoneRemoteWorkspace`'s
   `detached`). Terminal, raw keys and "Watch in Terminal" mount the body, which attaches it as
-  opening a session does. Back to Chat unmounts it again and the PTY client sends `detach-pane`.
-  **What a detach cannot undo:** the daemon applies the size owner's geometry as it is reported
-  and has no release on a detach (`ws/sync.ts` only forgets the cached size), so a pane this phone
-  has sized keeps the phone's grid until the Mac takes size control back or the phone
-  disconnects. Only Chat shown first leaves the Mac's pane as it was.
+  opening a session does (a phone's first attach takes size control, so the pane takes the phone's
+  grid). Back to Chat unmounts it again and the PTY client sends `detach-pane`, and **the pane goes
+  back to the Mac's grid at once**: the size owner sizes only the panes it renders, so the
+  daemon hands a pane the phone stops rendering to the most recent other client that still
+  renders it, at that client's cached geometry (terminal-surface.md §5.1, `ws/sync.ts`
+  `paneSizer`). Nobody takes size control back and ownership does not move; the Mac's later
+  resizes of that pane apply too, until the phone shows its terminal again.
+- **The header** says the agent and the transcript's title while Chat shows ("Claude · Round
+  grazing days down", the mockups' header): the chat tells the shell its window's `title`
+  (Claude's `ai-title`), and the shell uses what this page last read for the pane while the chat
+  mounts, so the header does not flicker on a pane switch. A transcript with no title, and the
+  Terminal place, keep the pane's own heading (its name and the task from its terminal title).
 - **Raw keys go through Terminal.** ⌨, the tray's Keys and a tap on the terminal show the terminal
   in raw mode without changing the remembered place (the toggle says Terminal meanwhile); Done
   goes back to Chat. From Chat the engine is not mounted when ⌨ is tapped, so its textarea does
@@ -1160,7 +1168,14 @@ own transcript drawn as a conversation, in the session's alt-view slot. The part
   reader where they are and a pill above the dock says "↓ 2 new" (a tap goes to the end).
   Anchoring is by hand (`overflow-anchor: none`): the first row the reader can see is noted on every
   scroll and after every layout, and put back after any change above it (an older page, a row's
-  real height); a tapped fold stays under the finger. Within one screen of the top it asks for the
+  real height); a tapped fold stays under the finger. The row a layout holds in place stays the
+  reader's place until they scroll (`chat/keep-place.ts`): a page is mounted with its rows at
+  guessed heights (`content-visibility: auto`) and the next frame draws those near the screen at
+  their real ones, so every row before the held one that changes moves the scroll, and each row's
+  height is noted as it mounts so the first correction counts. A render that comes between a
+  scroll and its event reads where the reader is first, so it never takes them to an end they
+  have left. "Load earlier", "Loading earlier…" and "Start of the conversation" are one height,
+  so asking moves nothing. The audit's `phone-chat-long` measures all of it page by page. Within one screen of the top it asks for the
   page before (`transcript-window` with `before`), says "Loading earlier…", and ends at "Start of
   the conversation"; a page that failed offers itself again.
 - **The pending card over the tray** (§5.4). While the pane waits, its newest unanswered call (the
@@ -1188,19 +1203,25 @@ own transcript drawn as a conversation, in the session's alt-view slot. The part
   it; it is let go when the session shows another pane. The arrow keys and hidden Previous and
   Next buttons do what a swipe does; reduced motion turns off the easing.
 - **Copy last output** in Chat copies the agent's last reply, inside the tap.
-- **The wire** is one file, `chat/ws-transport.ts`, against T4's verbs (socket-handlers.md §15):
-  `transcript-window`, `transcript-follow`, `transcript-unfollow` and `transcript-item` over the
-  host's command channel, the events `transcript-appended` and `transcript-reset` (only to the
-  connection that follows), and images from `/transcript-assets/c/<credential>/<pane>/<thread>/
-  <ref>?size=thumb|full` with the image pane's asset credential, never the token (a host reached
-  without a token has no address for them, and the tile draws its frame; a 404 draws a
-  broken-image tile). The refusal codes become the view's words: `no-transcript` is "Waiting for
-  the transcript" when the file is not there yet, `replaced` takes a fresh window below a divider,
-  `stale` and `bad-cursor` a fresh window of the same conversation, and a daemon from before Chat
-  (`unknown command`) is "Chat needs a newer Kelpi on this Mac". `pending` arrives with every
-  window, follow and append, and is drawn as the amber card only while the pane waits (and not on
-  a finished turn). Everything else talks to `chat/transport.ts`'s interface, and the tests and the
-  lab to `chat/fake-transport.ts`.
+- **The wire** is one file, `chat/ws-transport.ts`, typed by `@kelpi/protocol`'s `transcript.ts`
+  (socket-handlers.md §15): `TranscriptWindowReply`, `TranscriptFollowReply`,
+  `TranscriptAppendedMessage` and `TranscriptItemReply` over T1's `ChatItem` and `Diff`, the verbs
+  checked against `TranscriptCommand`, the codes against `TRANSCRIPT_ERROR_CODES`.
+  `transcript-window`, `transcript-follow`, `transcript-unfollow` and `transcript-item` go over the
+  host's command channel, the events `transcript-appended` and `transcript-reset` come only to the
+  connection that follows, and images load from `transcriptAssetPath`'s
+  `/transcript-assets/c/<credential>/<pane>/<thread>/<ref>?size=thumb|full` with the image pane's
+  asset credential, never the token (a host reached without a token has no address for them, and
+  the tile draws its frame; a 404 draws a broken-image tile). The refusal codes become the view's
+  words: `no-transcript` is "Waiting for the transcript" when the daemon says the pane has no
+  transcript "yet" (asked again every 4 s), a fresh window when it says the file changed while it
+  was opened ("try again"), and "Chat can't find this pane's transcript" otherwise; `replaced`
+  takes a fresh window below a divider, `stale` and `bad-cursor` a fresh window of the same
+  conversation; a daemon from before Chat (`unknown command`) is "Chat needs a newer Kelpi on this
+  Mac", and a code this phone does not know is a refusal in the daemon's words. `pending` arrives
+  with every window, follow and append, and is drawn as the amber card only while the pane waits
+  (and not on a finished turn). Everything else talks to `chat/transport.ts`'s interface, and the
+  tests and the lab to `chat/fake-transport.ts`.
 - **The lab in the real shell** (dev only): `?chat-lab=<scene>` on a dev-hmr sandbox's address
   makes every agent pane show that scene through the fake transport (`chat/lab/shell-lab.ts`,
   loaded by `main.tsx` behind `import.meta.env.DEV`, so a production build carries none of it).
@@ -1302,6 +1323,12 @@ grid, clipped at its edge (#166, #178). The session says so rather than clipping
 - Shown only in the Terminal view: the Text view always reflows, so reading never needs Fit. The
   registry is subscribed to only while another client owns the host's size, the only state a
   mirror can exist in.
+- **Only where the owner shows the pane too.** The owner sizes the panes it renders; a pane it is
+  not showing (one in another workspace on the Mac) follows the most recent client that does, so
+  the phone sizes it as it attaches and nothing is clipped. The phone still mirrors (it is not
+  the owner), at its own grid, so no banner is drawn. When the phone lets a pane go (Chat, or
+  another pane), the pane goes back to the Mac's grid if the Mac shows it (terminal-surface.md
+  §5.1).
 
 ## The phone lab
 
@@ -1493,14 +1520,26 @@ touch `PhoneShell.tsx`:
   against the fake transport: opening, coming back, reconnects, resets, every empty state, paging,
   the pending card and the tray's room, bubbles, Show all, the working row, the image viewer),
   `lightbox-gestures.test.ts`, `ws-transport.test.ts` (the wire over a real runtime and a fake
-  socket), `t1-scenes.test.ts` (T1's own transcripts through the fake transport, and the lab's JSON
+  socket), `ws-transport.daemon.test.ts` (the client's own runtime and adapter against a booted
+  daemon serving a synthetic transcript: the pane's `transcript` for C1, the window and its title,
+  a live append in place, the pending call only while the pane waits, paging back, a thumbnail and
+  the full picture through the route, and Show all), `t1-scenes.test.ts` (T1's own transcripts through the fake transport, and the lab's JSON
   of them kept current) and `session/session-view.test.ts` (places and their memory). At the
   assembly, `App.phone-chat.test.tsx`: the default place, the toggle and its memory, C6 (no
   `attach-pane` or `resize-pane` while Chat shows, attach on Terminal, detach back in Chat, none
   under a Text view over Chat), raw keys through Terminal, Watch in Terminal, the image viewer as a
   history entry, the dock's bubble and a failed send, Copy last output and a pane switch.
 - Real browser: the UI audit's phone lane (`phone-shell`, `phone-view-toggle`, `phone-landing`,
-  `phone-keyboard-inset`, `phone-key-bar*`) and the phone halves of the plugin scenarios.
+  `phone-keyboard-inset`, `phone-key-bar*`, and Chat's `phone-chat`, `phone-chat-tray` and
+  `phone-chat-long`, `scripts/ui-audit/lib/chat-steps.mjs`) and the phone halves of the plugin
+  scenarios. The Chat steps write SYNTHETIC transcripts (T1's fixture builders) into the audit
+  sandbox's own `~/.claude/projects/`, send the hooks through the sandbox CLI, and stand a raw
+  second client in for the Mac: `phone-chat` drives C1, the header's title, the window, the
+  thumbnail on the route, Show all, paging, a live append, the image viewer and Back, and C6 both
+  ways (no attach in Chat, attach on Terminal, the Mac's grid back on the way back);
+  `phone-chat-tray` the amber card above the real tray only while the pane waits on a permission
+  menu drawn on its screen; `phone-chat-long` a transcript of over 5,000 items paged to its start
+  with at most 1,000 rows mounted and the reader's row held through every page.
   `phoneShowLayout` (in `audit.mjs`) reaches the grid the way a person does, and `phoneToRoot` and
   `phoneRevealWorkspace` in `scripts/ui-audit/lib/workbench.mjs` take a scenario back to a root and
   bring a workspace's row on screen. The `phone-new-workspace` scenario drives New's Workspace and

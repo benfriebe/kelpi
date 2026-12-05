@@ -2462,6 +2462,22 @@ Either way the name is minted by the daemon, the file is written new (`wx`, mode
 daemon's temp folder, never in the workspace, and an image over 24 MB is refused before it is
 decoded.
 
+### 15.8 The phone's side
+
+One client file speaks these verbs: `packages/client/src/phone/chat/ws-transport.ts`, typed by
+`packages/protocol/src/transcript.ts` (`TranscriptWindowReply<ChatItem>`,
+`TranscriptFollowReply<ChatItem>`, `TranscriptAppendedMessage<ChatItem>`,
+`TranscriptItemReply<Diff>`, `TRANSCRIPT_ERROR_CODES`, `transcriptAssetPath`), so a change to a
+shape here fails the client's typecheck. It acts on the code and shows the sentence, with two
+readings of `no-transcript` by its words: "has no transcript yet" is a file still to come (the
+phone asks again every 4 s), and "changed while it was opened; try again" is a race (the phone
+asks again at once). An `unknown command` reply with no code is a daemon from before these verbs,
+and a code the phone does not know is shown as a refusal. Follows are counted per pane and thread
+in the page, so `transcript-unfollow` goes out when the last view lets go, and a dropped socket
+forgets them all (the daemon has closed them). The phone's Chat view and its tests are
+phone-ui.md, Chat; the end to end test against a booted daemon is
+`packages/client/src/phone/chat/ws-transport.daemon.test.ts`.
+
 | Command | Success payload keys (beyond `ok:true`) |
 |---|---|
 | transcript-window | `pane_id`, `thread`, `agent`, `title`, `items`, `older`, `newer`, `pending` |

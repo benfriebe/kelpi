@@ -2294,7 +2294,9 @@ Fire-and-forget (no reply ever): agent lifecycle events, `pane-move` (directiona
 
 The phone's Chat view reads an agent pane's own transcript (Claude Code's session file,
 Codex's rollout) as normalised chat items (`docs/chat-transcripts.md`). Four verbs and two
-events carry it, on the client WebSocket only, like the `content-*` and `csv-*` verbs: the
+events carry it, and a fifth verb with two of its own (`transcript-file`, `viewer-seen`,
+`viewer-close`, §15.9 and §15.10) opens the files it names, on the client WebSocket only, like
+the `content-*` and `csv-*` verbs: the
 control socket's vocabulary (wire-protocol.md) is unchanged, the CLI needs nothing new, and
 they are matched before the wire decode, so `kelpi` could not send them if it tried.
 Implementation: `packages/daemon/src/transcripts/service.ts` (`follower.ts`, `threads.ts`,
@@ -2316,8 +2318,10 @@ They answer through `command-reply` like every WS command:
   never reachable with it.
 - **Never a plugin's session.** A plugin view's commands run on an internal session with a
   lease; there every verb answers `{ok: false, error: "transcripts are not available to
-  plugins", code: "not-allowed"}`. The verbs are also left out of the plugin operation hooks
-  (`supported` in `ws/sync.ts`), because a hook sees a verb's reply.
+  plugins", code: "not-allowed"}` (`viewer-*`: `"file viewers are not available to plugins"`).
+  The verbs are also left out of the plugin operation hooks (`supported` in `ws/sync.ts`),
+  because a hook sees a verb's reply, and so is a `content-*` or `csv-*` verb that names a viewer
+  pane (§15.10).
 - **A revoked device stops at once.** `revalidateSessions` cuts the session (`rejected`
   `revoked`), and closing a session closes every follow it held.
 - A daemon composed without the service answers `{ok: false, error: "transcripts are not
@@ -2347,8 +2351,9 @@ agent"`, `"pane '<id>' has no transcript yet"`, `"pane '<id>' has no subagent '<
 
 Every refusal is `{ok: false, error: <sentence>, code: <code>}`, the codes being
 `TRANSCRIPT_ERROR_CODES`: `bad-request`, `not-allowed`, `no-transcript`, `bad-cursor`,
-`replaced`, `stale`, `unknown-item`, `no-detail`, `too-many`, `failed`. A client acts on the
-code and may show the sentence.
+`replaced`, `stale`, `unknown-item`, `no-detail`, `too-many`, `no-file`, `too-large`, `closed`,
+`failed` (the three before `failed` are `transcript-file`'s and `viewer-seen`'s, §15.9 and
+§15.10). A client acts on the code and may show the sentence.
 
 **Cursors** (`before`, `after`, `older`, `newer`) are opaque strings the daemon wrote, at most
 128 characters: `<dev>:<inode>:<birth ms>@<byte offset>`. One that does not parse or is not at
@@ -2476,7 +2481,142 @@ and a code the phone does not know is shown as a refusal. Follows are counted pe
 in the page, so `transcript-unfollow` goes out when the last view lets go, and a dropped socket
 forgets them all (the daemon has closed them). The phone's Chat view and its tests are
 phone-ui.md, Chat; the end to end test against a booted daemon is
-`packages/client/src/phone/chat/ws-transport.daemon.test.ts`.
+`packages/client/src/phone/chat/ws-transport.daemon.test.ts`. The file viewer's verbs (§15.9,
+§15.10) have one client file of their own, `packages/client/src/phone/viewer/viewer-host.ts`
+(phone-ui.md, The file viewer), tested against a booted daemon in `viewer-host.daemon.test.ts`.
+
+### 15.9 `transcript-file` (phone Chat T6)
+
+A file the transcript names, opened for the phone's file viewer (CHAT-VIEW.md §3.4, §5.2, C5).
+Inputs: `pane_id`, `thread?`, and exactly one of:
+
+- `path`: a file, as the transcript names it (a `FileRef.path`): absolute, at most 4096
+  characters, no NUL (`"transcript-file: path must be absolute, as the transcript names it"`,
+  `"transcript-file: path is not a path"`);
+- `image`: a picture of the transcript, by its `ImageRef.ref`
+  (`^[0-9]{1,16}(\.[a-z][0-9]{1,6}){1,4}$`, `"transcript-file: image must be an image's ref"`),
+  for the image viewer's "Image pane".
+
+Neither or both is `"transcript-file requires path or image (one of them)"`, `bad-request`. The
+pane must have a transcript (§15.2's `no-transcript` sentences), because what the session named
+is read from it.
+
+**What a path must be** (`transcripts/file-rules.ts`, CHAT-VIEW.md §4 rule 4), in this order:
+
+1. **Plain.** Absolute with no `.`, `..` or empty segment: exactly the shape the reader writes, so
+   a path that needed normalising is not one the transcript named (`bad-request`,
+   `"transcript-file: path must be a plain absolute path, with no . or .. in it"`).
+2. **Not a secret** as named (the list below; `not-allowed`, `"Kelpi does not show <name> on a
+   phone: <why>."`).
+3. **Named or inside.** The session named it (a Read, Write or Edit `file_path`, a Codex file
+   change or image view: what the reader collected as it read the file, kept per file identity
+   beside the item index, and looked for by paging back within 16 MB when forgotten), or its real
+   path lies inside one of the pane's workspace roots: the workspace's repositories and worktrees
+   and the pane's working directory, each with its own links resolved, never `/` or the home
+   folder itself. Otherwise `not-allowed`, `"<name> is not a file this session named or one in its
+   workspace."`, said before the disk is asked whether the file exists, so the verb is no oracle
+   for anything else.
+4. **Not a secret** as resolved: the real path is checked again, so a link cannot launder one.
+5. **A regular file, as checked.** Opened with `O_NOFOLLOW | O_NONBLOCK` and compared by device
+   and inode to the resolved path: a directory, a FIFO, a socket, a file gone, or one swapped
+   between the two is `no-file` (`"<name> is not a regular file."`, `"<name> is not there any
+   more."`, `"<name> changed while it was opened; try again."`).
+6. **Under its viewer's cap** (`TRANSCRIPT_WIRE_LIMITS.viewerBytes`): markdown and text 2 MB, an
+   image 20 MB, csv 64 MB. Over it, `too-large` (`"<name> is too large to show on a phone (over
+   2 MB). Open it on the Mac."`).
+
+**The secret list** (`SECRET_FOLDERS`, `SECRET_HOME_FOLDERS`, `SECRET_FILE_NAMES`,
+`SECRET_EXTENSIONS`; matched by path segment, case-insensitively, on the path as named and as
+resolved). A paired phone already holds the owner's shells (CHAT-VIEW.md §4), so this is
+defence in depth: it keeps a phone screen, looked at in public and screenshotted, from showing a
+credential an agent happened to read, and bounds what a lost phone shows before it is revoked.
+
+| Refused | Why |
+|---|---|
+| A `.ssh`, `.gnupg`, `.aws`, `.azure`, `.kube`, `.docker` or `.password-store` folder, anywhere | private keys, cloud and cluster credentials, registry auth, password stores |
+| `~/.config/gcloud`, `~/.config/gh`, `~/.config/hub`, `~/.local/share/keyrings`, `~/Library/Keychains`, `~/Library/Cookies` | CLI tokens, keyrings, keychains, cookies |
+| Every Claude Code config folder (`~/.claude`, `~/.claude_<n>`, each profile's `CLAUDE_CONFIG_DIR`) and Codex home (`~/.codex`, each profile's `CODEX_HOME`), except what is inside their `projects/` and `sessions/` | `.credentials.json`, `auth.json`, API keys; the transcripts themselves stay readable |
+| Kelpi's own run and data folders, wherever the environment puts them | the owner token, `devices.json`, the database |
+| `.env` and `.env.<x>` (not `.env.example`, `.sample`, `.template`, `.dist`, `.defaults`), `.envrc`, `.netrc`, `_netrc`, `.npmrc`, `.pypirc`, `.git-credentials`, `.pgpass`, `.htpasswd`, `.credentials.json` | environment secrets, tokens and passwords by their conventional names |
+| `id_rsa`, `id_dsa`, `id_ecdsa`, `id_ed25519` and their `_sk` forms (not the `.pub` halves) | SSH private keys by their default names |
+| `*.pem`, `*.key`, `*.p12`, `*.pfx`, `*.jks`, `*.keystore`, `*.keychain`, `*.keychain-db`, `*.kdbx` | private keys, certificate bundles, key stores, password databases |
+
+**How it shows** (`viewer`): `markdown` (`.md`, `.markdown`, `.mdown`, `.mkd`), `image` (an image
+name whose bytes sniff as PNG, JPEG, GIF or WebP), `csv` (`.csv`, `.tsv`), `text` (anything
+else whose first 64 KB hold no NUL), or `none` (binary by name or by a NUL; a picture name whose
+bytes are not a picture).
+
+**An image ref** reads the picture exactly as the image route would (§15.6): one line, a ref that
+ends on an inline image block, at most 20 MB decoded, its type from its magic number. Anything
+else is `no-file` (`"That picture is not in this transcript."`). Its bytes are copied once into
+`transcript-images/<sha256>.<png|jpg|gif|webp>` beside the database (mode 0600, at most 200 MB,
+the oldest going first, never one an open viewer shows), and the viewer pane shows the copy.
+
+Reply: `{ok, pane_id, thread, path, name, display, viewer, size, mtime, viewer_pane}`. `path` is
+the real path that was checked (or the copy's), `name` the name as named, `display` relative to
+the workspace root that holds it, else the path, `size` in bytes, `mtime` in epoch ms.
+`viewer_pane` is `{pane_id, type, file_path}`, the viewer pane opened for this connection
+(§15.10): `type` is `markdown` for the markdown AND the text viewers (the text one's content state
+has `text` and never `html`), `image`, or `csv`. It is null exactly when `viewer` is `none`:
+nothing is opened for a file the phone does not draw.
+
+```json
+{"type":"command","id":"c9","payload":{"command":"transcript-file","pane_id":"1B4E…","path":"/Users/drover/paddock-map/docs/rotation.md"}}
+{"type":"command-reply","id":"c9","reply":{"ok":true,"pane_id":"1B4E…","thread":"main","path":"/Users/drover/paddock-map/docs/rotation.md","name":"rotation.md","display":"docs/rotation.md","viewer":"markdown","size":412,"mtime":1765012345000,"viewer_pane":{"pane_id":"8C1F…","type":"markdown","file_path":"/Users/drover/paddock-map/docs/rotation.md"}}}
+```
+
+### 15.10 Viewer panes, `viewer-seen` and `viewer-close`
+
+A viewer pane (`transcripts/viewers.ts`, CHAT-VIEW.md C5) is a pane the daemon opens for a
+phone's file viewer, and it is not like any other:
+
+- **Outside every layout.** It is in no workspace's lanes, no tab, no split and no persisted
+  snapshot: the store never holds it, so no state delta, snapshot, plugin listing or `pane list`
+  ever names it, and the Mac's layout and focus never move. The content and csv services find it
+  through `content/viewer-source.ts` when the store has no pane by its id, so `content-subscribe`,
+  `csv-subscribe`, `csv-rows`, `csv-sort`, `csv-find`, `csv-find-step` and the `/pane-assets/`
+  route serve it to the existing bodies unchanged.
+- **Owned.** It belongs to the connection whose `transcript-file` opened it. To any other
+  connection, a plugin's session above all, its id is a pane that does not exist: `"no pane
+  matches '<id>'"` from the content and csv verbs, `closed` from `viewer-seen`, `closed: false`
+  from `viewer-close`. A `content-*` or `csv-*` verb on it never reaches the plugin operation
+  hooks.
+- **Read only.** `markdown-set-mode`, `content-set-text`, `markdown-save`,
+  `content-set-font-size`, `content-set-wrap`, `csv-edit` and `csv-discard`
+  on it are refused, `"a viewer pane is read only"` (`CSV_READ_ONLY: …` for the csv verbs), and
+  the plugin documents API does not see it. A csv viewer's state says `readOnly: {code: 'viewer',
+  message: 'Opened from a phone, to read.'}`. Its file is read again on each load and each change
+  through `readViewerFile`: opened without following a link and compared by device and inode to
+  what §15.9 checked, so a file replaced since is not read ("… was replaced on disk; open it again
+  from the chat.").
+- **What the asset route serves for it**: an image viewer's own file, by its own name, while it is
+  still the file that was checked; a markdown viewer's sibling pictures (an image name, inside its
+  folder after links, not a secret), so the preview's `![](map.png)` loads; nothing for a text or
+  csv viewer, and never the document itself. A served asset counts as seen.
+- **Its life.** It closes when its viewer closes (`viewer-close`), when its connection closes (a
+  phone that drops its link opens the file again when it is back), and when nobody has said it is
+  on screen for `TRANSCRIPT_WIRE_LIMITS.viewerUnseenMs` (10 minutes; the reaper looks every
+  minute). A connection holds at most `viewersPerConnection` (8); opening a ninth closes its
+  oldest. A closed viewer pane's content and csv entries go with it.
+
+`viewer-seen` inputs: `pane_id`. Reply `{ok, pane_id}`: the viewer counts as seen now. For a pane
+that is closed or not this connection's: `{ok: false, error: "viewer pane '<id>' is closed; open
+the file again", code: "closed"}`. The phone sends it every `viewerSeenEveryMs` (one minute) while
+the page is visible, and when the page comes back into view. Any content or csv verb from its
+owner on it counts as seen too.
+
+`viewer-close` inputs: `pane_id`. Reply `{ok, pane_id, closed}`, always `ok`: `closed` says
+whether this connection had it open. The connection's own content and csv subscriptions to it go
+first.
+
+Both verbs are refused to a plugin's session (`not-allowed`), and answer `{ok: false, error: "file
+viewers are not available", code: "failed"}` on a daemon composed without them; a daemon older
+than them answers `unknown command`, which the phone reads as "Viewing files needs a newer Kelpi
+on this Mac".
+
+"Open on the Mac" on the phone is the `open` verb (§8.1) with the agent pane as `pane_id` and
+`focus: false`: it DOES put a pane on the Mac, beside the agent and in the background, because the
+person asked for it. Nothing else in this section changes what the Mac shows.
 
 | Command | Success payload keys (beyond `ok:true`) |
 |---|---|
@@ -2484,6 +2624,9 @@ phone-ui.md, Chat; the end to end test against a booted daemon is
 | transcript-follow | `pane_id`, `thread`, `items`, `removed`, `newer`, `pending` |
 | transcript-unfollow | `pane_id`, `thread` |
 | transcript-item | `pane_id`, `thread`, `item_id`, `part`, and `text` + `truncated` or `diff` |
+| transcript-file | `pane_id`, `thread`, `path`, `name`, `display`, `viewer`, `size`, `mtime`, `viewer_pane` |
+| viewer-seen | `pane_id` |
+| viewer-close | `pane_id`, `closed` |
 | paste-image | `pane_id`, `path`, `bytes` |
 
 ---

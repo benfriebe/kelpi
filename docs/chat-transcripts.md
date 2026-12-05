@@ -308,6 +308,12 @@ The daemon serves this model to phones through the WebSocket verbs of socket-han
   `locateImage`; only an inline picture is served, its type taken from `sniffImage` on the
   decoded bytes. A `file` location (a Codex `local_images` path) names a file outside the
   transcript and is not served.
+- **`transcript-file`** (phone Chat T6, socket-handlers.md §15.9) asks whether the session named
+  a path from `reducer.paths`: every reducer whose items go out (a window, the follower, a
+  catch-up) adds its `paths` to a set kept per file identity beside the item index
+  (`ItemIndex.notePaths`, `names`), the follower's own reducer is asked next, and a path neither
+  knows (a restart, a long session) is looked for by paging back within one window's 16 MB, as a
+  forgotten item is. A picture opened as an image pane is read as the image route reads it.
 - **`pending`** goes to the phone as the file says it, in windows and in every
   `transcript-appended`; the phone draws it as awaiting permission only while the pane is
   `waitingForInput`, so the reducer never has to set `pending-permission`.

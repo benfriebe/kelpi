@@ -57,6 +57,8 @@ import {
     TRANSCRIPT_WIRE_LIMITS,
     type JsonObject,
     type TranscriptErrorCode,
+    type TranscriptFileReply,
+    type TranscriptFileRequest,
     type TranscriptFollowRequest,
     type TranscriptItemRequest,
     type TranscriptWindowRequest
@@ -64,15 +66,18 @@ import {
 import { createHash } from 'node:crypto';
 import { watch as fsWatch } from 'node:fs';
 import type { FileHandle } from 'node:fs/promises';
+import path from 'node:path';
 
 import type { DomainEvent, KelpiStore, Pane, WorkspaceState } from '../store/index.js';
 import { findPaneAnywhere, workspaceByID } from '../store/index.js';
+import { checkViewerFile, type SecretRules } from './file-rules.js';
 import { DEFAULT_FOLLOW_TIMING, Follower, openChecked, type FollowListener, type FollowTiming, type FollowerHost, type WatchFile } from './follower.js';
 import { ItemIndex, type IndexedItem } from './item-index.js';
 import type { PaneTranscript, TranscriptLocator } from './locator.js';
 import { createTranscriptLookup, type TranscriptLookup } from './lookup.js';
 import { rootFor, transcriptRoots } from './roots.js';
 import { resolveThread } from './threads.js';
+import { viewerPaneType, type ViewerPanes } from './viewers.js';
 
 export type TranscriptServiceStore = Pick<KelpiStore, 'getState' | 'dispatch' | 'subscribe'>;
 
@@ -91,6 +96,13 @@ export interface TranscriptServiceOptions {
     /** Watching files; null leaves followers on the poll alone. Default `fs.watch`. */
     readonly watch?: WatchFile | null | undefined;
     readonly index?: ItemIndex | undefined;
+    /**
+     * Phone Chat T6: the viewer panes `transcript-file` opens (`./viewers.ts`). Absent, the verb
+     * answers that file viewers are not available.
+     */
+    readonly viewers?: ViewerPanes | undefined;
+    /** Kelpi's own folders (the data and run folders), never shown to a phone (`./file-rules.ts`). */
+    readonly kelpiDirs?: readonly string[] | undefined;
 }
 
 /** Where a follow's reply and events go. The reply always comes first, then events, in order. */
@@ -120,6 +132,12 @@ export interface TranscriptChannel {
     /** Calls `sink.reply` exactly once; returns a handle only when it replied `ok`. */
     follow(request: TranscriptFollowRequest, sink: TranscriptFollowSink): Promise<TranscriptFollowHandle | null>;
     item(request: TranscriptItemRequest): Promise<JsonObject>;
+    /**
+     * `transcript-file` (phone Chat T6): a file the session named, or one in the pane's workspace,
+     * checked (`./file-rules.ts`) and opened in a viewer pane that `owner` (the connection's
+     * client id) holds; or a picture of the transcript, copied, in an image viewer pane.
+     */
+    file(request: TranscriptFileRequest, owner: string): Promise<JsonObject>;
 }
 
 export interface TranscriptService extends TranscriptChannel {
@@ -151,6 +169,30 @@ function workspaceRoot(workspace: WorkspaceState | null, pane: Pane): string | n
     }
     return best;
 }
+
+/**
+ * The folders a phone may open any file in (`transcript-file`, CHAT-VIEW.md §4 rule 4): the
+ * workspace's repositories and worktrees, and the directory the pane works in.
+ */
+function workspaceRootsOf(workspace: WorkspaceState | null, pane: Pane): string[] {
+    const roots: string[] = [];
+    for (const association of workspace?.repoAssociations ?? []) {
+        if (association.worktreePath !== '') roots.push(association.worktreePath);
+    }
+    if (pane.workingDirectory !== '') roots.push(pane.workingDirectory);
+    return roots;
+}
+
+/** `file` relative to the first root holding it ("docs/rotation.md"), else as it is. */
+function displayOf(file: string, roots: readonly string[]): string {
+    for (const root of roots) {
+        const base = root.replace(/\/+$/, '');
+        if (base !== '' && file.startsWith(`${base}/`)) return file.slice(base.length + 1);
+    }
+    return file;
+}
+
+const IMAGE_EXTENSIONS = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/gif': 'gif', 'image/webp': 'webp' } as const;
 
 const defaultWatch: WatchFile = (path, changed) => {
     const watcher = fsWatch(path, { persistent: false }, () => changed());
@@ -322,6 +364,49 @@ export function createTranscriptService(options: TranscriptServiceOptions): Tran
         return null;
     };
 
+    /**
+     * One picture of the transcript open on `handle`, decoded and checked: one line, at a line
+     * start, inside the file, at most 8 MB (`readRecordAt`), and a path through it that can only
+     * end on an image block of that record (§4 rule 3).
+     */
+    const pictureAt = async (handle: FileHandle, agent: TranscriptAgent, ref: string): Promise<TranscriptImage | null> => {
+        const parsed = parseImageRef(ref);
+        if (parsed === null) return null;
+        const record = await readRecordAt(handle, parsed.offset);
+        if (record === null) return null;
+        const located = locateImage(agent, record, parsed.steps);
+        // A Codex `local_images` path names a file outside the transcript: not served here.
+        if (located === null || located.kind !== 'inline') return null;
+        if (base64ByteLength(located.base64) > TRANSCRIPT_WIRE_LIMITS.imageBytes) return null;
+        const bytes = Buffer.from(located.base64, 'base64');
+        if (bytes.length === 0 || bytes.length > TRANSCRIPT_WIRE_LIMITS.imageBytes) return null;
+        const info = sniffImage(bytes.subarray(0, 64 * 1024));
+        if (info === null || info.mediaType !== located.mediaType) return null;
+        return {
+            bytes,
+            mediaType: info.mediaType,
+            width: info.width,
+            height: info.height,
+            hash: createHash('sha256').update(bytes).digest('hex')
+        };
+    };
+
+    /**
+     * What a phone may never be shown (`./file-rules.ts`): the home folder's secrets, every agent
+     * config folder this host's profiles name (outside their transcripts), Kelpi's own folders.
+     */
+    const secretRules = (pane: Pane, workspace: WorkspaceState | null): SecretRules => {
+        const agentConfigDirs = new Set<string>();
+        const profiles = options.profiles();
+        const names: (string | null)[] = [null, pane.agentProfileName ?? null, workspace?.profileName ?? null, ...profiles.map((profile) => profile.name)];
+        for (const profileName of names) {
+            const roots = transcriptRoots({ home: options.home, env: options.env, profiles, profileName });
+            if (roots.claude !== null) agentConfigDirs.add(path.dirname(roots.claude));
+            if (roots.codex !== null) agentConfigDirs.add(path.dirname(roots.codex));
+        }
+        return { home: options.home, agentConfigDirs: [...agentConfigDirs], kelpiDirs: options.kelpiDirs ?? [] };
+    };
+
     return {
         async window(request) {
             const result = await withFile(request.paneID, request.thread, async (handle, file, root) => {
@@ -436,29 +521,81 @@ export function createTranscriptService(options: TranscriptServiceOptions): Tran
         async image(paneID, thread, ref) {
             const parsed = parseImageRef(ref);
             if (parsed === null) return null;
-            const result = await withFile(paneID, thread, async (handle, file) => {
-                // One line, at a line start, inside the file, at most 8 MB (`readRecordAt`), and a
-                // path through it that can only end on an image block of that record (§4 rule 3).
-                const record = await readRecordAt(handle, parsed.offset);
-                if (record === null) return null;
-                const located = locateImage(file.agent, record, parsed.steps);
-                // A Codex `local_images` path names a file outside the transcript: not served here.
-                if (located === null || located.kind !== 'inline') return null;
-                if (base64ByteLength(located.base64) > TRANSCRIPT_WIRE_LIMITS.imageBytes) return null;
-                const bytes = Buffer.from(located.base64, 'base64');
-                if (bytes.length === 0 || bytes.length > TRANSCRIPT_WIRE_LIMITS.imageBytes) return null;
-                const info = sniffImage(bytes.subarray(0, 64 * 1024));
-                if (info === null || info.mediaType !== located.mediaType) return null;
-                const image: TranscriptImage = {
-                    bytes,
-                    mediaType: info.mediaType,
-                    width: info.width,
-                    height: info.height,
-                    hash: createHash('sha256').update(bytes).digest('hex')
-                };
-                return image;
-            });
+            const result = await withFile(paneID, thread, async (handle, file) => pictureAt(handle, file.agent, ref));
             return result !== null && 'bytes' in result ? (result as TranscriptImage) : null;
+        },
+
+        async file(request, owner) {
+            const viewers = options.viewers;
+            if (viewers === undefined) return transcriptFailure('failed', 'file viewers are not available');
+            const key = `${request.paneID}\0${request.thread}`;
+            return withFile(request.paneID, request.thread, async (handle, file, root): Promise<JsonObject> => {
+                const state = store.getState();
+                const location = findPaneAnywhere(state, request.paneID);
+                if (location === null) return transcriptFailure('no-transcript', `pane not found: ${request.paneID}`);
+                const workspace = workspaceByID(state, location.workspaceID);
+                const roots = workspaceRootsOf(workspace, location.pane);
+                const answer = (fields: Omit<TranscriptFileReply, 'ok' | 'pane_id' | 'thread'>): JsonObject =>
+                    ({ ok: true, pane_id: request.paneID, thread: request.thread, ...fields }) as unknown as JsonObject;
+
+                if (request.source.kind === 'image') {
+                    // The image viewer's "Image pane": the picture's bytes, exactly as the image
+                    // route would serve them, copied once to a file the image pane can show.
+                    const picture = await pictureAt(handle, file.agent, request.source.ref);
+                    if (picture === null) return transcriptFailure('no-file', 'That picture is not in this transcript.');
+                    const extension = IMAGE_EXTENSIONS[picture.mediaType];
+                    const copy = await viewers.storeImage(picture.bytes, picture.hash, extension);
+                    const viewer = viewers.open({ owner, sourcePaneID: request.paneID, workspaceID: location.workspaceID, viewer: 'image', file: copy });
+                    return answer({
+                        path: copy.real,
+                        name: path.basename(copy.real),
+                        display: path.basename(copy.real),
+                        viewer: 'image',
+                        size: copy.size,
+                        mtime: copy.mtimeMs,
+                        viewer_pane: { pane_id: viewer.pane.id, type: 'image', file_path: copy.real }
+                    });
+                }
+
+                const identity = fileIdentity(await handle.stat());
+                const named = async (candidate: string): Promise<boolean> => {
+                    if (index.names(identity, candidate)) return true;
+                    const follower = followers.get(key);
+                    if (follower !== undefined && follower.identity === identity && follower.normaliser.paths.has(candidate)) return true;
+                    // Forgotten (a restart, a long session): page back for it, as an item is.
+                    let before: string | null = null;
+                    let scanned = 0;
+                    for (let page = 0; page < ITEM_SEARCH_PAGES && scanned < TRANSCRIPT_LIMITS.scanBytes; page += 1) {
+                        const read = await readWindowFromHandle(handle, file.agent, { ...normaliserFor(root), before });
+                        if (!read.ok) return false;
+                        scanned += Math.max(1, read.end - read.start);
+                        index.notePaths(identity, read.normaliser.paths);
+                        if (read.normaliser.paths.has(candidate)) return true;
+                        if (read.window.older === null) return false;
+                        before = read.window.older;
+                    }
+                    return false;
+                };
+                const checked = await checkViewerFile({ path: request.source.path, named, roots, rules: secretRules(location.pane, workspace) });
+                if (!checked.ok) return transcriptFailure(checked.code, checked.error);
+                const fields = {
+                    path: checked.real,
+                    name: path.basename(request.source.path),
+                    display: displayOf(request.source.path, roots),
+                    viewer: checked.viewer,
+                    size: checked.size,
+                    mtime: checked.mtimeMs
+                };
+                if (checked.viewer === 'none') return answer({ ...fields, viewer_pane: null });
+                const viewer = viewers.open({
+                    owner,
+                    sourcePaneID: request.paneID,
+                    workspaceID: location.workspaceID,
+                    viewer: checked.viewer,
+                    file: { real: checked.real, dev: checked.dev, ino: checked.ino }
+                });
+                return answer({ ...fields, viewer_pane: { pane_id: viewer.pane.id, type: viewerPaneType(checked.viewer), file_path: checked.real } });
+            });
         },
 
         get followers() {

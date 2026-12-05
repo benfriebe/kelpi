@@ -103,6 +103,10 @@ export function wireErrorCode(code: unknown, error: string): ChatTransportErrorC
         case 'unknown-item':
         case 'no-detail':
         case 'too-many':
+        // T6's `transcript-file` and `viewer-seen` codes; the file viewer reads them itself.
+        case 'no-file':
+        case 'too-large':
+        case 'closed':
         case 'failed':
             return 'refused';
     }

@@ -1,5 +1,5 @@
 /**
- * What the phone lane's Chat steps (`phone-chat`, `phone-chat-tray`, `phone-chat-long`) need
+ * What the phone lane's Chat steps (`phone-chat`, `phone-chat-tray`, `phone-chat-long`, `phone-chat-files`) need
  * beyond the audit's own helpers: SYNTHETIC transcripts in the sandbox's own config dir, and a
  * second client that stands in for the Mac.
  *
@@ -136,6 +136,8 @@ export async function openMacClient({ base, runDir, paneID, cols, rows, protocol
         grid: () => grids.at(-1) ?? null,
         grids: () => [...grids],
         sizeOwner: () => [...json].reverse().find((message) => message.type === 'size-control')?.ownerClientID ?? null,
+        /** Every JSON message the daemon sent this client, in order (its snapshot, its deltas). */
+        messages: () => [...json],
         clientID: () => json.find((message) => message.type === 'welcome')?.clientID ?? null,
         close() {
             try {

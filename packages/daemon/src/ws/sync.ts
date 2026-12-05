@@ -65,11 +65,14 @@ import {
     WS_SETTINGS_COMMANDS,
     TRANSCRIPT_RESET_MESSAGE,
     TRANSCRIPT_WIRE_LIMITS,
+    decodeTranscriptFileRequest,
     decodeTranscriptFollowRequest,
     decodeTranscriptItemRequest,
     decodeTranscriptUnfollowRequest,
     decodeTranscriptWindowRequest,
     isTranscriptCommand,
+    isViewerCommand,
+    decodeViewerRequest,
     decodeCsvEditOps,
     decodeCsvFindQuery,
     decodeCsvFindStep,
@@ -84,6 +87,7 @@ import {
     type CsvCommand,
     type CsvPaneState,
     type TranscriptCommand,
+    type ViewerCommand,
     type JsonObject,
     type WsClientInfo,
     type WsClientKind,
@@ -101,6 +105,8 @@ import { ratioAtPath } from '@kelpi/core/layout';
 
 import type { ContentMode, ContentPaneState, ContentSubscription } from '../content/index.js';
 import type { TranscriptChannel, TranscriptFollowHandle } from '../transcripts/service.js';
+import type { ViewerPanes } from '../transcripts/viewers.js';
+import { VIEWER_READ_ONLY } from '../content/viewer-source.js';
 import type { CsvChannel, CsvSubscription } from '../content/csv/channel.js';
 import { renderReleaseNotes } from '../content/markdown.js';
 import { dualFireMessage } from '../control/server.js';
@@ -243,6 +249,12 @@ export interface SyncHubOptions {
      * pane's transcript as chat items. Absent = they answer "transcripts are not available".
      */
     readonly transcripts?: TranscriptChannel | undefined;
+    /**
+     * Phone Chat T6 (CHAT-VIEW.md C5): the viewer panes `transcript-file` opens. Each belongs to
+     * the connection that opened it: only it may subscribe to it, say it is seen, or close it, and
+     * they close with it. Absent = `viewer-*` answer "file viewers are not available".
+     */
+    readonly viewers?: Pick<ViewerPanes, 'ownerOf' | 'seen' | 'close' | 'closeOwnedBy' | 'touch'> | undefined;
     /**
      * M6 web panes. This is where the Electron shell claims the host role and where its RPC
      * replies + console/page events arrive, so it MUST be the same service instance the
@@ -2385,6 +2397,12 @@ export function createSyncHub(options: SyncHubOptions): SyncHub {
             }
             this.transcriptSubs.clear();
             this.transcriptEpoch.clear();
+            // …and its file viewers close with it (C5: reaped on disconnect).
+            try {
+                options.viewers?.closeOwnedBy(this.clientID);
+            } catch (error) {
+                report(error, 'viewer-close');
+            }
             // A dropped host must free the slot (a later shell can then take over), a dropped
             // VIEWER must give back the browser views it had placed, and every console follower
             // must stop writing into a socket that is gone.
@@ -2940,6 +2958,8 @@ export function createSyncHub(options: SyncHubOptions): SyncHub {
             const plugins = options.plugins;
             const name = isRecord(payload) ? text(payload['command']) : undefined;
             if (id === undefined || name === undefined || !plugins?.hasOperationHooks?.(name) || !plugins.interceptOperation) { this.commandNow(message); return; }
+            // Nor a content or csv verb on a viewer pane (C5): its replies carry a file a phone opened.
+            if (isRecord(payload) && (isContentCommand(name) || isCsvCommand(name)) && options.viewers?.ownerOf(text(payload['pane_id']) ?? '') != null) { this.commandNow(message); return; }
             // The `transcript-*` verbs are deliberately absent: an operation hook sees a verb's
             // reply, and a transcript holds command output and secrets (CHAT-VIEW.md §4 rule 2).
             const supported = isContentCommand(name) || isCsvCommand(name) || isWebCommand(name) || isAgentCommand(name) || isRemoteCommand(name) || isWsSettingsCommand(name) || isWsOnlyCommand(name) || isRepoCommand(name) || isGraftUiCommand(name) || isTerminalSearchCommand(name) || isPaneLifecycleCommand(name) || isDesktopCommand(name) || name === GUI_DELETE_WORKSPACE_COMMAND || name === WORKSPACE_CREATE_CANCEL_COMMAND || decodeWireObject(payload).ok;
@@ -2998,6 +3018,10 @@ export function createSyncHub(options: SyncHubOptions): SyncHub {
                 }
                 if (name !== undefined && isTranscriptCommand(name)) {
                     this.transcriptCommand(id, name, payload);
+                    return;
+                }
+                if (name !== undefined && isViewerCommand(name)) {
+                    this.viewerCommand(id, name, payload);
                     return;
                 }
                 if (name !== undefined && isContentCommand(name)) {
@@ -3536,6 +3560,22 @@ export function createSyncHub(options: SyncHubOptions): SyncHub {
                     channel.item(decoded.value).then(reply, failed);
                     return;
                 }
+                case 'transcript-file': {
+                    // Phone Chat T6: the viewer pane it opens is this connection's alone.
+                    const decoded = decodeTranscriptFileRequest(payload);
+                    if (!decoded.ok) {
+                        reply({ ok: false, error: decoded.error, code: 'bad-request' });
+                        return;
+                    }
+                    const owner = this.clientID;
+                    channel.file(decoded.value, owner).then((answer) => {
+                        // Gone while the file was checked: its viewer goes with it.
+                        const opened = answer['viewer_pane'];
+                        if (this.disposed && isRecord(opened) && typeof opened['pane_id'] === 'string') options.viewers?.close(opened['pane_id'], owner);
+                        reply(answer);
+                    }, failed);
+                    return;
+                }
                 case 'transcript-unfollow': {
                     const decoded = decodeTranscriptUnfollowRequest(payload);
                     if (!decoded.ok) {
@@ -3584,6 +3624,55 @@ export function createSyncHub(options: SyncHubOptions): SyncHub {
                     return;
                 }
             }
+        }
+
+        // ── viewer panes (phone Chat T6, CHAT-VIEW.md C5) ───────────────────────────
+
+        /**
+         * `viewer-seen` and `viewer-close`: a viewer pane this connection opened with
+         * `transcript-file`. Any other id is a pane that does not exist, as it is to the content
+         * and csv verbs (`viewerGuard`). Never a plugin's session.
+         */
+        private viewerCommand(id: string, command: ViewerCommand, payload: Record<string, unknown>): void {
+            const reply = (answer: JsonObject): void => this.send({ type: 'command-reply', id, reply: answer });
+            const viewers = options.viewers;
+            if (viewers === undefined) {
+                reply({ ok: false, error: 'file viewers are not available', code: 'failed' });
+                return;
+            }
+            if (this.commandSource === 'plugin') {
+                reply({ ok: false, error: 'file viewers are not available to plugins', code: 'not-allowed' });
+                return;
+            }
+            const decoded = decodeViewerRequest(command, payload);
+            if (!decoded.ok) {
+                reply({ ok: false, error: decoded.error, code: 'bad-request' });
+                return;
+            }
+            const { paneID } = decoded.value;
+            if (command === 'viewer-close') {
+                // Release this connection's subscriptions first, so nothing reads it after it went.
+                if (viewers.ownerOf(paneID) === this.clientID) {
+                    this.dropContentSub(paneID);
+                    this.dropCsvSub(paneID);
+                }
+                reply({ ok: true, pane_id: paneID, closed: viewers.close(paneID, this.clientID) });
+                return;
+            }
+            if (viewers.seen(paneID, this.clientID)) reply({ ok: true, pane_id: paneID });
+            else reply({ ok: false, error: `viewer pane '${paneID}' is closed; open the file again`, code: 'closed' });
+        }
+
+        /**
+         * A content or csv verb naming a viewer pane (C5): only its owner reaches it, and only to
+         * read. Answers the refusal, or null to go on; a use by the owner counts as seen.
+         */
+        private viewerGuard(paneID: string, write: boolean): string | null {
+            const owner = options.viewers?.ownerOf(paneID) ?? null;
+            if (owner === null) return null;
+            if (owner !== this.clientID || this.commandSource === 'plugin') return `no pane matches '${paneID}'`;
+            options.viewers?.touch(paneID);
+            return write ? VIEWER_READ_ONLY : null;
         }
 
         // ── content panes (M5) ──────────────────────────────────────────────────────
@@ -3768,6 +3857,11 @@ export function createSyncHub(options: SyncHubOptions): SyncHub {
                 this.contentReply(id, { ok: true, pane_id: paneID });
                 return;
             }
+            const refused = this.viewerGuard(paneID, command !== 'content-subscribe' && command !== 'diff-refresh');
+            if (refused !== null) {
+                this.contentReply(id, failure(refused));
+                return;
+            }
 
             const settle = (promise: Promise<ContentPaneState>): void => {
                 promise.then(
@@ -3905,6 +3999,13 @@ export function createSyncHub(options: SyncHubOptions): SyncHub {
             const reject = (error: string): void => {
                 this.contentReply(id, failure(error));
             };
+            if (command !== 'csv-unsubscribe') {
+                const refused = this.viewerGuard(paneID, command === 'csv-edit' || command === 'csv-discard');
+                if (refused !== null) {
+                    reject(refused === VIEWER_READ_ONLY ? `CSV_READ_ONLY: ${refused}` : refused);
+                    return;
+                }
+            }
 
             switch (command) {
                 case 'csv-unsubscribe':

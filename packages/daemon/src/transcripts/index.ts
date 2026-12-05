@@ -11,6 +11,8 @@
  *   item-index.ts  where each item sent came from, for `transcript-item`
  *   assets.ts    `GET /transcript-assets/…`, the pictures, behind the asset credential
  *   thumbs.ts    their thumbnails, made with `sips` and cached
+ *   file-rules.ts  the files a phone may open from Chat (`transcript-file`, §4 rule 4)
+ *   viewers.ts   the viewer panes those files open in, outside every layout (C5)
  *
  * The transcript readers (the WS `transcript-*` verbs) take the file from
  * `TranscriptLocator.resolve`, never from a client.
@@ -60,5 +62,9 @@ export type {
     TranscriptServiceOptions
 } from './service.js';
 export { resolveThread } from './threads.js';
+export { checkViewerFile, readViewerFile, secretReason, SECRET_EXTENSIONS, SECRET_FILE_NAMES, SECRET_FOLDERS, SECRET_HOME_FOLDERS } from './file-rules.js';
+export type { SecretRules, ViewerFileCheck } from './file-rules.js';
+export { createViewerPanes, viewerPaneType } from './viewers.js';
+export type { ViewerPane, ViewerPanes, ViewerPanesOptions } from './viewers.js';
 export { createThumbnailCache, DEFAULT_THUMBNAIL_CACHE_BYTES } from './thumbs.js';
 export type { ThumbnailCache, ThumbnailCacheOptions } from './thumbs.js';

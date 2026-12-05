@@ -1,7 +1,7 @@
 /**
  * The phone lane's Chat steps (phone UI phase 2, CHAT-VIEW.md §5 and §6, wave 2 integration):
- * `phone-chat`, `phone-chat-tray`, `phone-chat-long`, and T8's `phone-chat-threads` and
- * `phone-chat-perf`, built by `buildFlows` (`audit.mjs`) from
+ * `phone-chat`, `phone-chat-tray`, `phone-chat-long`, T8's `phone-chat-threads` and
+ * `phone-chat-perf`, and T6's `phone-chat-files`, built by `buildFlows` (`audit.mjs`) from
  * here so the 2 MB harness grows by one import.
  *
  * Every step drives the REAL daemon and the real phone shell in the audit's own window, emulated
@@ -1536,6 +1536,212 @@ export function chatFlows(ctx, helpers) {
                         await view.waitFor(`document.querySelector('[data-testid="pane-body-${second}"]') === null`, { timeoutMs: 10_000, label: 'the second pane to close' }).catch(() => {});
                     }
                     await release(view, recorder, held);
+                }
+            }
+        },
+
+        /**
+         * T6, the file viewer (CHAT-VIEW.md §3.4, §5.2, C5): a file card opens the file in a
+         * viewer pane the Mac never sees, Back returns, and the Mac's roster and layout are as
+         * they were.
+         */
+        {
+            id: 'phone-chat-files',
+            expect:
+                'A finished turn whose agent wrote a markdown file shows it as a file card (inside the turn\'s Worked fold) and as a "Files changed" chip. A tap on the card pushes the file viewer over Chat ("‹ Chat", the file\'s name, "docs · written by Claude", "Markdown preview · read only" and "Open on the Mac" in the foot) showing the file through the existing markdown preview, read from a VIEWER PANE that `transcript-file` opened for the phone outside every layout: the phone sends one `transcript-file` naming the path the transcript holds. Back closes it into Chat and sends `viewer-close`; the chip opens it again, and the system\'s back gesture (one history entry) closes it too. Throughout, the Mac (a second client of the daemon) is told nothing about the viewer panes: no message names them, no layout or focus change arrives, and the CLI\'s pane roster is exactly what it was.',
+            async run(recorder) {
+                const view = viewOf();
+                const fixtures = await loadChatFixtures(sandbox.root, repoRoot);
+                const held = await provision(view, 'phone-chat-files');
+                const { paneID } = held;
+                let mac = null;
+                let offFrames = null;
+                const work = fs.realpathSync(fs.mkdtempSync(path.join(sandbox.root, 'chat-files-')));
+                try {
+                    // ── a workspace of the step's own, and the doc the agent writes in it ─────────
+                    const doc = path.join(work, 'docs', 'rotation.md');
+                    const body = [
+                        '# Rotation plan, week of 15 Dec',
+                        '',
+                        'Three mobs over six paddocks. Moves happen at 7am.',
+                        '',
+                        '## Moves',
+                        '',
+                        '| Paddock | Mob | In | Days |',
+                        '| --- | --- | --- | --- |',
+                        '| Creek | B | 15 Dec | 8 |',
+                        '| Hill | A | 15 Dec | 3 |',
+                        '| North | A | 19 Dec | 12 |',
+                        '',
+                        '## Checks',
+                        '',
+                        '- Water at Creek trough before Mob B moves in',
+                        '- Weigh Mob A on the 18th',
+                        ''
+                    ].join('\n');
+                    fs.mkdirSync(path.dirname(doc), { recursive: true });
+                    fs.writeFileSync(doc, body);
+                    const sessionID = '6a7b8c9d-0e1f-4a2b-8c3d-4e5f6a7b8c9d';
+                    const c = new fixtures.ClaudeTranscriptBuilder({ seed: 'audit-files', sessionId: sessionID, cwd: work });
+                    c.title('Rotation plan doc');
+                    c.prompt("Write up next week's rotation plan as a doc. Keep it short.");
+                    // Four steps, so the finished turn folds the first under its Worked row (the
+                    // newest turn shows its last three as rows); opened, its files are cards.
+                    const csv = path.join(work, 'data', 'paddocks.csv');
+                    fs.mkdirSync(path.dirname(csv), { recursive: true });
+                    fs.writeFileSync(csv, 'paddock,mob,days\nCreek,B,8\nHill,A,3\nNorth,A,12\n');
+                    const read = c.reply([{ type: 'tool_use', name: 'Read', input: { file_path: csv } }]);
+                    c.results([{ toolId: read.toolIds[0], content: 'paddock,mob,days', toolUseResult: fixtures.claudeResults.readText(csv, 1, 4, 4) }]);
+                    const grep = c.reply([{ type: 'tool_use', name: 'Grep', input: { pattern: 'nextMove' } }]);
+                    c.results([{ toolId: grep.toolIds[0], content: 'src/rotation.js\nsrc/plan.js' }]);
+                    const write = c.reply([{ type: 'tool_use', name: 'Write', input: { file_path: doc, content: body } }]);
+                    c.results([{ toolId: write.toolIds[0], content: `File created successfully at: ${doc}`, toolUseResult: fixtures.claudeResults.writeCreate(doc, body) }]);
+                    const tests = c.reply([{ type: 'tool_use', name: 'Bash', input: { command: 'npm test', description: 'Run the tests' } }]);
+                    c.results([{ toolId: tests.toolIds[0], content: 'Tests  12 passed (12)', toolUseResult: fixtures.claudeResults.bash('Tests  12 passed (12)\n') }]);
+                    c.reply([{ type: 'text', text: 'The plan is in docs/rotation.md: three mobs, and North comes back on the 19th.' }]);
+                    c.turnDuration(190_000, 4);
+                    const file = await startSession(recorder, paneID, sessionID, work, c.lines);
+                    await hook(paneID, 'stop', { session_id: sessionID, transcript_path: file, hook_event_name: 'Stop' });
+
+                    // ── the Mac: a second client, and the roster as the CLI sees it ─────────────
+                    mac = await openMacClient({ base: sandbox.base, runDir: sandbox.runDir, paneID, ...MAC, protocolVersion: WS_PROTOCOL_VERSION, name: 'audit-mac-files' });
+                    await macGridIs(mac, MAC.cols, MAC.rows);
+                    const roster = async () => (await cli.json(['pane', 'list', '--json'])).map((pane) => `${String(pane.workspace_id ?? pane.workspace_name ?? '')}/${String(pane.id)}/${String(pane.type)}`).sort();
+                    const rosterBefore = await roster();
+
+                    // The phone's own commands for files and viewers.
+                    const sent = [];
+                    await view.send('Network.enable');
+                    offFrames = view.on('Network.webSocketFrameSent', ({ response }) => {
+                        if (response?.opcode !== 1) return;
+                        try {
+                            const message = JSON.parse(response.payloadData);
+                            const payload = message.type === 'command' ? message.payload : null;
+                            if (payload !== null && (payload?.command === 'transcript-file' || String(payload?.command).startsWith('viewer-'))) {
+                                sent.push({ command: payload.command, pane: payload.pane_id, path: payload.path ?? null });
+                            }
+                        } catch {
+                            // not one of ours
+                        }
+                    });
+
+                    await openPhoneOn(view, paneID);
+                    const macMark = mac.messages().length;
+
+                    // ── the card, inside the turn's Worked fold ─────────────────────────────
+                    const fold = '[data-testid="phone-chat-list"] [data-row-key^="worked:"] button[data-chat-part="fold"]';
+                    await view.waitFor(`document.querySelector('${fold}') !== null`, { timeoutMs: 8000, label: "the turn's Worked fold" });
+                    await view.eval(`document.querySelector('${fold}')?.scrollIntoView({ block: 'center' })`);
+                    await sleep(250);
+                    await view.tap(fold);
+                    const card = '[data-testid="phone-chat-list"] [data-chat-part="file-card"][data-action="new"]';
+                    await view.waitFor(`document.querySelector('${card}') !== null`, { timeoutMs: 8000, label: "the new file's card" });
+                    await view.eval(`document.querySelector('${card}')?.scrollIntoView({ block: 'center' })`);
+                    await sleep(250);
+                    await recorder.shot(view, 'phone-chat-files-card');
+                    await view.tap(card);
+                    const readViewer = async () =>
+                        JSON.parse(
+                            String(
+                                await view.eval(
+                                    `(() => {
+                                        const v = document.querySelector('[data-testid="phone-file-viewer"]');
+                                        const frame = v === null ? null : v.querySelector('iframe[data-testid^="content-iframe-"]');
+                                        const doc = frame === null ? '' : String(frame.getAttribute('srcdoc') ?? '');
+                                        return JSON.stringify({
+                                            open: v !== null,
+                                            state: v?.getAttribute('data-state') ?? null,
+                                            viewer: v?.getAttribute('data-viewer') ?? null,
+                                            pane: v?.getAttribute('data-viewer-pane') ?? null,
+                                            title: (document.querySelector('[data-testid="phone-file-viewer-title"]')?.textContent ?? '').trim(),
+                                            subtitle: (document.querySelector('[data-testid="phone-file-viewer-subtitle"]')?.textContent ?? '').trim(),
+                                            kind: (document.querySelector('[data-testid="phone-file-viewer-kind"]')?.textContent ?? '').trim(),
+                                            back: (document.querySelector('[data-testid="phone-file-viewer-back"]')?.textContent ?? '').trim(),
+                                            mac: document.querySelector('[data-testid="phone-file-viewer-mac"]') !== null,
+                                            framed: doc.includes('Rotation plan, week of 15 Dec') && doc.includes('<table')
+                                        });
+                                    })()`
+                                )
+                            )
+                        );
+                    await view
+                        .waitFor(
+                            `(() => { const f = document.querySelector('[data-testid="phone-file-viewer"] iframe[data-testid^="content-iframe-"]'); return f !== null && String(f.getAttribute('srcdoc') ?? '').includes('Rotation plan, week of 15 Dec'); })()`,
+                            { timeoutMs: 10_000, label: 'the markdown preview in the file viewer' }
+                        )
+                        .catch(() => {});
+                    await sleep(500);
+                    const shown = await readViewer();
+                    recorder.note(`viewer: ${JSON.stringify(shown)}; sent: ${JSON.stringify(sent)}`);
+                    await recorder.shot(view, 'phone-chat-files-viewer');
+                    recorder.check(
+                        'a tap on the file card pushes the file viewer over Chat with the markdown preview of the file the agent wrote',
+                        shown.open && shown.state === 'ready' && shown.viewer === 'markdown' && shown.framed && shown.pane !== '',
+                        JSON.stringify(shown)
+                    );
+                    recorder.check(
+                        'the viewer says "‹ Chat", the file\'s name, where it came from, what it is, and offers Open on the Mac',
+                        shown.back === 'Chat' && shown.title === 'rotation.md' && shown.subtitle === 'docs · written by Claude' && shown.kind === 'Markdown preview · read only' && shown.mac,
+                        JSON.stringify(shown)
+                    );
+                    const opens = sent.filter((frame) => frame.command === 'transcript-file');
+                    recorder.check(
+                        'the phone asked for it once, by pane and the path the transcript holds (transcript-file)',
+                        opens.length === 1 && opens[0]?.pane === paneID && opens[0]?.path === doc,
+                        JSON.stringify(sent)
+                    );
+
+                    // ── Back ──────────────────────────────────────────────────────────────
+                    await view.tap('[data-testid="phone-file-viewer-back"]');
+                    const backed = await view
+                        .waitFor(
+                            `document.querySelector('[data-testid="phone-file-viewer"]') === null && document.querySelector('[data-testid="phone-session"]')?.getAttribute('data-session-view') === 'chat' && document.querySelector('[data-testid="phone-chat-view"][data-chat-status="ready"]') !== null`,
+                            { timeoutMs: 8000, label: 'Back into Chat' }
+                        )
+                        .then(() => true, () => false);
+                    await sleep(400);
+                    const closes = sent.filter((frame) => frame.command === 'viewer-close');
+                    recorder.check('Back closes the viewer into Chat, and the phone closes its viewer pane (viewer-close)', backed && closes.length === 1 && closes[0]?.pane === shown.pane, JSON.stringify(sent));
+                    await recorder.shot(view, 'phone-chat-files-back');
+
+                    // ── the chip, and the system's back gesture ────────────────────────────
+                    const chip = '[data-testid="phone-chat-list"] [data-chat-part="files"] button';
+                    await view.eval(`document.querySelector('${chip}')?.scrollIntoView({ block: 'center' })`);
+                    await sleep(250);
+                    await view.tap(chip);
+                    const again = await view
+                        .waitFor(`document.querySelector('[data-testid="phone-file-viewer"]')?.getAttribute('data-state') === 'ready'`, { timeoutMs: 10_000, label: 'the chip opens the viewer' })
+                        .then(() => true, () => false);
+                    await view.eval('history.back()');
+                    const gestured = await view
+                        .waitFor(`document.querySelector('[data-testid="phone-file-viewer"]') === null && document.querySelector('[data-testid="phone-session"]')?.getAttribute('data-session-view') === 'chat'`, {
+                            timeoutMs: 8000,
+                            label: 'the back gesture closes it'
+                        })
+                        .then(() => true, () => false);
+                    recorder.check("the Files changed chip opens it too, and the system's back (one history entry) closes it into Chat", again && gestured, `again=${String(again)} back=${String(gestured)}`);
+                    await sleep(400);
+
+                    // ── the Mac saw nothing ──────────────────────────────────────────────────
+                    const viewerPanes = new Set(sent.filter((frame) => frame.command === 'viewer-close').map((frame) => frame.pane));
+                    const told = mac.messages().slice(macMark);
+                    const events = told.filter((message) => message.type === 'delta').flatMap((message) => message.events ?? []);
+                    const named = told.filter((message) => [...viewerPanes].some((pane) => JSON.stringify(message).includes(pane)));
+                    const moved = events.filter((event) => event.kind === 'layout-changed' || event.kind === 'focus-changed' || event.kind === 'pane-removed' || (event.kind === 'pane-upserted' && event.paneID !== paneID));
+                    const rosterAfter = await roster();
+                    recorder.note(`the Mac was told, since the phone opened Chat: ${String(told.length)} messages, ${String(events.length)} events (${[...new Set(events.map((event) => event.kind))].join(', ')})`);
+                    recorder.check(
+                        'the Mac is told nothing of the viewer panes: no message names them, and no layout, focus or pane change arrives',
+                        viewerPanes.size === 2 && named.length === 0 && moved.length === 0,
+                        `viewers=${JSON.stringify([...viewerPanes])} named=${JSON.stringify(named).slice(0, 400)} moved=${JSON.stringify(moved).slice(0, 400)}`
+                    );
+                    recorder.check("the Mac's pane roster is exactly what it was (the CLI's pane list)", JSON.stringify(rosterAfter) === JSON.stringify(rosterBefore), `before=${JSON.stringify(rosterBefore)} after=${JSON.stringify(rosterAfter)}`);
+                } finally {
+                    offFrames?.();
+                    await view.send('Network.disable').catch(() => {});
+                    mac?.close();
+                    await release(view, recorder, held);
+                    fs.rmSync(work, { recursive: true, force: true });
                 }
             }
         }

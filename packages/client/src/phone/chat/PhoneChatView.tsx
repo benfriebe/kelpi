@@ -13,11 +13,12 @@
  *   - **the dock**, which stays the shell's (C2): a message sent from it is a bubble on the end at
  *     once (`sends.ts`), until the transcript's own prompt takes its place.
  *
- * What the chat opens on top of itself is a level of the phone's stack, so Back closes it: today
- * the image viewer (`Lightbox.tsx`, the stack's `lightbox` entry, which the shell owns and says is
- * open with `lightboxOpen`). The file viewers (T6) and a subagent's chat (T8) arrive through
- * `actions` (`ChatActions.onOpenFile`, `onOpenSubagent`, `onOpenImagePane`), whose defaults do
- * nothing.
+ * What the chat opens on top of itself is a level of the phone's stack, so Back closes it: the
+ * image viewer (`Lightbox.tsx`, the stack's `lightbox` entry, which the shell owns and says is
+ * open with `lightboxOpen`) and the file viewer (T6, `../viewer/PhoneFileViewer.tsx`, the stack's
+ * `viewer` entry, `viewerOpen`): a file card, a diff's header or a "Files changed" chip opens the
+ * file, and the image viewer's "Image pane" opens the picture, through `files` (the host's
+ * `transcript-file`). A subagent's chat (T8) arrives through `actions` (`onOpenSubagent`).
  *
  * T8 adds what the pane's ⋯ does over Chat (§5.1: "in Chat those three act on the chat"):
  *
@@ -39,7 +40,7 @@
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactElement, type ReactNode } from 'react';
 
-import type { ChatItem, ImageRef } from '@kelpi/core/transcript';
+import type { ChatItem, FileRef, ImageRef } from '@kelpi/core/transcript';
 
 import { tokens } from '../../chrome/tokens';
 import type { ChatActions } from './actions';
@@ -55,6 +56,9 @@ import { MAIN_THREAD, type ChatThread, type ChatTransport } from './transport';
 import { chatPlainText } from './plain-text';
 import { useChatTextSize, writeChatTextSize } from './text-size';
 import { useChatFeed } from './use-chat-feed';
+import { PhoneFileViewer, type ViewerTarget } from '../viewer/PhoneFileViewer';
+import { fileProvenance } from '../viewer/provenance';
+import type { ViewerHost } from '../viewer/viewer-host';
 
 const NO_SENDS: readonly ChatSend[] = [];
 
@@ -118,6 +122,16 @@ export interface PhoneChatViewProps {
     readonly onCloseLightbox: () => void;
     /** "Watch in Terminal" (C8), and the way out of a state Chat cannot show. */
     readonly onWatchTerminal: () => void;
+    /**
+     * T6: the file viewer's daemon side (`transcript-file` on the pane's own host). Absent or null,
+     * file cards open nothing and the image viewer offers no "Image pane".
+     */
+    readonly files?: ViewerHost | null | undefined;
+    /** The stack holds this chat's file viewer (Back closes it). */
+    readonly viewerOpen?: boolean | undefined;
+    /** Push the file viewer's stack entry (it takes the image viewer's place); `onCloseViewer` is Back. */
+    readonly onOpenViewer?: (() => void) | undefined;
+    readonly onCloseViewer?: (() => void) | undefined;
     /** The hooks for what later tasks open (files T6, subagents T8, the image pane C5). */
     readonly actions?: Partial<Pick<ChatActions, 'onOpenFile' | 'onOpenSubagent' | 'onOpenImagePane' | 'openLink' | 'copyText'>> | undefined;
     /** The chat's text size (px); this phone's own (`text-size.ts`) when left out, and a pinch sets that. */
@@ -180,6 +194,30 @@ export function PhoneChatView(props: PhoneChatViewProps): ReactElement {
         if (!lightboxOpen) setLightbox(null);
     }, [lightboxOpen]);
 
+    // T6, the file viewer: what it shows is this chat's to hold, its being open is the stack's.
+    const [viewerTarget, setViewerTarget] = useState<ViewerTarget | null>(null);
+    const { files, onOpenViewer, onCloseViewer } = props;
+    const viewerOpen = props.viewerOpen === true;
+    const agentKind = props.agent;
+    const openFile = useCallback(
+        (file: FileRef): void => {
+            setViewerTarget({ kind: 'file', file, provenance: fileProvenance(items.current, file.path, agentKind) });
+            onOpenViewer?.();
+        },
+        [onOpenViewer, agentKind]
+    );
+    const openImagePane = useCallback(
+        (image: ImageRef): void => {
+            setViewerTarget({ kind: 'image', image });
+            onOpenViewer?.();
+        },
+        [onOpenViewer]
+    );
+    useEffect(() => {
+        if (!viewerOpen) setViewerTarget(null);
+    }, [viewerOpen]);
+    const viewing = files !== undefined && files !== null && onOpenViewer !== undefined;
+
     const imageSource = useCallback((image: ImageRef, size: 'thumb' | 'full') => transport.imageURL(paneID, thread, image, size), [transport, paneID, thread]);
     const extra = props.actions;
     const { onWatchTerminal } = props;
@@ -189,12 +227,12 @@ export function PhoneChatView(props: PhoneChatViewProps): ReactElement {
             onOpenImage: openImage,
             onShowAll: showAll,
             onWatchTerminal,
-            ...(extra?.onOpenFile === undefined ? {} : { onOpenFile: extra.onOpenFile }),
+            ...(extra?.onOpenFile !== undefined ? { onOpenFile: extra.onOpenFile } : viewing ? { onOpenFile: openFile } : {}),
             ...(extra?.onOpenSubagent === undefined ? {} : { onOpenSubagent: extra.onOpenSubagent }),
             ...(extra?.openLink === undefined ? {} : { openLink: extra.openLink }),
             ...(extra?.copyText === undefined ? {} : { copyText: extra.copyText })
         }),
-        [imageSource, openImage, showAll, onWatchTerminal, extra]
+        [imageSource, openImage, showAll, onWatchTerminal, extra, viewing, openFile]
     );
 
     const [initialOpen] = useState(() => openCache.get(cacheKey));
@@ -435,10 +473,13 @@ export function PhoneChatView(props: PhoneChatViewProps): ReactElement {
                     onClose={onCloseLightbox}
                     agent={agent}
                     source={imageSource}
-                    onOpenImagePane={extra?.onOpenImagePane}
+                    onOpenImagePane={extra?.onOpenImagePane ?? (viewing ? openImagePane : undefined)}
                     device={props.lightboxDevice}
                     reducedMotion={prefersReducedMotion()}
                 />
+            ) : null}
+            {viewerOpen && viewerTarget !== null && files !== undefined && files !== null ? (
+                <PhoneFileViewer host={files} agentPaneID={paneID} thread={thread === MAIN_THREAD ? undefined : thread} target={viewerTarget} onBack={() => onCloseViewer?.()} />
             ) : null}
         </div>
     );

@@ -27,6 +27,8 @@ import { WS_PROTOCOL_VERSION } from './stack.mjs';
 
 /** The Mac's grid in every step: wider and taller than any phone. */
 const MAC = { cols: 150, rows: 40 };
+/** `SIZE_RELEASE_GRACE_MS` in `packages/daemon/src/ws/sync.ts`: how long an owner that shows no terminal keeps size control. */
+const SIZE_RELEASE_GRACE_MS = 2000;
 const AGENT_VIEW_KEY = 'kelpi.phone.agent-view';
 
 /**
@@ -298,7 +300,7 @@ export function chatFlows(ctx, helpers) {
         {
             id: 'phone-chat',
             expect:
-                'An agent pane whose hooks named its transcript opens on the phone in CHAT (C1), with the header saying the agent and the transcript\'s title ("Claude · Round grazing days down") and the toggle on Chat. The window renders the newest turns; the pasted picture is a thumbnail loaded through `/transcript-assets/c/<credential>/…?size=thumb` (never the token); paging back loads the earlier turns down to "Start of the conversation" without moving the reader; a command\'s row opens on its first lines and Show all fetches the whole output with `transcript-item`; the agent\'s appends arrive live; a tap on the picture opens the image viewer with the full picture, and Back closes it into Chat. A turn that did no steps ends in a quiet "Worked 6s" line, not a fold, and nothing says "0 steps"; the newest turn\'s Worked fold, its "3 earlier steps" and an earlier turn\'s Worked fold each open and close in place, the tapped row moving 1 px or less on every frame, and the opened newest turn draws each of its six steps once above its Worked row. C6: while Chat shows the phone sends NO attach-pane and NO resize for the pane and the Mac\'s 150x40 grid holds; Terminal attaches it; after the phone takes size control the PTY is the phone\'s; and going back to Chat detaches it and puts the pane back at the Mac\'s 150x40 at once. The choice is remembered per agent kind.',
+                'An agent pane whose hooks named its transcript opens on the phone in CHAT (C1), with the header saying the agent and the transcript\'s title ("Claude · Round grazing days down") and the toggle on Chat. The window renders the newest turns; the pasted picture is a thumbnail loaded through `/transcript-assets/c/<credential>/…?size=thumb` (never the token); paging back loads the earlier turns down to "Start of the conversation" without moving the reader; a command\'s row opens on its first lines and Show all fetches the whole output with `transcript-item`; the agent\'s appends arrive live; a tap on the picture opens the image viewer with the full picture, and Back closes it into Chat. A turn that did no steps ends in a quiet "Worked 6s" line, not a fold, and nothing says "0 steps"; the newest turn\'s Worked fold, its "3 earlier steps" and an earlier turn\'s Worked fold each open and close in place, the tapped row moving 1 px or less on every frame, and the opened newest turn draws each of its six steps once above its Worked row. C6: while Chat shows the phone sends NO attach-pane and NO resize for the pane and the Mac\'s 150x40 grid holds; Terminal attaches it; after the phone takes size control the PTY is the phone\'s; and going back to Chat detaches it and puts the pane back at the Mac\'s 150x40 at once; once the phone has shown no terminal for the 2 s grace, size control itself is the Mac\'s again (the Mac client\'s last `size-control` names the Mac, so it has no take-back chip; terminal-surface.md §5.1). The choice is remembered per agent kind.',
             async run(recorder) {
                 const view = viewOf();
                 const fixtures = await loadChatFixtures(sandbox.root, repoRoot);
@@ -626,6 +628,8 @@ export function chatFlows(ctx, helpers) {
                     recorder.check('in Terminal the phone can size the pane: after Take size control the PTY is the phone\'s grid, not the Mac\'s', phoneGrid !== null && phoneGrid.cols < MAC.cols, JSON.stringify(phoneGrid));
                     await recorder.shot(view, 'phone-chat-terminal');
 
+                    // The Mac's chip state while the phone sizes the pane: someone else owns.
+                    const ownerInTerminal = mac.sizeOwner();
                     const backMark = Date.now();
                     await view.tap('[data-testid="phone-place-chat"]');
                     await view.waitFor(`document.querySelector('[data-testid="phone-session"]')?.getAttribute('data-session-view') === 'chat'`, { timeoutMs: 8000, label: 'Chat again' });
@@ -644,6 +648,18 @@ export function chatFlows(ctx, helpers) {
                         'C6: going back to Chat puts the pane back at the Mac\'s 150x40 at once, with no take-back on the Mac',
                         returned,
                         JSON.stringify(mac.grids().slice(-4))
+                    );
+                    // §5.1: the phone in Chat renders no terminal, so after the grace size control
+                    // itself returns to the Mac: its last size-control names the Mac, which is the
+                    // state in which the Mac draws no take-back chip.
+                    const ownerDeadline = backMark + SIZE_RELEASE_GRACE_MS + 6000;
+                    while (mac.sizeOwner() !== mac.clientID() && Date.now() < ownerDeadline) await sleep(100);
+                    const sizeOwnerBack = mac.clientID() !== null && mac.sizeOwner() === mac.clientID();
+                    recorder.note(`size control in Terminal: ${String(ownerInTerminal)}; after Chat: ${String(mac.sizeOwner())} (Mac ${String(mac.clientID())}), ${String(Date.now() - backMark)} ms after the toggle`);
+                    recorder.check(
+                        'back in Chat with no terminal shown, size control returns to the Mac after the grace: the Mac client\'s size-control named the phone in Terminal and names the Mac now, so its chip is gone',
+                        ownerInTerminal !== null && ownerInTerminal !== mac.clientID() && sizeOwnerBack,
+                        `in Terminal=${String(ownerInTerminal)} now=${String(mac.sizeOwner())} mac=${String(mac.clientID())}`
                     );
                     recorder.artifact('phone-chat-frames.json', JSON.stringify(frames.frames, null, 2));
                 } finally {

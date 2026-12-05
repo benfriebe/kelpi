@@ -21,9 +21,12 @@
  * that proves it is a GEOMETRY one, taken off the real canvas with the real font's cell metrics:
  * a 40-column canvas inside a much wider pane cannot be holding an 84-character row.
  *
- * The escape hatch is the `take-size-control` chip, and the last act checks it both ways: the
+ * The escape hatch is the `take-size-control` chip, and act 6 checks it both ways: the
  * engine comes back to the window's own box AND the PTY follows it (`tput cols` inside the pane
  * answers with the window's columns, not the observer's).
+ *
+ * Act 8 is the chip going away by itself (terminal-surface.md §5.1, "an owner that renders nothing
+ * lets go"): the observer plays a phone that took the pane for Terminal and went back to Chat.
  */
 
 import fs from 'node:fs';
@@ -48,6 +51,9 @@ const OWNER_ROWS = 12;
 const LONG_LINE = `${'A'.repeat(38)}-HALF-TWO-${'B'.repeat(26)}-END`;
 
 const TAG = Math.random().toString(36).slice(2, 7).toUpperCase();
+
+/** `SIZE_RELEASE_GRACE_MS` in `packages/daemon/src/ws/sync.ts`: how long an owner that shows nothing keeps the label. */
+const SIZE_RELEASE_GRACE_MS = 2000;
 
 const ptyFrame = (type, paneID, payload) =>
     Buffer.concat([Buffer.from([type]), Buffer.from(paneID.replaceAll('-', ''), 'hex'), payload]);
@@ -131,6 +137,9 @@ export default async function ({ page, cli, sandbox, rec, d, sleep }) {
     const token = fs.readFileSync(path.join(sandbox.runDir, `daemon-v${PROTOCOL_VERSION}.token`), 'utf8').trim();
     const observer = new WebSocket(`${sandbox.base.replace(/^http/, 'ws')}/ws?token=${token}`);
     observer.binaryType = 'arraybuffer';
+    /** Every `size-control` the observer hears, and when (act 8), and its own client id. */
+    const controls = [];
+    let observerID = null;
     try {
         await new Promise((resolve, reject) => {
             const timeout = setTimeout(() => reject(new Error('the size observer never handshook')), 10_000);
@@ -146,7 +155,10 @@ export default async function ({ page, cli, sandbox, rec, d, sleep }) {
             );
             observer.addEventListener('message', ({ data }) => {
                 if (typeof data === 'string') {
-                    if (JSON.parse(data).type === 'snapshot') {
+                    const message = JSON.parse(data);
+                    if (message.type === 'welcome') observerID = message.clientID ?? null;
+                    if (message.type === 'size-control') controls.push({ at: Date.now(), owner: message.ownerClientID ?? null });
+                    if (message.type === 'snapshot') {
                         clearTimeout(timeout);
                         resolve();
                     }
@@ -490,6 +502,61 @@ export default async function ({ page, cli, sandbox, rec, d, sleep }) {
         await d.settleDom(page, `document.querySelector('${paneRoot(paneID)}[data-terminal-status="live"]')`, { ceilingMs: 10_000 });
         const backCols = await d.settle(async () => (await ptyColumns()) === columns, { ceilingMs: 10_000, intervalMs: 300 });
         rec.check("showing it again, the owner's grid applies as it attaches", backCols, `tput cols back to ${String(columns)}: ${String(backCols)}`);
+
+        // ── 8. an owner that shows nothing lets go, and the chip clears (§5.1) ─────────
+        //
+        // The observer plays a phone. It takes size control while the window shows the pane, so
+        // the window offers the chip. A quick trip to Chat and back (detach, re-attach inside the
+        // grace) moves nothing: no broadcast, the chip stays. A longer one (detach, then nothing)
+        // gives the pane back to the window at once (act 7's rule), and once the grace is out size
+        // control itself returns to the window, the one client still rendering a pane: one
+        // broadcast, and the chip goes. The observer's next attach claims again, as a first one.
+        const chipShown = `document.querySelector('[data-testid="take-size-control"]') !== null`;
+        const chipGone = `document.querySelector('[data-testid="take-size-control"]') === null`;
+        observer.send(JSON.stringify({ type: 'take-size-control' }));
+        rec.check('the observer takes size control again: the chip is back in the window', await d.settleDom(page, chipShown, { ceilingMs: 8000 }));
+        const quickMark = controls.length;
+        observer.send(JSON.stringify({ type: 'detach-pane', paneID }));
+        await sleep(300);
+        observer.send(JSON.stringify({ type: 'attach-pane', paneID, cols: 100, rows: 30 }));
+        await sleep(SIZE_RELEASE_GRACE_MS + 1000);
+        const quick = controls.slice(quickMark);
+        rec.check(
+            'a quick detach and re-attach inside the grace moves nothing: no size-control broadcast, and the chip stays',
+            quick.length === 0 && (await page.eval(chipShown)) === true,
+            `broadcasts=${JSON.stringify(quick)}`
+        );
+
+        const awayMark = controls.length;
+        const detachedAt = Date.now();
+        observer.send(JSON.stringify({ type: 'detach-pane', paneID }));
+        const cleared = await d.settleDom(page, chipGone, { ceilingMs: SIZE_RELEASE_GRACE_MS + 8000 });
+        await sleep(300);
+        const released = controls.slice(awayMark);
+        rec.note(`after the observer showed nothing: ${JSON.stringify(released.map((control) => ({ ...control, after: control.at - detachedAt })))} (observer ${String(observerID)})`);
+        rec.check(
+            'with nothing shown for the grace, size control returns to the window: one broadcast naming another client, and the chip goes',
+            cleared && released.length === 1 && released[0].owner !== null && released[0].owner !== observerID,
+            `chip gone=${String(cleared)} broadcasts=${JSON.stringify(released)}`
+        );
+        rec.check(
+            'the release waited out the grace (no flapping on a detach)',
+            released.length >= 1 && released[0].at - detachedAt >= SIZE_RELEASE_GRACE_MS - 50,
+            `released ${String(released.length >= 1 ? released[0].at - detachedAt : 'never')} ms after the detach`
+        );
+        const freeCols = await ptyColumns();
+        rec.check("the PTY is the window's width while the observer shows nothing", freeCols === columns, `tput cols = ${String(freeCols)} (window ${String(columns)})`);
+        await rec.shot(page, 'chip-cleared-after-the-grace');
+
+        const reclaimMark = controls.length;
+        observer.send(JSON.stringify({ type: 'attach-pane', paneID, cols: 100, rows: 30 }));
+        const claimedAgain = await d.settleDom(page, chipShown, { ceilingMs: 8000 });
+        const reclaims = controls.slice(reclaimMark);
+        rec.check(
+            "the observer's next attach claims size control again (its first-attach claim was re-armed): the chip is back",
+            claimedAgain && reclaims.length === 1 && reclaims[0].owner === observerID,
+            `chip=${String(claimedAgain)} broadcasts=${JSON.stringify(reclaims)}`
+        );
     } finally {
         await page.send('Emulation.clearDeviceMetricsOverride');
         observer.close();

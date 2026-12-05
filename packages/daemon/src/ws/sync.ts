@@ -562,6 +562,24 @@ const PUSH_WATCH_SILENCE_MS = 45_000;
  */
 const PUSH_RECHECK_MS = 30_000;
 
+/**
+ * How long the size owner must render no pane at all before size control moves on
+ * (terminal-surface.md §5.1, "an owner that renders nothing lets go"). Only the LABEL waits: the
+ * panes themselves go back to their other renderers' grids at once (`paneSizer`), so all this
+ * delays is the `size-control` broadcast and the chip it clears.
+ *
+ * Why 2 s. Below the window sit the machine-speed gaps that are not "rendering nothing": a
+ * workspace switch detaches the old panes and attaches the new ones in one commit, a pane can
+ * attach before its first measurement lands (the client's 100 ms resize debounce plus layout),
+ * and a phone remounts its terminal engine on the way back to Terminal. Inside it sits a person's
+ * quick look: Terminal → Chat → Terminal is two taps on the place toggle with a glance between
+ * them, under a second when it is a peek, and that must cost no broadcast either way (the owner
+ * renders again before the deadline, so it never let go). Above it, the Mac's chip is gone before
+ * anyone has turned from the phone to the Mac. And it bounds the churn: an owner lets go at most
+ * once per window, and every claim after that is a person opening a terminal.
+ */
+export const SIZE_RELEASE_GRACE_MS = 2000;
+
 const HEX_COLOR = /^#[0-9a-fA-F]{6}$/;
 
 /**
@@ -1688,6 +1706,11 @@ export function createSyncHub(options: SyncHubOptions): SyncHub {
      * never held at the grid of a window that is not showing it. Phone Chat (C6) is the case that
      * made this a rule: a phone that took the pane for Terminal and went back to Chat detaches it,
      * and the pane goes back to the Mac's grid at once instead of keeping the phone's.
+     *
+     * An owner that renders NO pane lets go (`reviewSizeOwner`): after `SIZE_RELEASE_GRACE_MS` of
+     * rendering nothing, ownership passes to the most recent other ready client that renders any
+     * pane (null when none does), and the released client's next attach claims again as a first
+     * one does. So a phone back in Chat stops showing the Mac a "Take size control" chip.
      */
     let sizeOwnerID: string | null = null;
     const broadcastSizeControl = (): void => {
@@ -1732,6 +1755,68 @@ export function createSyncHub(options: SyncHubOptions): SyncHub {
             if (sizer === before.get(paneID) || sizer === applied) continue;
             sizer.applyCachedSize(paneID);
         }
+    };
+    /**
+     * The pending release of an owner that renders nothing: whose, and its deadline. At most one,
+     * because there is one owner.
+     */
+    let sizeRelease: { readonly ownerID: string; readonly timer: ReturnType<typeof setTimeout> } | null = null;
+    const cancelSizeRelease = (): void => {
+        if (sizeRelease === null) return;
+        clearTimeout(sizeRelease.timer);
+        sizeRelease = null;
+    };
+    const sizeOwnerSession = (): SessionImpl | null => {
+        if (sizeOwnerID === null) return null;
+        for (const session of sessions) {
+            if (session.clientID === sizeOwnerID) return session;
+        }
+        return null;
+    };
+    /**
+     * Arm or disarm the owner's release, after anything that changes who owns sizing or what the
+     * owner renders (an attach, a detach, a geometry report, a take, a departure). The release is
+     * a debounce on the owner's "renders nothing" state: it starts when the owner STOPS rendering
+     * (a later detach or geometry-less attach does not push it back), and any rendered pane, or
+     * ownership moving any other way, cancels it. That is the no-flapping rule: a phone that goes
+     * Terminal → Chat → Terminal inside `SIZE_RELEASE_GRACE_MS` never lets go, so nothing is
+     * broadcast; only one that stays away for the whole window hands the chip back.
+     */
+    const reviewSizeOwner = (): void => {
+        const owner = closed ? null : sizeOwnerSession();
+        if (owner === null || owner.rendersAnyPane()) {
+            cancelSizeRelease();
+            return;
+        }
+        if (sizeRelease?.ownerID === owner.clientID) return;
+        cancelSizeRelease();
+        const timer = setTimeout(() => {
+            sizeRelease = null;
+            releaseSizeControl(owner);
+        }, SIZE_RELEASE_GRACE_MS);
+        // Never hold the daemon's event loop open for a label.
+        timer.unref?.();
+        sizeRelease = { ownerID: owner.clientID, timer };
+    };
+    /**
+     * The owner rendered nothing for the whole grace: size control returns to the most recent
+     * other ready client that renders any pane, the same "most recent renderer" `paneSizer` already
+     * gave every pane, so no PTY changes size here (the hand-off below finds nothing to apply).
+     * With no such client the owner is null: no chip anywhere, and the next claim takes it. The
+     * released client's next attach claims again, by the first-attach rule.
+     */
+    const releaseSizeControl = (owner: SessionImpl): void => {
+        // Every change cancels the timer, so this is the deadline re-asking, not a second rule.
+        if (closed || sizeOwnerID !== owner.clientID || owner.rendersAnyPane()) return;
+        handOffSizes(() => {
+            let successor: SessionImpl | null = null;
+            for (const session of sessions) {
+                if (session !== owner && session.ready && session.rendersAnyPane()) successor = session;
+            }
+            sizeOwnerID = successor === null ? null : successor.clientID;
+            owner.rearmSizeClaim();
+            broadcastSizeControl();
+        });
     };
     /**
      * Issue #34: ask every client to re-state its web-pane placements, because the host that
@@ -1957,7 +2042,10 @@ export function createSyncHub(options: SyncHubOptions): SyncHub {
          * and applied without a round trip to re-measure.
          */
         private readonly paneSizes = new Map<string, { cols: number; rows: number }>();
-        /** Set by the first `attach-pane` — the once-per-connection implicit ownership claim. */
+        /**
+         * Set by the first `attach-pane`: the once-per-connection implicit ownership claim, armed
+         * again when this client lets go of size control for rendering nothing (`rearmSizeClaim`).
+         */
         private claimedSizeOnAttach = false;
 
         /** Does PTY geometry currently follow this connection? */
@@ -1977,6 +2065,7 @@ export function createSyncHub(options: SyncHubOptions): SyncHub {
                 this.applyCachedSizes();
                 return this;
             });
+            reviewSizeOwner();
         }
 
         applyCachedSizes(): void {
@@ -1999,6 +2088,16 @@ export function createSyncHub(options: SyncHubOptions): SyncHub {
 
         renderedPanes(): Iterable<string> {
             return this.paneSizes.keys();
+        }
+
+        /** Does this client render any pane at all? An owner that renders none lets go (`reviewSizeOwner`). */
+        rendersAnyPane(): boolean {
+            return this.paneSizes.size > 0;
+        }
+
+        /** This client let go of size control while rendering nothing: its next attach claims, as a first one does. */
+        rearmSizeClaim(): void {
+            this.claimedSizeOnAttach = false;
         }
 
         /** Does this pane's PTY follow this client's geometry (`paneSizer`)? */
@@ -2092,6 +2191,8 @@ export function createSyncHub(options: SyncHubOptions): SyncHub {
                         handOffSizes(() => {
                             this.paneSizes.delete(paneID);
                         });
+                        // …and an owner that now renders nothing starts its grace to let go.
+                        reviewSizeOwner();
                     }
                     return;
                 }
@@ -2132,6 +2233,9 @@ export function createSyncHub(options: SyncHubOptions): SyncHub {
                          */
                         this.panes?.requestReplay?.(paneID);
                     }
+                    // A geometry report means this client renders the pane: an owner counting
+                    // down to let go renders again.
+                    reviewSizeOwner();
                     return;
                 }
                 case 'take-size-control':
@@ -2332,6 +2436,9 @@ export function createSyncHub(options: SyncHubOptions): SyncHub {
             }
             // …and every other pane this connection was sizing goes to its next renderer.
             applyChangedSizers(sizersBefore, successor);
+            // A successor renders something by construction; no successor, no owner. Either way
+            // a release this connection was counting down to is over.
+            reviewSizeOwner();
         }
 
         // ── web-pane host (M6) ──────────────────────────────────────────────
@@ -2781,7 +2888,9 @@ export function createSyncHub(options: SyncHubOptions): SyncHub {
                 // control: a freshly opened window sizes the panes, exactly the last-connected
                 // behaviour that always held. LATER attaches (workspace switches remounting
                 // panes) respect whoever owns; ownership only moves again explicitly
-                // (`take-size-control`) or on the owner's disconnect.
+                // (`take-size-control`), on the owner's disconnect, or when an owner that
+                // rendered nothing let go (`reviewSizeOwner`), which re-arms ITS claim: a phone
+                // back from Chat claims again on its next attach.
                 if (!this.claimedSizeOnAttach) {
                     this.claimedSizeOnAttach = true;
                     const already = this.ownsSize();
@@ -2791,6 +2900,9 @@ export function createSyncHub(options: SyncHubOptions): SyncHub {
                 // What this client now sizes, the attach below applies.
                 return this;
             });
+            // An attach with a size cancels an owner's pending release; a claim with none (a
+            // hidden pane, measured later) starts one, which its first measurement cancels.
+            reviewSizeOwner();
             try {
                 // A client that does not size the pane (the owner renders it, or a more recent
                 // client does) attaches at the pane's CURRENT geometry: its measured size is
@@ -4468,6 +4580,7 @@ export function createSyncHub(options: SyncHubOptions): SyncHub {
             unsubscribe();
             for (const session of [...sessions]) session.shutdown();
             sessions.clear();
+            cancelSizeRelease();
         }
     };
 }

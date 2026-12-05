@@ -566,7 +566,9 @@ follows exactly **one client at a time**, the *size owner*:
 
 - **Implicit claim**: a connection's FIRST `attach-pane` claims ownership — a freshly
   opened UI sizes the panes, which is the last-connected-wins behaviour that always held.
-  Later attaches (workspace switches remounting panes) do NOT move ownership.
+  Later attaches (workspace switches remounting panes) do NOT move ownership. The one re-arm:
+  an owner that let go for rendering nothing (below) claims again on its next attach, so a phone
+  back in Terminal from Chat sizes the pane again.
 - **Explicit take-back**: the `take-size-control` client message claims ownership at any
   time. The daemon applies the taker's cached geometry to every pane it is attached to in
   one step — no re-measure round trip.
@@ -581,14 +583,42 @@ follows exactly **one client at a time**, the *size owner*:
   case that made this a rule: a phone that showed an agent's terminal (its first attach claimed
   size control) and went back to Chat detaches the pane, and the pane returns to the Mac's grid
   straight away instead of keeping the phone's until someone takes size control back.
-  Ownership does not move on a detach: the broadcast, the chip and the phone's menu row are
-  unchanged, and the owner's grid applies again the moment it renders the pane again. A pane
-  nobody else renders keeps the grid it has.
+  A detach moves no ownership by itself: while the owner still renders some pane, the broadcast,
+  the chip and the phone's menu row are unchanged, and the owner's grid applies again the moment
+  it renders the pane again. A pane nobody else renders keeps the grid it has.
+- **An owner that renders nothing lets go** (`ws/sync.ts` `reviewSizeOwner`). "Renders nothing"
+  means no cached geometry for any pane: it detached them all, or every pane it has attached was
+  attached without a measurement and none has come since. When the owner has rendered nothing for
+  `SIZE_RELEASE_GRACE_MS` (2 s) without a break, ownership goes to the **most recent other ready
+  client that renders any pane**, by connection order, which is the candidate rule of the owner
+  disconnect below and the same "most recent renderer" `paneSizer` already gave each of those
+  panes, so the release resizes no PTY: it only moves the label. With no such client the owner is
+  null (no chip anywhere) and the next claim takes it. The released client's first-attach claim
+  is re-armed, so its next `attach-pane` claims ownership again. One `size-control` broadcast
+  says all of this. The case it exists for: a phone that took a pane for Terminal and went back
+  to Chat renders nothing, and after the grace the Mac owns sizing again and its "Take size
+  control" chip goes, where before the phone kept a nominal ownership of panes it no longer showed.
+  - **No flapping.** The grace is a debounce on the owner's "renders nothing" state, never on a
+    claim: it starts when the owner stops rendering (a later detach does not push it back), and a
+    rendered pane (an attach with a size, any `resize-pane`), a take or a departure cancels it.
+    Claims stay immediate, because a client that just lost sizing must mirror at once (#166).
+    So Terminal → Chat → Terminal inside the grace broadcasts nothing, and an owner lets go at
+    most once per stay away; every claim after that is a person opening a terminal.
+  - **Why 2 s.** Below it are the machine-speed gaps that are not "rendering nothing": a
+    workspace switch detaches the old panes and attaches the new ones in one commit, a pane can
+    attach before its first measurement (the 100 ms resize debounce plus layout), and a phone
+    remounts its engine on the way back to Terminal. Inside it is a person's quick look, two taps
+    on the place toggle with a glance between them. Above it, the Mac's chip is gone before anyone
+    has turned from the phone to the Mac. Waiting costs nothing meanwhile: the panes went back to
+    the Mac's grid at the detach, by the rule above, and only the chip lingers.
+  - A take inside the grace is just a take: ownership moves, the release is cancelled, and the
+    deposed owner's claim stays spent, as for any deposed owner. Only a release re-arms.
 - **Owner disconnect**: ownership transfers to the most recent remaining ready client that
   has reported any geometry, and that client's cached layout applies immediately — panes
   must not stay frozen at a window that no longer exists. With no candidate the owner is
   null and the next geometry report from anyone claims. A pane the new owner does not render
-  goes to its own most recent renderer, by the rule above.
+  goes to its own most recent renderer, by the rule above. A disconnect is immediate, with no
+  grace: a release the departing owner was counting down to ends with it.
 - **Broadcast**: every ownership change fans out as `size-control
   {ownerClientID}`, and the standing value is replayed to each client at handshake
   completion. A client compares it against its own `welcome.clientID`.

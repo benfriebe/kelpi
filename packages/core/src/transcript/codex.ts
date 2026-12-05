@@ -173,6 +173,11 @@ function itemsText(content: unknown): string {
     return parts.join('\n');
 }
 
+/** A prompt's picture, in a `UserMessage` item: a data URL (`image`) or a file (`local_image`). */
+function isPictureInput(type: string | undefined): boolean {
+    return type === 'image' || type === 'local_image';
+}
+
 /**
  * A call's tool name. An MCP tool is named bare with its server in `namespace`
  * (`mcp__computer_use__`) on the versions surveyed; it is joined into `mcp__server__tool` so it
@@ -331,6 +336,14 @@ export class CodexNormaliser extends TranscriptNormaliser {
     private readonly sessionText = new Map<string, string>();
     /** Older format: a `spawn_agent` call's `agent_type`, until its thread is known. */
     private readonly agentTypes = new Map<string, string>();
+    /**
+     * The pictures of the newest user `response_item` message (the model's copy of a prompt), as
+     * refs into that line, in order, until the prompt that follows takes them (`takePictures`).
+     * Codex reads a pasted photo's file into that copy as an `input_image` data URL, while the
+     * `UserMessage` item (and an older `user_message` event) names only the file, which the
+     * image route never serves (§4). Per turn.
+     */
+    private userPictures: readonly (ImageRef | null)[] | null = null;
 
     lineAction(prefix: string): LineAction {
         return codexLineAction(prefix);
@@ -387,6 +400,7 @@ export class CodexNormaliser extends TranscriptNormaliser {
             this.sessions.clear();
             this.polls.clear();
             this.sessionText.clear();
+            this.userPictures = null;
         }
         this.beginTurn(id, at, offset);
     }
@@ -478,8 +492,13 @@ export class CodexNormaliser extends TranscriptNormaliser {
         const id = str(it.id) ?? `@${offset}`;
         switch (str(it.type)) {
             case 'UserMessage': {
+                const content = arr(it.content);
+                // Every picture of the prompt, `image` and `local_image` alike, is one
+                // `input_image` of the model's copy, in the same order (`takePictures`).
+                const inline = this.takePictures(content.filter((raw) => isPictureInput(str(obj(raw)?.type))).length);
                 const images: ImageRef[] = [];
-                arr(it.content).forEach((raw, index) => {
+                let picture = 0;
+                content.forEach((raw, index) => {
                     const c = obj(raw);
                     const type = str(c?.type);
                     const steps: RefStep[] = [['u', index]];
@@ -489,8 +508,9 @@ export class CodexNormaliser extends TranscriptNormaliser {
                         type === 'image' && url !== undefined
                             ? imageRefFromDataUrl(offset, steps, url, 'Pasted')
                             : type === 'local_image' && path !== undefined
-                              ? imageRefFromPath(offset, steps, path, 'Pasted')
+                              ? (inline?.[picture] ?? imageRefFromPath(offset, steps, path, 'Pasted'))
                               : null;
+                    if (isPictureInput(type)) picture += 1;
                     if (ref !== null) images.push(ref);
                 });
                 this.put({ kind: 'prompt', id, turn: this.currentTurn, at: itemAt, text: itemsText(it.content).trim(), images, origin: 'typed' }, offset);
@@ -792,6 +812,7 @@ export class CodexNormaliser extends TranscriptNormaliser {
             case 'message': {
                 const role = str(p.role);
                 if (role === 'user') {
+                    this.notePictures(p, offset);
                     // Only the oldest files, with no `task_started` and no `user_message`
                     // events, have nothing else to read a prompt from.
                     if (!this.sawItems && !this.sawTaskStarted && !this.ordered) this.responsePrompt(p, at, offset);
@@ -1155,17 +1176,58 @@ export class CodexNormaliser extends TranscriptNormaliser {
 
     private legacyPrompt(p: Json, at: number, offset: number): void {
         const images: ImageRef[] = [];
-        arr(p.images).forEach((raw, index) => {
+        const urls = arr(p.images);
+        const paths = arr(p.local_images);
+        // The event splits the pictures into two lists and so loses their order in the model's
+        // copy: its files are pointed at that copy only when they are all of its pictures.
+        const held = this.takePictures(paths.length);
+        const inline = urls.length === 0 ? held : null;
+        urls.forEach((raw, index) => {
             const url = str(raw);
             const ref = url === undefined ? null : imageRefFromDataUrl(offset, [['m', index]], url, 'Pasted');
             if (ref !== null) images.push(ref);
         });
-        arr(p.local_images).forEach((raw, index) => {
+        paths.forEach((raw, index) => {
             const path = str(raw);
-            const ref = path === undefined ? null : imageRefFromPath(offset, [['l', index]], path, 'Pasted');
+            const ref = path === undefined ? null : (inline?.[index] ?? imageRefFromPath(offset, [['l', index]], path, 'Pasted'));
             if (ref !== null) images.push(ref);
         });
         this.prompt('event', (str(p.message) ?? '').trim(), images, at, offset);
+    }
+
+    /**
+     * A user `response_item` message: its `input_image` pictures, held for the prompt that
+     * follows. A copy of injected context alone (`<environment_context>`, AGENTS.md), with no
+     * picture, leaves what is held alone; any other user message replaces it, so a later prompt
+     * never takes an earlier one's pictures.
+     */
+    private notePictures(p: Json, offset: number): void {
+        const content = arr(p.content);
+        const pictures: (ImageRef | null)[] = [];
+        let words = false;
+        content.forEach((raw, index) => {
+            const c = obj(raw);
+            const type = str(c?.type);
+            if (type === 'input_image') {
+                const url = str(c?.image_url);
+                pictures.push(url === undefined ? null : imageRefFromDataUrl(offset, [['c', index]], url, 'Pasted'));
+            } else if (type === 'input_text' && !injected(str(c?.text) ?? '')) {
+                words = true;
+            }
+        });
+        if (pictures.length === 0 && !words) return;
+        this.userPictures = pictures;
+    }
+
+    /**
+     * The held pictures for a prompt with `count` of them, or null when there are none held or
+     * their number differs (a picture Codex could not read is a line of text in the copy, and a
+     * wrong picture is worse than a missing one). Either way they are let go.
+     */
+    private takePictures(count: number): readonly (ImageRef | null)[] | null {
+        const held = this.userPictures;
+        this.userPictures = null;
+        return held !== null && count > 0 && held.length === count ? held : null;
     }
 
     /** A prompt from a `response_item` user message, in a file that has no other source. */

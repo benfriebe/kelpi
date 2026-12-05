@@ -685,15 +685,31 @@ export class CodexRolloutBuilder {
     /**
      * Your prompt: the model's copy first (a `response_item` user message, which Chat skips),
      * then the `UserMessage` item, the order the survey found.
+     *
+     * `localImages` are files the item names with nothing in the copy for them. `pasted` are
+     * photos pasted as files, as Codex 0.172 writes them (T7's §8 check): the copy carries each
+     * one's bytes as an `input_image` data URL, after any `images`, and the item names only its
+     * file, as a `local_image` after any `localImages`.
      */
-    userMessage(text: string, options: { readonly images?: readonly Uint8Array[]; readonly localImages?: readonly string[] } = {}): string {
+    userMessage(
+        text: string,
+        options: {
+            readonly images?: readonly Uint8Array[];
+            readonly localImages?: readonly string[];
+            readonly pasted?: readonly { readonly path: string; readonly png: Uint8Array }[];
+        } = {}
+    ): string {
         this.tick(500);
         const images = options.images ?? [];
         const local = options.localImages ?? [];
+        const pasted = options.pasted ?? [];
         this.record('response_item', {
             type: 'message',
             role: 'user',
-            content: [{ type: 'input_text', text }, ...images.map((png) => ({ type: 'input_image', image_url: `data:image/png;base64,${b64(png)}` }))]
+            content: [
+                { type: 'input_text', text },
+                ...[...images, ...pasted.map((photo) => photo.png)].map((png) => ({ type: 'input_image', image_url: `data:image/png;base64,${b64(png)}` }))
+            ]
         });
         const id = this.id('user');
         this.item(
@@ -703,7 +719,7 @@ export class CodexRolloutBuilder {
                 content: [
                     { type: 'text', text, text_elements: [] },
                     ...images.map((png) => ({ type: 'image', image_url: `data:image/png;base64,${b64(png)}` })),
-                    ...local.map((path) => ({ type: 'local_image', path }))
+                    ...[...local, ...pasted.map((photo) => photo.path)].map((path) => ({ type: 'local_image', path }))
                 ]
             },
             this.clock
@@ -937,11 +953,19 @@ export class CodexRolloutBuilder {
         return this.record('response_item', { type: 'message', role: 'user', content: [{ type: 'input_text', text: '<environment_context>\n  <cwd>/Users/drover/paddock-map</cwd>\n</environment_context>' }] });
     }
 
-    /** Your prompt as the older files write it: the model's copy first, then the `user_message` event. */
-    legacyPrompt(text: string): this {
+    /**
+     * Your prompt as the older files write it: the model's copy first, then the `user_message`
+     * event. `pasted` photos are in the copy as `input_image` data URLs and in the event only as
+     * `local_images` paths.
+     */
+    legacyPrompt(text: string, pasted: readonly { readonly path: string; readonly png: Uint8Array }[] = []): this {
         this.tick(500);
-        this.record('response_item', { type: 'message', role: 'user', content: [{ type: 'input_text', text }] });
-        return this.record('event_msg', { type: 'user_message', message: text, images: [], local_images: [], text_elements: [] });
+        this.record('response_item', {
+            type: 'message',
+            role: 'user',
+            content: [{ type: 'input_text', text }, ...pasted.map((photo) => ({ type: 'input_image', image_url: `data:image/png;base64,${b64(photo.png)}` }))]
+        });
+        return this.record('event_msg', { type: 'user_message', message: text, images: [], local_images: pasted.map((photo) => photo.path), text_elements: [] });
     }
 
     /** The oldest files' prompt: a `response_item` user message and nothing else. */

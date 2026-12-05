@@ -25,6 +25,7 @@ import {
     paddockPng,
     writeTranscript
 } from './fixtures.js';
+import { locateImage, parseImageRef } from './images.js';
 import { byKind, offsetsOf, PhoneList, reduce } from './test-helpers.js';
 import type { ChatItem } from './types.js';
 
@@ -78,6 +79,141 @@ describe('Codex §2.5', () => {
         const prompt = only(items, 'prompt');
         expect(prompt.text).toBe('Label the paddocks');
         expect(prompt.images.map((i) => i.ref.split('.')[1])).toEqual(['m0', 'l0']);
+    });
+
+    describe('a photo pasted as a file (T7 §8, Codex 0.172)', () => {
+        const PHOTO = `${ROOT}/.kelpi-clipboard-images/phone-0001.jpg`;
+        const SECOND = `${ROOT}/.kelpi-clipboard-images/phone-0002.jpg`;
+
+        /** What the image route would find at a ref, in these lines: its record and steps. */
+        function located(lines: readonly string[], ref: string): ReturnType<typeof locateImage> {
+            const parsed = parseImageRef(ref);
+            if (parsed === null) return null;
+            const at = offsetsOf(lines).indexOf(parsed.offset);
+            return at === -1 ? null : locateImage('codex', JSON.parse(lines[at] as string), parsed.steps);
+        }
+
+        it("points the item's local_image at the model's copy, whose data URL the route serves", () => {
+            const png = paddockPng(48, 30);
+            const x = new CodexRolloutBuilder();
+            x.sessionMeta();
+            x.taskStarted();
+            x.userMessage('Which paddock is this?', { pasted: [{ path: PHOTO, png }] });
+            const prompt = only(reduce('codex', x.lines).items(), 'prompt');
+            expect(prompt.images).toHaveLength(1);
+            const image = prompt.images[0];
+            expect(image).toMatchObject({ mediaType: 'image/png', bytes: png.length, width: 48, height: 30, source: 'Pasted' });
+            // The copy is the line before the item: its content[1], not the item's u1.
+            const copy = x.lines.findIndex((line) => line.includes('"input_image"'));
+            expect(image?.ref).toBe(`${String(offsetsOf(x.lines)[copy])}.c1`);
+            const found = located(x.lines, image?.ref ?? '');
+            expect(found?.kind).toBe('inline');
+            expect(found?.kind === 'inline' && Buffer.from(found.base64, 'base64').equals(Buffer.from(png))).toBe(true);
+        });
+
+        it('keeps each photo with its own picture, after a data-URL image in the same prompt', () => {
+            const first = paddockPng(20, 10);
+            const second = paddockPng(30, 15);
+            const inline = paddockPng(64, 40);
+            const items = run((x) => {
+                x.taskStarted();
+                x.userMessage('Compare them', {
+                    images: [inline],
+                    pasted: [
+                        { path: PHOTO, png: first },
+                        { path: SECOND, png: second }
+                    ]
+                });
+            });
+            const prompt = only(items, 'prompt');
+            expect(prompt.images.map((image) => [image.ref.split('.')[1], image.width])).toEqual([
+                ['u1', 64],
+                ['c2', 20],
+                ['c3', 30]
+            ]);
+        });
+
+        it('leaves the path where the copy has a different number of pictures', () => {
+            const items = run((x) => {
+                x.taskStarted();
+                x.userMessage('Two files, one picture', { localImages: [`${ROOT}/missing.jpg`], pasted: [{ path: PHOTO, png: paddockPng(8, 8) }] });
+            });
+            const prompt = only(items, 'prompt');
+            expect(prompt.images.map((image) => image.ref.split('.')[1])).toEqual(['u1', 'u2']);
+            expect(prompt.images.every((image) => image.bytes === 0)).toBe(true);
+        });
+
+        it("never gives a prompt an earlier prompt's pictures, in its turn or the next", () => {
+            const x = new CodexRolloutBuilder();
+            x.sessionMeta();
+            x.taskStarted();
+            // A copy with a picture and no item after it (a reader that stopped), then a typed prompt.
+            x.raw({ timestamp: new Date().toISOString(), type: 'response_item', payload: { type: 'message', role: 'user', content: [{ type: 'input_image', image_url: `data:image/png;base64,${Buffer.from(paddockPng(8, 8)).toString('base64')}` }] } });
+            x.userMessage('No picture here', { localImages: [PHOTO] });
+            x.taskComplete();
+            x.raw({ timestamp: new Date().toISOString(), type: 'response_item', payload: { type: 'message', role: 'user', content: [{ type: 'input_image', image_url: `data:image/png;base64,${Buffer.from(paddockPng(9, 9)).toString('base64')}` }] } });
+            x.taskStarted();
+            x.userMessage('Nor here', { localImages: [SECOND] });
+            const prompts = byKind(reduce('codex', x.lines).items(), 'prompt');
+            expect(prompts.map((prompt) => prompt.images.map((image) => image.ref.split('.')[1]))).toEqual([['u1'], ['u1']]);
+        });
+
+        it('keeps the pictures past injected context between the copy and the item', () => {
+            const png = paddockPng(12, 12);
+            const x = new CodexRolloutBuilder();
+            x.sessionMeta();
+            x.taskStarted();
+            x.userMessage('Through the context', { pasted: [{ path: PHOTO, png }] });
+            const item = x.lines.pop() as string;
+            x.legacyInjected();
+            x.rawLine(item);
+            const prompt = only(reduce('codex', x.lines).items(), 'prompt');
+            expect(prompt.images[0]).toMatchObject({ width: 12, height: 12 });
+            expect(located(x.lines, prompt.images[0]?.ref ?? '')?.kind).toBe('inline');
+        });
+
+        it('does the same for an older user_message event, whose pictures are all files', () => {
+            const png = paddockPng(16, 9);
+            const x = new CodexRolloutBuilder({ ordinals: false });
+            x.sessionMeta();
+            x.taskStarted();
+            x.legacyPrompt('Label this one', [{ path: PHOTO, png }]);
+            const prompt = only(reduce('codex', x.lines).items(), 'prompt');
+            expect(prompt.text).toBe('Label this one');
+            expect(prompt.images.map((image) => [image.ref.split('.')[1], image.width])).toEqual([['c1', 16]]);
+            expect(located(x.lines, prompt.images[0]?.ref ?? '')?.kind).toBe('inline');
+        });
+
+        it('a window and a follower name the same picture', async () => {
+            const dir = await mkdtemp(join(tmpdir(), 'kelpi-codex-photo-'));
+            try {
+                const x = new CodexRolloutBuilder();
+                x.sessionMeta();
+                x.taskStarted();
+                x.userMessage('First', { pasted: [{ path: PHOTO, png: paddockPng(10, 20) }] });
+                x.taskComplete();
+                const head = x.lines.length;
+                x.taskStarted();
+                x.userMessage('Second', { pasted: [{ path: SECOND, png: paddockPng(30, 40) }] });
+                x.taskComplete();
+                const path = join(dir, 'rollout.jsonl');
+                await writeFile(path, `${x.lines.slice(0, head).join('\n')}\n`);
+                const read = (await readTranscriptWindow(path, 'codex')) as WindowRead;
+                const tail = TranscriptTail.fromWindow(path, read);
+                await appendFile(path, `${x.lines.slice(head).join('\n')}\n`);
+                const followed = new PhoneList();
+                followed.apply({ items: read.window.items, removed: [] });
+                const appended = await tail.read();
+                if (appended.kind !== 'appended') throw new Error('unexpected reset');
+                followed.apply(appended.delta);
+                const whole = (await readTranscriptWindow(path, 'codex', { turns: 10 })) as WindowRead;
+                const refs = (items: readonly ChatItem[]): string[] => byKind(items, 'prompt').map((prompt) => prompt.images[0]?.ref ?? '');
+                expect(refs(followed.items())).toEqual(refs(whole.window.items));
+                expect(refs(whole.window.items).every((ref) => /\.c1$/.test(ref))).toBe(true);
+            } finally {
+                await rm(dir, { recursive: true, force: true });
+            }
+        });
     });
 
     it('an AgentMessage item and its response_item twin are one agent-text item', () => {

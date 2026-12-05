@@ -464,6 +464,22 @@ describe('images', () => {
         expect(prompt?.images[0]?.ref).toBeDefined();
         expect(await f.service.image(CHAT_PANE, 'main', prompt?.images[0]?.ref as string)).toBeNull();
     });
+
+    it("serves a Codex photo pasted as a file from the model's copy of the prompt, never from the file", async () => {
+        const x = new CodexRolloutBuilder({ seed: 'q', threadId: CHAT_CODEX_THREAD });
+        x.sessionMeta();
+        x.taskStarted();
+        // The file does not exist: only the bytes Codex wrote into the transcript can be served.
+        x.userMessage('Which paddock?', { pasted: [{ path: '/nowhere/phone-0001.jpg', png: paddockPng(48, 30) }] });
+        const f = setup({ agent: 'codex', lines: x.lines });
+        const prompt = items(await window(f)).find((item): item is PromptItem => item.kind === 'prompt');
+        const ref = prompt?.images[0]?.ref as string;
+        expect(ref).toMatch(/^\d+\.c1$/);
+        const image = await f.service.image(CHAT_PANE, 'main', ref);
+        expect(image?.mediaType).toBe('image/png');
+        expect(image?.bytes.equals(paddockPng(48, 30))).toBe(true);
+        expect({ width: image?.width, height: image?.height }).toEqual({ width: 48, height: 30 });
+    });
 });
 
 describe('subagent threads', () => {

@@ -22,6 +22,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
+import zlib from 'node:zlib';
 
 import { claudeTranscriptFile, countItems, jpegMarkers, lineReaderScript, loadAttachWriter, loadChatFixtures, openMacClient, permissionMenuScript } from './chat-audit.mjs';
 import { WS_PROTOCOL_VERSION } from './stack.mjs';
@@ -33,6 +34,31 @@ const SIZE_RELEASE_GRACE_MS = 2000;
 const AGENT_VIEW_KEY = 'kelpi.phone.agent-view';
 /** T8: this phone's Chat text size (`phone/chat/text-size.ts`). */
 const CHAT_SIZE_KEY = 'kelpi.phone.chat-size';
+
+/** `phone-chat-files`: the line the agent's Read of the code starts at, and the line its Edit changed. */
+const CODE_READ_LINE = 40;
+const CODE_CHANGE_LINE = 63;
+
+/** A synthetic one-colour PNG of a given size: the picture the image viewer follows. */
+function solidPng(width, height, [r, g, b]) {
+    const row = Buffer.alloc(1 + width * 3);
+    for (let x = 0; x < width; x += 1) row.set([r, g, b], 1 + x * 3);
+    const raw = Buffer.concat(Array.from({ length: height }, () => row));
+    const chunk = (type, data) => {
+        const length = Buffer.alloc(4);
+        length.writeUInt32BE(data.length);
+        const body = Buffer.concat([Buffer.from(type, 'ascii'), data]);
+        const crc = Buffer.alloc(4);
+        crc.writeUInt32BE(zlib.crc32(body) >>> 0);
+        return Buffer.concat([length, body, crc]);
+    };
+    const header = Buffer.alloc(13);
+    header.writeUInt32BE(width, 0);
+    header.writeUInt32BE(height, 4);
+    header[8] = 8; // bit depth
+    header[9] = 2; // truecolour
+    return Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), chunk('IHDR', header), chunk('IDAT', zlib.deflateSync(raw)), chunk('IEND', Buffer.alloc(0))]);
+}
 
 /**
  * @param ctx      `{ page, runtime, cli, sandbox, repoRoot }` from `buildFlows`
@@ -2010,12 +2036,13 @@ export function chatFlows(ctx, helpers) {
         /**
          * T6, the file viewer (CHAT-VIEW.md §3.4, §5.2, C5): a file card opens the file in a
          * viewer pane the Mac never sees, Back returns, and the Mac's roster and layout are as
-         * they were.
+         * they were. And its polish: the markdown in phone type, a table with no desktop status
+         * bar, code opened at the line the chat named, Find, and a picture that follows its file.
          */
         {
             id: 'phone-chat-files',
             expect:
-                'A finished turn whose agent wrote a markdown file shows it as a file card (inside the turn\'s Worked fold) and as a "Files changed" chip. A tap on the card pushes the file viewer over Chat ("‹ Chat", the file\'s name, "docs · written by Claude", "Markdown preview · read only" and "Open on the Mac" in the foot) showing the file through the existing markdown preview, read from a VIEWER PANE that `transcript-file` opened for the phone outside every layout: the phone sends one `transcript-file` naming the path the transcript holds. Back closes it into Chat and sends `viewer-close`; the chip opens it again, and the system\'s back gesture (one history entry) closes it too. Throughout, the Mac (a second client of the daemon) is told nothing about the viewer panes: no message names them, no layout or focus change arrives, and the CLI\'s pane roster is exactly what it was.',
+                'A finished turn whose agent wrote a markdown file shows it as a file card (inside the turn\'s Worked fold) and as a "Files changed" chip. A tap on the card pushes the file viewer over Chat ("‹ Chat", the file\'s name, "docs · written by Claude", "Markdown preview · read only" and "Open on the Mac" in the foot) showing the file through the existing markdown preview, read from a VIEWER PANE that `transcript-file` opened for the phone outside every layout: the phone sends one `transcript-file` naming the path the transcript holds. The preview is set in the phone\'s type, measured inside its frame: 15 px text, a 22 px title with no rule, 17 px heads, 13.5 px tables, 16 by 18 px of padding. Back closes it into Chat and sends `viewer-close`; the chip opens it again, and the system\'s back gesture (one history entry) closes it too. The table the agent read shows the grid with none of the desktop\'s status bar (no size, Undo, Redo, Header or Go to row field), and its ⋯ has "First row is a header", ticked, and Go to row…. The code the agent read from line 40 opens there from the Read\'s card, and from the Edit\'s diff header at the change (line 63), each under three whole lines of context, its number marked and on screen. Find… from ⋯ opens a bar whose 16 px field holds the caret, finds "graze" ("1 of 9"), steps to "2 of 9" with the match selected, and Done closes it. The picture the agent read, opened by its path, follows the file: rewritten in place at 128 × 80, the daemon tells this phone (`image-changed` for its viewer pane) and the image pane shows the new one. Throughout, the Mac (a second client of the daemon) is told nothing about the viewer panes, the picture\'s change included: no message names them, no layout or focus change arrives, and the CLI\'s pane roster is exactly what it was.',
             async run(recorder) {
                 const view = viewOf();
                 const fixtures = await loadChatFixtures(sandbox.root, repoRoot);
@@ -2023,6 +2050,7 @@ export function chatFlows(ctx, helpers) {
                 const { paneID } = held;
                 let mac = null;
                 let offFrames = null;
+                let offReceived = null;
                 const work = fs.realpathSync(fs.mkdtempSync(path.join(sandbox.root, 'chat-files-')));
                 try {
                     // ── a workspace of the step's own, and the doc the agent writes in it ─────────
@@ -2061,12 +2089,51 @@ export function chatFlows(ctx, helpers) {
                     c.results([{ toolId: read.toolIds[0], content: 'paddock,mob,days', toolUseResult: fixtures.claudeResults.readText(csv, 1, 4, 4) }]);
                     const grep = c.reply([{ type: 'tool_use', name: 'Grep', input: { pattern: 'nextMove' } }]);
                     c.results([{ toolId: grep.toolIds[0], content: 'src/rotation.js\nsrc/plan.js' }]);
+                    // Code the agent read part of (lines 40 to 59) and edited at line 63: the viewer
+                    // opens it at the Read's first line from the card, at the change from the diff.
+                    const code = path.join(work, 'src', 'rotation.js');
+                    const CHANGED = '    return Math.min(30, Math.floor(left / mob.demand));';
+                    const codeLines = Array.from({ length: 90 }, (_unused, index) => {
+                        const n = index + 1;
+                        if (n === CODE_CHANGE_LINE) return CHANGED;
+                        if (n % 10 === 5) return `export function graze${String(n)}(paddock, mob) { return paddock.cover - mob.demand; }`;
+                        return `// rotation rule ${String(n)}: a paddock rests until its cover is back over 1,800 kg/ha`;
+                    });
+                    fs.mkdirSync(path.dirname(code), { recursive: true });
+                    fs.writeFileSync(code, `${codeLines.join('\n')}\n`);
+                    const readCode = c.reply([{ type: 'tool_use', name: 'Read', input: { file_path: code, offset: CODE_READ_LINE, limit: 20 } }]);
+                    c.results([{ toolId: readCode.toolIds[0], content: codeLines.slice(CODE_READ_LINE - 1, CODE_READ_LINE + 19).join('\n'), toolUseResult: fixtures.claudeResults.readText(code, CODE_READ_LINE, 20, 90) }]);
+                    const before = '    return Math.floor(left / mob.demand);';
+                    const edit = c.reply([{ type: 'tool_use', name: 'Edit', input: { file_path: code, old_string: before, new_string: CHANGED } }]);
+                    const context = (from, to) => codeLines.slice(from - 1, to).map((line) => ` ${line}`);
+                    c.results([
+                        {
+                            toolId: edit.toolIds[0],
+                            content: `The file ${code} has been updated.`,
+                            toolUseResult: fixtures.claudeResults.edit(code, before, CHANGED, [
+                                { oldStart: 60, oldLines: 7, newStart: 60, newLines: 7, lines: [...context(60, 62), `-${before}`, `+${CHANGED}`, ...context(64, 66)] }
+                            ])
+                        }
+                    ]);
+                    // A picture the agent read: opened by its path, the image viewer follows it.
+                    const shot = path.join(work, 'shots', 'map.png');
+                    const firstShot = solidPng(64, 40, [40, 110, 70]);
+                    fs.mkdirSync(path.dirname(shot), { recursive: true });
+                    fs.writeFileSync(shot, firstShot);
+                    const readShot = c.reply([{ type: 'tool_use', name: 'Read', input: { file_path: shot } }]);
+                    c.results([
+                        {
+                            toolId: readShot.toolIds[0],
+                            content: [{ type: 'image', source: { type: 'base64', media_type: 'image/png', data: firstShot.toString('base64') } }],
+                            toolUseResult: fixtures.claudeResults.readImage(firstShot)
+                        }
+                    ]);
                     const write = c.reply([{ type: 'tool_use', name: 'Write', input: { file_path: doc, content: body } }]);
                     c.results([{ toolId: write.toolIds[0], content: `File created successfully at: ${doc}`, toolUseResult: fixtures.claudeResults.writeCreate(doc, body) }]);
                     const tests = c.reply([{ type: 'tool_use', name: 'Bash', input: { command: 'npm test', description: 'Run the tests' } }]);
                     c.results([{ toolId: tests.toolIds[0], content: 'Tests  12 passed (12)', toolUseResult: fixtures.claudeResults.bash('Tests  12 passed (12)\n') }]);
                     c.reply([{ type: 'text', text: 'The plan is in docs/rotation.md: three mobs, and North comes back on the 19th.' }]);
-                    c.turnDuration(190_000, 4);
+                    c.turnDuration(190_000, 7);
                     const file = await startSession(recorder, paneID, sessionID, work, c.lines);
                     await hook(paneID, 'stop', { session_id: sessionID, transcript_path: file, hook_event_name: 'Stop' });
 
@@ -2087,6 +2154,17 @@ export function chatFlows(ctx, helpers) {
                             if (payload !== null && (payload?.command === 'transcript-file' || String(payload?.command).startsWith('viewer-'))) {
                                 sent.push({ command: payload.command, pane: payload.pane_id, path: payload.path ?? null });
                             }
+                        } catch {
+                            // not one of ours
+                        }
+                    });
+                    // What the phone is told about its viewers (an image viewer's `image-changed`).
+                    const received = [];
+                    offReceived = view.on('Network.webSocketFrameReceived', ({ response }) => {
+                        if (response?.opcode !== 1) return;
+                        try {
+                            const message = JSON.parse(response.payloadData);
+                            if (message?.type === 'image-changed') received.push({ type: message.type, paneID: message.paneID });
                         } catch {
                             // not one of ours
                         }
@@ -2158,6 +2236,45 @@ export function chatFlows(ctx, helpers) {
                         JSON.stringify(sent)
                     );
 
+                    // ── the markdown in phone type (mockup 05), measured inside the frame ───
+                    const frameSelector = '[data-testid="phone-file-viewer"] iframe[data-testid^="content-iframe-"]';
+                    const typeSet = await view
+                        .evalInFrame(
+                            frameSelector,
+                            `(() => {
+                                const px = (el, prop) => el === null ? null : getComputedStyle(el).getPropertyValue(prop);
+                                const body = document.body;
+                                const h1 = document.querySelector('h1');
+                                const h2 = document.querySelector('h2');
+                                const table = document.querySelector('table');
+                                return JSON.stringify({
+                                    body: px(body, 'font-size'),
+                                    line: px(body, 'line-height'),
+                                    padLeft: px(body, 'padding-left'),
+                                    padTop: px(body, 'padding-top'),
+                                    h1: px(h1, 'font-size'),
+                                    h1Rule: px(h1, 'border-bottom-style'),
+                                    h2: px(h2, 'font-size'),
+                                    table: px(table, 'font-size'),
+                                    sheet: document.querySelector('style[data-kelpi-document-style]') !== null
+                                });
+                            })()`
+                        )
+                        .then((text) => JSON.parse(String(text)), (error) => ({ error: String(error) }));
+                    recorder.note(`the viewer's markdown, measured in its frame: ${JSON.stringify(typeSet)}`);
+                    recorder.check(
+                        "the markdown is set in the phone's type, not the desktop preview's: 15 px text, a 22 px title with no rule, 17 px heads, 13.5 px tables, 16 by 18 px of padding",
+                        typeSet.sheet === true &&
+                            typeSet.body === '15px' &&
+                            typeSet.h1 === '22px' &&
+                            typeSet.h1Rule === 'none' &&
+                            typeSet.h2 === '17px' &&
+                            typeSet.table === '13.5px' &&
+                            typeSet.padLeft === '18px' &&
+                            typeSet.padTop === '16px',
+                        JSON.stringify(typeSet)
+                    );
+
                     // ── Back ──────────────────────────────────────────────────────────────
                     await view.tap('[data-testid="phone-file-viewer-back"]');
                     const backed = await view
@@ -2172,7 +2289,7 @@ export function chatFlows(ctx, helpers) {
                     await recorder.shot(view, 'phone-chat-files-back');
 
                     // ── the chip, and the system's back gesture ────────────────────────────
-                    const chip = '[data-testid="phone-chat-list"] [data-chat-part="files"] button';
+                    const chip = '[data-testid="phone-chat-list"] [data-chat-part="files"] button[aria-label^="rotation.md"]';
                     await view.eval(`document.querySelector('${chip}')?.scrollIntoView({ block: 'center' })`);
                     await sleep(250);
                     await view.tap(chip);
@@ -2189,8 +2306,220 @@ export function chatFlows(ctx, helpers) {
                     recorder.check("the Files changed chip opens it too, and the system's back (one history entry) closes it into Chat", again && gestured, `again=${String(again)} back=${String(gestured)}`);
                     await sleep(400);
 
+                    // ── the viewer polish: a table, code at its line, Find, a picture that follows ──
+                    /** The turn's Worked fold open, so its steps are drawn as cards. */
+                    const foldOpen = async () => {
+                        const expanded = await view.eval(`document.querySelector('${fold}')?.getAttribute('aria-expanded') ?? ''`);
+                        if (expanded === 'true') return;
+                        await view.eval(`document.querySelector('${fold}')?.scrollIntoView({ block: 'center' })`);
+                        await sleep(250);
+                        await view.tap(fold);
+                        await sleep(400);
+                    };
+                    const tapPart = async (selector, label) => {
+                        await view.waitFor(`document.querySelector(${JSON.stringify(selector)}) !== null`, { timeoutMs: 8000, label });
+                        await view.eval(`document.querySelector(${JSON.stringify(selector)})?.scrollIntoView({ block: 'center' })`);
+                        await sleep(250);
+                        await view.tap(selector);
+                    };
+                    const cardFor = (name, action) => `[data-testid="phone-chat-list"] button[data-chat-part="file-card"][data-action="${action}"][aria-label^="${name}"]`;
+                    const viewerOf = (kind, inner) =>
+                        view
+                            .waitFor(`document.querySelector('[data-testid="phone-file-viewer"][data-state="ready"][data-viewer="${kind}"] ${inner}') !== null`, { timeoutMs: 10_000, label: `the ${kind} viewer` })
+                            .then(() => true, () => false);
+                    const backToChat = async () => {
+                        await view.tap('[data-testid="phone-file-viewer-back"]');
+                        await view.waitFor(`document.querySelector('[data-testid="phone-file-viewer"]') === null`, { timeoutMs: 8000, label: 'Back into Chat' }).catch(() => {});
+                        await sleep(300);
+                    };
+
+                    // A table: the grid without the desktop's status bar; ⋯ has its header row and Go to row.
+                    await foldOpen();
+                    await tapPart(cardFor('paddocks.csv', 'read'), 'the table card');
+                    const gridShown = await viewerOf('csv', '[data-testid^="csv-grid-"]');
+                    await sleep(500);
+                    const table = JSON.parse(
+                        String(
+                            await view.eval(
+                                `(() => {
+                                    const v = document.querySelector('[data-testid="phone-file-viewer"]');
+                                    const has = (selector) => v !== null && v.querySelector(selector) !== null;
+                                    return JSON.stringify({
+                                        grid: has('[data-testid^="csv-grid-"]'),
+                                        status: has('[data-testid^="csv-status-"]'),
+                                        undo: has('[data-testid^="csv-undo-"]'),
+                                        redo: has('[data-testid^="csv-redo-"]'),
+                                        header: has('[data-testid^="csv-header-toggle-"]'),
+                                        goto: has('[data-testid^="csv-goto-"]'),
+                                        firstCell: (v?.querySelector('[data-testid="csv-cell-1-0"]')?.textContent ?? '').trim()
+                                    });
+                                })()`
+                            )
+                        )
+                    );
+                    await recorder.shot(view, 'phone-chat-files-csv');
+                    recorder.check(
+                        "a table shows the grid without the desktop's status bar: no size, no Undo or Redo, no Header toggle, no Go to row field",
+                        gridShown && table.grid && table.firstCell === 'Creek' && !table.status && !table.undo && !table.redo && !table.header && !table.goto,
+                        JSON.stringify(table)
+                    );
+                    await view.tap('[data-testid="phone-file-viewer-menu"]');
+                    await sleep(300);
+                    const tableMenu = JSON.parse(
+                        String(
+                            await view.eval(
+                                `JSON.stringify({
+                                    header: document.querySelector('[data-testid="phone-file-viewer-header-row"]')?.getAttribute('aria-checked') ?? null,
+                                    headerWords: (document.querySelector('[data-testid="phone-file-viewer-header-row"]')?.textContent ?? '').trim(),
+                                    goTo: (document.querySelector('[data-testid="phone-file-viewer-go-to-row"]')?.textContent ?? '').trim()
+                                })`
+                            )
+                        )
+                    );
+                    await recorder.shot(view, 'phone-chat-files-csv-menu');
+                    recorder.check(
+                        "the table's ⋯ has \"First row is a header\", ticked as the grid has it, and Go to row…",
+                        tableMenu.header === 'true' && tableMenu.headerWords === 'First row is a header' && tableMenu.goTo === 'Go to row…',
+                        JSON.stringify(tableMenu)
+                    );
+                    await view.tap('[data-testid="phone-file-viewer-menu"]');
+                    await sleep(200);
+                    await backToChat();
+
+                    /** Where a code viewer opened, whether its line is on screen, and the three lines above it. */
+                    const readLine = async () =>
+                        JSON.parse(
+                            String(
+                                await view.eval(
+                                    `(() => {
+                                        const v = document.querySelector('[data-testid="phone-file-viewer"]');
+                                        const area = v?.querySelector('[data-testid="phone-file-viewer-text"] textarea') ?? null;
+                                        const mark = v?.querySelector('[data-testid="phone-file-viewer-text"] [data-marked="true"]') ?? null;
+                                        const a = area?.getBoundingClientRect();
+                                        const m = mark?.getBoundingClientRect();
+                                        const open = Number(v?.getAttribute('data-open-line') ?? 0);
+                                        const gutter = v?.querySelector('[data-testid="content-gutter-' + (v?.getAttribute('data-viewer-pane') ?? '') + '"]') ?? null;
+                                        const context = Array.from(gutter?.querySelectorAll('div > div') ?? []).find((row) => (row.textContent ?? '').trim() === String(open - 3));
+                                        const c = context?.getBoundingClientRect();
+                                        return JSON.stringify({
+                                            open: v?.getAttribute('data-open-line') ?? null,
+                                            marked: (mark?.textContent ?? '').trim(),
+                                            scrollTop: Math.round(area?.scrollTop ?? 0),
+                                            onScreen: a !== undefined && m !== undefined && m.top >= a.top && m.bottom <= a.bottom,
+                                            contextOnScreen: a !== undefined && c !== undefined && c.top >= a.top - 1 && c.top < a.top + 40
+                                        });
+                                    })()`
+                                )
+                            )
+                        );
+
+                    // Code from the Read's card: at the line the Read started at (its offset).
+                    await foldOpen();
+                    await tapPart(cardFor('rotation.js', 'read'), "the code Read's card");
+                    const readShown = await viewerOf('text', 'textarea');
+                    await sleep(600);
+                    const fromRead = await readLine();
+                    recorder.check(
+                        `code opened from a partial Read's card opens at the Read's first line (${String(CODE_READ_LINE)}) under three whole lines of context, on screen, its number marked`,
+                        readShown && fromRead.open === String(CODE_READ_LINE) && fromRead.marked === String(CODE_READ_LINE) && fromRead.onScreen && fromRead.contextOnScreen && fromRead.scrollTop > 0,
+                        JSON.stringify(fromRead)
+                    );
+                    await backToChat();
+
+                    // Code from the Edit's diff header: at the change, from the hunk's line numbers.
+                    await foldOpen();
+                    await tapPart(cardFor('rotation.js', 'edit'), "the Edit's card (its diff)");
+                    await tapPart('[data-testid="phone-chat-list"] [data-chat-part="diff"] button[aria-label^="Open rotation.js"]', "the diff's header");
+                    const editShown = await viewerOf('text', 'textarea');
+                    await sleep(600);
+                    const fromEdit = await readLine();
+                    await recorder.shot(view, 'phone-chat-files-code-line');
+                    recorder.check(
+                        `code opened from an Edit's diff header opens at the change (line ${String(CODE_CHANGE_LINE)}) under three whole lines of context, on screen, its number marked`,
+                        editShown && fromEdit.open === String(CODE_CHANGE_LINE) && fromEdit.marked === String(CODE_CHANGE_LINE) && fromEdit.onScreen && fromEdit.contextOnScreen && fromEdit.scrollTop > 0,
+                        JSON.stringify(fromEdit)
+                    );
+
+                    // Find…, from ⋯: the field takes the caret, finds, steps, and Done closes it.
+                    await view.tap('[data-testid="phone-file-viewer-menu"]');
+                    await sleep(300);
+                    await view.tap('[data-testid="phone-file-viewer-find"]');
+                    const findOpened = JSON.parse(
+                        String(
+                            await view.eval(
+                                `JSON.stringify({
+                                    focused: document.activeElement?.getAttribute('data-testid') ?? '',
+                                    size: getComputedStyle(document.querySelector('[data-testid="phone-file-viewer-find-field"]') ?? document.body).fontSize,
+                                    menu: document.querySelector('[data-testid="phone-file-viewer-menu-sheet"]') !== null
+                                })`
+                            )
+                        )
+                    );
+                    await view.insertText('graze');
+                    await sleep(300);
+                    const countOf = async () => String(await view.eval(`(document.querySelector('[data-testid="phone-file-viewer-find-count"]')?.textContent ?? '').trim()`));
+                    const firstCount = await countOf();
+                    await view.tap('[data-testid="phone-file-viewer-find-next"]');
+                    await sleep(300);
+                    const secondCount = await countOf();
+                    const selected = String(await view.eval(`(() => { const t = document.querySelector('[data-testid="phone-file-viewer-text"] textarea'); return t === null ? '' : t.value.slice(t.selectionStart, t.selectionEnd); })()`));
+                    await recorder.shot(view, 'phone-chat-files-find');
+                    await view.tap('[data-testid="phone-file-viewer-find-done"]');
+                    const findClosed = await view
+                        .waitFor(`document.querySelector('[data-testid="phone-file-viewer-find-bar"]') === null`, { timeoutMs: 4000, label: 'Find closes' })
+                        .then(() => true, () => false);
+                    recorder.check(
+                        "Find… opens a bar under the header whose 16 px field holds the caret, finds every match (\"1 of 9\"), steps to the next, and Done closes it",
+                        findOpened.focused === 'phone-file-viewer-find-field' && findOpened.size === '16px' && !findOpened.menu && firstCount === '1 of 9' && secondCount === '2 of 9' && selected === 'graze' && findClosed,
+                        JSON.stringify({ ...findOpened, firstCount, secondCount, selected, findClosed })
+                    );
+                    await backToChat();
+
+                    // A picture opened by its path: rewritten in place, the viewer shows the new one.
+                    await foldOpen();
+                    await tapPart(cardFor('map.png', 'read'), "the picture's card");
+                    const imageShown = await viewerOf('image', 'img[data-testid^="image-pane-img-"]');
+                    await sleep(400);
+                    const readImage = async () =>
+                        JSON.parse(
+                            String(
+                                await view.eval(
+                                    `(() => {
+                                        const v = document.querySelector('[data-testid="phone-file-viewer"]');
+                                        const img = v?.querySelector('img[data-testid^="image-pane-img-"]') ?? null;
+                                        return JSON.stringify({
+                                            pane: v?.getAttribute('data-viewer-pane') ?? '',
+                                            src: img?.getAttribute('src') ?? '',
+                                            width: img?.naturalWidth ?? 0,
+                                            caption: (v?.querySelector('[data-testid^="image-pane-caption-"]')?.textContent ?? '').trim()
+                                        });
+                                    })()`
+                                )
+                            )
+                        );
+                    const imageBefore = await readImage();
+                    await recorder.shot(view, 'phone-chat-files-image');
+                    fs.writeFileSync(shot, solidPng(128, 80, [200, 150, 60]));
+                    const refreshed = await view
+                        .waitFor(`(() => { const img = document.querySelector('[data-testid="phone-file-viewer"] img[data-testid^="image-pane-img-"]'); return img !== null && img.naturalWidth === 128 && (img.getAttribute('src') ?? '').includes('?v='); })()`, {
+                            timeoutMs: 10_000,
+                            label: 'the picture reloads'
+                        })
+                        .then(() => true, () => false);
+                    await sleep(300);
+                    const imageAfter = await readImage();
+                    await recorder.shot(view, 'phone-chat-files-image-refreshed');
+                    const imageTold = received.filter((message) => message.type === 'image-changed' && message.paneID === imageBefore.pane);
+                    recorder.check(
+                        'a picture opened by its path follows the file: rewritten in place, the daemon tells this phone (image-changed for its viewer pane) and the image pane shows the new one',
+                        imageShown && imageBefore.width === 64 && imageBefore.caption.startsWith('64 × 40') && refreshed && imageAfter.caption.startsWith('128 × 80') && imageTold.length >= 1,
+                        JSON.stringify({ imageBefore, imageAfter, told: imageTold.length })
+                    );
+                    await backToChat();
+
                     // ── the Mac saw nothing ──────────────────────────────────────────────────
                     const viewerPanes = new Set(sent.filter((frame) => frame.command === 'viewer-close').map((frame) => frame.pane));
+                    const openedAll = sent.filter((frame) => frame.command === 'transcript-file');
                     const told = mac.messages().slice(macMark);
                     const events = told.filter((message) => message.type === 'delta').flatMap((message) => message.events ?? []);
                     const named = told.filter((message) => [...viewerPanes].some((pane) => JSON.stringify(message).includes(pane)));
@@ -2198,13 +2527,14 @@ export function chatFlows(ctx, helpers) {
                     const rosterAfter = await roster();
                     recorder.note(`the Mac was told, since the phone opened Chat: ${String(told.length)} messages, ${String(events.length)} events (${[...new Set(events.map((event) => event.kind))].join(', ')})`);
                     recorder.check(
-                        'the Mac is told nothing of the viewer panes: no message names them, and no layout, focus or pane change arrives',
-                        viewerPanes.size === 2 && named.length === 0 && moved.length === 0,
-                        `viewers=${JSON.stringify([...viewerPanes])} named=${JSON.stringify(named).slice(0, 400)} moved=${JSON.stringify(moved).slice(0, 400)}`
+                        'the Mac is told nothing of the viewer panes (the picture\'s change included): no message names them, and no layout, focus or pane change arrives',
+                        openedAll.length === 6 && viewerPanes.size === openedAll.length && named.length === 0 && moved.length === 0,
+                        `opened=${String(openedAll.length)} viewers=${JSON.stringify([...viewerPanes])} named=${JSON.stringify(named).slice(0, 400)} moved=${JSON.stringify(moved).slice(0, 400)}`
                     );
                     recorder.check("the Mac's pane roster is exactly what it was (the CLI's pane list)", JSON.stringify(rosterAfter) === JSON.stringify(rosterBefore), `before=${JSON.stringify(rosterBefore)} after=${JSON.stringify(rosterAfter)}`);
                 } finally {
                     offFrames?.();
+                    offReceived?.();
                     await view.send('Network.disable').catch(() => {});
                     mac?.close();
                     await release(view, recorder, held);

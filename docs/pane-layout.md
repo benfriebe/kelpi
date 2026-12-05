@@ -906,6 +906,15 @@ shared pane-target resolution errors (unknown/ambiguous target, unknown workspac
 `PaneType`, `PaneStatus`, `AgentKind`, and the full `Pane` record. Types are given with
 their wire/persistence string values.
 
+**Viewer panes are not in this model's lanes** (phone Chat T6, socket-handlers.md §15.10). A
+phone's file viewer shows a `markdown`, `image` or `csv` pane record the daemon keeps OUTSIDE the
+store (`daemon/src/transcripts/viewers.ts`): in no workspace's `panes` or `parkedPanes`, no tab,
+no layout tree, no persisted snapshot and no state delta. So nothing in this document applies to
+one (no split, focus, zoom or close reducer ever sees it), the Mac's layout and focus never move
+when a phone opens a file, and `pane list` never names one. Only the connection that opened it
+reaches it, through the content and csv verbs and the `/pane-assets/` route, and only to read it;
+it closes with that connection, with its viewer, or after 10 minutes unseen.
+
 ```ts
 type PaneType = "shell" | "markdown" | "scratchpad" | "diff" | "csv" | "web" | "plugin";
 // "csv": the native table pane, issue #324 (csv-pane.md).

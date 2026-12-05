@@ -167,6 +167,9 @@ until the scan finishes (`scanning: null`), and say so.
 - The file is opened `O_RDONLY | O_NONBLOCK` and `fstat`ed: only a regular file (`S_ISREG`)
   is accepted. A FIFO, device or directory is refused with an error state, read-only reason
   `not-regular`, so opening a named pipe never blocks the daemon.
+- A phone's viewer pane (phone Chat T6, socket-handlers.md §15.10) is read only whatever its
+  file is: its state says `readOnly: {code: 'viewer', message: 'Opened from a phone, to
+  read.'}`, and `csv-edit`, `csv-set-header-row`, `csv-discard` and raw text are refused.
 - `(dev, ino, size, mtimeMs)` are recorded at open, and the scan reads only up to that size,
   so a file that keeps growing cannot keep a scan running forever (§3.9 handles the append).
 - The real path is resolved once and kept; saves write beside it.

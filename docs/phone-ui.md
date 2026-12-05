@@ -61,8 +61,10 @@ one sheet, always on top, with at most one picker over that sheet.
   pane, not the session.
 - **Chat and Terminal are places, not entries** ([Chat](#chat)): the header's toggle switches
   between them and pushes nothing, so Back from either leaves the session. What Chat opens on top
-  of itself is an entry: the image viewer (`lightbox`, naming the pane whose chat opened it), so
-  the system's Back closes the picture and leaves the chat where it was.
+  of itself is an entry: the image viewer (`lightbox`) and the file viewer (`viewer`, T6), each
+  naming the pane whose chat opened it, so the system's Back closes the picture or the file and
+  leaves the chat where it was. The file viewer opened from the image viewer's "Image pane" takes
+  its place, so Back from it lands on the chat, as its "‹ Chat" says.
 - **Text view.** The same: an entry right above the session, opened from the pane's actions (Find…,
   Select text), so Back returns to the terminal. It names the pane it reads and ends when the
   session shows another, and it is never remembered ([Reading the
@@ -1201,8 +1203,9 @@ the session uses them.
   that scrolls.
 - **The image viewer** (`chat/Lightbox.tsx`, mockup 03): a thumbnail opens the turn's pictures full
   screen on black, "2 of 3", the dots, the caption and time, Share (the picture as a file, never
-  its credentialed address), Copy (PNG on the clipboard) and Image pane (C5, offered when T6 wires
-  it), each only where the browser can. A sideways swipe moves between the turn's pictures, a
+  its credentialed address), Copy (PNG on the clipboard) and Image pane (C5: the picture in [the
+  file viewer](#the-file-viewer), offered when the host has file viewers), each only where the
+  browser can. A sideways swipe moves between the turn's pictures, a
   swipe down closes, a pinch or a double tap zooms and one finger pans a zoomed picture
   (`chat/lightbox-gestures.ts`). It is the stack's `lightbox` entry, so Back, ✕ and Escape close
   it; it is let go when the session shows another pane. The arrow keys and hidden Previous and
@@ -1235,10 +1238,54 @@ the session uses them.
   through T1's normaliser (`t1-claude`, `t1-codex`, kept as `chat/lab/t1-scenes.json` and checked
   against the normaliser by `chat/t1-scenes.test.ts`); `&chat-lab-live=1` replays the last turn a
   step a second.
-- **Not yet** (later tasks, hooks in `ChatActions`): file cards opening viewers (`onOpenFile`, T6,
-  C5), the image pane (`onOpenImagePane`), attachments and the composer's `+` (T7), a subagent's
-  chat (`onOpenSubagent`, T8), Find over the chat's own items (today Find… reads the terminal's
-  screen), the text size's A− and A+ (T8).
+- **Not yet** (later tasks, hooks in `ChatActions`): attachments and the composer's `+` (T7), a
+  subagent's chat (`onOpenSubagent`, T8), Find over the chat's own items (today Find… reads the
+  terminal's screen), the text size's A− and A+ (T8).
+
+### The file viewer
+
+Phase 2 T6 (CHAT-VIEW.md §3.4, §5.2, C5; mockup `05-file-viewer`; `phone/viewer/`): a file the
+chat names, shown on the phone with the components every client already has, in a pane the Mac
+never sees.
+
+- **What opens it.** A file card (a Read, or a Write that created a file; an Edit's card opens its
+  diff, and the diff's header opens the file), a "Files changed" chip, and the image viewer's
+  "Image pane". `PhoneChatView` holds what is open (its `files` prop is the host's
+  `viewer/viewer-host.ts`; with none, as in the lab or on a host from before, the cards open
+  nothing and "Image pane" is not offered) and the shell holds that it is open: the stack's
+  `viewer` entry, let go when the session shows another pane or leaves Chat.
+- **The screen** (`viewer/PhoneFileViewer.tsx`), full screen over the session, its dock and the
+  bottom bar:
+  - the header: "‹ Chat" (Back), the file's name, and where it came from: its folder and what the
+    agent last did to it in the chat the phone holds ("docs · written by Claude", "src · edited by
+    Codex", "data · read by Claude"; `viewer/provenance.ts`), or a picture's caption; ⋯ has Copy
+    path and, for text, Wrap lines;
+  - the body, by the kind the daemon found: the **markdown preview** (`MarkdownPane`), the **image
+    pane** (`ImagePane`, its fit and actual size), the **csv grid** (`CsvPane`, which says "Read-only:
+    Opened from a phone, to read."), and for code and plain text the **editor's read-only view**
+    (`PlainTextEditor` with `readOnly`, line numbers, wrapping until told not to). A binary file
+    says "… is not text or a picture" and offers the Mac. A refusal says why in the daemon's words
+    ("Kelpi won't show this on a phone", "Too large to show here", "This file is not there any
+    more"), with Try again where trying again can help;
+  - the foot: what it is ("Markdown preview · read only", "Text · read only", "Table · read only",
+    "Image · read only") and **Open on the Mac**.
+- **The viewer pane.** The screen asks `transcript-file` (socket-handlers.md §15.9) with the agent
+  pane and the path the transcript holds, or the picture's ref, and the daemon answers with a
+  viewer pane it opened for this connection outside every layout: the content and csv verbs and
+  the `/pane-assets/` route reach it like any pane, so the components above run unchanged. The
+  screen closes it when it goes (`viewer-close`), says once a minute that it is on screen while the
+  page is visible, and at once when the page comes back (`viewer-seen`; a viewer pane nobody has
+  seen for ten minutes is closed), and opens the file again when the daemon answers that the pane
+  is gone, or when the link comes back (a dropped connection closes its viewer panes).
+- **Open on the Mac** is the existing `open` verb, beside the agent's pane, without moving the
+  Mac's focus (`focus: false`): the one thing in the viewer that changes the Mac, because the
+  person asked for it. "Opened on the Mac, beside the agent." says it happened.
+- **Tests.** `viewer/PhoneFileViewer.test.tsx` (the screen against a fake host),
+  `viewer/chat-files.test.tsx` (the cards, the chip and Image pane wired to it, the stack's entry),
+  `viewer/viewer-host.daemon.test.ts` (the adapter and the content verbs against a booted daemon:
+  the Mac's state and the client's mirror never change), and the audit's `phone-chat-files` step
+  (a card opens the markdown viewer in the real shell, Back and the system's back close it, and
+  the Mac is told nothing).
 
 ## Chat parts
 
@@ -1479,8 +1526,9 @@ touch `PhoneShell.tsx`:
 | Anyone naming a pane | `naming.ts` | `phonePaneName(pane, home)` (`{ name, task }`), `phonePaneLine` ("Claude · Fix the flaky tests"), `phonePaneContext({ workspaceName, branch, hostName, hostCount })`, `agentTaskTitle` |
 | Anyone reading an agent's words | `agent-signals.ts` | `signalFor(key, agentStartedAt)`: the agent's last hook event in the pane's current turn (a Stop's `lastAssistantMessage`, a notification's type, title and body, an error's message) |
 | The dock | `session/PhoneDock.tsx` | `pane`, `hostKey`, `runtime` (the pane's host), `status` (its kit kind), `waitingKey`, `prompt` (read once per wait by the shell and shared with the header), `keyboardUp`, `softKeyboard` (any software keyboard up: the accessory row rides it), `viewMode`, `workspaceName`, `home`, `autoFocusComposer` with `onAutoFocusComposerDone`, `onComposerFocusChange`, `onKeys` (⌨ and the tray's Keys: raw mode), `raw` (the dock steps aside) |
-| The views | `session/session-view.ts`, `session/PhoneSessionAltView.tsx`, `nav.ts` | `sessionViewModes(pane)`, `sessionPlaces(pane)`, `chatAgentOf(pane)` and `sessionOffersText(pane)` say what a pane can be shown as (Terminal; Chat for an agent pane with a transcript; Text for a terminal pane); `usePhoneAgentPlace(pane)` is the remembered place (`kelpi.phone.agent-view`); the Text view is the stack's `text` entry (`PhoneView`'s `textPane`, `openText(pane)`, `closeText()`) and Chat's image viewer its `lightbox` entry (`lightboxPane`, `openLightbox(pane)`, `closeLightbox()`); the alt view is drawn OVER the content box and gets `mode`, `pane`, `runtime`, `hostKey`, `workspaceID`, `onInputFocusChange`, `opening`, `onDone`, and for Chat `chat` (`PhoneChatView`'s props). Text keeps the terminal mounted and attached under it; Chat mounts none (C6) |
-| Chat | `chat/transport.ts`, `chat/PhoneChatView.tsx`, `chat/actions.tsx` | A `ChatTransport` (the shell's `chatTransport` seam, else `chatTransportFor(runtime)`); `ChatActions`' hooks for what later tasks open: `onOpenFile` (T6), `onOpenImagePane` (C5), `onOpenSubagent` (T8) |
+| The views | `session/session-view.ts`, `session/PhoneSessionAltView.tsx`, `nav.ts` | `sessionViewModes(pane)`, `sessionPlaces(pane)`, `chatAgentOf(pane)` and `sessionOffersText(pane)` say what a pane can be shown as (Terminal; Chat for an agent pane with a transcript; Text for a terminal pane); `usePhoneAgentPlace(pane)` is the remembered place (`kelpi.phone.agent-view`); the Text view is the stack's `text` entry (`PhoneView`'s `textPane`, `openText(pane)`, `closeText()`) and Chat's image viewer its `lightbox` entry (`lightboxPane`, `openLightbox(pane)`, `closeLightbox()`) and its file viewer its `viewer` entry (`viewerPane`, `openViewer(pane)`, `closeViewer()`); the alt view is drawn OVER the content box and gets `mode`, `pane`, `runtime`, `hostKey`, `workspaceID`, `onInputFocusChange`, `opening`, `onDone`, and for Chat `chat` (`PhoneChatView`'s props). Text keeps the terminal mounted and attached under it; Chat mounts none (C6) |
+| Chat | `chat/transport.ts`, `chat/PhoneChatView.tsx`, `chat/actions.tsx` | A `ChatTransport` (the shell's `chatTransport` seam, else `chatTransportFor(runtime)`); `ChatActions`' hooks for what later tasks open: `onOpenFile` and `onOpenImagePane` (filled by the file viewer when `files` is given), `onOpenSubagent` (T8) |
+| The file viewer | `viewer/viewer-host.ts`, `viewer/PhoneFileViewer.tsx`, `nav.ts` | A `ViewerHost` (`viewerHostFor(runtime)`: `transcript-file`, `viewer-seen`, `viewer-close`, and `open` for Open on the Mac), passed to the chat as `files`; the stack's `viewer` entry (`PhoneView`'s `viewerPane`, `openViewer(pane)`, `closeViewer()`), passed as `viewerOpen`, `onOpenViewer`, `onCloseViewer`. Test seams: `clients` (the content and csv clients), `seenEveryMs`, `copyText` |
 | Search and New | `openSearch`, `openNew` and `openCreate(intent)` in `PhoneShell.tsx` | One callback each, used by the bottom bar, the switcher's field and anything else that offers them; both open inside the tap (`flushSync`). `openCreate` takes a `PhoneCreateIntent` (`create/create-model.ts`): the kind, the workspace an agent starts in, the host a workspace is made on. Search's rows come back through `onPlace`, `onHost` and `onAction` (the shell runs the phone's verbs) |
 | Settings | `settings/PhoneSettings.tsx` | `fleet`, `attention`, `backLabel`, `onBack`, the host verbs (`onRetryHost`, `onRemoveHost`, `onScanHost`, `onPasteHost`), `hostURLs`, `push` (the device state, each host's registration, `onEnable`, `onDisable`, `onTest`), `sheet` with `onOpenSheet` and `onCloseSheet` for its own two sheets, `onAllSettings`, `onAppearance` |
 | The terminal's settings | `settings/PhoneTerminalSection.tsx` | `macFontSize`, `originName`; reads and writes `terminal/phone-font-size.ts` and `terminal/phone-key-bar-mode.ts` |

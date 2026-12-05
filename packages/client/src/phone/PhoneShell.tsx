@@ -1430,6 +1430,21 @@ export function PhoneShell(props: PhoneShellProps): ReactElement {
         chatSendIDs.current.delete(send.id);
         settleChatSend(held.pane, held.bubble, ok);
     }, []);
+    /*
+     * The transcript's title in the header while Chat shows (the mockups: "Claude · Round grazing
+     * days down"): what the chat says it is, else what this page last read for the pane, else the
+     * pane's own heading. Terminal keeps the pane's heading, whose task is the terminal's own title.
+     */
+    const [chatTitle, setChatTitle] = useState<{ readonly pane: string; readonly title: string | null } | null>(null);
+    const onChatTitle = useCallback(
+        (title: string | null): void => {
+            if (shownPaneKey === null) return;
+            setChatTitle((current) => (current !== null && current.pane === shownPaneKey && current.title === title ? current : { pane: shownPaneKey, title }));
+        },
+        [shownPaneKey]
+    );
+    const transcriptTitle = !chatOn || shownPaneKey === null ? null : chatTitle !== null && chatTitle.pane === shownPaneKey ? chatTitle.title : (cachedChatFeed(shownPaneKey)?.title ?? null);
+    const sessionHeading = shownName !== null && transcriptTitle !== null && transcriptTitle.trim().length > 0 ? `${shownName.name} · ${transcriptTitle.trim()}` : paneHeading;
     const chatTransportFactory = props.chatLab?.transport ?? props.chatTransport;
     const chatTransport = useMemo<ChatTransport | null>(
         () => (onScreenHost === null || chatAgent === null ? null : (chatTransportFactory?.(onScreenHost) ?? chatTransportFor(onScreenHost.runtime))),
@@ -1656,7 +1671,8 @@ export function PhoneShell(props: PhoneShellProps): ReactElement {
                         lightboxOpen: lightboxPane === shownPaneKey,
                         onOpenLightbox: chatOpenLightbox,
                         onCloseLightbox: closeLightbox,
-                        onWatchTerminal: watchInTerminal
+                        onWatchTerminal: watchInTerminal,
+                        onTitle: onChatTitle
                     }}
                 />
             </div>
@@ -1670,7 +1686,7 @@ export function PhoneShell(props: PhoneShellProps): ReactElement {
             ) : (
                 <PhoneSessionHeader
                     glyph={shownPane === null ? 'layout' : paneTypeGlyph(shownPane)}
-                    title={paneHeading ?? workspaceLabel}
+                    title={sessionHeading ?? workspaceLabel}
                     status={statusKind}
                     waitingKey={shownKey}
                     startedAt={shownPane?.status === 'running' ? shownPane.agentStartedAt : null}

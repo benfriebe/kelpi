@@ -96,6 +96,11 @@ export interface PhoneChatViewProps {
     /** Test seams: a fixed clock for timers, the viewer's browser abilities. */
     readonly now?: number | undefined;
     readonly lightboxDevice?: LightboxDevice | undefined;
+    /**
+     * Told the transcript's title (Claude's `ai-title`, null when it has none) whenever it changes,
+     * so the session header can say it ("Claude · Round grazing days down", the mockups' header).
+     */
+    readonly onTitle?: ((title: string | null) => void) | undefined;
 }
 
 export function PhoneChatView(props: PhoneChatViewProps): ReactElement {
@@ -160,6 +165,11 @@ export function PhoneChatView(props: PhoneChatViewProps): ReactElement {
     const start = feed.boundary > 0 ? null : feed.older === null ? (feed.status === 'ready' ? 'start' : null) : feed.paging === 'loading' ? 'loading' : feed.paging === 'error' ? 'error' : 'more';
     const agent = props.agent;
     const showList = feed.items.length > 0 || shownSends.length > 0;
+
+    const { onTitle } = props;
+    useEffect(() => {
+        onTitle?.(feed.title);
+    }, [onTitle, feed.title]);
 
     return (
         <div data-testid="phone-chat-view" data-chat-status={feed.status} data-connected={connected ? 'true' : 'false'} className="relative flex h-full min-h-0 flex-col" style={{ background: tokens.windowBackground }}>

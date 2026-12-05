@@ -73,7 +73,7 @@ interface Harness {
     answer(command: string, reply: JsonObject): void;
 }
 
-function setup(a: PaneFields = CLAUDE, b: PaneFields = {}): Harness {
+function setup(a: PaneFields = CLAUDE, b: PaneFields = {}, transcriptTitle: string | null = null): Harness {
     const sockets = createFakeSocketFactory();
     const runtime = createKelpiRuntime({
         url: 'ws://daemon.test/ws',
@@ -86,7 +86,7 @@ function setup(a: PaneFields = CLAUDE, b: PaneFields = {}): Harness {
         backoff: { initialMs: 10, maxMs: 10, factor: 1, jitter: 0 }
     });
     const transport = createFakeChatTransport({ imageURL: (shown, size) => `https://daemon.test/transcript-assets/${PANE_A}/main/${shown.ref}?size=${size}` });
-    transport.set(PANE_A, { agent: 'claude', items: conversation().items });
+    transport.set(PANE_A, { agent: 'claude', title: transcriptTitle, items: conversation().items });
     render(
         <App
             runtime={runtime}
@@ -169,6 +169,26 @@ describe('Chat and Terminal, the places (§5.1, C1)', () => {
         await settle();
         expect(viewOf()).toBe('terminal');
         expect(screen.queryByTestId('phone-place-toggle')).toBeNull();
+    });
+
+    it("says the transcript's title in the header while Chat shows, and the pane's own heading elsewhere", async () => {
+        setup({ ...CLAUDE, title: '✳ Claude Code' }, {}, 'Round grazing days down');
+        await settle();
+        expect(viewOf()).toBe('chat');
+        await waitFor(() => expect(screen.getByTestId('phone-pane-title').textContent).toBe('Claude · Round grazing days down'));
+        // Terminal shows the pane's own heading: its task is the terminal's own title.
+        fireEvent.click(screen.getByTestId('phone-place-terminal'));
+        expect(screen.getByTestId('phone-pane-title').textContent).not.toContain('Round grazing days down');
+        fireEvent.click(screen.getByTestId('phone-place-chat'));
+        // Back in Chat, at once, from the chat this page keeps.
+        expect(screen.getByTestId('phone-pane-title').textContent).toBe('Claude · Round grazing days down');
+    });
+
+    it('keeps the pane heading in Chat when the transcript has no title', async () => {
+        setup();
+        await settle();
+        expect(viewOf()).toBe('chat');
+        expect(screen.getByTestId('phone-pane-title').textContent).toBe('Claude');
     });
 
     it('remembers the choice per agent kind under the new key, pushing nothing on the history', async () => {

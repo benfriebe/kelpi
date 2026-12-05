@@ -147,6 +147,8 @@ export interface ChatScene {
     readonly workingSince: number | null;
     readonly now: number;
     readonly initialOpen?: ReadonlyMap<string, boolean>;
+    /** T8: the subagents' own chats, by thread, for a scene whose Agent rows open one. */
+    readonly threads?: Readonly<Record<string, readonly ChatItem[]>>;
 }
 
 // ── 01: a Claude chat ────────────────────────────────────────────────────────────────────
@@ -539,7 +541,62 @@ export function longScene(count = 5_000): ChatScene {
     return { name: 'long', title: `Claude · ${count.toLocaleString('en')} items`, agent: 'claude', status: 'finished', items, pending: null, running: false, workingSince: null, now: (items.at(-1)?.at ?? FIXTURE_EPOCH) + 60_000 };
 }
 
+// ── T8: a subagent, the notices, and something to find ─────────────────────────────────────
+
+/**
+ * An earlier turn whose folded command output names the north gate (Find in Chat), the notices
+ * §5.2 draws, another agent's message, and a newest turn that ran an Explore subagent: its row
+ * opens `scout01`'s own chat.
+ */
+export function threadsScene(): ChatScene {
+    const c = new Conversation(FIXTURE_EPOCH, 't8');
+    c.prompt('Check every fence before the mob moves');
+    c.tool({ tool: 'shell', name: 'Bash', summary: 'Ran fence-check --all', command: 'fence-check --all', durationMs: 4_200, output: { head: 'north gate: loose wire\nsouth fence: ok\ncreek fence: ok', tail: null, lines: 3, exitCode: 0, more: false } });
+    c.text('One loose wire, on the north gate. Everything else holds.', '<p>One loose wire, on the north gate. Everything else holds.</p>');
+    c.end(48_000, 1);
+    c.notice('away-summary', 'While you were away', 'Claude checked every fence and found one loose wire on the north gate. The rotation plan is unchanged and the tests pass.');
+    c.turn();
+    c.prompt('Where is the rotation decided?');
+    c.notice('compacted', 'Context compacted · 182k to 31k tokens', 'We checked the fences and found the north gate loose. Next: find where the rotation is decided.');
+    c.peer('scout', 'The water troughs in Creek and Hill are full.');
+    const agent = c.tool({
+        tool: 'agent',
+        name: 'Agent',
+        summary: 'Agent: Find where the rotation is decided',
+        durationMs: 95_000,
+        subagent: { thread: 'scout01', type: 'Explore', steps: 3 },
+        output: { head: 'Rotation is decided in rotate() in src/grazing.js, from each paddock\'s residual.', tail: null, lines: 1, exitCode: null, more: false }
+    });
+    c.text('The scout found it: `rotate()` in grazing.js decides the rotation from each paddock\'s residual.', "<p>The scout found it: <code>rotate()</code> in grazing.js decides the rotation from each paddock's residual.</p>");
+    c.end(110_000, 1);
+    c.turn();
+    c.prompt('Tighten the north gate rule');
+    c.tool({ tool: 'shell', name: 'Bash', summary: 'Ran npm test', status: 'interrupted', command: 'npm test' });
+    c.notice('interrupted', 'Stopped by you');
+    c.end(12_000, 1, [], 'interrupted');
+    c.notice('background-task', 'The nightly pasture report finished');
+    const scout = new Conversation(FIXTURE_EPOCH + 60_000, 'scout');
+    scout.prompt('Find where the rotation is decided, and from what');
+    scout.tool({ tool: 'search', name: 'Grep', summary: 'Searched for "rotate"', facts: { matches: 4 } });
+    scout.tool({ tool: 'read', name: 'Read', summary: 'Read grazing.js', file: fileRef('src/grazing.js', { lines: { from: 1, to: 120 } }) });
+    scout.tool({ tool: 'read', name: 'Read', summary: 'Read paddocks.csv', file: fileRef('data/paddocks.csv') });
+    scout.text("Rotation is decided in `rotate()` in src/grazing.js, from each paddock's residual.", "<p>Rotation is decided in <code>rotate()</code> in src/grazing.js, from each paddock's residual.</p>");
+    return {
+        name: 't8-threads',
+        title: 'Claude · Fence survey',
+        agent: 'claude',
+        status: 'finished',
+        items: c.items,
+        pending: null,
+        running: false,
+        workingSince: null,
+        now: (c.items.at(-1)?.at ?? FIXTURE_EPOCH) + 60_000,
+        threads: { [agent.subagent?.thread ?? 'scout01']: scout.items }
+    };
+}
+
 export const CHAT_SCENES: Readonly<Record<string, () => ChatScene>> = {
+    't8-threads': threadsScene,
     '01-claude-chat': claudeChatScene,
     '02-image-inline': imageInlineScene,
     '04-file-cards': fileCardsScene,

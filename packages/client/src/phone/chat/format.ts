@@ -44,6 +44,35 @@ export function plural(count: number, one: string, many: string = `${one}s`): st
     return `${String(count)} ${count === 1 ? one : many}`;
 }
 
+/**
+ * Lines added and removed as `Delta` draws them: "+3 −1", "+14" (a "−0" is noise), "−3" for a
+ * change that only removed, and "+0" only for a diff that really changed no line.
+ */
+export function deltaText(added: number, removed: number): string {
+    if (removed === 0) return `+${String(added)}`;
+    if (added === 0) return `−${String(removed)}`;
+    return `+${String(added)} −${String(removed)}`;
+}
+
+/** What a "Files changed" entry says of its file: "new", "deleted", "+3 −1", or nothing when its lines are not known. */
+export function changeText(changed: { readonly change: 'create' | 'delete' | 'edit'; readonly lines: { readonly added: number; readonly removed: number } | null }): string {
+    if (changed.change === 'create') return 'new';
+    if (changed.change === 'delete') return 'deleted';
+    return changed.lines === null ? '' : deltaText(changed.lines.added, changed.lines.removed);
+}
+
+/** The same, as a screen reader hears it: "new", "deleted", "3 lines added, 1 removed", or "". */
+export function changeWords(changed: { readonly change: 'create' | 'delete' | 'edit'; readonly lines: { readonly added: number; readonly removed: number } | null }): string {
+    if (changed.change === 'create') return 'new';
+    if (changed.change === 'delete') return 'deleted';
+    return changed.lines === null ? '' : `${plural(changed.lines.added, 'line')} added, ${String(changed.lines.removed)} removed`;
+}
+
+/** "60 files changed by commands", "1 file changed by commands". */
+export function commandFilesLabel(count: number): string {
+    return `${plural(count, 'file')} changed by commands`;
+}
+
 /** The last path segment: "src/grazing.js" is "grazing.js". */
 export function baseName(path: string): string {
     const trimmed = path.replace(/\/+$/, '');

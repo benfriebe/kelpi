@@ -560,12 +560,7 @@ export class ClaudeNormaliser extends TranscriptNormaliser {
                             : 0;
                 fields = { ...fields, output: outputPreview(body, exitCode), facts: shellFacts(body) };
                 const changed = obj(tur?.bashEditDiff);
-                if (!failed && changed !== undefined) {
-                    for (const path of [...arr(changed.changedFiles), ...arr(changed.createdFiles)]) {
-                        const p = str(path);
-                        if (p !== undefined) this.fileChanged(this.file(p));
-                    }
-                }
+                if (!failed && changed !== undefined) this.commandChanges(changed);
                 break;
             }
             case 'agent': {
@@ -603,6 +598,48 @@ export class ClaudeNormaliser extends TranscriptNormaliser {
         }
         fields = { ...fields, summary: toolSummary(doneFacts, false) };
         this.put(this.tool(fields), offset);
+    }
+
+    /**
+     * The files one Bash command changed, from its `bashEditDiff` (Claude Code 2.1.x), kept
+     * apart from edits (`TurnEndItem.commandFiles`). As surveyed (structure only, 28,702
+     * results): `changedFiles` names up to 200 absolute paths, every created and deleted one
+     * among them; `createdFiles` and `deletedFiles` (newer) say which; `files` carries the hunks
+     * of the first five, each `{filePath, hunks, created?, deleted?}`, every hunk whole; and
+     * `files.length + moreFiles` is how many changed in all, more than `changedFiles` names only
+     * past its 200. The rest of it (`shared`, `screened`, `unavailable`, `skipped`) says nothing
+     * about which files changed. A file's counts come from its hunks, and only when every hunk
+     * holds the lines its header counts, so a short one leaves the file uncounted.
+     */
+    private commandChanges(diff: Json): void {
+        const created = new Set(arr(diff.createdFiles).map(str));
+        const deleted = new Set(arr(diff.deletedFiles).map(str));
+        const counted = new Map<string, { added: number; removed: number }>();
+        const named: string[] = [];
+        for (const raw of arr(diff.files)) {
+            const entry = obj(raw);
+            const path = str(entry?.filePath);
+            if (entry === undefined || path === undefined) continue;
+            named.push(path);
+            if (entry.created === true) created.add(path);
+            if (entry.deleted === true) deleted.add(path);
+            const lines = hunkLines(entry.hunks);
+            if (lines !== null) counted.set(path, lines);
+        }
+        for (const raw of [...arr(diff.changedFiles), ...arr(diff.createdFiles), ...arr(diff.deletedFiles)]) {
+            const path = str(raw);
+            if (path !== undefined) named.push(path);
+        }
+        const seen = new Set<string>();
+        for (const path of named) {
+            if (seen.has(path)) continue;
+            seen.add(path);
+            const change = created.has(path) ? 'create' : deleted.has(path) ? 'delete' : undefined;
+            this.commandFileChanged(this.file(path), { change, lines: counted.get(path) });
+        }
+        const files = arr(diff.files).length;
+        const more = num(diff.moreFiles);
+        if (more !== undefined && files + more > seen.size) this.commandFilesUnnamed(files + more - seen.size);
     }
 
     private resultImages(content: unknown, blockIndex: number, offset: number, facts: SummaryFacts): ImageRef[] {
@@ -770,6 +807,41 @@ function resultStatus(isError: boolean, text: string, structured: Json | undefin
     if (!isError) return 'ok';
     if (text.startsWith("The user doesn't want to proceed") || /^Permission to use .* (?:has been )?denied/.test(text)) return 'denied';
     return 'error';
+}
+
+/**
+ * The lines a `bashEditDiff` file's hunks add and remove, or null when they cannot be trusted to
+ * be all of them: no hunks, or a hunk that holds fewer lines than its `oldLines` and `newLines`
+ * count (a cut one, which no record surveyed had).
+ */
+function hunkLines(hunks: unknown): { added: number; removed: number } | null {
+    const list = arr(hunks);
+    if (list.length === 0) return null;
+    let added = 0;
+    let removed = 0;
+    for (const raw of list) {
+        const hunk = obj(raw);
+        if (hunk === undefined) return null;
+        let before = 0;
+        let after = 0;
+        for (const line of arr(hunk.lines)) {
+            const mark = str(line)?.[0];
+            if (mark === '+') {
+                added += 1;
+                after += 1;
+            } else if (mark === '-') {
+                removed += 1;
+                before += 1;
+            } else if (mark === ' ') {
+                before += 1;
+                after += 1;
+            }
+        }
+        const oldLines = num(hunk.oldLines);
+        const newLines = num(hunk.newLines);
+        if ((oldLines !== undefined && before < oldLines) || (newLines !== undefined && after < newLines)) return null;
+    }
+    return { added, removed };
 }
 
 /** "Exit code 2" at the start of a failed Bash result. */

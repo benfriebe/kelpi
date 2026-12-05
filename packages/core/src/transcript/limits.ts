@@ -32,6 +32,12 @@ export const TRANSCRIPT_LIMITS = {
     previewTailLines: 4,
     /** Diff lines per file in a window. */
     diffLines: 400,
+    /**
+     * NOT IN §3.6: files one turn-end names as changed by commands (`TurnEndItem.commandFiles`);
+     * `commandFilesMore` counts the rest. Claude names at most 200 for one command, so a single
+     * `git checkout` fits, and a turn of several cannot grow an item without bound.
+     */
+    commandFiles: 200,
     /** `transcript-item` text, in UTF-8 bytes. */
     detailBytes: 256 * KiB,
     /** `transcript-item` diff lines. */

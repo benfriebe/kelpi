@@ -536,6 +536,37 @@ export const claudeResults = {
     bash(stdout: string, stderr = '', extra: Record<string, unknown> = {}): Record<string, unknown> {
         return { stdout, stderr, interrupted: false, isImage: false, noOutputExpected: false, ...extra };
     },
+    /**
+     * A Bash result whose command changed files in the working tree (a `git merge`), with the
+     * `bashEditDiff` Claude Code 2.1.x writes, in the shape surveyed (structure only): every path
+     * in `changedFiles` up to 200, the first five again in `files` with their hunks, `moreFiles`
+     * the rest of the total, and `createdFiles` and `deletedFiles` naming those among them.
+     * `total` is how many changed in all when it is more than `changed` names.
+     */
+    bashChanged(
+        stdout: string,
+        changed: readonly string[],
+        options: { readonly created?: readonly string[]; readonly deleted?: readonly string[]; readonly total?: number } = {}
+    ): Record<string, unknown> {
+        const created = options.created ?? [];
+        const deleted = options.deleted ?? [];
+        const named = changed.slice(0, 200);
+        const files = named.slice(0, 5).map((filePath) => {
+            if (created.includes(filePath)) return { filePath, created: true, hunks: [{ oldStart: 0, oldLines: 0, newStart: 1, newLines: 2, lines: ['+# Paddock', '+North, then River.'] }] };
+            if (deleted.includes(filePath)) return { filePath, deleted: true, hunks: [{ oldStart: 1, oldLines: 1, newStart: 0, newLines: 0, lines: ['-retired paddock'] }] };
+            return { filePath, hunks: [{ oldStart: 10, oldLines: 2, newStart: 10, newLines: 3, lines: [' // paddock', '-const days = 3.7;', '+const days = 3;', '+const rest = 21;'] }] };
+        });
+        return claudeResults.bash(stdout, '', {
+            bashEditDiff: {
+                files,
+                moreFiles: Math.max(options.total ?? 0, changed.length) - files.length,
+                changedFiles: named,
+                ...(created.length > 0 ? { createdFiles: created } : {}),
+                ...(deleted.length > 0 ? { deletedFiles: deleted } : {}),
+                shared: false
+            }
+        });
+    },
     agent(agentId: string, steps: number, durationMs: number): Record<string, unknown> {
         return { agentId, agentType: 'Explore', status: 'completed', content: [{ type: 'text', text: 'Found the rotation code.' }], totalToolUseCount: steps, totalDurationMs: durationMs, prompt: 'Find the rotation code' };
     },

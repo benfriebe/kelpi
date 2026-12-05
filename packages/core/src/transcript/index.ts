@@ -34,6 +34,7 @@ export type {
     ChatItem,
     ChatQuestion,
     ChatWindow,
+    CommandFileRef,
     Cursor,
     Diff,
     FileRef,

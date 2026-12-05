@@ -13,7 +13,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ChatList, type ChatListProps } from './ChatList';
 import { Conversation, fileRef } from './fixtures';
 import { LIST_PAD_PX } from './keep-place';
-import { earlierFoldKey, workedFoldKey } from './layout';
+import { commandFilesKey, earlierFoldKey, filesMoreKey, workedFoldKey } from './layout';
 
 const ROW_PX = 100;
 /** The scroller's height: 600 px, less when a test grows the dock under it. */
@@ -49,7 +49,30 @@ function heightOf(row: Element): number {
     const given = rowHeights.get(row);
     if (given !== undefined) return given;
     if (cardPx !== null && row.querySelector('[data-chat-part="file-card"]') !== null) return cardPx;
+    const parts = filesParts(row);
+    if (parts.length > 0) return FILES_PAD_PX + parts.length * FILE_PART_PX;
     return ROW_PX;
+}
+
+/**
+ * A "Files changed" row is laid out one part under another, each `FILE_PART_PX`: its chips, its
+ * "+N more" or "Show fewer", its commands chip and, open, each file of the commands' list. So the
+ * row grows and shrinks with what its toggles open, and a toggle's place in it moves.
+ */
+const FILE_PART_PX = 30;
+const FILES_PAD_PX = 10;
+const FILE_PARTS = '[data-chat-part="file-chip"], [data-chat-part="files-more"], [data-chat-part="files-commands"], [data-chat-part="command-file"]';
+
+function filesParts(row: Element): Element[] {
+    return Array.from(row.querySelectorAll(FILE_PARTS));
+}
+
+/** Where a part of a files row is below its row's top. */
+function partOffset(part: Element): number | null {
+    const row = part.closest('[data-row-key]');
+    if (row === null) return null;
+    const index = filesParts(row).indexOf(part);
+    return index < 0 ? null : FILES_PAD_PX + index * FILE_PART_PX;
 }
 
 function contentOf(scroller: Element): HTMLElement | null {
@@ -109,6 +132,11 @@ beforeEach(() => {
                 const above = rows.slice(0, rows.indexOf(this)).reduce((sum, row) => sum + heightOf(row), 0);
                 const top = padOf(scroller, 'paddingTop') + footOf(scroller) + above - scroller.scrollTop;
                 return DOMRect.fromRect({ x: 0, y: top, width: 393, height: heightOf(this) });
+            }
+            if (scroller !== null && this.hasAttribute('data-hold-key')) {
+                const row = this.closest('[data-row-key]');
+                const offset = partOffset(this);
+                if (row !== null && offset !== null) return DOMRect.fromRect({ x: 0, y: row.getBoundingClientRect().top + offset, width: 120, height: FILE_PART_PX });
             }
             if (scroller !== null && this === contentOf(scroller)) return DOMRect.fromRect({ x: 0, y: -scroller.scrollTop, width: 393, height: contentHeight(scroller) });
             if (scroller !== null && this.hasAttribute('data-list-spacer')) {
@@ -451,6 +479,94 @@ describe('a fold the person taps stays under the finger, opening and closing (§
         expect(content.style.paddingBottom).toBe(`${String(LIST_PAD_PX + 150)}px`);
         readerScrollsTo(scroller, scroller.scrollTop - 400);
         expect(content.style.paddingBottom).toBe('');
+    });
+});
+
+describe('the "Files changed" toggles stay under the finger, opening and closing (§5.3)', () => {
+    /**
+     * `earlier` short turns, then a turn that edited `edited` files and whose commands changed
+     * `commands` more; then, when `after`, a short turn, so the strip is not at the very end.
+     */
+    function stripConversation(edited: number, commands: number, after: boolean): Conversation {
+        const c = new Conversation(Date.UTC(2026, 11, 8, 9), 's');
+        for (let turn = 1; turn <= 4; turn += 1) {
+            c.prompt(`Question ${String(turn)}`);
+            c.text(`Answer ${String(turn)}`, `<p>Answer ${String(turn)}</p>`);
+        }
+        c.prompt('Merge the rotation branch');
+        const files = Array.from({ length: edited }, (_, index) => fileRef(`data/paddock${String(index + 1)}.json`));
+        for (const file of files) c.tool({ tool: 'edit', name: 'Edit', summary: `Edited ${file.display}`, file, diff: { path: file.path, change: 'edit', added: 1, removed: 1, hunks: [], more: false } });
+        c.text('Merged.', '<p>Merged.</p>');
+        c.end(60_000, edited, files, 'done', { commandFiles: Array.from({ length: commands }, (_, index) => fileRef(`src/merged/m${String(index)}.js`)) });
+        if (after) {
+            c.prompt('Thanks');
+            c.text('You are welcome.', '<p>You are welcome.</p>');
+        }
+        return c;
+    }
+
+    /** The part of the strip with this hold key, as drawn now. */
+    function held(scroller: HTMLElement, key: string): HTMLElement {
+        return scroller.querySelector(`[data-hold-key="${key}"]`) as HTMLElement;
+    }
+
+    /** Tap a strip toggle and say how far `watch` (a hold key, or a row key) moved on screen. */
+    function tapToggle(scroller: HTMLElement, key: string, watch: { hold?: string; row?: string }): number {
+        const where = (): number => (watch.hold !== undefined ? held(scroller, watch.hold).getBoundingClientRect().top : topOf(scroller, watch.row ?? ''));
+        const before = where();
+        act(() => held(scroller, key).click());
+        return Math.abs(where() - before);
+    }
+
+    const endID = (c: Conversation): string => c.items.find((item) => item.kind === 'turn-end' && item.turn === turnOf(c, 4))?.id ?? '';
+    const filesKey = (c: Conversation): string => `files:${turnOf(c, 4)}`;
+
+    it('"+N more" opens with the strip held, its new chips after the tap; "Show fewer" closes with its chip held, what went above it', () => {
+        const c = stripConversation(10, 0, true);
+        const { scroller } = list({ items: c.items });
+        const more = filesMoreKey(endID(c));
+        readerScrollsTo(scroller, maxScroll(scroller) - 120);
+        expect(held(scroller, more).textContent).toBe('+4 more');
+        const rowTop = topOf(scroller, filesKey(c));
+        expect(tapToggle(scroller, more, { row: filesKey(c) })).toBeLessThanOrEqual(1);
+        expect(held(scroller, more).textContent).toBe('Show fewer');
+        expect(topOf(scroller, filesKey(c))).toBe(rowTop);
+        // "Show fewer" is four chips further down than "+4 more" was; closing, it is what stays put.
+        const fewerTop = held(scroller, more).getBoundingClientRect().top;
+        expect(fewerTop - rowTop).toBe(FILES_PAD_PX + 10 * FILE_PART_PX);
+        expect(tapToggle(scroller, more, { hold: more })).toBeLessThanOrEqual(1);
+        expect(held(scroller, more).textContent).toBe('+4 more');
+        expect(held(scroller, more).getBoundingClientRect().top).toBe(fewerTop);
+    });
+
+    it('the commands chip opens and closes its list below it without moving, the reader mid-list', () => {
+        const c = stripConversation(2, 30, true);
+        const { scroller } = list({ items: c.items });
+        const commands = commandFilesKey(endID(c));
+        readerScrollsTo(scroller, maxScroll(scroller) - 150);
+        expect(tapToggle(scroller, commands, { hold: commands })).toBeLessThanOrEqual(1);
+        expect(held(scroller, commands).getAttribute('aria-expanded')).toBe('true');
+        expect(scroller.querySelectorAll('[data-chat-part="command-file"]')).toHaveLength(30);
+        expect(tapToggle(scroller, commands, { hold: commands })).toBeLessThanOrEqual(1);
+        expect(held(scroller, commands).getAttribute('aria-expanded')).toBe('false');
+    });
+
+    it('at the very end of the list, the newest turn\'s strip: the list makes room rather than move the toggle', () => {
+        const c = stripConversation(10, 30, false);
+        const { scroller } = list({ items: c.items });
+        const more = filesMoreKey(endID(c));
+        const commands = commandFilesKey(endID(c));
+        expect(scroller.scrollTop).toBe(maxScroll(scroller));
+        expect(rowsOf(scroller).at(-1)?.getAttribute('data-row-key')).toBe(filesKey(c));
+        // Open the list, scroll to its end, and close it: what it held was what the scroll stood on.
+        expect(tapToggle(scroller, commands, { hold: commands })).toBeLessThanOrEqual(1);
+        readerScrollsTo(scroller, maxScroll(scroller));
+        expect(tapToggle(scroller, commands, { hold: commands })).toBeLessThanOrEqual(1);
+        // And "+N more", both ways, from the end.
+        readerScrollsTo(scroller, maxScroll(scroller));
+        expect(tapToggle(scroller, more, { row: filesKey(c) })).toBeLessThanOrEqual(1);
+        readerScrollsTo(scroller, maxScroll(scroller));
+        expect(tapToggle(scroller, more, { hold: more })).toBeLessThanOrEqual(1);
     });
 });
 

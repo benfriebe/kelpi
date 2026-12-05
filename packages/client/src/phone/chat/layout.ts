@@ -38,17 +38,47 @@
  * state) across updates.
  */
 
-import type { AgentTextItem, ChatItem, FileRef, NoticeItem, PeerItem, PromptItem, ThinkingItem, ToolItem, TurnEndItem } from '@kelpi/core/transcript';
+import type { AgentTextItem, ChatItem, CommandFileRef, FileRef, NoticeItem, PeerItem, PromptItem, ThinkingItem, ToolItem, TurnEndItem } from '@kelpi/core/transcript';
 
 /** §2.3: the live turn shows its last three tool rows. */
 export const BRIEF_TOOL_ROWS = 3;
 
+/** The edited files the "Files changed" strip shows before "+N more". */
+export const FILES_STRIP_CAP = 6;
+
 /** A file in the "Files changed" strip, with what happened to it. */
 export interface ChangedFile {
     readonly file: FileRef;
-    readonly added: number;
-    readonly removed: number;
-    readonly created: boolean;
+    /** A new file, one that went, or a change to one that stays. */
+    readonly change: 'create' | 'delete' | 'edit';
+    /**
+     * Lines added and removed, when the phone knows them all: every change it holds for the file
+     * carried a diff. Null when it does not, and then nothing is drawn, never a "+0".
+     */
+    readonly lines: { readonly added: number; readonly removed: number } | null;
+}
+
+/**
+ * A finished turn's "Files changed" (§2.3): the files an edit tool changed, a chip each, and the
+ * files only commands changed (a `git merge`, a formatter), collapsed into one quieter chip that
+ * opens a list of them in place. The first `FILES_STRIP_CAP` edited files show until "+N more"
+ * opens the rest; both open and close in place (`filesMoreKey`, `commandFilesKey`).
+ */
+export interface FilesRowFields {
+    /** The turn-end's id: the item a Find match on a file names. */
+    readonly end: string;
+    /** Files an edit tool changed, in the order the turn first changed them. */
+    readonly files: readonly ChangedFile[];
+    /** Files only commands changed, never one in `files`. */
+    readonly commands: readonly ChangedFile[];
+    /** Files the commands changed beyond those `commands` names (the daemon's cap, Claude's 200). */
+    readonly commandsMore: number;
+    /** "+N more" is open: every edited file shows, and "Show fewer". */
+    readonly moreOpen: boolean;
+    /** The commands chip is open: its list shows under the chips. */
+    readonly commandsOpen: boolean;
+    /** Headed "Files changed" (an opened turn), or headed for a screen reader only. */
+    readonly labelled: boolean;
 }
 
 export type ChatRow =
@@ -81,7 +111,7 @@ export type ChatRow =
       }
     /** A Worked row with nothing to open: "Worked 6s", quiet, under the fold's key (`worked:<turn>`). */
     | { readonly kind: 'duration'; readonly key: string; readonly end: TurnEndItem }
-    | { readonly kind: 'files'; readonly key: string; readonly files: readonly ChangedFile[]; readonly labelled: boolean }
+    | ({ readonly kind: 'files'; readonly key: string } & FilesRowFields)
     | { readonly kind: 'pending'; readonly key: string; readonly item: ToolItem }
     | {
           readonly kind: 'working';
@@ -109,6 +139,16 @@ export function workedFoldKey(turn: string): string {
 
 export function earlierFoldKey(turn: string): string {
     return `earlier:${turn}`;
+}
+
+/** The open state of a turn's "+N more" edited files, by its turn-end's id. */
+export function filesMoreKey(end: string): string {
+    return `files-more:${end}`;
+}
+
+/** The open state of a turn's "N files changed by commands", by its turn-end's id. */
+export function commandFilesKey(end: string): string {
+    return `files-commands:${end}`;
 }
 
 interface Segment {
@@ -148,21 +188,65 @@ function foldable(item: ChatItem, lastText: AgentTextItem | null): boolean {
     return item.kind === 'agent-text' && item !== lastText;
 }
 
-/** The files a finished turn changed, with each one's lines from the turn's own diffs. */
-function changedFiles(end: TurnEndItem, items: readonly ChatItem[]): ChangedFile[] {
-    return end.filesChanged.map((file) => {
-        let added = 0;
-        let removed = 0;
-        let created = false;
-        for (const item of items) {
-            if (item.kind !== 'tool' || item.diff === undefined) continue;
-            if (item.diff.path !== file.path && item.file?.path !== file.path) continue;
-            added += item.diff.added;
-            removed += item.diff.removed;
-            if (item.diff.change === 'create') created = true;
+/**
+ * A file an edit tool changed, with its lines from the turn's own diffs: every finished change
+ * of it the phone holds (an Edit, a Write, a patch). When one of them carried no diff, or the
+ * phone holds none (a page that starts after them; an older daemon's command-changed file in
+ * `filesChanged`), its lines are not known, and it shows none.
+ */
+export function editedFile(file: FileRef, items: readonly ChatItem[]): ChangedFile {
+    let added = 0;
+    let removed = 0;
+    let created = false;
+    let deleted = false;
+    let changes = 0;
+    let known = true;
+    for (const item of items) {
+        if (item.kind !== 'tool' || item.status !== 'ok') continue;
+        if (item.diff?.path !== file.path && item.file?.path !== file.path) continue;
+        // A Read of the file, or a command that names it, changed nothing.
+        if (item.tool !== 'edit' && item.tool !== 'write' && item.diff === undefined) continue;
+        changes += 1;
+        if (item.diff === undefined) {
+            known = false;
+            continue;
         }
-        return { file, added, removed, created };
-    });
+        added += item.diff.added;
+        removed += item.diff.removed;
+        if (item.diff.change === 'create') created = true;
+        if (item.diff.change === 'delete') deleted = true;
+    }
+    return { file, change: created ? 'create' : deleted ? 'delete' : 'edit', lines: changes > 0 && known ? { added, removed } : null };
+}
+
+/** A file only commands changed, with what the daemon read of it from the commands' own diffs. */
+export function commandFile(file: CommandFileRef): ChangedFile {
+    const { change, added, removed, ...ref } = file;
+    return { file: ref, change: change ?? 'edit', lines: added !== undefined && removed !== undefined ? { added, removed } : null };
+}
+
+/** How many files a turn's commands changed: the ones named, and the ones only counted. */
+export function commandFileCount(end: Pick<TurnEndItem, 'commandFiles' | 'commandFilesMore'>): number {
+    return (end.commandFiles?.length ?? 0) + (end.commandFilesMore ?? 0);
+}
+
+/** A finished turn's files row, or null when it changed nothing. */
+function filesRow(segment: Segment, end: TurnEndItem, items: readonly ChatItem[], folds: ReadonlyMap<string, boolean>, labelled: boolean): ChatRow | null {
+    const files = end.filesChanged.map((file) => editedFile(file, items));
+    const commands = (end.commandFiles ?? []).map(commandFile);
+    const commandsMore = end.commandFilesMore ?? 0;
+    if (files.length === 0 && commands.length === 0 && commandsMore === 0) return null;
+    return {
+        kind: 'files',
+        key: `files:${segment.key}`,
+        end: end.id,
+        files,
+        commands,
+        commandsMore,
+        moreOpen: files.length > FILES_STRIP_CAP && folds.get(filesMoreKey(end.id)) === true,
+        commandsOpen: commands.length + commandsMore > 0 && folds.get(commandFilesKey(end.id)) === true,
+        labelled
+    };
 }
 
 function itemRow(item: ChatItem, options: { readonly card: boolean; readonly defaultOpen: boolean }): ChatRow | null {
@@ -211,7 +295,7 @@ export function layoutChat(input: ChatLayoutInput): ChatRow[] {
         const options = (item: ChatItem, card: boolean) => ({ card, defaultOpen: item === newestDiff });
 
         if (end !== null && !newest) {
-            rows.push(...foldedTurn(segment, body, end, workedOpen, options));
+            rows.push(...foldedTurn(segment, body, end, workedOpen, input.folds, options));
             return;
         }
         rows.push(...briefTurn(segment, body, input.folds, workedOpen, options));
@@ -247,6 +331,7 @@ function foldedTurn(
     body: readonly ChatItem[],
     end: TurnEndItem,
     open: boolean,
+    folds: ReadonlyMap<string, boolean>,
     options: (item: ChatItem, card: boolean) => { card: boolean; defaultOpen: boolean }
 ): ChatRow[] {
     const rows: ChatRow[] = [];
@@ -265,8 +350,8 @@ function foldedTurn(
             // The turn's end is where its files go; what came after it (an away summary, a
             // notice) follows them. A turn with no reply says how long it took here.
             placeWorked();
-            const files = changedFiles(end, body);
-            if (files.length > 0) rows.push({ kind: 'files', key: `files:${segment.key}`, files, labelled: opened });
+            const files = filesRow(segment, end, body, folds, opened);
+            if (files !== null) rows.push(files);
             continue;
         }
         if (foldable(item, lastText)) {
@@ -315,8 +400,8 @@ function briefTurn(
         if (item.kind === 'turn-end') {
             // A finished newest turn ends in its Worked row and its files, where the turn ended.
             rows.push(workedRow(segment, item, holds, whole));
-            const files = changedFiles(item, body);
-            if (files.length > 0) rows.push({ kind: 'files', key: `files:${segment.key}`, files, labelled: whole });
+            const files = filesRow(segment, item, body, folds, whole);
+            if (files !== null) rows.push(files);
             return;
         }
         if (!whole && index < boundary && foldable(item, null)) {
@@ -341,11 +426,15 @@ function briefTurn(
     return rows;
 }
 
-/** The key of the row that draws `itemID` (its own row, the pending card, or the working row's line). */
+/**
+ * The key of the row that draws `itemID`: its own row, the pending card, the working row's line,
+ * or, for a turn's end, the files it changed (the only part of it Find reads).
+ */
 export function rowKeyForItem(rows: readonly ChatRow[], itemID: string): string | null {
     for (const row of rows) {
         if (row.key === itemID || row.key === `pending:${itemID}`) return row.key;
         if (row.kind === 'working' && row.tool?.id === itemID) return row.key;
+        if (row.kind === 'files' && row.end === itemID) return row.key;
     }
     return null;
 }

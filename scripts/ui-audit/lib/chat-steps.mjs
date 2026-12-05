@@ -318,6 +318,60 @@ export function chatFlows(ctx, helpers) {
         return { label, opened: want === 'true', flipped, before: probe.before, after: probe.after, moved, worst, frames: probe.frames, missing: probe.missing, trace: probe.trace };
     }
 
+    /**
+     * `tapFoldMeasured` for a part of a row that holds its own place (`data-hold-key`, a "Files
+     * changed" toggle): tap it, and measure ITS screen top on every frame, as the fold's row is.
+     */
+    async function tapPartMeasured(view, holdKey, label) {
+        const part = `[data-testid="phone-chat-list"] [data-hold-key=${JSON.stringify(holdKey)}]`;
+        await view.eval(`document.querySelector(${JSON.stringify(part)})?.scrollIntoView({ block: 'center' })`);
+        await sleep(250);
+        await view.eval(
+            `(() => {
+                const top = () => { const el = document.querySelector(${JSON.stringify(part)}); return el === null ? null : el.getBoundingClientRect().top; };
+                const probe = { before: top(), samples: [], done: false };
+                const tick = () => {
+                    if (probe.done) return;
+                    probe.samples.push(top());
+                    requestAnimationFrame(tick);
+                };
+                requestAnimationFrame(tick);
+                window.__kelpiPartProbe = probe;
+                return true;
+            })()`
+        );
+        const was = String(await view.eval(`document.querySelector(${JSON.stringify(part)})?.getAttribute('aria-expanded') ?? ''`));
+        await view.tap(part);
+        const want = was === 'true' ? 'false' : 'true';
+        const flipped = await view
+            .waitFor(`document.querySelector(${JSON.stringify(part)})?.getAttribute('aria-expanded') === ${JSON.stringify(want)}`, { timeoutMs: 5000, label })
+            .then(() => true, () => false);
+        await sleep(900);
+        const probe = JSON.parse(
+            String(
+                await view.eval(
+                    `(() => {
+                        const probe = window.__kelpiPartProbe;
+                        probe.done = true;
+                        delete window.__kelpiPartProbe;
+                        const el = document.querySelector(${JSON.stringify(part)});
+                        const seen = probe.samples.filter((top) => top !== null);
+                        return JSON.stringify({
+                            before: probe.before,
+                            after: el === null ? null : el.getBoundingClientRect().top,
+                            frames: probe.samples.length,
+                            missing: probe.samples.length - seen.length,
+                            worst: probe.before === null ? null : seen.reduce((most, top) => Math.max(most, Math.abs(top - probe.before)), 0)
+                        });
+                    })()`
+                )
+            )
+        );
+        const moved = probe.before === null || probe.after === null ? null : Math.round(Math.abs(probe.after - probe.before) * 100) / 100;
+        const worst = probe.worst === null ? null : Math.round(probe.worst * 100) / 100;
+        return { label, opened: want === 'true', flipped, before: probe.before, after: probe.after, moved, worst, frames: probe.frames, missing: probe.missing };
+    }
+
     /** A tap that kept its row in place: it flipped, and on no frame was the row gone or more than 1 px away. */
     const heldInPlace = (tap) => tap.flipped && tap.missing === 0 && tap.moved !== null && tap.moved <= 1 && tap.worst !== null && tap.worst <= 1;
     const tapWords = (tap) => `${tap.opened ? 'open' : 'close'}: moved ${String(tap.moved)} px, worst ${String(tap.worst)} px over ${String(tap.frames)} frames (missing ${String(tap.missing)}, flipped ${String(tap.flipped)})`;
@@ -329,7 +383,7 @@ export function chatFlows(ctx, helpers) {
         {
             id: 'phone-chat',
             expect:
-                'An agent pane whose hooks named its transcript opens on the phone in CHAT (C1), with the header saying the agent and the transcript\'s title ("Claude · Round grazing days down") and the toggle on Chat. The window renders the newest turns; the pasted picture is a thumbnail loaded through `/transcript-assets/c/<credential>/…?size=thumb` (never the token); paging back loads the earlier turns down to "Start of the conversation" without moving the reader; a command\'s row opens on its first lines and Show all fetches the whole output with `transcript-item`; the agent\'s appends arrive live; a tap on the picture opens the image viewer with the full picture, and Back closes it into Chat. A turn that did no steps ends in a quiet "Worked 6s" line, not a fold, and nothing says "0 steps"; the newest turn\'s Worked fold, its "3 earlier steps" and an earlier turn\'s Worked fold each open and close in place, the tapped row moving 1 px or less on every frame, and the opened newest turn draws each of its six steps once above its Worked row. C6: while Chat shows the phone sends NO attach-pane and NO resize for the pane and the Mac\'s 150x40 grid holds; Terminal attaches it; after the phone takes size control the PTY is the phone\'s; and going back to Chat detaches it and puts the pane back at the Mac\'s 150x40 at once; once the phone has shown no terminal for the 2 s grace, size control itself is the Mac\'s again (the Mac client\'s last `size-control` names the Mac, so it has no take-back chip; terminal-surface.md §5.1). The choice is remembered per agent kind.',
+                'An agent pane whose hooks named its transcript opens on the phone in CHAT (C1), with the header saying the agent and the transcript\'s title ("Claude · Round grazing days down") and the toggle on Chat. The window renders the newest turns; the pasted picture is a thumbnail loaded through `/transcript-assets/c/<credential>/…?size=thumb` (never the token); paging back loads the earlier turns down to "Start of the conversation" without moving the reader; a command\'s row opens on its first lines and Show all fetches the whole output with `transcript-item`; the agent\'s appends arrive live; a tap on the picture opens the image viewer with the full picture, and Back closes it into Chat. A turn that did no steps ends in a quiet "Worked 6s" line, not a fold, and nothing says "0 steps"; the newest turn\'s Worked fold, its "3 earlier steps" and an earlier turn\'s Worked fold each open and close in place, the tapped row moving 1 px or less on every frame, and the opened newest turn draws each of its six steps once above its Worked row. A SYNTHETIC turn that merged 60 files through Bash (its `bashEditDiff`) and made three edits ends in a "Files changed" strip of three chips with their real lines (PLAN.md +14, grazing.js +3 −1, rotation.md new), no "+0" anywhere, and the 60 as one quieter chip, last, "60 files changed by commands", whose tap lists them in place and closes again, the chip moving 1 px or less on every frame. C6: while Chat shows the phone sends NO attach-pane and NO resize for the pane and the Mac\'s 150x40 grid holds; Terminal attaches it; after the phone takes size control the PTY is the phone\'s; and going back to Chat detaches it and puts the pane back at the Mac\'s 150x40 at once; once the phone has shown no terminal for the 2 s grace, size control itself is the Mac\'s again (the Mac client\'s last `size-control` names the Mac, so it has no take-back chip; terminal-surface.md §5.1). The choice is remembered per agent kind.',
             async run(recorder) {
                 const view = viewOf();
                 const fixtures = await loadChatFixtures(sandbox.root, repoRoot);
@@ -636,6 +690,94 @@ export function chatFlows(ctx, helpers) {
                         earlierOpen === null || earlierClose === null ? `no earlier fold: ${JSON.stringify(worked)}` : `${tapWords(earlierOpen)}; ${tapWords(earlierClose)}`
                     );
                     recorder.artifact('phone-chat-folds.json', JSON.stringify({ quiet, worked, newestOpen, newestClose, openedTurn, stepsOpen, stepsClose, earlierOpen, earlierClose }, null, 2));
+
+                    // ── "Files changed" (the owner's report): a `git merge` through Bash changed 60 files, and three edits ──
+                    // SYNTHETIC: the merge's bashEditDiff names 60 invented paths, the first five with hunks.
+                    mark = c.lines.length;
+                    c.prompt('Merge the rotation branch, then fix the plan and the grazing maths');
+                    append(file, c.lines.slice(mark));
+                    await hook(paneID, 'start', { session_id: sessionID, transcript_path: file, hook_event_name: 'UserPromptSubmit' });
+                    mark = c.lines.length;
+                    const mergeFolders = ['src/paddocks', 'src/mobs', 'src/rotation', 'docs/plans', 'test/grazing', 'web/map'];
+                    const mergeNames = ['north', 'river', 'gate', 'hill', 'creek', 'ridge', 'flat', 'dam', 'spring', 'oak'];
+                    const merged = Array.from({ length: 60 }, (_, index) => {
+                        const folder = mergeFolders[index % mergeFolders.length];
+                        return `/work/paddock-map/${folder}/${mergeNames[Math.floor(index / mergeFolders.length)]}.${folder.startsWith('docs') ? 'md' : 'js'}`;
+                    });
+                    const mergeRun = c.reply([{ type: 'tool_use', name: 'Bash', input: { command: 'git merge rotation-2', description: 'Merge the rotation branch' } }]);
+                    c.results([{ toolId: mergeRun.toolIds[0], content: 'Merge made by the ort strategy.', toolUseResult: fixtures.claudeResults.bashChanged('Merge made by the ort strategy.\n', merged, { created: [merged[1]] }) }]);
+                    const planPath = '/work/paddock-map/PLAN.md';
+                    const grazingPath = '/work/paddock-map/src/grazing.js';
+                    const rotationPath = '/work/paddock-map/docs/rotation.md';
+                    const stripHunk = (start, minus, plus) => ({ oldStart: start, oldLines: minus.length + 1, newStart: start, newLines: plus.length + 1, lines: [' // paddock', ...minus.map((line) => `-${line}`), ...plus.map((line) => `+${line}`)] });
+                    const stripEdits = c.reply([
+                        { type: 'text', text: 'Merged. Now the plan and the grazing maths.' },
+                        { type: 'tool_use', name: 'Edit', input: { file_path: planPath, old_string: 'a', new_string: 'b' } },
+                        { type: 'tool_use', name: 'Edit', input: { file_path: grazingPath, old_string: 'c', new_string: 'd' } },
+                        { type: 'tool_use', name: 'Write', input: { file_path: rotationPath, content: '# Rotation\n\nNorth, then River.\n' } }
+                    ]);
+                    c.results([
+                        { toolId: stripEdits.toolIds[0], content: 'ok', toolUseResult: fixtures.claudeResults.edit(planPath, 'a', 'b', [stripHunk(3, [], Array.from({ length: 14 }, (_, step) => `- step ${step + 1}`))]) },
+                        { toolId: stripEdits.toolIds[1], content: 'ok', toolUseResult: fixtures.claudeResults.edit(grazingPath, 'c', 'd', [stripHunk(40, ['return days;'], ['const whole = Math.floor(days);', 'if (whole < 0) return 0;', 'return whole;'])]) },
+                        { toolId: stripEdits.toolIds[2], content: 'ok', toolUseResult: fixtures.claudeResults.writeCreate(rotationPath, '# Rotation\n\nNorth, then River.\n') }
+                    ]);
+                    c.reply([{ type: 'text', text: 'Merged rotation-2 and fixed the plan and the grazing maths.' }]);
+                    c.turnDuration(3_120_000, 13);
+                    append(file, c.lines.slice(mark));
+                    await hook(paneID, 'stop', { session_id: sessionID, transcript_path: file, hook_event_name: 'Stop' });
+                    await view
+                        .waitFor(`document.querySelector('[data-testid="phone-chat-list"]')?.textContent.includes('Merged rotation-2 and fixed the plan') === true`, { timeoutMs: 10_000, label: 'the merge turn' })
+                        .catch(() => {});
+                    await view.eval(`(() => { const list = document.querySelector('[data-testid="phone-chat-list"]'); list.scrollTop = list.scrollHeight; return true; })()`);
+                    await sleep(500);
+                    const readStrip = async () =>
+                        JSON.parse(
+                            String(
+                                await view.eval(
+                                    `(() => {
+                                        const strips = Array.from(document.querySelectorAll('[data-testid="phone-chat-list"] [data-chat-part="files"]'));
+                                        const strip = strips.at(-1);
+                                        if (strip === undefined) return JSON.stringify(null);
+                                        const buttons = Array.from(strip.querySelectorAll('button'));
+                                        const commands = strip.querySelector('[data-chat-part="files-commands"]');
+                                        return JSON.stringify({
+                                            chips: Array.from(strip.querySelectorAll('[data-chat-part="file-chip"]')).map((chip) => chip.textContent.trim()),
+                                            more: strip.querySelector('[data-chat-part="files-more"]')?.textContent ?? null,
+                                            commands: commands === null ? null : { text: commands.textContent.trim(), expanded: commands.getAttribute('aria-expanded'), last: buttons.filter((b) => b.closest('[data-chat-part="command-files"]') === null).at(-1) === commands, dashed: getComputedStyle(commands.firstElementChild).borderTopStyle, hold: commands.getAttribute('data-hold-key') },
+                                            listed: strip.querySelectorAll('[data-chat-part="command-file"]').length,
+                                            zero: strip.textContent.includes('+0'),
+                                            text: strip.textContent.slice(0, 400)
+                                        });
+                                    })()`
+                                )
+                            )
+                        );
+                    const stripShape = await readStrip();
+                    recorder.note(`the merge turn's strip: ${JSON.stringify(stripShape)}`);
+                    await recorder.shot(view, 'phone-chat-files-strip');
+                    recorder.check(
+                        'a turn that merged 60 files through Bash and made three edits shows three chips with their real lines (PLAN.md +14, grazing.js +3 −1, rotation.md new), and no "+0" anywhere in its strip',
+                        stripShape !== null && JSON.stringify(stripShape.chips) === JSON.stringify(['PLAN.md+14', 'grazing.js+3 −1', 'rotation.mdnew']) && stripShape.zero === false && stripShape.more === null,
+                        JSON.stringify(stripShape)
+                    );
+                    recorder.check(
+                        'the merge\'s 60 files are one quieter chip, last: "60 files changed by commands", dashed and closed, with none of its files drawn as chips',
+                        stripShape?.commands?.text === '60 files changed by commands' && stripShape.commands.expanded === 'false' && stripShape.commands.last === true && stripShape.commands.dashed === 'dashed' && stripShape.listed === 0,
+                        JSON.stringify(stripShape?.commands ?? null)
+                    );
+                    const commandsHold = stripShape?.commands?.hold ?? '';
+                    const listOpen = commandsHold === '' ? null : await tapPartMeasured(view, commandsHold, 'the commands chip to open its list');
+                    const stripOpened = await readStrip();
+                    await recorder.shot(view, 'phone-chat-files-strip-open');
+                    const listClose = commandsHold === '' ? null : await tapPartMeasured(view, commandsHold, 'the commands chip to close its list');
+                    const stripClosed = await readStrip();
+                    recorder.note(`the commands chip: ${listOpen === null ? 'none' : tapWords(listOpen)}; ${listClose === null ? 'none' : tapWords(listClose)}; listed open ${String(stripOpened?.listed)}, closed ${String(stripClosed?.listed)}`);
+                    recorder.check(
+                        'a tap on the commands chip lists its 60 files in place and a second tap closes the list, the chip moving 1 px or less on every frame, both ways',
+                        listOpen !== null && listClose !== null && heldInPlace(listOpen) && heldInPlace(listClose) && stripOpened?.listed === 60 && stripClosed?.listed === 0,
+                        listOpen === null || listClose === null ? 'no commands chip' : `${tapWords(listOpen)}; ${tapWords(listClose)}; listed ${String(stripOpened?.listed)} then ${String(stripClosed?.listed)}`
+                    );
+                    recorder.artifact('phone-chat-files-strip.json', JSON.stringify({ stripShape, listOpen, listClose, stripOpened, stripClosed }, null, 2));
 
                     // C6, both ways: Terminal attaches; the phone sizes it; Chat gives the Mac its grid back.
                     const terminalMark = Date.now();

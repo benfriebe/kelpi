@@ -147,9 +147,9 @@ describe('a finished earlier turn (§2.3)', () => {
     it('counts each changed file\'s lines from the turn\'s own diffs', () => {
         const rows = layout(fileCardsScene().items);
         const files = rows.find((row): row is Extract<ChatRow, { kind: 'files' }> => row.kind === 'files');
-        expect(files?.files.map((file) => [file.file.display, file.added, file.removed, file.created])).toEqual([
-            ['docs/rotation.md', 42, 0, true],
-            ['src/rotation.js', 12, 4, false]
+        expect(files?.files.map((file) => [file.file.display, file.lines?.added, file.lines?.removed, file.change])).toEqual([
+            ['docs/rotation.md', 42, 0, 'create'],
+            ['src/rotation.js', 12, 4, 'edit']
         ]);
     });
 });

@@ -1426,18 +1426,18 @@ the session uses them.
   focused inside the tap. It searches what the phone holds: prompts, the agent's text as the
   reader sees it (its rendered HTML as text, so `**word**` is found by "word"), thinking with
   words, each tool's folded line, its command, its loaded output (or all of it once Show all
-  fetched it), a loaded diff's lines, notices and their detail, and other agents' messages,
+  fetched it), a loaded diff's lines, notices and their detail, other agents' messages, and the names of the files a turn changed,
   case-insensitively, counting every occurrence ("3 of 17"). It starts on the newest match; ⌃ and
   ⌄ (and Return, Shift-Return) step round the ends. The list brings the match on screen: it opens
   the fold that holds it (a turn's Worked fold, the newest turn's earlier steps) and the row itself
-  for an output, a command, a diff or thinking, mounts the run around it, scrolls it to the middle
+  for an output, a command, a diff or thinking (or a turn's "+N more" or its commands list for a file behind them), mounts the run around it, scrolls it to the middle
   and rings it; the words are marked with the CSS Custom Highlight API where the browser has it,
   so the rows' DOM is never touched. "Earlier" pages back, a page at a time, until the part read
   holds an older match or the conversation starts. Done or Escape closes it.
 - **Select text over Chat** (T8). Select text in ⋯ makes every word of the chat selectable with
   the system's handles, and stops taps opening folds, rows, pictures or subagents while it lasts;
   a bar under the chat offers Copy all (the loaded chat as plain text, `chat/plain-text.ts`: who
-  said what, each tool as its line, thinking left out) and Done.
+  said what, each tool as its line, a turn's files changed by the strip's rules, thinking left out) and Done.
 - **Text size** (§5.6, T8, `chat/text-size.ts`). Chat's own, kept on the phone as
   `kelpi.phone.chat-size` the way the terminal's pinch size is (one number for the phone, read
   through `useSyncExternalStore`, another window's change arriving by the `storage` event):
@@ -1608,6 +1608,34 @@ says how the session mounts them; the parts themselves fetch nothing.
   last as the amber card (§5.4), and a running tool at the very end becomes the working row's line.
   Every row's key is its item's id (or `worked:<turn>`, `earlier:<turn>`, `files:<turn>`), so an
   update replaces one row in place.
+- **Files changed** (`FilesStrip`, the owner's report of a `git merge` that filled a turn with
+  about 60 chips, nearly all "+0"). The turn-end says where each change came from
+  ([chat-transcripts.md](chat-transcripts.md#files-a-command-changed)): `filesChanged` for an edit
+  tool, `commandFiles` for a shell command. The strip draws them by these rules:
+  - **An edited file is a chip** that opens it. It says "new" for a new file. It shows "+3 −1"
+    when every change of it the phone holds carried a diff (`editedFile`), counting only finished
+    ones. Otherwise it shows nothing: never a "+0" for a count it never had, only for a diff that
+    really changed no line.
+  - **Six at most** (`FILES_STRIP_CAP`), then "+N more". It opens the rest in place and becomes
+    "Show fewer".
+  - **The files only commands changed** are one quieter chip, last: dashed, unfilled, with the
+    terminal glyph ("60 files changed by commands", "1 file changed by commands"). Its tap lists
+    them under the chips. Each entry has its name, its folder (a merge repeats names across
+    folders), "new", "deleted" or the command's own count where Claude sent hunks. Each opens in
+    the file viewer under its usual rules. Files a command did not name end the list as "and 400
+    more, not listed".
+  - **The toggles keep what was tapped under the finger** (`holdRow`, through `data-hold-key`, in
+    `keep-place.ts`). An opening "+N more" holds the row, as what it adds comes after. "Show
+    fewer" holds its chip, as what goes was above it. The commands chip holds itself.
+  - **Their open states** are kept with the folds, under `files-more:<turn-end id>` and
+    `files-commands:<turn-end id>`.
+  - **An older daemon** sends every file in `filesChanged`, so they are all edited chips, capped,
+    with no counts but their diffs'.
+  - **The same rules everywhere.** The strip under an opened Worked fold is the same strip,
+    headed. Its file cards say "Edited" with no count for an Edit or Write whose diff never came,
+    not "Read". Find reads each file's name and opens "+N more" or the commands list for a match
+    behind it. Copy all ends the turn with "Files changed: PLAN.md (+14), grazing.js (+3 −1),
+    rotation.md (new), and 60 files changed by commands". The Inbox's Finished card lists no files.
 - **The parts** (§5.2): `PromptBubble` (images above the text, the dashed queued bubble, a slash
   command's chip, a `!` line), `PeerBubble`, `AgentText`, `ThinkingRow` (C7: one closed row,
   "Thought for 12s", opening to the text when there is any), `ToolRow` (the kind's icon, the
@@ -1932,7 +1960,7 @@ touch `PhoneShell.tsx`:
   scenarios. The Chat steps write SYNTHETIC transcripts (T1's fixture builders) into the audit
   sandbox's own `~/.claude/projects/`, send the hooks through the sandbox CLI, and stand a raw
   second client in for the Mac: `phone-chat` drives C1, the header's title, the window, the
-  thumbnail on the route, Show all, paging, a live append, the image viewer and Back, and C6 both
+  thumbnail on the route, Show all, paging, a live append, the image viewer and Back, the folds held in place, a merge turn's "Files changed" (three edited chips with their lines, no "+0", the 60 files of a synthetic `bashEditDiff` as one "60 files changed by commands" chip whose list opens and closes in place), and C6 both
   ways (no attach in Chat, attach on Terminal, the Mac's grid back on the way back);
   `phone-chat-tray` the amber card above the real tray only while the pane waits on a permission
   menu drawn on its screen; `phone-chat-attach` a synthetic photo picked into the composer,

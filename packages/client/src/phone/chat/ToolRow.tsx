@@ -183,6 +183,8 @@ function ToolCard(props: ToolRowProps): ReactElement {
             />
         );
     }
+    // A change whose diff never came: it was a change, and its lines are not known, so none shown.
+    if (item.tool === 'edit' || item.tool === 'write') return <FileCard file={file} action="edit" facts="" factsLabel="" />;
     const facts = readFacts(item);
     return <FileCard file={file} action="read" facts={facts} factsLabel={facts} />;
 }

@@ -17,9 +17,9 @@ import type { NoticeItem, PeerItem, PromptItem, ThinkingItem, ToolItem, TurnEndI
 import { useChatActions } from './actions';
 import { LiveTime } from './clock';
 import { DiffBlock } from './DiffBlock';
-import { agentWord, baseName, fileKind, formatDuration, plural, thumbBox, type ChatAgent } from './format';
+import { agentWord, baseName, changeWords, commandFilesLabel, fileKind, folderOf, formatDuration, plural, thumbBox, type ChatAgent } from './format';
 import { ChatGlyph } from './glyphs';
-import type { ChangedFile } from './layout';
+import { commandFilesKey, FILES_STRIP_CAP, filesMoreKey, type ChangedFile, type FilesRowFields } from './layout';
 import { BUBBLE_THUMB_MAX_PX, Delta, ImageTile, fileGlyph } from './media';
 import { CHAT_MONO_STYLE, chatFont, chatStyle } from './style';
 import { promptParts, type ChatFileChip, type ChatSendPhoto } from './sends';
@@ -452,39 +452,164 @@ function Detail(props: { readonly text: string }): ReactElement {
 
 // ── Files changed ────────────────────────────────────────────────────────────────────────
 
-/** "Files changed" at a finished turn's end (§2.3): a chip per file, each a tap to open it. */
-export const FilesStrip = memo(function FilesStrip(props: { readonly files: readonly ChangedFile[]; readonly labelled: boolean }): ReactElement {
+/** What a changed file says after its name: "new", "deleted", "+3 −1", or nothing when not known. */
+function ChangeMark(props: { readonly changed: ChangedFile }): ReactElement | null {
+    const { changed } = props;
+    if (changed.change === 'create') return <span style={{ color: chatStyle.added }}>new</span>;
+    if (changed.change === 'delete') return <span style={{ color: chatStyle.removed }}>deleted</span>;
+    return changed.lines === null ? null : <Delta added={changed.lines.added} removed={changed.lines.removed} />;
+}
+
+/** A tap that opens a file's name: "grazing.js, 3 lines added, 1 removed. Open the file." */
+function openLabel(changed: ChangedFile, where: string): string {
+    const words = changeWords(changed);
+    return `${baseName(changed.file.display)}${where}${words === '' ? '' : `, ${words}`}. Open the file.`;
+}
+
+/** The strip's chip: 30 pt drawn, a 44 pt target. */
+const CHIP_CLASS = 'flex h-[30px] max-w-full items-center gap-[6px] rounded-[15px] border pr-[10px] pl-[8px] whitespace-nowrap';
+
+export interface FilesStripProps extends FilesRowFields {
+    /** The files row's key: the row held in place while "+N more" opens. */
+    readonly rowKey: string;
+    /** `hold` names what stays under the finger: the row, or the chip that was tapped. */
+    readonly onToggle: (key: string, open: boolean, hold?: string) => void;
+}
+
+/**
+ * "Files changed" at a finished turn's end (§2.3). Each file an edit tool changed is a chip that
+ * opens it, saying "new" for a new file, its lines ("+3 −1") when the phone knows them all, and
+ * nothing when it does not: never a "+0" for a count it never had. The first six show, then
+ * "+N more", which opens the rest in place and becomes "Show fewer". The files only commands
+ * changed (a `git merge`, a formatter) are one quieter chip last, "60 files changed by commands",
+ * whose tap opens a list of them under the chips, each a tap to open it in the viewer under its
+ * usual rules. Each toggle keeps what was tapped under the finger: an opening "+N more" holds the
+ * row (what it adds comes after), "Show fewer" holds its chip (what goes was above it), and the
+ * commands chip holds itself (its list is below it).
+ */
+export const FilesStrip = memo(function FilesStrip(props: FilesStripProps): ReactElement {
     const actions = useChatActions();
     const id = useId();
+    const listID = useId();
+    const hidden = props.files.length - FILES_STRIP_CAP;
+    const shown = props.moreOpen || hidden <= 0 ? props.files : props.files.slice(0, FILES_STRIP_CAP);
+    const commandCount = props.commands.length + props.commandsMore;
+    const moreKey = filesMoreKey(props.end);
+    const commandsKey = commandFilesKey(props.end);
     return (
         <div data-chat-part="files" className="flex flex-col gap-[6px]">
             <h3 id={id} className={props.labelled ? 'm-0 font-bold tracking-[0.04em] uppercase' : 'sr-only'} style={{ fontSize: chatFont(11.5), color: chatStyle.dim }}>
                 Files changed
             </h3>
             <ul aria-labelledby={id} className="m-0 flex list-none flex-wrap gap-[6px] p-0">
-                {props.files.map((changed) => {
-                    const name = baseName(changed.file.display);
-                    const words = changed.created ? 'new' : `${plural(changed.added, 'line')} added, ${String(changed.removed)} removed`;
-                    return (
-                        <li key={changed.file.path} className="min-w-0 max-w-full">
-                            <button
-                                type="button"
-                                aria-label={`${name}, ${words}. Open the file.`}
-                                className="-my-[7px] flex h-[44px] max-w-full items-center"
-                                onClick={() => actions.onOpenFile(changed.file)}
-                            >
-                                <span className="flex h-[30px] max-w-full items-center gap-[6px] rounded-[15px] border pr-[10px] pl-[8px] whitespace-nowrap" style={{ borderColor: chatStyle.chipBorder, background: chatStyle.chipFill, color: chatStyle.chipText, fontSize: chatFont(12.5) }}>
-                                    <span aria-hidden style={{ color: chatStyle.secondary }}>
+                {shown.map((changed) => (
+                    <li key={changed.file.path} className="min-w-0 max-w-full">
+                        <button
+                            type="button"
+                            data-chat-part="file-chip"
+                            data-change={changed.change}
+                            aria-label={openLabel(changed, '')}
+                            className="-my-[7px] flex h-[44px] max-w-full items-center"
+                            onClick={() => actions.onOpenFile(changed.file)}
+                        >
+                            <span className={CHIP_CLASS} style={{ borderColor: chatStyle.chipBorder, background: chatStyle.chipFill, color: chatStyle.chipText, fontSize: chatFont(12.5) }}>
+                                <span aria-hidden style={{ color: chatStyle.secondary }}>
+                                    <ChatGlyph name={fileGlyph(fileKind(changed.file))} size={13} weight={2.2} />
+                                </span>
+                                <span className="truncate">{baseName(changed.file.display)}</span>
+                                <ChangeMark changed={changed} />
+                            </span>
+                        </button>
+                    </li>
+                ))}
+                {hidden > 0 ? (
+                    <li className="min-w-0 max-w-full">
+                        <button
+                            type="button"
+                            data-chat-part="files-more"
+                            data-hold-key={moreKey}
+                            aria-expanded={props.moreOpen}
+                            aria-label={props.moreOpen ? 'Show fewer files' : `Show ${plural(hidden, 'more file')}`}
+                            className="-my-[7px] flex h-[44px] max-w-full items-center"
+                            // Opening adds chips after it: the row stays. Closing takes away chips above it: its chip stays.
+                            onClick={() => props.onToggle(moreKey, !props.moreOpen, props.moreOpen ? moreKey : props.rowKey)}
+                        >
+                            <span className={`${CHIP_CLASS} font-semibold`} style={{ borderColor: chatStyle.chipBorder, color: chatStyle.accent, fontSize: chatFont(12.5) }}>
+                                {props.moreOpen ? 'Show fewer' : `+${String(hidden)} more`}
+                            </span>
+                        </button>
+                    </li>
+                ) : null}
+                {commandCount > 0 ? (
+                    <li className="min-w-0 max-w-full">
+                        <button
+                            type="button"
+                            data-chat-part="files-commands"
+                            data-hold-key={commandsKey}
+                            aria-expanded={props.commandsOpen}
+                            aria-controls={props.commandsOpen ? listID : undefined}
+                            className="-my-[7px] flex h-[44px] max-w-full items-center"
+                            onClick={() => props.onToggle(commandsKey, !props.commandsOpen, commandsKey)}
+                        >
+                            <span className={`${CHIP_CLASS} border-dashed`} style={{ borderColor: chatStyle.chipBorder, color: chatStyle.secondary, fontSize: chatFont(12.5) }}>
+                                <span aria-hidden>
+                                    <ChatGlyph name="terminal" size={13} weight={2.2} />
+                                </span>
+                                <span className="truncate">{commandFilesLabel(commandCount)}</span>
+                                <span aria-hidden style={{ color: chatStyle.dim }}>
+                                    <ChatGlyph name={props.commandsOpen ? 'chevron-down' : 'chevron-right'} size={12} />
+                                </span>
+                            </span>
+                        </button>
+                    </li>
+                ) : null}
+            </ul>
+            {props.commandsOpen && commandCount > 0 ? (
+                <ul
+                    id={listID}
+                    data-chat-part="command-files"
+                    aria-label="Files changed by commands"
+                    className="m-0 mt-[2px] flex list-none flex-col overflow-hidden rounded-[12px] border p-0"
+                    style={{ borderColor: chatStyle.blockBorder, background: chatStyle.blockFill }}
+                >
+                    {props.commands.map((changed) => {
+                        const folder = folderOf(changed.file.display);
+                        return (
+                            <li key={changed.file.path} className="min-w-0">
+                                <button
+                                    type="button"
+                                    data-chat-part="command-file"
+                                    data-change={changed.change}
+                                    aria-label={openLabel(changed, folder === '' ? '' : ` in ${folder}`)}
+                                    className="flex min-h-[44px] w-full min-w-0 items-center gap-[8px] px-[10px] text-left"
+                                    style={{ fontSize: chatFont(12.5), color: chatStyle.chipText }}
+                                    onClick={() => actions.onOpenFile(changed.file)}
+                                >
+                                    <span aria-hidden className="shrink-0" style={{ color: chatStyle.secondary }}>
                                         <ChatGlyph name={fileGlyph(fileKind(changed.file))} size={13} weight={2.2} />
                                     </span>
-                                    <span className="truncate">{name}</span>
-                                    {changed.created ? <span style={{ color: chatStyle.added }}>new</span> : <Delta added={changed.added} removed={changed.removed} />}
-                                </span>
-                            </button>
+                                    <span className="flex min-w-0 flex-1 items-baseline gap-[6px]">
+                                        <span className="shrink-0">{baseName(changed.file.display)}</span>
+                                        {folder === '' ? null : (
+                                            <span className="min-w-0 truncate" style={{ color: chatStyle.dim, fontSize: chatFont(11.5) }}>
+                                                {folder}
+                                            </span>
+                                        )}
+                                    </span>
+                                    <span className="shrink-0 whitespace-nowrap">
+                                        <ChangeMark changed={changed} />
+                                    </span>
+                                </button>
+                            </li>
+                        );
+                    })}
+                    {props.commandsMore > 0 ? (
+                        <li className="flex min-h-[36px] items-center px-[10px]" style={{ fontSize: chatFont(12), color: chatStyle.dim }}>
+                            {props.commands.length === 0 ? `${plural(props.commandsMore, 'file')}, not listed` : `and ${String(props.commandsMore)} more, not listed`}
                         </li>
-                    );
-                })}
-            </ul>
+                    ) : null}
+                </ul>
+            ) : null}
         </div>
     );
 });

@@ -5,8 +5,10 @@
  * What is searched is what the phone holds and can show: your prompts, the agent's text, thinking
  * that has words, every tool's folded line, its command, its loaded output (the 12 head and 4 tail
  * lines a window carries, or all of it once "Show all" fetched it), the lines of a loaded diff, the
- * notices with their folded detail, and other agents' messages. Nothing is fetched to search: the
- * Find bar offers "Search earlier" to page back when the loaded part has no more.
+ * notices with their folded detail, other agents' messages, and the names of the files a turn
+ * changed (its "Files changed" strip, the ones behind "+N more" and behind the commands chip too).
+ * Nothing is fetched to search: the Find bar offers "Search earlier" to page back when the loaded
+ * part has no more.
  *
  * Matches are counted per occurrence, case-insensitively, in file order (the order the chat draws
  * items), and each knows the item, the part of it that holds the occurrence, and which occurrence
@@ -21,10 +23,29 @@ import type { ChatItem } from '@kelpi/core/transcript';
 
 import type { FullPart } from './actions';
 import { fullPartKey } from './actions';
+import { baseName, folderOf } from './format';
+import { FILES_STRIP_CAP } from './layout';
 import { shownPromptText } from './sends';
 
-/** Where in an item an occurrence is, which says what has to be opened to see it. */
-export type ChatFindPart = 'prompt' | 'text' | 'thinking' | 'summary' | 'command' | 'output' | 'diff' | 'notice' | 'detail' | 'peer';
+/**
+ * Where in an item an occurrence is, which says what has to be opened to see it. A turn's end has
+ * three: the edited files its strip shows (`files`), the ones behind "+N more" (`files-more`), and
+ * the ones only commands changed, behind their chip (`command-files`).
+ */
+export type ChatFindPart =
+    | 'prompt'
+    | 'text'
+    | 'thinking'
+    | 'summary'
+    | 'command'
+    | 'output'
+    | 'diff'
+    | 'notice'
+    | 'detail'
+    | 'peer'
+    | 'files'
+    | 'files-more'
+    | 'command-files';
 
 export interface ChatFindMatch {
     readonly item: string;
@@ -74,8 +95,17 @@ export function searchableParts(item: ChatItem, fullParts?: ReadonlyMap<string, 
             return item.detail === undefined ? [{ part: 'notice', text: item.text }] : [{ part: 'notice', text: item.text }, { part: 'detail', text: item.detail }];
         case 'peer':
             return [{ part: 'peer', text: `${item.from}\n${item.text}` }];
-        case 'turn-end':
-            return [];
+        case 'turn-end': {
+            // The "Files changed" strip as it draws them: edited names, then those past the cap,
+            // then each command-changed file's name and folder. A file's count is not searched.
+            const parts: { part: ChatFindPart; text: string }[] = [];
+            const names = item.filesChanged.map((file) => baseName(file.display));
+            if (names.length > 0) parts.push({ part: 'files', text: names.slice(0, FILES_STRIP_CAP).join('\n') });
+            if (names.length > FILES_STRIP_CAP) parts.push({ part: 'files-more', text: names.slice(FILES_STRIP_CAP).join('\n') });
+            const commands = (item.commandFiles ?? []).map((file) => `${baseName(file.display)} ${folderOf(file.display)}`.trim());
+            if (commands.length > 0) parts.push({ part: 'command-files', text: commands.join('\n') });
+            return parts;
+        }
     }
 }
 
@@ -137,10 +167,11 @@ export function findCount(query: string, current: number, count: number): string
 
 /**
  * What a row must have open for a match in `part` to be on screen: the row itself (`open`, its
- * output, its diff, a thinking row's words) or a notice's folded detail (`detail`). A prompt, the
- * agent's text, a summary or a peer's message show as they are.
+ * output, its diff, a thinking row's words), a notice's folded detail (`detail`), or a part of a
+ * turn's "Files changed": "+N more" (`files-more`) or the commands chip's list (`command-files`).
+ * A prompt, the agent's text, a summary, a peer's message or a shown file chip are as they are.
  */
-export function revealFor(part: ChatFindPart): 'none' | 'open' | 'detail' {
+export function revealFor(part: ChatFindPart): 'none' | 'open' | 'detail' | 'files-more' | 'command-files' {
     switch (part) {
         case 'command':
         case 'output':
@@ -149,6 +180,9 @@ export function revealFor(part: ChatFindPart): 'none' | 'open' | 'detail' {
             return 'open';
         case 'detail':
             return 'detail';
+        case 'files-more':
+        case 'command-files':
+            return part;
         default:
             return 'none';
     }

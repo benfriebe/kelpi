@@ -36175,7 +36175,7 @@ function buildFlows(ctx) {
             }
         },
         /*
-         * Phone phase 2, Chat from agent transcripts: `phone-chat`, `phone-chat-tray` and
+         * Phone phase 2, Chat from agent transcripts: `phone-chat`, `phone-chat-tray`, `phone-chat-files` and
          * `phone-chat-long` (`lib/chat-steps.mjs` says what each drives and the contract it keeps).
          */
         ...chatFlows({ page, runtime, cli, sandbox, repoRoot }, { emulatePhone, clearPhoneEmulation, focusPaneBody, sleep, paneIDsExpr }),

@@ -93,22 +93,20 @@ export default async function ({ page, harness, cli, rec, d, sleep }) {
          *
          * Driven, not waited for: `hide` is `app.hide()` on macOS, the same call ⌘H makes, and it
          * takes the window out of AppKit's visible set with nothing needing to cover it. Every
-         * placement reaches this state the same way, which is what makes the check below a reading
-         * of the product rather than of the screen.
+         * placement reaches this state the same way. What the screen still decided until #500 was
+         * whether the PAGE heard it: with the screen locked or the display asleep macOS sends no
+         * occlusion change, so `d.hideApp` tells the page what AppKit says once the shell confirms
+         * the window left its visible set, and records which way the page learned it.
          */
-        const hidden = await harness.hide();
+        const hidden = await d.hideApp(page, harness, { note: (message) => rec.note(message) });
         rec.note(`hide: ${JSON.stringify(hidden)}`);
-        const wentHidden = await d.settle(async () => (await page.eval(`document.visibilityState === 'hidden'`)) === true, {
-            ceilingMs: 8_000,
-            intervalMs: 100
-        });
         rec.check(
             'the page reports itself hidden, so the DAEMON will call the app inactive',
-            wentHidden,
-            wentHidden
+            hidden.hidden,
+            hidden.hidden
                 ? JSON.stringify(hidden)
                 : `the app was hidden through the harness (${JSON.stringify(hidden)}) and document.visibilityState still ` +
-                  'reads "visible" 8 s later, so the renderer is not reporting the hide: the daemon will suppress ' +
+                  'reads "visible", and the window never left AppKit\'s visible set: the daemon will suppress ' +
                   'attention-request and no stop can bounce the dock.'
         );
 
@@ -134,12 +132,11 @@ export default async function ({ page, harness, cli, rec, d, sleep }) {
 
         await rec.shot(page, 'after-stop');
     } finally {
-        // `restore` before `focus`, because `focus` is `show()` + `focus()` on the WINDOW and does
-        // not undo `app.hide()`; and both before anything else, because a hidden app is a window
-        // the next scenario cannot click and an unfocused page is one it cannot type into.
-        await harness.restore();
-        await harness.focus();
-        await d.settle(async () => (await page.eval(`document.visibilityState === 'visible'`)) === true, { ceilingMs: 5_000, intervalMs: 100 });
+        // Before anything else, because a hidden app is a window the next scenario cannot click, an
+        // unfocused page is one it cannot type into, and a page still told it is hidden reports
+        // the app inactive to the daemon. `showApp` restores before it focuses (`focus` is
+        // `show()` + `focus()` on the WINDOW and does not undo `app.hide()`).
+        await d.showApp(page, harness);
         if (agentPane !== null) await cli.run(['pane', 'close', '--target', agentPane]);
     }
 }

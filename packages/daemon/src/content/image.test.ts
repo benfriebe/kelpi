@@ -9,7 +9,7 @@ import { IMAGE_CHANGED_MESSAGE } from '@kelpi/protocol';
 import { harness, id, NOW, seededState, W1 } from '../store/testing.js';
 import { visiblePane, workspaceByID } from '../store/derived.js';
 import type { Pane } from '../store/types.js';
-import { createImageWatchService, imageAssetPath } from './image.js';
+import { createImageWatchService, imageAssetPath, type ImageViewerRef, type ImageViewerSource } from './image.js';
 import { createContentService } from './service.js';
 import type { WatchFn } from './watcher.js';
 
@@ -53,6 +53,48 @@ function fakeWatch(): { watch: WatchFn; fire(filePath: string, event?: string): 
         fire: (filePath, event = 'change') => live.get(filePath)?.(event, null),
         open: () => [...live.keys()]
     };
+}
+
+interface FakeViewers {
+    source: ImageViewerSource;
+    open(viewer: ImageViewerRef): void;
+    close(paneID: string): void;
+    still: boolean;
+    readonly checks: string[];
+    listening(): number;
+}
+
+/** The viewer panes' side of the image watch, by hand. */
+function fakeViewers(): FakeViewers {
+    const open = new Map<string, ImageViewerRef>();
+    const listeners = new Set<() => void>();
+    const fake: FakeViewers = {
+        still: true,
+        checks: [],
+        source: {
+            imageViewers: () => [...open.values()],
+            stillChecked: async (paneID: string) => {
+                fake.checks.push(paneID);
+                return fake.still;
+            },
+            onViewersChanged: (listener: () => void) => {
+                listeners.add(listener);
+                return () => {
+                    listeners.delete(listener);
+                };
+            }
+        },
+        open(viewer: ImageViewerRef) {
+            open.set(viewer.paneID, viewer);
+            for (const listener of [...listeners]) listener();
+        },
+        close(paneID: string) {
+            open.delete(paneID);
+            for (const listener of [...listeners]) listener();
+        },
+        listening: () => listeners.size
+    };
+    return fake;
 }
 
 describe('imageAssetPath', () => {
@@ -179,6 +221,88 @@ describe('createImageWatchService', () => {
         } finally {
             service.dispose();
         }
+    });
+
+    it('watches an image viewer pane too, and tells its change to the connection that owns it alone', async () => {
+        const h = harness(seededState(W1, SHELL));
+        const fake = fakeWatch();
+        const viewers = fakeViewers();
+        const broadcast: Record<string, unknown>[] = [];
+        const told: { client: string; event: Record<string, unknown> }[] = [];
+        const service = createImageWatchService({
+            store: h.store,
+            broadcast: (event) => broadcast.push(event),
+            sendTo: (client, event) => told.push({ client, event }),
+            viewers: viewers.source,
+            watch: fake.watch,
+            debounceMs: 5
+        });
+        try {
+            expect(service.watched().size).toBe(0);
+            viewers.open({ paneID: 'V1', workspaceID: W1, owner: 'phone-1', filePath: '/work/docs/map.png' });
+            expect([...service.watched()]).toEqual([['V1', '/work/docs/map.png']]);
+            fake.fire('/work/docs/map.png');
+            fake.fire('/work/docs/map.png');
+            await tick(30);
+            expect(viewers.checks).toEqual(['V1']);
+            expect(told).toEqual([{ client: 'phone-1', event: { type: IMAGE_CHANGED_MESSAGE, paneID: 'V1', workspaceID: W1 } }]);
+            expect(broadcast).toEqual([]);
+            // Still the checked file: still watched.
+            expect(fake.open()).toEqual(['/work/docs/map.png']);
+            viewers.close('V1');
+            expect(service.watched().size).toBe(0);
+            expect(fake.open()).toEqual([]);
+        } finally {
+            service.dispose();
+        }
+    });
+
+    it('tells a viewer once that its file is no longer the one that was checked, and stops watching it', async () => {
+        const h = harness(seededState(W1, SHELL));
+        const fake = fakeWatch();
+        const viewers = fakeViewers();
+        const told: string[] = [];
+        const service = createImageWatchService({
+            store: h.store,
+            broadcast: () => undefined,
+            sendTo: (client) => told.push(client),
+            viewers: viewers.source,
+            watch: fake.watch,
+            debounceMs: 5
+        });
+        try {
+            viewers.open({ paneID: 'V1', workspaceID: W1, owner: 'phone-1', filePath: '/work/docs/map.png' });
+            viewers.still = false;
+            fake.fire('/work/docs/map.png');
+            await tick(30);
+            expect(told).toEqual(['phone-1']);
+            expect(service.watched().size).toBe(0);
+            expect(fake.open()).toEqual([]);
+            // Another viewer opening does not bring the lost one back.
+            viewers.open({ paneID: 'V2', workspaceID: W1, owner: 'phone-1', filePath: '/work/docs/other.png' });
+            expect([...service.watched().keys()]).toEqual(['V2']);
+            // Closed, it is forgotten.
+            viewers.close('V1');
+            expect([...service.watched().keys()]).toEqual(['V2']);
+        } finally {
+            service.dispose();
+        }
+    });
+
+    it('drops a viewer change pending when its viewer closes, and lets go of the viewers on dispose', async () => {
+        const h = harness(seededState(W1, SHELL));
+        const fake = fakeWatch();
+        const viewers = fakeViewers();
+        const told: string[] = [];
+        const service = createImageWatchService({ store: h.store, broadcast: () => undefined, sendTo: (client) => told.push(client), viewers: viewers.source, watch: fake.watch, debounceMs: 10 });
+        viewers.open({ paneID: 'V1', workspaceID: W1, owner: 'phone-1', filePath: '/work/docs/map.png' });
+        fake.fire('/work/docs/map.png');
+        viewers.close('V1');
+        await tick(30);
+        expect(told).toEqual([]);
+        expect(viewers.listening()).toBe(1);
+        service.dispose();
+        expect(viewers.listening()).toBe(0);
     });
 
     it('ignores other pane types and closes everything on dispose', () => {

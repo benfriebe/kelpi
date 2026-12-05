@@ -4,13 +4,18 @@
  * viewer's "Image pane" is tapped.
  *
  *   header   "‹ Chat" (Back, one level of the phone's stack, as the image viewer is), the file's
- *            name, and where it came from ("docs · written by Claude"); ⋯ has Copy path and, for
- *            text, Wrap lines
- *   body     the file, drawn by the components every client already has, unchanged: the markdown
- *            preview (`MarkdownPane`), the image pane (`ImagePane`), the csv grid (`CsvPane`, read
- *            only), and for code and plain text the editor's read-only view (`PlainTextEditor`
- *            with its line numbers). A binary file says so.
+ *            name, and where it came from ("docs · written by Claude"); ⋯ has Copy path, for text
+ *            Find… and Wrap lines, and for a table "First row is a header" and Go to row…
+ *   body     the file, drawn by the components every client already has: the markdown preview
+ *            (`MarkdownPane`, in the phone's type, `markdown-type.ts`), the image pane
+ *            (`ImagePane`, which follows the file), the csv grid (`CsvPane`, read only, with its
+ *            quiet status line: no desktop bar), and for code and plain text the editor's
+ *            read-only view (`PlainTextEditor` with its line numbers, opened at the line the chat
+ *            named: a Read's first line, an Edit's first change). A binary file says so.
  *   foot     what it is ("Markdown preview · read only") and "Open on the Mac"
+ *
+ * Find… and Go to row… draw a bar under the header whose field takes the caret INSIDE the tap
+ * (`flushSync`), the only focus iOS raises the keyboard for.
  *
  * What it shows is a VIEWER PANE (`viewer-host.ts`): `transcript-file` checks the file and opens
  * a pane for this connection outside every layout, so the Mac's layout and focus never move. The
@@ -24,30 +29,54 @@
  * when the viewer was refused a file (`not-allowed`), and any other refusal shows as a notice.
  */
 
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement, type ReactNode } from 'react';
-import { createPortal } from 'react-dom';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject, type ReactElement, type ReactNode } from 'react';
+import { createPortal, flushSync } from 'react-dom';
 
 import type { FileRef, ImageRef } from '@kelpi/core/transcript';
 import { TRANSCRIPT_WIRE_LIMITS } from '@kelpi/protocol';
 
 import { tokens } from '../../chrome/tokens';
 import { createContentClient, type ContentApi } from '../../content/client';
+import { useCsvChromeFacts } from '../../content/csv/chrome-facts';
 import { createCsvClient, type CsvApi } from '../../content/csv/csv-client';
 import { CsvPane } from '../../content/csv/CsvPane';
 import { ImagePane } from '../../content/ImagePane';
 import { MarkdownPane } from '../../content/MarkdownPane';
-import { PlainTextEditor } from '../../content/PlainTextEditor';
+import { PlainTextEditor, type EditorFindBar } from '../../content/PlainTextEditor';
 import { useContent } from '../../content/useContent';
 import { ChatGlyph } from '../chat/glyphs';
 import { baseName, folderOf } from '../chat/format';
 import { chatStyle } from '../chat/style';
 import { PhoneGlyph } from '../glyphs';
+import { PHONE_MARKDOWN_STYLE } from './markdown-type';
 import { ViewerError, type ViewerHost, type ViewerOpened } from './viewer-host';
 
-/** What the viewer was opened on: a file the chat named, or one of its pictures. */
+/**
+ * What the viewer was opened on: a file the chat named (and the line to open it at, when the chat
+ * knows one), or one of its pictures.
+ */
 export type ViewerTarget =
-    | { readonly kind: 'file'; readonly file: FileRef; readonly provenance: string | null }
+    | { readonly kind: 'file'; readonly file: FileRef; readonly provenance: string | null; readonly line?: number | null | undefined }
     | { readonly kind: 'image'; readonly image: ImageRef };
+
+/**
+ * The line a code or text viewer opens at: the one the chat gave (an Edit's first change, from
+ * its diff's line numbers), else a partial Read's first line (`FileRef.lines`, from the Read's
+ * `offset`), else none (the top).
+ */
+export function viewerOpenLine(target: ViewerTarget): number | null {
+    if (target.kind !== 'file') return null;
+    const line = target.line ?? target.file.lines?.from ?? null;
+    return line !== null && Number.isFinite(line) && line >= 1 ? Math.floor(line) : null;
+}
+
+/** "42" for Go to row…: a positive whole number, else null. */
+export function parseRowNumber(raw: string): number | null {
+    const text = raw.replace(/[,\s]/g, '');
+    if (!/^\d+$/.test(text)) return null;
+    const row = Number.parseInt(text, 10);
+    return Number.isSafeInteger(row) && row >= 1 ? row : null;
+}
 
 export interface PhoneFileViewerProps {
     readonly host: ViewerHost;
@@ -249,6 +278,54 @@ export function PhoneFileViewer(props: PhoneFileViewerProps): ReactElement {
     const title = viewerTitle(target);
     const subtitle = viewerSubtitle(target);
 
+    /** The Go to row bar (a table's), keyed by its open request; null when it is not drawn. */
+    const [goBar, setGoBar] = useState<number | null>(null);
+
+    // ── Find… (text) ──────────────────────────────────────────────────────────────────────
+    // The editor's own find, drawn as the phone's bar: a bump opens it, inside the tap.
+    const [findToken, setFindToken] = useState(0);
+    const findField = useRef<HTMLInputElement | null>(null);
+    const openFind = (): void => {
+        flushSync(() => {
+            setMenu(false);
+            setGoBar(null);
+            setFindToken((token) => token + 1);
+        });
+        // Still inside the tap: the bar is drawn, and its field takes the caret here too.
+        findField.current?.focus();
+    };
+
+    // ── a table: its header row and Go to row… ────────────────────────────────────────────
+    const csvPaneID = viewer === 'csv' ? paneID : null;
+    const csvFacts = useCsvChromeFacts(csvPaneID);
+    const csvApi = useRef<CsvApi | null>(null);
+    const toggleHeaderRow = (): void => {
+        setMenu(false);
+        const api = csvApi.current;
+        if (csvPaneID === null || api === null || csvFacts === null) return;
+        api.setHeaderRow(csvPaneID, !csvFacts.headerRow).catch((error: unknown) => {
+            setNotice(error instanceof Error ? `Couldn't change the header row: ${error.message}` : "Couldn't change the header row.");
+        });
+    };
+    const [goToRow, setGoToRow] = useState<{ readonly row: number; readonly seq: number } | undefined>(undefined);
+    const goField = useRef<HTMLInputElement | null>(null);
+    const openGoTo = (): void => {
+        flushSync(() => {
+            setMenu(false);
+            setGoBar((seq) => (seq ?? 0) + 1);
+        });
+        goField.current?.focus();
+    };
+    const goTo = (row: number): void => {
+        setGoToRow((current) => ({ row, seq: (current?.seq ?? 0) + 1 }));
+        goField.current?.blur();
+        setGoBar(null);
+    };
+    // A different file has none of this one's bars.
+    useEffect(() => {
+        setGoBar(null);
+    }, [paneID]);
+
     const body = (
         <div
             role="dialog"
@@ -258,6 +335,7 @@ export function PhoneFileViewer(props: PhoneFileViewerProps): ReactElement {
             data-state={shown.state}
             data-viewer={viewer ?? ''}
             data-viewer-pane={paneID ?? ''}
+            data-open-line={viewerOpenLine(target) ?? ''}
             className="fixed inset-0 z-[60] flex flex-col"
             style={{ background: tokens.windowBackground, color: tokens.textPrimary, paddingTop: 'env(safe-area-inset-top, 0px)', paddingBottom: 'env(safe-area-inset-bottom, 0px)' }}
         >
@@ -281,7 +359,22 @@ export function PhoneFileViewer(props: PhoneFileViewerProps): ReactElement {
                     <PhoneGlyph name="ellipsis" size={22} weight={3} />
                 </button>
                 {menu ? (
-                    <div role="menu" data-testid="phone-file-viewer-menu-sheet" className="absolute top-[50px] right-[8px] z-20 flex min-w-[200px] flex-col overflow-hidden rounded-[12px] border" style={{ background: tokens.surfaceBackground, borderColor: tokens.divider }}>
+                    <div role="menu" data-testid="phone-file-viewer-menu-sheet" className="absolute top-[50px] right-[8px] z-20 flex min-w-[220px] flex-col overflow-hidden rounded-[12px] border" style={{ background: tokens.surfaceBackground, borderColor: tokens.divider }}>
+                        {viewer === 'text' ? (
+                            <MenuItem testID="phone-file-viewer-find" onClick={openFind}>
+                                Find…
+                            </MenuItem>
+                        ) : null}
+                        {viewer === 'csv' ? (
+                            <>
+                                <MenuItem testID="phone-file-viewer-header-row" checked={csvFacts?.headerRow ?? false} disabled={csvFacts === null} onClick={toggleHeaderRow}>
+                                    First row is a header
+                                </MenuItem>
+                                <MenuItem testID="phone-file-viewer-go-to-row" onClick={openGoTo}>
+                                    Go to row…
+                                </MenuItem>
+                            </>
+                        ) : null}
                         <MenuItem testID="phone-file-viewer-copy-path" onClick={copyPath}>
                             Copy path
                         </MenuItem>
@@ -300,7 +393,20 @@ export function PhoneFileViewer(props: PhoneFileViewerProps): ReactElement {
                 ) : null}
             </header>
             <div data-testid="phone-file-viewer-body" className="relative min-h-0 flex-1">
-                <ViewerBody shown={shown} host={host} clients={props.clients} wrap={wrap} name={title} onRetry={() => setGeneration((value) => value + 1)} />
+                <ViewerBody
+                    shown={shown}
+                    host={host}
+                    clients={props.clients}
+                    wrap={wrap}
+                    name={title}
+                    onRetry={() => setGeneration((value) => value + 1)}
+                    line={viewerOpenLine(target)}
+                    findToken={findToken}
+                    findField={findField}
+                    csvApi={csvApi}
+                    goToRow={goToRow}
+                    goBar={goBar === null ? null : <GoToRowBar key={goBar} field={goField} onGo={goTo} onClose={() => setGoBar(null)} />}
+                />
                 {notice === null ? null : (
                     <div role="status" data-testid="phone-file-viewer-notice" className="absolute inset-x-[16px] bottom-[12px] rounded-[12px] px-[14px] py-[10px] text-center text-[14px]" style={{ background: tokens.surfaceBackground, border: `1px solid ${tokens.divider}` }}>
                         {notice}
@@ -328,16 +434,45 @@ export function PhoneFileViewer(props: PhoneFileViewerProps): ReactElement {
     return typeof document === 'undefined' ? body : createPortal(body, document.body);
 }
 
-function MenuItem(props: { readonly testID: string; readonly onClick: () => void; readonly children: ReactNode }): ReactElement {
+function MenuItem(props: { readonly testID: string; readonly onClick: () => void; readonly children: ReactNode; readonly checked?: boolean | undefined; readonly disabled?: boolean | undefined }): ReactElement {
+    const checkable = props.checked !== undefined;
     return (
-        <button type="button" role="menuitem" data-testid={props.testID} className="flex h-[44px] items-center px-[14px] text-left text-[15px]" style={{ color: tokens.textPrimary }} onClick={props.onClick}>
-            {props.children}
+        <button
+            type="button"
+            role={checkable ? 'menuitemcheckbox' : 'menuitem'}
+            aria-checked={checkable ? props.checked : undefined}
+            data-testid={props.testID}
+            disabled={props.disabled === true}
+            className="flex h-[44px] items-center gap-[10px] px-[14px] text-left text-[15px] disabled:opacity-50"
+            style={{ color: tokens.textPrimary }}
+            onClick={props.onClick}
+        >
+            <span className="min-w-0 flex-1">{props.children}</span>
+            {checkable ? (
+                <span aria-hidden className="flex w-[18px] shrink-0 justify-center" style={{ color: tokens.accent, visibility: props.checked === true ? 'visible' : 'hidden' }}>
+                    <PhoneGlyph name="check" size={18} weight={2.4} />
+                </span>
+            ) : null}
         </button>
     );
 }
 
+/** What the screen hands its body beyond the file: the line, Find, the table's controls. */
+interface BodyExtras {
+    /** The line a code or text viewer opens at (`viewerOpenLine`). */
+    readonly line: number | null;
+    /** Bumped by Find…. */
+    readonly findToken: number;
+    readonly findField: MutableRefObject<HTMLInputElement | null>;
+    /** The csv client of the table on screen, for the header row from ⋯. */
+    readonly csvApi: MutableRefObject<CsvApi | null>;
+    readonly goToRow: { readonly row: number; readonly seq: number } | undefined;
+    /** The Go to row bar, when it is open. */
+    readonly goBar: ReactNode;
+}
+
 /** The file itself, or why it is not here. */
-function ViewerBody(props: { readonly shown: Shown; readonly host: ViewerHost; readonly clients: ViewerClients | undefined; readonly wrap: boolean; readonly name: string; readonly onRetry: () => void }): ReactElement {
+function ViewerBody(props: { readonly shown: Shown; readonly host: ViewerHost; readonly clients: ViewerClients | undefined; readonly wrap: boolean; readonly name: string; readonly onRetry: () => void } & BodyExtras): ReactElement {
     const { shown } = props;
     if (shown.state === 'loading') return <ViewerNote testID="phone-file-viewer-loading" title="Opening…" />;
     if (shown.state === 'error') {
@@ -360,18 +495,35 @@ function ViewerBody(props: { readonly shown: Shown; readonly host: ViewerHost; r
     if (opened.pane === null || opened.viewer === 'none') {
         return <ViewerNote testID="phone-file-viewer-binary" title={`${props.name} is not text or a picture`} detail="Open it on the Mac to see it." />;
     }
-    return <ViewerPane key={opened.pane.paneID} opened={opened} pane={opened.pane} host={props.host} clients={props.clients} wrap={props.wrap} />;
+    return (
+        <ViewerPane
+            key={opened.pane.paneID}
+            opened={opened}
+            pane={opened.pane}
+            host={props.host}
+            clients={props.clients}
+            wrap={props.wrap}
+            line={props.line}
+            findToken={props.findToken}
+            findField={props.findField}
+            csvApi={props.csvApi}
+            goToRow={props.goToRow}
+            goBar={props.goBar}
+        />
+    );
 }
 
 /** One viewer pane, drawn by the component its type has everywhere else. */
-function ViewerPane(props: {
-    readonly opened: ViewerOpened;
-    readonly pane: NonNullable<ViewerOpened['pane']>;
-    readonly host: ViewerHost;
-    readonly clients: ViewerClients | undefined;
-    readonly wrap: boolean;
-}): ReactElement | null {
-    const { pane, host, opened } = props;
+function ViewerPane(
+    props: {
+        readonly opened: ViewerOpened;
+        readonly pane: NonNullable<ViewerOpened['pane']>;
+        readonly host: ViewerHost;
+        readonly clients: ViewerClients | undefined;
+        readonly wrap: boolean;
+    } & BodyExtras
+): ReactElement | null {
+    const { pane, host, opened, csvApi } = props;
     const runtime = host.runtime;
     const make = props.clients;
     // A content client (and a csv one for a table) per viewer pane, gone with it.
@@ -380,11 +532,13 @@ function ViewerPane(props: {
         const content = make?.content() ?? createContentClient({ connection: runtime.connection, commands: runtime.commands });
         const csv = pane.type !== 'csv' ? null : (make?.csv() ?? createCsvClient({ connection: runtime.connection, commands: runtime.commands }));
         setClients({ id: pane.paneID, content, csv });
+        csvApi.current = csv;
         return () => {
+            if (csvApi.current === csv) csvApi.current = null;
             content.dispose();
             csv?.dispose();
         };
-    }, [runtime, make, pane.paneID, pane.type]);
+    }, [runtime, make, pane.paneID, pane.type, csvApi]);
 
     if (pane.type === 'image') {
         return (
@@ -395,27 +549,47 @@ function ViewerPane(props: {
     }
     if (clients === null || clients.id !== pane.paneID) return null;
     if (pane.type === 'csv' && clients.csv !== null) {
+        // The grid's desktop status bar is not drawn: ⋯ has the header row and Go to row.
         return (
-            <div className="h-full" data-testid="phone-file-viewer-csv">
-                <CsvPane paneID={pane.paneID} csv={clients.csv} content={clients.content} editing={false} filePath={pane.filePath} phone focused visible />
+            <div className="flex h-full flex-col" data-testid="phone-file-viewer-csv">
+                {props.goBar}
+                <div className="min-h-0 flex-1">
+                    <CsvPane paneID={pane.paneID} csv={clients.csv} content={clients.content} editing={false} filePath={pane.filePath} phone focused visible statusLine="quiet" goToRow={props.goToRow} />
+                </div>
             </div>
         );
     }
-    if (opened.viewer === 'text') return <ViewerText paneID={pane.paneID} content={clients.content} wrap={props.wrap} name={opened.name} />;
+    if (opened.viewer === 'text') {
+        return <ViewerText paneID={pane.paneID} content={clients.content} wrap={props.wrap} name={opened.name} line={props.line} findToken={props.findToken} findField={props.findField} />;
+    }
     return (
         <div className="h-full" data-testid="phone-file-viewer-markdown">
-            <MarkdownPane paneID={pane.paneID} content={clients.content} focused visible />
+            <MarkdownPane paneID={pane.paneID} content={clients.content} focused visible documentStyle={PHONE_MARKDOWN_STYLE} />
         </div>
     );
 }
 
-/** Code and plain text: the editor's read-only view, line numbers on, wrapping by default. */
-function ViewerText(props: { readonly paneID: string; readonly content: ContentApi; readonly wrap: boolean; readonly name: string }): ReactElement {
+/**
+ * Code and plain text: the editor's read-only view, line numbers on, wrapping by default, opened
+ * at the chat's line, and its find drawn as the phone's bar under the header.
+ */
+function ViewerText(props: {
+    readonly paneID: string;
+    readonly content: ContentApi;
+    readonly wrap: boolean;
+    readonly name: string;
+    readonly line: number | null;
+    readonly findToken: number;
+    readonly findField: MutableRefObject<HTMLInputElement | null>;
+}): ReactElement {
     const { state, error } = useContent(props.content, props.paneID);
+    const { findField } = props;
+    const renderFindBar = useCallback((bar: EditorFindBar) => <FindBar key={bar.seq} bar={bar} field={findField} />, [findField]);
     if (state === null) return error === null ? <ViewerNote testID="phone-file-viewer-loading" title="Opening…" /> : <ViewerNote testID="phone-file-viewer-error" title="Couldn't read the file" detail={error} />;
     if (!state.loaded) return <ViewerNote testID="phone-file-viewer-error" title="Couldn't read the file" detail={state.error ?? 'The host could not read it.'} />;
     return (
-        <div className="h-full" data-testid="phone-file-viewer-text">
+        // A column, so the find bar (drawn after the editor) sits above it and the text gives way.
+        <div className="flex h-full flex-col" data-testid="phone-file-viewer-text" data-line={props.line ?? ''}>
             <PlainTextEditor
                 paneID={props.paneID}
                 ariaLabel={`The text of ${props.name}`}
@@ -427,8 +601,181 @@ function ViewerText(props: { readonly paneID: string; readonly content: ContentA
                 isDark={state.isDark}
                 focused={false}
                 visible
+                revealLine={props.line ?? undefined}
+                findToken={props.findToken}
+                renderFindBar={renderFindBar}
             />
         </div>
+    );
+}
+
+/** The bar under the header that Find… and Go to row… draw: thumb-sized, a 16 px field. */
+function ViewerBar(props: { readonly testID: string; readonly role: 'search' | 'group'; readonly label: string; readonly children: ReactNode }): ReactElement {
+    return (
+        <div
+            role={props.role}
+            aria-label={props.label}
+            data-testid={props.testID}
+            className="flex shrink-0 items-center gap-[6px] border-b px-[10px] py-[8px]"
+            // First in the column whatever order it is drawn in: the editor draws its bar after itself.
+            style={{ order: -1, background: chatStyle.barFill, borderColor: tokens.divider }}
+        >
+            {props.children}
+        </div>
+    );
+}
+
+function BarButton(props: { readonly testID: string; readonly label?: string | undefined; readonly disabled?: boolean | undefined; readonly round?: boolean | undefined; readonly accent?: boolean | undefined; readonly onPress: () => void; readonly children: ReactNode }): ReactElement {
+    const accent = props.accent === true;
+    return (
+        <button
+            type="button"
+            data-testid={props.testID}
+            aria-label={props.label}
+            disabled={props.disabled === true}
+            className={`flex h-[38px] shrink-0 items-center justify-center rounded-full font-semibold ${props.round === true ? 'w-[38px]' : 'px-[14px]'}`}
+            style={{
+                fontSize: 13.5,
+                background: accent ? chatStyle.pillFill : chatStyle.barButton,
+                border: `1px solid ${accent ? 'transparent' : chatStyle.cardBorder}`,
+                color: accent ? chatStyle.pillText : tokens.textPrimary,
+                opacity: props.disabled === true ? 0.4 : 1
+            }}
+            // A press on a button must not take the caret from the field, or the keyboard drops.
+            onMouseDown={(event) => event.preventDefault()}
+            onClick={props.onPress}
+        >
+            {props.children}
+        </button>
+    );
+}
+
+const FIELD_STYLE = { fontSize: 16, background: chatStyle.card, color: tokens.textPrimary, border: `1px solid ${chatStyle.cardBorder}`, outline: 'none' } as const;
+
+/** "3 of 7", "No matches", or nothing for an empty field (the chat's own Find words). */
+export function findCountLabel(needle: string, total: number, selected: number | null): string {
+    if (needle === '') return '';
+    if (total === 0) return 'No matches';
+    return selected === null ? `${String(total)} found` : `${String(selected + 1)} of ${String(total)}`;
+}
+
+/** The editor's find, as the phone draws it (`PlainTextEditor`'s `renderFindBar`). */
+function FindBar(props: { readonly bar: EditorFindBar; readonly field: MutableRefObject<HTMLInputElement | null> }): ReactElement {
+    const { bar, field } = props;
+    // Mounted inside the tap (Find… renders it in `flushSync`): the field takes the caret now.
+    useLayoutEffect(() => {
+        const input = field.current;
+        if (input === null) return;
+        input.focus({ preventScroll: true });
+        const end = input.value.length;
+        input.setSelectionRange(end, end);
+    }, [field]);
+    const none = bar.total === 0;
+    return (
+        <ViewerBar testID="phone-file-viewer-find-bar" role="search" label={bar.label}>
+            <input
+                ref={field}
+                type="search"
+                data-testid="phone-file-viewer-find-field"
+                aria-label="Find in the file"
+                placeholder="Find in the file"
+                // The editor's needle: a bar asked for again keeps what it had.
+                value={bar.needle}
+                enterKeyHint="search"
+                autoCapitalize="off"
+                autoCorrect="off"
+                spellCheck={false}
+                className="h-[38px] min-w-0 flex-1 rounded-[19px] px-[14px]"
+                // 16 px, or iOS zooms the page in when the field takes focus.
+                style={FIELD_STYLE}
+                onChange={(event) => bar.onNeedleChange(event.target.value)}
+                onKeyDown={(event) => {
+                    if (event.key === 'Enter') {
+                        event.preventDefault();
+                        if (event.shiftKey) bar.onPrevious();
+                        else bar.onNext();
+                    } else if (event.key === 'Escape') {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        bar.onClose();
+                    }
+                }}
+            />
+            <span data-testid="phone-file-viewer-find-count" role="status" className="shrink-0 tabular-nums" style={{ fontSize: 12.5, color: tokens.textSecondary }}>
+                {findCountLabel(bar.needle, bar.total, bar.selected)}
+            </span>
+            <BarButton testID="phone-file-viewer-find-previous" label="Previous match" disabled={none} round onPress={bar.onPrevious}>
+                <PhoneGlyph name="chevron-up" size={16} weight={2.4} />
+            </BarButton>
+            <BarButton testID="phone-file-viewer-find-next" label="Next match" disabled={none} round onPress={bar.onNext}>
+                <PhoneGlyph name="chevron-down" size={16} weight={2.4} />
+            </BarButton>
+            <BarButton testID="phone-file-viewer-find-done" label="Close Find" accent onPress={bar.onClose}>
+                Done
+            </BarButton>
+        </ViewerBar>
+    );
+}
+
+/** Go to row… for a table: a number field, Go, and Done. */
+function GoToRowBar(props: { readonly field: MutableRefObject<HTMLInputElement | null>; readonly onGo: (row: number) => void; readonly onClose: () => void }): ReactElement {
+    const { field } = props;
+    const [draft, setDraft] = useState('');
+    const [problem, setProblem] = useState<string | null>(null);
+    useLayoutEffect(() => {
+        field.current?.focus({ preventScroll: true });
+    }, [field]);
+    const go = (): void => {
+        const row = parseRowNumber(draft);
+        if (row === null) {
+            setProblem('Enter a row number.');
+            return;
+        }
+        props.onGo(row);
+    };
+    return (
+        <ViewerBar testID="phone-file-viewer-go-bar" role="group" label="Go to row">
+            <input
+                ref={field}
+                type="text"
+                inputMode="numeric"
+                pattern="[0-9]*"
+                data-testid="phone-file-viewer-go-field"
+                aria-label="Row number"
+                aria-invalid={problem !== null}
+                placeholder="Row number"
+                value={draft}
+                enterKeyHint="go"
+                autoComplete="off"
+                className="h-[38px] min-w-0 flex-1 rounded-[19px] px-[14px]"
+                style={FIELD_STYLE}
+                onChange={(event) => {
+                    setDraft(event.target.value);
+                    setProblem(null);
+                }}
+                onKeyDown={(event) => {
+                    if (event.key === 'Enter') {
+                        event.preventDefault();
+                        go();
+                    } else if (event.key === 'Escape') {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        props.onClose();
+                    }
+                }}
+            />
+            {problem === null ? null : (
+                <span data-testid="phone-file-viewer-go-problem" role="status" className="shrink-0" style={{ fontSize: 12.5, color: chatStyle.error }}>
+                    {problem}
+                </span>
+            )}
+            <BarButton testID="phone-file-viewer-go" accent disabled={draft.trim() === ''} onPress={go}>
+                Go
+            </BarButton>
+            <BarButton testID="phone-file-viewer-go-done" label="Close Go to row" onPress={props.onClose}>
+                Done
+            </BarButton>
+        </ViewerBar>
     );
 }
 

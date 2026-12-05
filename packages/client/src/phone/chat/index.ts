@@ -26,7 +26,7 @@ export { ChatClockProvider, createTickingClock, fixedClock, type ChatClock } fro
 export { DIFF_OPEN_LINES, diffView, type DiffRow, type DiffView } from './diff';
 export { DiffBlock, type DiffBlockProps } from './DiffBlock';
 export { agentWord, formatDuration, imageAlt, type ChatAgent, type ChatFileKind } from './format';
-export { BRIEF_TOOL_ROWS, earlierFoldKey, layoutChat, workedFoldKey, type ChangedFile, type ChatLayoutInput, type ChatRow } from './layout';
+export { BRIEF_TOOL_ROWS, commandFilesKey, earlierFoldKey, FILES_STRIP_CAP, filesMoreKey, layoutChat, workedFoldKey, type ChangedFile, type ChatLayoutInput, type ChatRow } from './layout';
 export { AgentText, CodeBlock, rebuildAgentHtml } from './markdown';
 export { BUBBLE_THUMB_MAX_PX, Delta, FileCard, FileTile, ImageTile, THUMB_MAX_PX, type FileCardAction, type FileCardProps, type ImageTileProps } from './media';
 export type {

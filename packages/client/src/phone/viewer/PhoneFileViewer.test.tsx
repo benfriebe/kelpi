@@ -9,9 +9,11 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import type { FileRef, ImageRef } from '@kelpi/core/transcript';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { createFakeCsvApi } from '../../content/csv/testing';
 import { contentState, createFakeContentApi, type FakeContentApi } from '../../content/testing';
 import type { KelpiRuntime } from '../../state';
-import { PhoneFileViewer, viewerLabel, viewerSubtitle, type PhoneFileViewerProps, type ViewerClients, type ViewerTarget } from './PhoneFileViewer';
+import { PHONE_MARKDOWN_STYLE, PHONE_MARKDOWN_TEXT_PX } from './markdown-type';
+import { findCountLabel, parseRowNumber, PhoneFileViewer, viewerLabel, viewerOpenLine, viewerSubtitle, type PhoneFileViewerProps, type ViewerClients, type ViewerTarget } from './PhoneFileViewer';
 import { ViewerError, type ViewerHost, type ViewerOpenRequest, type ViewerOpened } from './viewer-host';
 
 const AGENT = 'A1';
@@ -319,6 +321,109 @@ describe('the viewer screen', () => {
         await settle();
         expect(host.opens).toHaveLength(2);
         expect(screen.getByTestId('phone-file-viewer').getAttribute('data-viewer-pane')).toBe('V2');
+    });
+
+    it('sets the markdown preview in the phone\'s type, over the daemon\'s sheet', async () => {
+        const host = fakeHost();
+        draw(host, { kind: 'file', file: file('docs/rotation.md'), provenance: 'written by Claude' });
+        await settle();
+        act(() =>
+            content.push(
+                contentState({ paneID: 'V1', text: '# Rotation plan\n', html: '<html><head><style>body { font-size: 14px; }</style></head><body><div id="content"><h1>Rotation plan</h1></div></body></html>', loaded: true })
+            )
+        );
+        const frame = screen.getByTestId('phone-file-viewer-markdown').querySelector('iframe');
+        const srcdoc = String(frame?.getAttribute('srcdoc') ?? '');
+        expect(srcdoc).toContain('data-kelpi-document-style="1"');
+        expect(srcdoc).toContain(PHONE_MARKDOWN_STYLE.trim().split('\n')[0]);
+        // After the daemon's sheet, so its sizes win.
+        expect(srcdoc.indexOf('data-kelpi-document-style')).toBeGreaterThan(srcdoc.indexOf('font-size: 14px'));
+        expect(PHONE_MARKDOWN_STYLE).toContain(`body { font-size: ${String(PHONE_MARKDOWN_TEXT_PX)}px;`);
+        expect(PHONE_MARKDOWN_STYLE).toContain('h1 { font-size: 22px;');
+        expect(PHONE_MARKDOWN_STYLE).toContain('h2 { font-size: 17px;');
+    });
+
+    it('opens code at the line the chat named: a partial Read\'s first line, or the line it was given', async () => {
+        const host = fakeHost();
+        host.answer = async () => opened('src/rotation.js', 'text');
+        const read: FileRef = { ...file('src/rotation.js', 'text'), lines: { from: 40, to: 80 } };
+        const first = draw(host, { kind: 'file', file: read, provenance: 'read by Claude' });
+        await settle();
+        act(() => content.push(contentState({ paneID: 'V1', text: 'export const days = 8;\n', html: null, loaded: true })));
+        expect(screen.getByTestId('phone-file-viewer-text').getAttribute('data-line')).toBe('40');
+        first.view.unmount();
+        draw(host, { kind: 'file', file: read, provenance: 'edited by Claude', line: 12 });
+        await settle();
+        act(() => content.push(contentState({ paneID: 'V1', text: 'export const days = 8;\n', html: null, loaded: true })));
+        expect(screen.getByTestId('phone-file-viewer-text').getAttribute('data-line')).toBe('12');
+        expect(viewerOpenLine({ kind: 'file', file: file('src/rotation.js', 'text'), provenance: null })).toBeNull();
+        expect(viewerOpenLine({ kind: 'file', file: read, provenance: null, line: null })).toBe(40);
+    });
+
+    it('finds in code from ⋯, its field focused inside the tap', async () => {
+        const host = fakeHost();
+        host.answer = async () => opened('src/rotation.js', 'text');
+        draw(host, { kind: 'file', file: file('src/rotation.js', 'text'), provenance: 'edited by Claude' });
+        await settle();
+        act(() => content.push(contentState({ paneID: 'V1', text: 'const graze = 1;\nconst rest = graze + 2;\n', html: null, loaded: true })));
+        fireEvent.click(screen.getByTestId('phone-file-viewer-menu'));
+        fireEvent.click(screen.getByTestId('phone-file-viewer-find'));
+        // No settling: the field holds the caret when the tap's handler has returned.
+        const field = screen.getByTestId('phone-file-viewer-find-field') as HTMLInputElement;
+        expect(document.activeElement).toBe(field);
+        expect(screen.queryByTestId('phone-file-viewer-menu-sheet')).toBeNull();
+        expect(Number.parseFloat(field.style.fontSize)).toBeGreaterThanOrEqual(16);
+        fireEvent.change(field, { target: { value: 'graze' } });
+        expect(screen.getByTestId('phone-file-viewer-find-count').textContent).toBe('1 of 2');
+        fireEvent.click(screen.getByTestId('phone-file-viewer-find-next'));
+        expect(screen.getByTestId('phone-file-viewer-find-count').textContent).toBe('2 of 2');
+        fireEvent.click(screen.getByTestId('phone-file-viewer-find-done'));
+        expect(screen.queryByTestId('phone-file-viewer-find-bar')).toBeNull();
+        // Find… is for text: a markdown viewer's ⋯ has none.
+        expect(findCountLabel('', 0, null)).toBe('');
+        expect(findCountLabel('x', 0, null)).toBe('No matches');
+    });
+
+    it('shows a table without the desktop status bar; ⋯ has its header row and Go to row', async () => {
+        const host = fakeHost();
+        host.answer = async () => opened('data/paddocks.csv', 'csv');
+        const rows = [['paddock', 'mob'], ...Array.from({ length: 40 }, (_unused, index) => [`P${String(index + 1)}`, 'A'])];
+        const csv = Object.assign(createFakeCsvApi(rows), { dispose: vi.fn() });
+        clients = { content: () => content, csv: () => csv };
+        draw(host, { kind: 'file', file: file('data/paddocks.csv', 'csv'), provenance: 'read by Claude' });
+        await settle(8);
+        expect(screen.getByTestId('phone-file-viewer-csv')).toBeTruthy();
+        expect(screen.queryByTestId('csv-status-V1')).toBeNull();
+        expect(screen.queryByTestId('csv-undo-V1')).toBeNull();
+        expect(screen.queryByTestId('csv-header-toggle-V1')).toBeNull();
+        expect(screen.queryByTestId('csv-goto-V1')).toBeNull();
+
+        // The header row, from ⋯, ticked as the grid has it.
+        fireEvent.click(screen.getByTestId('phone-file-viewer-menu'));
+        const header = screen.getByTestId('phone-file-viewer-header-row');
+        expect(header.getAttribute('role')).toBe('menuitemcheckbox');
+        expect(header.getAttribute('aria-checked')).toBe('true');
+        expect(header.textContent).toContain('First row is a header');
+        fireEvent.click(header);
+        await settle();
+        expect(csv.headerRows).toEqual([false]);
+        fireEvent.click(screen.getByTestId('phone-file-viewer-menu'));
+        expect(screen.getByTestId('phone-file-viewer-header-row').getAttribute('aria-checked')).toBe('false');
+
+        // Go to row…, its field focused inside the tap.
+        fireEvent.click(screen.getByTestId('phone-file-viewer-go-to-row'));
+        const field = screen.getByTestId('phone-file-viewer-go-field') as HTMLInputElement;
+        expect(document.activeElement).toBe(field);
+        fireEvent.change(field, { target: { value: 'twelve' } });
+        fireEvent.click(screen.getByTestId('phone-file-viewer-go'));
+        expect(screen.getByTestId('phone-file-viewer-go-problem').textContent).toBe('Enter a row number.');
+        fireEvent.change(field, { target: { value: '12' } });
+        fireEvent.keyDown(field, { key: 'Enter' });
+        await settle();
+        expect(screen.queryByTestId('phone-file-viewer-go-bar')).toBeNull();
+        expect(parseRowNumber('1,024')).toBe(1024);
+        expect(parseRowNumber('0')).toBeNull();
+        expect(parseRowNumber('-3')).toBeNull();
     });
 
     it('opens the file on the Mac beside the agent, and copies its path', async () => {

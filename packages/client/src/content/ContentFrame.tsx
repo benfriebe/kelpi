@@ -162,6 +162,11 @@ export interface ContentFrameProps {
     /** Test seam: where a relayed chord is re-dispatched. Defaults to `window`. */
     readonly replayTarget?: EventTarget | undefined;
     readonly testID?: string | undefined;
+    /**
+     * A surface's own type over the daemon's stylesheet (`bridge.ts`'s `documentStyle`): the
+     * phone's file viewer sets the preview in phone sizes. Absent on every desktop pane.
+     */
+    readonly documentStyle?: string | undefined;
 }
 
 export interface ContentStatusProps {
@@ -227,9 +232,10 @@ export function ContentFrame(props: ContentFrameProps): ReactElement {
                 background: documentBackground,
                 colorScheme,
                 findPalette: props.findPalette,
-                claimedChords: seedChords
+                claimedChords: seedChords,
+                documentStyle: props.documentStyle
             }),
-        [html, paneID, props.assetBase, documentBackground, colorScheme, props.findPalette, seedChords]
+        [html, paneID, props.assetBase, documentBackground, colorScheme, props.findPalette, seedChords, props.documentStyle]
     );
 
     // ── find-in-page (§3.13), per client ────────────────────────────────────────────

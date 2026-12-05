@@ -3,10 +3,11 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { ChatActionsProvider } from './actions';
 import { fixedClock, ChatClockProvider } from './clock';
-import { Conversation, createdDiff, fileRef, image } from './fixtures';
+import { Conversation, createdDiff, diffOf, fileRef, image } from './fixtures';
 import { Delta, ImageTile } from './media';
-import { durationWords, earlierWords, NoticeRow, PromptBubble, SendingBubble, ThinkingRow, workedWords } from './parts';
+import { DurationLine, durationWords, earlierWords, NoticeRow, PromptBubble, SendingBubble, spokenDurationWords, ThinkingRow, workedWords } from './parts';
 import { ToolRow } from './ToolRow';
+import { viewerOpenLine } from '../viewer/PhoneFileViewer';
 import { rememberUpload, resetRememberedUploads } from '../attach/kinds';
 
 afterEach(cleanup);
@@ -26,9 +27,33 @@ describe('the folds\' words (§2.3)', () => {
         expect(durationWords(c.end(25_000, 2, [], 'interrupted'))).toBe('Worked 25s · stopped');
     });
 
+    it("sums up the newest turn in its quiet line: how long and how many steps, never \"0 steps\", and in words for a screen reader", () => {
+        const c = new Conversation();
+        expect(durationWords(c.end(23_000, 5), 5)).toBe('Worked 23s · 5 steps');
+        expect(durationWords(c.end(6_000, 1), 1)).toBe('Worked 6s · 1 step');
+        expect(durationWords(c.end(6_000, 0), 0)).toBe('Worked 6s');
+        expect(durationWords(c.end(25_000, 2, [], 'interrupted'), 2)).toBe('Worked 25s · 2 steps · stopped');
+        expect(spokenDurationWords(c.end(23_000, 5), 5)).toBe('Worked 23 seconds, 5 steps');
+        expect(spokenDurationWords(c.end(112_000, 1), 1)).toBe('Worked 1 minute 52 seconds, 1 step');
+        expect(spokenDurationWords(c.end(6_000, 0))).toBe('Worked 6 seconds');
+        expect(spokenDurationWords(c.end(60_000, 2, [], 'error'), 2)).toBe('Worked 1 minute, 2 steps, ended in an error');
+    });
+
+    it('draws the quiet line as plain text: no button, no chevron, no aria-expanded, the spoken words for a screen reader', () => {
+        const c = new Conversation();
+        const view = render(<DurationLine end={c.end(23_000, 5)} steps={5} />);
+        const line = view.container.querySelector('[data-chat-part="duration"]') as HTMLElement;
+        expect(line.tagName).toBe('P');
+        expect(line.querySelector('button, [aria-expanded], svg')).toBeNull();
+        expect(line.querySelector('[aria-hidden="true"]')?.textContent).toBe('Worked 23s · 5 steps');
+        expect(line.querySelector('.sr-only')?.textContent).toBe('Worked 23 seconds, 5 steps');
+    });
+
     it('names the earlier steps of the live turn', () => {
         expect(earlierWords(2, ['Read grazing.js', 'Searched for "feedOnOffer"'])).toBe('2 earlier steps: read grazing.js, searched for "feedOnOffer"');
         expect(earlierWords(1, [])).toBe('1 earlier step');
+        // Open, the steps show under it: it says only how many.
+        expect(earlierWords(2, ['Read grazing.js', 'Searched for "feedOnOffer"'], true)).toBe('2 earlier steps');
     });
 });
 
@@ -142,19 +167,98 @@ describe('ToolRow', () => {
     it('draws a running row with a spinner and a live timer, named without the time', () => {
         const c = new Conversation(10_000_000 - 14_000);
         const running = c.tool({ tool: 'shell', name: 'Bash', summary: 'Running npm test', command: 'npm test', status: 'running', durationMs: null });
-        const view = draw(<ToolRow item={running} style="row" open={false} defaultOpen={false} onToggle={() => undefined} />);
+        const view = draw(<ToolRow item={running} open={false} defaultOpen={false} onToggle={() => undefined} />);
         expect(view.container.querySelector('[data-glyph="spinner"]')).toBeTruthy();
         expect(view.container.textContent).toContain('12s');
         expect(view.getByRole('button').getAttribute('aria-label')).toBe('Running npm test, running. Show the output.');
     });
 
+    it("draws a file step as a row with its file's kind for its icon, a chevron, and a tap that opens the viewer at the Read's line", () => {
+        const onOpenFile = vi.fn();
+        const onToggle = vi.fn();
+        const c = new Conversation();
+        const partial = c.tool({ tool: 'read', name: 'Read', summary: 'Read rotation.js', file: fileRef('src/rotation.js', { lines: { from: 40, to: 59 } }) });
+        const view = render(
+            <ChatActionsProvider actions={{ onOpenFile }}>
+                <ChatClockProvider clock={fixedClock(10_000_000)}>
+                    <ToolRow item={partial} open={false} defaultOpen={false} onToggle={onToggle} />
+                </ChatClockProvider>
+            </ChatActionsProvider>
+        );
+        // A row (never a card), with the code tile's glyph and a chevron, and no open state to say.
+        expect(view.container.querySelector('[data-chat-part="file-card"]')).toBeNull();
+        const button = view.getByRole('button', { name: 'Read rotation.js, lines 40 to 59. Open the file at line 40.' });
+        expect(button.getAttribute('data-opens')).toBe('file');
+        expect(button.getAttribute('aria-expanded')).toBeNull();
+        expect(Array.from(button.querySelectorAll('[data-glyph]')).map((glyph) => glyph.getAttribute('data-glyph'))).toEqual(['code', 'chevron-right']);
+        fireEvent.click(button);
+        expect(onToggle).not.toHaveBeenCalled();
+        expect(onOpenFile).toHaveBeenCalledTimes(1);
+        const opened = onOpenFile.mock.calls[0]?.[0];
+        expect(opened).toMatchObject({ display: 'src/rotation.js', lines: { from: 40, to: 59 } });
+        // The viewer opens it where the Read started, as the card's tap did.
+        expect(viewerOpenLine({ kind: 'file', file: opened, provenance: null })).toBe(40);
+        cleanup();
+
+        // A doc, a table and a picture each take their kind; a whole Read opens at the top.
+        const kinds = [
+            ['README.md', 'doc'],
+            ['data/paddocks.csv', 'table'],
+            ['shots/map.png', 'image'],
+            ['scripts/seed.sh', 'code']
+        ] as const;
+        for (const [display, glyph] of kinds) {
+            const read = c.tool({ tool: 'read', name: 'Read', summary: `Read ${display}`, file: fileRef(display) });
+            const row = draw(<ToolRow item={read} open={false} defaultOpen={false} onToggle={onToggle} />);
+            expect(row.container.querySelector('button[data-opens="file"] [data-glyph]')?.getAttribute('data-glyph')).toBe(glyph);
+            cleanup();
+        }
+        onOpenFile.mockClear();
+        const whole = c.tool({ tool: 'read', name: 'Read', summary: 'Read seed.sh', file: fileRef('scripts/seed.sh') });
+        const again = render(
+            <ChatActionsProvider actions={{ onOpenFile }}>
+                <ChatClockProvider clock={fixedClock(10_000_000)}>
+                    <ToolRow item={whole} open defaultOpen={false} onToggle={onToggle} />
+                </ChatClockProvider>
+            </ChatActionsProvider>
+        );
+        // Even held open (a state kept from before), it shows nothing under it and opens the file.
+        expect(again.container.querySelector('[data-chat-part="output"]')).toBeNull();
+        fireEvent.click(again.getByRole('button', { name: 'Read seed.sh, scripts/. Open the file.' }));
+        expect(viewerOpenLine({ kind: 'file', file: onOpenFile.mock.calls[0]?.[0], provenance: null })).toBeNull();
+    });
+
+    it('opens an Edit with no diff as its file, and keeps an Edit with a diff opening its diff in place', () => {
+        const onOpenFile = vi.fn();
+        const onToggle = vi.fn();
+        const c = new Conversation();
+        const bare = c.tool({ tool: 'edit', name: 'Edit', summary: 'Edited a.js', file: fileRef('src/a.js') });
+        const withDiff = c.tool({ tool: 'edit', name: 'Edit', summary: 'Edited b.js', file: fileRef('src/b.js'), diff: diffOf('src/b.js', 1, 1, [' a', '-b', '+c']) });
+        const view = render(
+            <ChatActionsProvider actions={{ onOpenFile }}>
+                <ChatClockProvider clock={fixedClock(10_000_000)}>
+                    <ToolRow item={bare} open={false} defaultOpen={false} onToggle={onToggle} />
+                    <ToolRow item={withDiff} open={false} defaultOpen={false} onToggle={onToggle} />
+                </ChatClockProvider>
+            </ChatActionsProvider>
+        );
+        fireEvent.click(view.getByRole('button', { name: 'Edited a.js. Open the file.' }));
+        expect(onOpenFile).toHaveBeenCalledWith(expect.objectContaining({ display: 'src/a.js' }));
+        const diffRow = view.getByRole('button', { name: 'Edited b.js, 1 line added, 1 removed. Show the diff.' });
+        expect(diffRow.getAttribute('aria-expanded')).toBe('false');
+        expect(diffRow.querySelector('[data-glyph]')?.getAttribute('data-glyph')).toBe('code');
+        fireEvent.click(diffRow);
+        expect(onToggle).toHaveBeenCalledWith(withDiff.id, true);
+        expect(onOpenFile).toHaveBeenCalledTimes(1);
+    });
+
     it('draws a created file that is not the open diff as a New card (§5.2)', () => {
         const c = new Conversation();
         const created = c.tool({ tool: 'write', name: 'Write', summary: 'Created rotation.md', file: fileRef('docs/rotation.md'), diff: createdDiff('docs/rotation.md', ['# Rotation', '', 'North first.']) });
-        const asCard = draw(<ToolRow item={created} style="row" open={false} defaultOpen={false} onToggle={() => undefined} />);
+        const asCard = draw(<ToolRow item={created} open={false} defaultOpen={false} onToggle={() => undefined} />);
         expect(asCard.container.querySelector('[data-chat-part="file-card"]')?.textContent).toContain('docs/ · New · 3 lines');
         cleanup();
-        const asNewest = draw(<ToolRow item={created} style="row" open defaultOpen onToggle={() => undefined} />);
+        const asNewest = draw(<ToolRow item={created} open defaultOpen onToggle={() => undefined} />);
         expect(asNewest.container.querySelector('[data-chat-part="file-card"]')).toBeNull();
         expect(asNewest.container.querySelectorAll('[data-sign="add"]')).toHaveLength(3);
     });

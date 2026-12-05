@@ -339,6 +339,131 @@ describe('Claude Code §2.4', () => {
         const end = only(items, 'turn-end');
         expect(end).toMatchObject({ durationMs: 540_000, steps: 2, outcome: 'done', filesChanged: [{ path: `${ROOT}/b.md`, display: 'b.md', viewer: 'markdown' }] });
         expect(end.id).toBe(`${end.turn}:end`);
+        // No command changed a file: the optional fields are off, the JSON an older daemon sent.
+        expect('commandFiles' in end).toBe(false);
+        expect('commandFilesMore' in end).toBe(false);
+    });
+
+    describe('files a command changed (bashEditDiff) stay apart from edited ones', () => {
+        /** 60 synthetic paths a `git merge` changed, two of which the turn also edits. */
+        const merged = Array.from({ length: 60 }, (_, index) => `${ROOT}/${['src/paddocks', 'src/mobs', 'docs/plans', 'test/grazing'][index % 4]}/p${String(index)}.js`);
+        const grazing = `${ROOT}/src/grazing.js`;
+        const rotation = `${ROOT}/docs/rotation.md`;
+        const plan = `${ROOT}/PLAN.md`;
+
+        function mergeTurn(): ChatItem[] {
+            return run((c) => {
+                c.prompt('Merge the rotation branch and fix the plan');
+                // An edit before the merge: rotation.md, which the merge then changes too.
+                const before = c.reply([{ type: 'tool_use', name: 'Edit', input: { file_path: rotation, old_string: 'a', new_string: 'b' } }]);
+                c.results([{ toolId: before.toolIds[0] as string, content: 'ok', toolUseResult: claudeResults.edit(rotation, 'a', 'b', GRAZING_PATCH) }]);
+                // The merge: 60 files, grazing.js and rotation.md among them; one created, one deleted.
+                const changed = [merged[0] as string, grazing, rotation, merged[1] as string, merged[2] as string, ...merged.slice(3, 58)];
+                const merge = c.reply([{ type: 'tool_use', name: 'Bash', input: { command: 'git merge rotation-2', description: 'Merge the rotation branch' } }]);
+                c.results([
+                    {
+                        toolId: merge.toolIds[0] as string,
+                        content: 'Merge made by the ort strategy.',
+                        toolUseResult: claudeResults.bashChanged('Merge made by the ort strategy.\n', changed, { created: [merged[1] as string, merged[40] as string], deleted: [merged[2] as string] })
+                    }
+                ]);
+                // Edits after it: grazing.js (which the merge changed) and a new PLAN.md.
+                const after = c.reply([
+                    { type: 'tool_use', name: 'Edit', input: { file_path: grazing, old_string: 'a', new_string: 'b' } },
+                    { type: 'tool_use', name: 'Write', input: { file_path: plan, content: '# Plan\n' } }
+                ]);
+                c.results([
+                    { toolId: after.toolIds[0] as string, content: 'ok', toolUseResult: claudeResults.edit(grazing, 'a', 'b', GRAZING_PATCH) },
+                    { toolId: after.toolIds[1] as string, content: 'ok', toolUseResult: claudeResults.writeCreate(plan, '# Plan\n') }
+                ]);
+                c.turnDuration(3_120_000, 13);
+            });
+        }
+
+        it('keeps the edits in filesChanged and the merge\'s other 58 files in commandFiles, a file in both counting as edited', () => {
+            const end = only(mergeTurn(), 'turn-end');
+            expect(end.filesChanged.map((file) => file.display)).toEqual(['docs/rotation.md', 'src/grazing.js', 'PLAN.md']);
+            const commands = end.commandFiles ?? [];
+            expect(commands).toHaveLength(58);
+            const edited = new Set(end.filesChanged.map((file) => file.path));
+            expect(commands.filter((file) => edited.has(file.path))).toEqual([]);
+            expect(new Set(commands.map((file) => file.path)).size).toBe(58);
+            // Every path absolute, shown relative to the workspace, as any FileRef.
+            expect(commands[0]).toMatchObject({ path: merged[0], display: 'src/paddocks/p0.js', viewer: 'text' });
+            expect(end.commandFilesMore).toBeUndefined();
+        });
+
+        it('carries a command file\'s counts only when its hunks came, and never a +0 for one that did not', () => {
+            const commands = only(mergeTurn(), 'turn-end').commandFiles ?? [];
+            const byPath = new Map(commands.map((file) => [file.path, file]));
+            // The first five of the merge had hunks; two of those are now edited files.
+            expect(byPath.get(merged[0] as string)).toMatchObject({ added: 2, removed: 1 });
+            expect(byPath.get(merged[0] as string)?.change).toBeUndefined();
+            expect(byPath.get(merged[1] as string)).toMatchObject({ change: 'create', added: 2, removed: 0 });
+            expect(byPath.get(merged[2] as string)).toMatchObject({ change: 'delete', added: 0, removed: 1 });
+            // Past the first five: no hunks, so no counts at all, but what createdFiles said still holds.
+            const unknown = byPath.get(merged[10] as string);
+            expect(unknown).toBeDefined();
+            expect('added' in (unknown ?? {})).toBe(false);
+            expect('removed' in (unknown ?? {})).toBe(false);
+            expect(byPath.get(merged[40] as string)).toMatchObject({ change: 'create' });
+            expect('added' in (byPath.get(merged[40] as string) ?? {})).toBe(false);
+            expect(commands.filter((file) => file.added !== undefined)).toHaveLength(3);
+        });
+
+        it('adds counts across commands only while each carried the file\'s hunks, and an edit later takes a file over', () => {
+            const a = merged[0] as string;
+            const b = merged[1] as string;
+            const items = run((c) => {
+                c.prompt('Pull twice');
+                const first = c.reply([{ type: 'tool_use', name: 'Bash', input: { command: 'git pull' } }]);
+                c.results([{ toolId: first.toolIds[0] as string, content: 'ok', toolUseResult: claudeResults.bashChanged('ok\n', [a, b]) }]);
+                // The second command changes `a` again past its first five, so without hunks.
+                const second = c.reply([{ type: 'tool_use', name: 'Bash', input: { command: 'git pull' } }]);
+                c.results([{ toolId: second.toolIds[0] as string, content: 'ok', toolUseResult: claudeResults.bashChanged('ok\n', [...merged.slice(10, 15), a, b]) }]);
+                const edit = c.reply([{ type: 'tool_use', name: 'Edit', input: { file_path: b, old_string: 'a', new_string: 'b' } }]);
+                c.results([{ toolId: edit.toolIds[0] as string, content: 'ok', toolUseResult: claudeResults.edit(b, 'a', 'b', GRAZING_PATCH) }]);
+                c.turnDuration();
+            });
+            const end = only(items, 'turn-end');
+            expect(end.filesChanged.map((file) => file.path)).toEqual([b]);
+            const held = (end.commandFiles ?? []).find((file) => file.path === a);
+            expect(held).toBeDefined();
+            expect('added' in (held ?? {})).toBe(false);
+            expect((end.commandFiles ?? []).map((file) => file.path)).toEqual([a, ...merged.slice(10, 15)]);
+        });
+
+        it('counts the files a command did not name, past Claude\'s 200, and caps the names a turn-end carries', () => {
+            const many = Array.from({ length: 400 }, (_, index) => `${ROOT}/web/tiles/t${String(index)}.png`);
+            const items = run((c) => {
+                c.prompt('Check out the map branch');
+                const first = c.reply([{ type: 'tool_use', name: 'Bash', input: { command: 'git checkout map' } }]);
+                // 600 changed: Claude names 200 of them.
+                c.results([{ toolId: first.toolIds[0] as string, content: 'ok', toolUseResult: claudeResults.bashChanged('ok\n', many.slice(0, 200), { total: 600 }) }]);
+                const second = c.reply([{ type: 'tool_use', name: 'Bash', input: { command: 'git checkout main' } }]);
+                c.results([{ toolId: second.toolIds[0] as string, content: 'ok', toolUseResult: claudeResults.bashChanged('ok\n', many.slice(200, 400)) }]);
+                c.turnDuration();
+            });
+            const end = only(items, 'turn-end');
+            expect(end.filesChanged).toEqual([]);
+            expect(end.commandFiles).toHaveLength(200);
+            // 400 unnamed by the first command, and the second's 200 past the turn-end's cap.
+            expect(end.commandFilesMore).toBe(600);
+        });
+
+        it('adds nothing for a bashEditDiff that changed nothing, or a failed command', () => {
+            const items = run((c) => {
+                c.prompt('Look');
+                const r = c.reply([{ type: 'tool_use', name: 'Bash', input: { command: 'ls' } }]);
+                c.results([{ toolId: r.toolIds[0] as string, content: 'a', toolUseResult: claudeResults.bash('a\n', '', { bashEditDiff: { files: [], moreFiles: 0, shared: true } }) }]);
+                const failed = c.reply([{ type: 'tool_use', name: 'Bash', input: { command: 'git merge broken' } }]);
+                c.results([{ toolId: failed.toolIds[0] as string, content: 'Exit code 1\nconflict', isError: true, toolUseResult: claudeResults.bashChanged('', [merged[0] as string]) }]);
+                c.turnDuration();
+            });
+            const end = only(items, 'turn-end');
+            expect(end.filesChanged).toEqual([]);
+            expect('commandFiles' in end).toBe(false);
+        });
     });
 
     it('system compact_boundary is a compacted notice with its token counts', () => {

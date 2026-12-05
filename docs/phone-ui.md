@@ -16,7 +16,7 @@ UI rebuild's `DESIGN.md` (kelpi-docs, `mobile-ui-rebuild/`); this page says what
 | Session (pushed) | One pane: the 48 pt header (the pane's glyph and name in words, its status in words and colour, for an agent pane with a transcript the Chat and Terminal toggle, ⋯ for the pane's actions, which start with Find…, Copy last output and Select text), the content (the live terminal, with the wide-pane banner when it is sized for another window; or the agent's Chat, [below](#chat); or the Text view while Find… or Select text has it open, [below](#reading-the-pane-find-copy-select)), the dock (the composer, and the prompt tray over it while a prompt waits; in raw mode the key bar with Done instead, [below](#one-way-to-type)), and the 52 pt toolbar (Back, the switcher pill showing the group on a small line above the workspace, which a sideways swipe flips to the previous or next workspace, Next) | `PhoneShell.tsx`, `session/` |
 | Layout grid | The session's workspace as its `PaneGrid`, from the switcher's Show layout, with Done to go back to one pane (DESIGN.md D2) | `PhoneShell.tsx`, `session/PhoneSessionHeader.tsx` |
 | Image viewer (pushed) | A chat's pictures full screen on black, with Share, Copy and Image pane ([Chat](#chat)) | `chat/Lightbox.tsx` |
-| File viewer (pushed) | A file the chat names (a file card, a diff's header, a Files changed chip, Image pane), drawn by the desktop's own bodies over a viewer pane the Mac never sees, with Open on the Mac ([below](#the-file-viewer)) | `viewer/PhoneFileViewer.tsx` |
+| File viewer (pushed) | A file the chat names (a file step's row, a new file's card, a diff's header, a Files changed chip, Image pane), drawn by the desktop's own bodies over a viewer pane the Mac never sees, with Open on the Mac ([below](#the-file-viewer)) | `viewer/PhoneFileViewer.tsx` |
 | Subagent chat (pushed) | A subagent's chat from its Agent row, read only, under "Explore · subagent" and its status ([Chat](#chat)) | `chat/PhoneChatThreadScreen.tsx` |
 | Settings (pushed) | Hosts (a dot and a status line per host, Retry where it applies, a tap for the host's sheet; Scan a Mac's code, Paste a link), Notifications (push on or off, "When an agent finishes", each host's registration, Send a test), Terminal on this phone (the phone's text size, the key bar's Auto, Always or Never), More (All settings, Appearance, About). See [Settings](#settings) | `settings/` |
 | A host (sheet) | From a host's row in Settings: its status, address (Copy, without the token), kind, push state and Kelpi version; Remove (a second tap) for a host this phone added | `settings/PhoneHostDetailSheet.tsx` |
@@ -493,6 +493,18 @@ notifications instead. Everything is feature-checked: without the API nothing ru
   - **Key bar**: Auto (the default), Always or Never (`terminal/phone-key-bar-mode.ts`,
     `kelpi.phone.key-bar`), with a line under it saying what the choice does. See
     [The key bar](#the-key-bar) for what the shell does with it.
+  - **Key bar keys** (`settings/PhoneKeyBarEditor.tsx`, one of Settings' own sheets,
+    `settings-key-bar`, so Back closes it): the bar's middle for Claude Code, Codex and Shell,
+    each arranged on its own. It opens at the kind of the pane Settings came from (Claude Code from
+    the Workspaces root). From the top: the three sets; a live preview of the bar at the phone's
+    width in raw mode, with the middle outlined; a line saying that Esc and Ctrl, and the arrows
+    and Enter, stay where they are; the set's keys in order, each with a drag handle, up and down
+    buttons (the accessible way to move one) and a remove button; **Add a key**, every key the
+    bar knows that the set does not hold, grouped (keys and modifiers, Control, Symbols, Moving,
+    Function keys, Actions), added before the keyboard toggle when that is the set's last key;
+    and **Reset Shell to default** (or the set on screen). The row in the Terminal section says
+    which sets are the person's own. Kept on the phone; see
+    [The key bar](#the-key-bar), "The middle is yours".
 - **More.** All settings is the desktop Settings as the phone sheet; Appearance is the same
   sheet opened at its Appearance tab (`PhoneShellActions.openSettings('appearance')`), since
   the phone follows the Mac's theme; About lists this app's version (the origin's: the app is
@@ -1414,18 +1426,18 @@ the session uses them.
   focused inside the tap. It searches what the phone holds: prompts, the agent's text as the
   reader sees it (its rendered HTML as text, so `**word**` is found by "word"), thinking with
   words, each tool's folded line, its command, its loaded output (or all of it once Show all
-  fetched it), a loaded diff's lines, notices and their detail, and other agents' messages,
+  fetched it; not a file row's, whose tap opens the file instead of showing them), a loaded diff's lines, notices and their detail, other agents' messages, and the names of the files a turn changed,
   case-insensitively, counting every occurrence ("3 of 17"). It starts on the newest match; ⌃ and
   ⌄ (and Return, Shift-Return) step round the ends. The list brings the match on screen: it opens
-  the fold that holds it (a turn's Worked fold, the newest turn's earlier steps) and the row itself
-  for an output, a command, a diff or thinking, mounts the run around it, scrolls it to the middle
+  the fold that holds it, by its state (a turn's one fold: an earlier turn's Worked, the newest turn's "N earlier steps") and the row itself
+  for an output, a command, a diff or thinking (or a turn's "+N more" or its commands list for a file behind them), mounts the run around it, scrolls it to the middle
   and rings it; the words are marked with the CSS Custom Highlight API where the browser has it,
   so the rows' DOM is never touched. "Earlier" pages back, a page at a time, until the part read
   holds an older match or the conversation starts. Done or Escape closes it.
 - **Select text over Chat** (T8). Select text in ⋯ makes every word of the chat selectable with
   the system's handles, and stops taps opening folds, rows, pictures or subagents while it lasts;
   a bar under the chat offers Copy all (the loaded chat as plain text, `chat/plain-text.ts`: who
-  said what, each tool as its line, thinking left out) and Done.
+  said what, each tool as its line, a turn's files changed by the strip's rules, thinking left out) and Done.
 - **Text size** (§5.6, T8, `chat/text-size.ts`). Chat's own, kept on the phone as
   `kelpi.phone.chat-size` the way the terminal's pinch size is (one number for the phone, read
   through `useSyncExternalStore`, another window's change arriving by the `storage` event):
@@ -1479,7 +1491,7 @@ the session uses them.
   makes every agent pane show that scene through the fake transport (`chat/lab/shell-lab.ts`,
   loaded by `main.tsx` behind `import.meta.env.DEV`, so a production build carries none of it).
   The scenes are the chat lab's (`01-claude-chat`, `02-image-inline`, `04-file-cards`,
-  `06-permission-tray`, `08-codex-chat`, `parts`, `long`) and T1's own synthetic transcripts
+  `06-permission-tray`, `08-codex-chat`, `parts`, `long`, `read-turn`) and T1's own synthetic transcripts
   through T1's normaliser (`t1-claude`, `t1-codex`, kept as `chat/lab/t1-scenes.json` and checked
   against the normaliser by `chat/t1-scenes.test.ts`); `&chat-lab-live=1` replays the last turn a
   step a second.
@@ -1490,10 +1502,10 @@ Phase 2 T6 (CHAT-VIEW.md §3.4, §5.2, C5; mockup `05-file-viewer`; `phone/viewe
 chat names, shown on the phone with the components every client already has, in a pane the Mac
 never sees.
 
-- **What opens it.** A file card (a Read, or a Write that created a file; an Edit's card opens its
-  diff, and the diff's header opens the file), a "Files changed" chip, and the image viewer's
-  "Image pane". `PhoneChatView` holds what is open (its `files` prop is the host's
-  `viewer/viewer-host.ts`; with none, as in the lab or on a host from before, the cards open
+- **What opens it.** A file step's row (a Read, or a Write or Edit whose diff never came; an Edit's
+  row opens its diff, and the diff's header opens the file at the change), a new file's card, a
+  "Files changed" chip, and the image viewer's "Image pane". `PhoneChatView` holds what is open (its `files` prop is the host's
+  `viewer/viewer-host.ts`; with none, as in the lab or on a host from before, the rows and cards open
   nothing and "Image pane" is not offered) and the shell holds that it is open: the stack's
   `viewer` entry, naming the chat that opened it (the pane's, or a subagent's, whose `thread` the
   request carries), let go when the session shows another pane or leaves Chat.
@@ -1501,15 +1513,19 @@ never sees.
   bottom bar:
   - the header: "‹ Chat" (Back), the file's name, and where it came from: its folder and what the
     agent last did to it in the chat the phone holds ("docs · written by Claude", "src · edited by
-    Codex", "data · read by Claude"; `viewer/provenance.ts`), or a picture's caption; ⋯ has Copy
-    path and, for text, Wrap lines;
-  - the body, by the kind the daemon found: the **markdown preview** (`MarkdownPane`), the **image
-    pane** (`ImagePane`, its fit and actual size), the **csv grid** (`CsvPane`, which says "Read-only:
-    Opened from a phone, to read."), and for code and plain text the **editor's read-only view**
-    (`PlainTextEditor` with `readOnly`, line numbers, wrapping until told not to). A binary file
-    says "… is not text or a picture" and offers the Mac. A refusal says why in the daemon's words
-    ("Kelpi won't show this on a phone", "Too large to show here", "This file is not there any
-    more"), with Try again where trying again can help;
+    Codex", "data · read by Claude"; `viewer/provenance.ts`), or a picture's caption; ⋯ has, for
+    text, **Find…**, for a table **First row is a header** (ticked as the grid has it) and **Go to
+    row…**, then Copy path and, for text, Wrap lines;
+  - the body, by the kind the daemon found: the **markdown preview** (`MarkdownPane`, in the
+    phone's type: below), the **image pane** (`ImagePane`, its fit and actual size, reloaded when
+    the file changes: below), the **csv grid** (`CsvPane` with the quiet status line, so none of
+    the desktop's bar: no size, Undo, Redo, Header or Go to row field; only an error, a notice, the
+    scan's progress or a sort, when there is one), and for code and plain text the **editor's
+    read-only view** (`PlainTextEditor` with `readOnly`, line numbers, wrapping until told not to,
+    opened at the chat's line: below). A binary file says "… is not text or a picture" and offers
+    the Mac. A refusal says why in the daemon's words ("Kelpi won't show this on a phone", "Too
+    large to show here", "This file is not there any more"), with Try again where trying again can
+    help;
   - the foot: what it is ("Markdown preview · read only", "Text · read only", "Table · read only",
     "Image · read only") and **Open on the Mac**.
 - **The viewer pane.** The screen asks `transcript-file` (socket-handlers.md §15.9) with the agent
@@ -1529,11 +1545,39 @@ never sees.
   too large or not text included, and nothing else. So the button is off when the viewer was
   refused the file (`not-allowed`), and any other refusal shows as "Couldn't open it on the Mac:
   <the daemon's sentence>".
-- **Tests.** `viewer/PhoneFileViewer.test.tsx` (the screen against a fake host),
-  `viewer/chat-files.test.tsx` (the cards, the chip and Image pane wired to it, the stack's entry),
-  `viewer/viewer-host.daemon.test.ts` (the adapter and the content verbs against a booted daemon:
-  the Mac's state and the client's mirror never change), and the audit's `phone-chat-files` step
-  (a card opens the markdown viewer in the real shell, Back and the system's back close it, and
+- **The markdown in phone type** (`viewer/markdown-type.ts`, mockup 05): the daemon renders one
+  document at the desktop preview's sizes, so the viewer lays its own sheet over it inside the
+  frame (`MarkdownPane`'s `documentStyle`, placed after the daemon's sheet by
+  `prepareContentDocument`): 15 px text at 1.55, a 22 px title with no rule, 17 px section heads
+  with one, 13.5 px tables, 13 px code, 16 px by 18 px of padding. Type and spacing only: the
+  colours stay the document's, and no desktop preview passes a sheet.
+- **Code opens at the line** the chat named (`viewerOpenLine`): an Edit's first changed line when
+  the file is opened from its diff's header (`chat/diff.ts`, `diffOpenLine`, from the hunk's
+  line numbers), a partial Read's first line (`FileRef.lines.from`, from the Read's `offset`), or
+  the top (a whole Read, a new file, a Files changed chip, a diff with no line numbers yet). The
+  phone passes it on its open call; `transcript-file` is unchanged. The editor shows the line
+  under three whole lines of context, its number in the accent (`PlainTextEditor`'s `revealLine`), once:
+  a reader who scrolled away keeps their place when the file changes.
+- **Find… and Go to row…** draw a bar under the header: a 16 px field (so iOS does not zoom),
+  ▲ ▼ and Done for Find with "3 of 7", Go and Done for a row. The field takes the caret INSIDE
+  the tap: the menu renders the bar in `flushSync` and focuses it before the handler returns, and
+  the editor opens its find in a layout effect, so its bar (`renderFindBar`, the editor's own find
+  drawn the phone's way) is there in the same commit. Go to row takes a whole number from 1 (past
+  the end goes to the last row) and the grid scrolls to it (`CsvPane`'s `goToRow`).
+- **An image viewer follows its file**: when the agent rewrites the picture, the daemon's image
+  watch (now over viewer panes too, socket-handlers.md §15.10) checks it is still the file that
+  was checked and tells this phone alone, and the image pane loads it again in place. A replaced
+  file is told once and then refused, and the caption says it could not be reloaded.
+- **Tests.** `viewer/PhoneFileViewer.test.tsx` (the screen against a fake host, the phone type,
+  the line, Find and Go to row focused inside the tap, the table's header row),
+  `viewer/chat-files.test.tsx` (a Read's row, a new file's card, the chip and Image pane wired to it, a diff's header
+  opening at its change, the stack's entry), `viewer/viewer-host.daemon.test.ts` (the adapter and
+  the content verbs against a booted daemon: the Mac's state and the client's mirror never change;
+  a rewritten picture reaches the phone that opened it and not the Mac),
+  `content/editor-viewer.test.tsx` (`revealLine`, `renderFindBar`), `content/csv/CsvGrid.test.tsx`
+  (the quiet line, `goToRow`), and the audit's `phone-chat-files` step (the doc's Read row opens the markdown
+  viewer in the real shell in phone type, Back and the system's back close it, a table has no
+  desktop bar, a diff's header opens the code at its change, Find finds, an image refreshes, and
   the Mac is told nothing).
 
 ## Chat parts
@@ -1551,31 +1595,75 @@ says how the session mounts them; the parts themselves fetch nothing.
   (§2.3). An earlier finished turn folds to its prompt, "Worked 9m · 14 steps", the agent's last
   text and the files it changed; the fold holds every tool, thinking item and intermediate text.
   The newest turn is brief: its last three tool rows under "N earlier steps: read grazing.js, …",
-  then the working row while the pane works, or "Worked 1m 52s · 5 steps" and the files once it has
-  finished (as the mockup's newest turn reads). Opening an earlier turn's Worked fold draws the
-  whole turn under it, the files it read and changed as cards (04-file-cards). The newest turn's
-  Worked fold holds what "N earlier steps" holds: opened, those steps are drawn where they belong
-  (cards where they are files, and no "N earlier steps" row, so no step is drawn twice), and the
-  Worked row stays at the turn's end, where it was tapped. A fold with nothing in it is not a fold:
-  a turn with nothing to unfold, and a newest turn with nothing hidden (three tools or fewer), says
-  how long it took in a quiet line where its Worked row would be ("Worked 6s", `DurationLine`): no
-  chevron, not a button, no step count, and no row ever says "0 steps". Prompts,
+  then the working row while the pane works, or, once it has finished, its summary "Worked 1m 52s
+  · 5 steps" and the files (as the mockup's newest turn reads). Opening an earlier turn's Worked
+  fold, under its prompt, draws the whole turn directly below it, and it stays a toggle. **The
+  newest turn's summary is not a control** (the owner's report of 2026-12-05: a tap on it, under a
+  long reply, opened steps far above it, off screen): it stays at the turn's end, above the files,
+  drawn as the quiet "Worked 6s" line is (`DurationLine`) with the step count added when the turn
+  has steps, never "0 steps"; no chevron, not a button, no `aria-expanded`, and a screen reader
+  hears it as plain words ("Worked 1 minute 52 seconds, 5 steps"). **"N earlier steps" is the
+  newest turn's only fold**, kept under `worked:<turn>` (so it stays open when the turn becomes an
+  earlier one and its Worked row takes over; a state kept under the old `earlier:<turn>` is still
+  read as open until a tap writes the turn's own key): a tap opens or closes the steps it holds
+  right under it, where they belong; it stays as the head of what it holds and, open, says only "N
+  earlier steps" (its list of summaries goes, since the steps themselves show), and no step is
+  drawn twice. The row tapped is held in place (`holdRow`). **A step looks the same whether a fold
+  is open or closed** (the owner's report of 2026-12-05: opening Worked turned the rows above it
+  into cards): opening a fold only adds the steps it held, and every row already drawn keeps its
+  glyph, size, words and order, the "Files changed" strip under it too (its heading is for a screen
+  reader, open or closed). A fold with nothing in it is not a fold: a turn with nothing to unfold
+  says how long it took in a quiet line where its Worked row would be ("Worked 6s"), and a newest
+  turn with nothing hidden (three tools or fewer) has no "N earlier steps" and ends in the same
+  summary ("Worked 6s · 2 steps"). Neither has a chevron or is a button, and no row ever says "0
+  steps". Prompts,
   notices and other agents' messages never fold. The tool the window names as `pending` is drawn
   last as the amber card (§5.4), and a running tool at the very end becomes the working row's line.
   Every row's key is its item's id (or `worked:<turn>`, `earlier:<turn>`, `files:<turn>`), so an
   update replaces one row in place.
+- **Files changed** (`FilesStrip`, the owner's report of a `git merge` that filled a turn with
+  about 60 chips, nearly all "+0"). The turn-end says where each change came from
+  ([chat-transcripts.md](chat-transcripts.md#files-a-command-changed)): `filesChanged` for an edit
+  tool, `commandFiles` for a shell command. The strip draws them by these rules:
+  - **An edited file is a chip** that opens it. It says "new" for a new file. It shows "+3 −1"
+    when every change of it the phone holds carried a diff (`editedFile`), counting only finished
+    ones. Otherwise it shows nothing: never a "+0" for a count it never had, only for a diff that
+    really changed no line.
+  - **Six at most** (`FILES_STRIP_CAP`), then "+N more". It opens the rest in place and becomes
+    "Show fewer".
+  - **The files only commands changed** are one quieter chip, last: dashed, unfilled, with the
+    terminal glyph ("60 files changed by commands", "1 file changed by commands"). Its tap lists
+    them under the chips. Each entry has its name, its folder (a merge repeats names across
+    folders), "new", "deleted" or the command's own count where Claude sent hunks. Each opens in
+    the file viewer under its usual rules. Files a command did not name end the list as "and 400
+    more, not listed".
+  - **The toggles keep what was tapped under the finger** (`holdRow`, through `data-hold-key`, in
+    `keep-place.ts`). An opening "+N more" holds the row, as what it adds comes after. "Show
+    fewer" holds its chip, as what goes was above it. The commands chip holds itself.
+  - **Their open states** are kept with the folds, under `files-more:<turn-end id>` and
+    `files-commands:<turn-end id>`.
+  - **An older daemon** sends every file in `filesChanged`, so they are all edited chips, capped,
+    with no counts but their diffs'.
+  - **The same rules everywhere.** The strip under an opened Worked fold is the same strip, drawn
+    the same. An Edit or Write whose diff never came is a file row that says "Edited a.js" with
+    no count, and opens the file. Find reads each file's name and opens "+N more" or the commands list for a match
+    behind it. Copy all ends the turn with "Files changed: PLAN.md (+14), grazing.js (+3 −1),
+    rotation.md (new), and 60 files changed by commands". The Inbox's Finished card lists no files.
 - **The parts** (§5.2): `PromptBubble` (images above the text, the dashed queued bubble, a slash
   command's chip, a `!` line), `PeerBubble`, `AgentText`, `ThinkingRow` (C7: one closed row,
   "Thought for 12s", opening to the text when there is any), `ToolRow` (the kind's icon, the
   summary with its object strong, the fact on the right: "4 passed", "+2 −1", "exit 1 · 12s",
   "lines 40 to 82"; a spinner and a live timer while running; a failure's first error line under it
   without opening; opened, the command and the output's first 12 and last 4 lines, then "Show all
-  240 lines", C3), `DiffBlock` (one line number in the gutter, the old side's for a removed line,
+  240 lines", C3; a file step, CHAT-VIEW.md "File cards", is the same row with its file's kind as
+  its icon in the kind's colours, doc blue, table green, code violet, image ochre, and one with no
+  diff to show, a Read or a change whose diff never came, opens the file in the viewer with a ›,
+  at a partial Read's first line), `DiffBlock` (one line number in the gutter, the old side's for a removed line,
   as the mockups draw it; washes; each hunk scrolling sideways; the newest diff of the newest turn
   open; 40 lines then "Show all 212 lines", in place when the window holds every line),
   `ImageTile` (a fixed box at the image's aspect, at most 240 pt, lazy and async, a button for the
-  viewer), `FileCard` (Read, Edited or New, the folder and the facts; a new file is highlighted
-  with Open), `FilesStrip`, `FoldRow`, `DurationLine`, `NoticeRow`, `WorkingRow` ("Running npm run lint · 12s",
+  viewer), `FileCard` (a new file that is not the open diff, and wherever else a card is drawn: the
+  folder and the facts, highlighted with Open; never a step a fold opened), `FilesStrip`, `FoldRow`, `DurationLine`, `NoticeRow`, `WorkingRow` ("Running npm run lint · 12s",
   "Writing…" or "Working · 2m", with Watch in Terminal) and `PendingCard`. A tap that leaves the
   chat (a file, an image, Show all past the window, a subagent, Terminal, a link) is a callback in
   `ChatActions`, which T5 and T6 fill in; the defaults do nothing that needs a daemon.
@@ -1602,6 +1690,8 @@ says how the session mounts them; the parts themselves fetch nothing.
   nothing else (`chat/announce.ts`). Every row, fold, chip and thumbnail is a button with a name
   ("Edited grazing.js, 2 lines added, 1 removed. Show the diff."), folds carry `aria-expanded`,
   diff lines carry hidden "added" and "removed", images have alt text from their source and size.
+  A quiet Worked line (the newest turn's summary among them) is plain text, not a control, and is
+  heard in words: "Worked 23 seconds, 5 steps", not "23s".
 - **Type and colour**: every size is relative to `--kelpi-chat-text` (15 px; `textSize` on the
   list, which T8's A− and A+ will set), and every colour is a mix of the chrome tokens and
   `phone/style.ts` in `chat/style.ts`, so both presets work. Monospace text has ligatures off, as
@@ -1658,7 +1748,10 @@ running, open:
 daemon (the items are `chat/fixtures.ts`'s invented "paddock" conversations), so it needs no
 token. Open `/src/phone/chat/lab/index.html?form=phone&chat-lab=<scene>`, where the scene is one
 of the mockups' (`01-claude-chat`, `02-image-inline`, `04-file-cards`, `06-permission-tray`,
-`08-codex-chat`), `parts` (one of every part) or `long` (5,000 items, `&count=` for more); add
+`08-codex-chat`), `parts` (one of every part), `long` (5,000 items, `&count=` for more) or
+`read-turn` (a turn that only read, the shape of the owner's report of a fold that restyled its steps,
+ending in its summary) or `read-turn-then` (the same turn once a short one follows it: its Worked
+toggle under its prompt); add
 `&theme=light` for the light preset and `&size=21` for a larger Chat text size. The header is the
 shell's own; the lab's controls sit where the dock will be, with a strip that names what a tap
 outside the chat would have opened.
@@ -1702,13 +1795,22 @@ shell passes (`agentKind`). It has three zones:
   | Round 1 | 40 | 30 | 36 | 50, the word | 4 | 65 px: 1.0 key of Claude Code's |
   | Round 3 | 36 | 28, 2 apart | 34 | 34, a check | 3 | 112 px: 2.6 of Claude Code's, 3.0 of Codex's, 2.8 of a shell's |
 
-  A word on a key has 4 px either side (8 before), so ⇧Tab is 48 px rather than 56; the shell's
-  Tab keeps a 10 px column on its right for the ⇧ in its corner. Out of raw mode there is no Done,
-  and the middle is 149 px (about three and a half keys). The audit's `phone-key-bar` measures the
-  raw-mode middle at 390 px and fails under two and a half keys.
+  A word on a key has 4 px either side (8 before); Tab keeps a 10 px column on its right for the
+  ⇧ in its corner, about 42 px in all. Since the customisable bar (2026-12-05) every default set
+  opens on Tab and two keys at the 34 px floor, so the raw-mode middle at 393 pt shows about 2.8
+  keys (Claude Code: Tab, ⇧ and most of ⌃C; Codex: Tab, ⌃C and most of `/`; Shell: Tab, ⇧ and most
+  of Alt). Out of raw mode there is no Done, and the middle is 149 px (about three and a half
+  keys). The audit's `phone-key-bar` measures the raw-mode middle at 390 px and fails under two
+  and a half keys.
 - **The middle follows the pane's agent kind** (`keyBarSetFor`), which the shell passes to
-  `PhoneKeyBar` as `agentKind` (omitted is the shell set). Claude Code: ⇧Tab ⌃C / @ ⌃J ⌃O ⌃R !
-  PgUp PgDn. Codex: ⌃C / @ ⌃J ⌃G ⌃O ⌃R. Shell: Tab Alt | / - ~ ` ⌃R ⌃D ⌃Z ⌃L Home End PgUp PgDn.
+  `PhoneKeyBar` as `agentKind` (omitted is the shell set). The defaults (`KEY_BAR_MIDDLE_KEYS`,
+  2026-12-05, the owner's "add back tab to the bar, shift tab should be a modifier + tab"):
+  Claude Code: Tab ⇧ ⌃C / @ ⌃J ⌃O ⌃R ! PgUp PgDn. Codex: Tab ⌃C / @ ⌃J ⌃G ⌃O ⌃R. Shell: Tab ⇧ Alt |
+  / - ~ `` ` `` ⌃R ⌃D ⌃Z ⌃L Home End PgUp PgDn. Tab is first in every set, in the same place whatever the
+  pane. Claude Code's old first key, ⇧Tab (its permission-mode cycle), is now ⇧ then Tab, or one
+  swipe up on Tab. The first screen holds keys a phone keyboard cannot send at all; the symbols a
+  keyboard has on its second page come after. Codex leaves ⇧ to the catalog rather than pushing
+  ⌃C to the first screen's faded edge.
   Every set ends with Paste and then the keyboard toggle (Show or Hide, by what the viewport
   measures), except in the session's compose mode, where ⌨ is the way into raw typing and the bar
   has no toggle. In raw mode a **Done** key follows Enter at the trailing end: a check at Enter's
@@ -1717,15 +1819,38 @@ shell passes (`agentKind`). It has three zones:
 - **Gestures, decided when the finger lifts**, so a tap stays a tap (under 16 px of travel):
   - hold an arrow to repeat it: after 400 ms, then every 80 ms, then faster;
   - swipe up (16 px, mostly vertical) for the alternate: PgUp, PgDn, Home and End off the arrows,
-    and the small symbol in a symbol key's corner (`/` gives `\`, `-` gives `_`, `|` gives `&`);
+    the small symbol in a symbol key's corner (`/` gives `\`, `-` gives `_`, `|` gives `&`), and
+    Shift-Tab off Tab (the ⇧ in its corner), the one-gesture ⇧Tab;
   - hold Enter for ⌃J, a newline that does not submit (the key shows ⌃J while held);
   - hold Ctrl for the Ctrl panel: ⌃C ⌃D ⌃Z ⌃L ⌃R ⌃A ⌃E ⌃K ⌃U ⌃W, Alt, Paste, F1 to F12, and for an
     agent pane its slash commands (typed, never submitted). It closes on a choice, a tap outside
     it and the back gesture: it owns one history entry while open, and that entry carries the
     state of the one under it, so the shell's stack (`nav-history.ts`) reads it at the session's
     depth. Back therefore closes the panel first, then a sheet, then the session.
+- **The middle is yours** (`terminal/key-bar-layout.ts`, edited in Settings ▸ Terminal on this
+  phone ▸ Key bar keys). Per set and per phone, in `localStorage` under
+  `kelpi.phone.key-bar-layout.v1` as `{ "sets": { "shell": ["tab", …] } }`: only a set the person
+  changed is kept, so the rest follow the defaults as they change, and a set edited back to its
+  default (or Reset) is removed. A stored id the catalog (`KEY_BAR_CATALOG`) does not know, a
+  repeat, or a fixed end is dropped. Every read and write is wrapped: a store that throws keeps
+  the page's last write in memory. The catalog is every key the bar knows: Tab, ⇧, Alt, the old
+  ⇧Tab key; ⌃C ⌃D ⌃Z ⌃L ⌃R ⌃A ⌃E ⌃K ⌃U ⌃W ⌃J ⌃O ⌃G; the symbols
+  `` / | ~ ` - _ : ; ' " < > [ ] { } $ & * @ # \ ! ? = % ^ ``; Home End PgUp PgDn; F1 to F12;
+  Paste and the keyboard toggle. **The ends are not in it:** Esc
+  and Ctrl, the arrows and Enter stay where device rounds 1 to 3 put them, and the editor says so.
 - **Modifiers are one-shot.** A double tap within 400 ms locks one: a locked modifier is filled and
   underlined and applies to every key, the soft keyboard's included, until it is tapped off.
+- **⇧ is the third modifier** (2026-12-05), latched, locked and drawn as Ctrl and Alt are. It
+  applies where a shifted key is a key of its own (`shiftApplies`), from the bar and from the soft
+  keyboard alike: Tab is back-tab, `ESC [ Z`; an arrow `ESC [ 1 ; 2 A` (B, C, D), DECCKM or not;
+  Home and End `ESC [ 1 ; 2 H` and `F`; PgUp and PgDn `ESC [ 5 ; 2 ~` and `6`; Insert, Delete and
+  F1 to F12 their `;2` forms (F5 `ESC [ 15 ; 2 ~`). Under the kitty protocol the pane encodes them
+  (Shift+Tab `ESC [ 9 ; 2 u`). **Enter is left alone** unless the pane's application negotiated
+  the kitty protocol, where Shift+Enter is `ESC [ 13 ; 2 u`; the legacy encoding would be
+  `ESC [ 27 ; 2 ; 13 ~`, which no shell asked for. Esc, Backspace and every printable are never
+  shifted by it (a soft keyboard has its own ⇧ for letters, and a bar symbol is the character it
+  shows), but a one-shot ⇧ is spent by them. An isolated (plugin) renderer is told about Ctrl and
+  Alt only, the plugin SDK's `modifiers` action as it stands.
 - **Feedback.** Every key draws a pressed state; on Android a key also ticks `navigator.vibrate(8)`
   (iOS has no vibration for a page).
 - **A hardware keyboard puts the bar away.** The signal is a trusted keydown of a modifier key on its
@@ -1856,7 +1981,7 @@ touch `PhoneShell.tsx`:
   scenarios. The Chat steps write SYNTHETIC transcripts (T1's fixture builders) into the audit
   sandbox's own `~/.claude/projects/`, send the hooks through the sandbox CLI, and stand a raw
   second client in for the Mac: `phone-chat` drives C1, the header's title, the window, the
-  thumbnail on the route, Show all, paging, a live append, the image viewer and Back, and C6 both
+  thumbnail on the route, Show all, paging, a live append, the image viewer and Back, the folds held in place (the newest turn's summary a quiet line that is no button and opens nothing, its "3 earlier steps" alone opening and closing it, an earlier turn's Worked still a toggle, and every step that showed keeping its glyph, height and words as it opens and closes), a merge turn's "Files changed" (three edited chips with their lines, no "+0", the 60 files of a synthetic `bashEditDiff` as one "60 files changed by commands" chip whose list opens and closes in place), and C6 both
   ways (no attach in Chat, attach on Terminal, the Mac's grid back on the way back);
   `phone-chat-tray` the amber card above the real tray only while the pane waits on a permission
   menu drawn on its screen; `phone-chat-attach` a synthetic photo picked into the composer,
@@ -1867,7 +1992,7 @@ touch `PhoneShell.tsx`:
   reader's row held through every page; `phone-chat-threads` a subagent's chat pushed and Back,
   Find in Chat to a folded match, the text size, and C10's Finished card from the transcript;
   `phone-chat-perf` the long session's costs under CPU throttling, written to
-  `phone-chat-perf.json`; `phone-chat-files` a file card's markdown viewer, Back both ways, and
+  `phone-chat-perf.json`; `phone-chat-files` the file steps as rows with their kinds' icons, a doc's Read row to its markdown viewer, Back both ways, and
   the Mac told nothing ([The file viewer](#the-file-viewer)).
   `phoneShowLayout` (in `audit.mjs`) reaches the grid the way a person does, and `phoneToRoot` and
   `phoneRevealWorkspace` in `scripts/ui-audit/lib/workbench.mjs` take a scenario back to a root and

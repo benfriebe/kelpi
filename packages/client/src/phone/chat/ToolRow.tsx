@@ -10,14 +10,18 @@
  *   - an Edit or Write opens to its diff, and the newest one of the newest turn starts open;
  *   - images the tool returned (a screenshot, an image it viewed) are thumbnails under the row,
  *     always, since a picture is the result;
- *   - an Agent row pushes the subagent's chat instead of opening (§5.2 "Subagents").
+ *   - an Agent row pushes the subagent's chat instead of opening (§5.2 "Subagents");
+ *   - a file step (§5.2 "File cards": "Every Read, Write and Edit is a file row") has its file's
+ *     kind as its icon, in the kind's colours (doc, table, image, code), and one with no diff to
+ *     show (a Read, a change whose diff never came) opens the file in the viewer, with a chevron.
  *
- * Inside an opened Worked fold, a file the turn read, changed or created is a file card instead
- * (04-file-cards), and so is a file the turn created that is not the open diff (§5.2 "A Write that
- * created a file … are cards").
+ * A step is drawn the same whether a fold above or below it is open or not (the owner's report of
+ * 2026-12-05: opening "Worked" turned every step above it into a card). The one card among the
+ * steps is a file the turn created that is not the open diff (§5.2 "A Write that created a file …
+ * are cards"), and it is a card wherever it is drawn.
  */
 
-import type { ToolItem } from '@kelpi/core/transcript';
+import type { Diff, ToolItem } from '@kelpi/core/transcript';
 import { memo, type CSSProperties, type ReactElement } from 'react';
 
 import { useChatActions, useFullPart, type FullPart } from './actions';
@@ -27,11 +31,10 @@ import { fileKind, plural } from './format';
 import { ChatGlyph, ChatSpinner } from './glyphs';
 import { Delta, FileCard, ImageTile } from './media';
 import { CHAT_MONO_STYLE, chatFont, chatStyle } from './style';
-import { firstErrorLine, outputView, subagentReport, summaryParts, toolFact, toolIcon, toolOpens, toolRowLabel, type ToolFact } from './tool-facts';
+import { firstErrorLine, outputView, subagentReport, summaryParts, toolFact, toolFile, toolIcon, toolOpens, toolRowLabel, type ToolFact } from './tool-facts';
 
 export interface ToolRowProps {
     readonly item: ToolItem;
-    readonly style: 'row' | 'card';
     readonly open: boolean;
     /** C3: this row's open state before any tap (the newest diff). */
     readonly defaultOpen: boolean;
@@ -43,20 +46,22 @@ const HANG = 33;
 
 export const ToolRow = memo(function ToolRow(props: ToolRowProps): ReactElement {
     const { item } = props;
-    const created = item.diff?.change === 'create';
-    const settled = item.status === 'ok';
-    const asCard = settled && (props.style === 'card' || (created && !props.defaultOpen)) && (item.file !== undefined || item.diff !== undefined);
+    // A new file that is not the open diff is its card (§5.2); the newest one starts open (C3).
+    const created = item.status === 'ok' && item.diff?.change === 'create' && !props.defaultOpen ? item.diff : null;
+    const asCard = created !== null;
+    const opens = toolOpens(item);
     return (
         <div data-chat-part="tool" data-tool={item.tool} data-status={item.status} className="flex min-w-0 flex-col">
-            {asCard ? <ToolCard {...props} /> : <ToolLine {...props} />}
+            {created !== null ? <CreatedCard item={item} diff={created} /> : <ToolLine {...props} />}
             <ToolImages item={item} />
             {/* A new file's card opens the file, not its diff (the card is the summary of it). */}
-            {props.open && item.diff !== undefined && !(asCard && created) ? (
-                <div className={asCard ? 'mt-[6px]' : 'mt-[2px]'}>
+            {props.open && item.diff !== undefined && !asCard ? (
+                <div className="mt-[2px]">
                     <DiffBlock diff={item.diff} item={item} file={item.file} />
                 </div>
             ) : null}
-            {props.open && item.diff === undefined && !asCard ? <ToolOutput item={item} /> : null}
+            {/* A file row opens its file, never a preview of it under the row. */}
+            {props.open && item.diff === undefined && opens !== 'file' ? <ToolOutput item={item} /> : null}
         </div>
     );
 });
@@ -70,6 +75,9 @@ function ToolLine(props: ToolRowProps): ReactElement {
     const report = error === null ? subagentReport(item) : null;
     const fact = toolFact(item, item.at);
     const tile = tileColours(item);
+    const file = toolFile(item);
+    // A tap that leaves the chat (a subagent's, a file's) has no open state: always ›.
+    const toggles = opens !== null && opens !== 'subagent' && opens !== 'file';
     const content = (
         <>
             <span aria-hidden className="flex h-[24px] w-[24px] shrink-0 items-center justify-center rounded-[7px]" style={{ background: tile.fill, color: tile.glyph }}>
@@ -95,7 +103,7 @@ function ToolLine(props: ToolRowProps): ReactElement {
             )}
             {opens === null || (opens === 'diff' && open) ? null : (
                 <span aria-hidden className="shrink-0" style={{ color: chatStyle.chevron }}>
-                    <ChatGlyph name={opens !== 'subagent' && open ? 'chevron-down' : 'chevron-right'} size={13} weight={2.2} />
+                    <ChatGlyph name={toggles && open ? 'chevron-down' : 'chevron-right'} size={13} weight={2.2} />
                 </span>
             )}
         </>
@@ -111,12 +119,15 @@ function ToolLine(props: ToolRowProps): ReactElement {
             ) : (
                 <button
                     type="button"
+                    data-opens={opens}
                     className={className}
                     style={style}
                     aria-label={toolRowLabel(item, open)}
-                    aria-expanded={opens === 'subagent' ? undefined : open}
+                    aria-expanded={toggles ? open : undefined}
                     onClick={() => {
                         if (opens === 'subagent') actions.onOpenSubagent(item);
+                        // The card's own tap (§5.2): the viewer, at a partial Read's first line (`viewerOpenLine`).
+                        else if (opens === 'file' && file !== null) actions.onOpenFile(file);
                         else props.onToggle(item.id, !open);
                     }}
                 >
@@ -139,6 +150,10 @@ function ToolLine(props: ToolRowProps): ReactElement {
     );
 }
 
+/**
+ * The tile's colours: the status's while a step runs, waits or failed; a finished file step's
+ * kind (doc blue, table green, code violet, image ochre), as its card's tile is (`FileTile`).
+ */
 function tileColours(item: ToolItem): { readonly fill: string; readonly glyph: string } {
     switch (item.status) {
         case 'running':
@@ -147,6 +162,11 @@ function tileColours(item: ToolItem): { readonly fill: string; readonly glyph: s
             return { fill: chatStyle.needsYouFill, glyph: chatStyle.needsYou };
         case 'error':
             return { fill: chatStyle.errorFill, glyph: chatStyle.error };
+        case 'ok': {
+            const file = toolFile(item);
+            if (file !== null) return chatStyle.tiles[fileKind(file)];
+            return { fill: chatStyle.tile, glyph: chatStyle.tileGlyph };
+        }
         default:
             return { fill: chatStyle.tile, glyph: chatStyle.tileGlyph };
     }
@@ -162,37 +182,12 @@ function Fact(props: { readonly fact: ToolFact | null }): ReactElement | null {
     );
 }
 
-/** A file the turn read, changed or created, as a card (04-file-cards). */
-function ToolCard(props: ToolRowProps): ReactElement {
-    const { item, open } = props;
-    const file = item.file ?? (item.diff === undefined ? null : { path: item.diff.path, display: item.diff.path, viewer: 'text' as const });
-    if (file === null) return <ToolLine {...props} />;
-    if (item.diff !== undefined && item.diff.change === 'create') {
-        return <FileCard file={file} action="new" facts={plural(item.diff.added, 'line')} factsLabel={plural(item.diff.added, 'line')} />;
-    }
-    if (item.diff !== undefined) {
-        const { added, removed } = item.diff;
-        return (
-            <FileCard
-                file={file}
-                action="edit"
-                facts={<Delta added={added} removed={removed} />}
-                factsLabel={`${plural(added, 'line')} added, ${String(removed)} removed`}
-                expanded={open}
-                onActivate={() => props.onToggle(item.id, !open)}
-            />
-        );
-    }
-    const facts = readFacts(item);
-    return <FileCard file={file} action="read" facts={facts} factsLabel={facts} />;
-}
-
-/** "lines 40 to 82" for a partial read, "24 rows" for a table, "180 lines" for the rest. */
-function readFacts(item: ToolItem): string {
-    if (item.file?.lines !== undefined) return `lines ${String(item.file.lines.from)} to ${String(item.file.lines.to)}`;
-    if (item.output === undefined) return '';
-    if (item.file !== undefined && fileKind(item.file) === 'table') return plural(Math.max(0, item.output.lines - 1), 'row');
-    return plural(item.output.lines, 'line');
+/** A file the turn created, as its card (§5.2): "New · 42 lines", Open, and a tap opens the file. */
+function CreatedCard(props: { readonly item: ToolItem; readonly diff: Diff }): ReactElement {
+    const { item, diff } = props;
+    const file = item.file ?? { path: diff.path, display: diff.path, viewer: 'text' as const };
+    const lines = plural(diff.added, 'line');
+    return <FileCard file={file} action="new" facts={lines} factsLabel={lines} />;
 }
 
 function ToolImages(props: { readonly item: ToolItem }): ReactElement | null {

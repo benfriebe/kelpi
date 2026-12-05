@@ -38,6 +38,7 @@ import type {
     AgentTextItem,
     ChatDelta,
     ChatItem,
+    CommandFileRef,
     FileRef,
     NoticeItem,
     NoticeKind,
@@ -66,10 +67,45 @@ interface TurnState {
     readonly startAt: number;
     lastAt: number;
     steps: number;
+    /** Files an edit tool changed, by path (`TurnEndItem.filesChanged`). */
     readonly files: Map<string, FileRef>;
+    /** Files only a command changed, by path, never one in `files` (`TurnEndItem.commandFiles`). */
+    readonly commandFiles: Map<string, CommandFileState>;
+    /** Files commands changed and did not name (`TurnEndItem.commandFilesMore`, before the cap). */
+    commandUnnamed: number;
     outcome: TurnEndItem['outcome'];
     ended: boolean;
     hasItems: boolean;
+}
+
+/** What a turn's commands did to one file, merged across them. */
+interface CommandFileState {
+    readonly ref: FileRef;
+    change: 'create' | 'delete' | null;
+    added: number;
+    removed: number;
+    /** Every command that changed it carried its hunks, so `added` and `removed` are its counts. */
+    counted: boolean;
+}
+
+/** What one command's own diff said of a file it changed. */
+export interface CommandChange {
+    readonly change?: 'create' | 'delete' | undefined;
+    /** Lines added and removed, when the command carried the file's hunks. */
+    readonly lines?: { readonly added: number; readonly removed: number } | undefined;
+}
+
+function newTurn(id: string, at: number): TurnState {
+    return { id, startAt: at, lastAt: at, steps: 0, files: new Map(), commandFiles: new Map(), commandUnnamed: 0, outcome: 'done', ended: false, hasItems: false };
+}
+
+/** A command-changed file as the turn-end carries it, its optional fields left off when unknown. */
+function commandFileRef(state: CommandFileState): CommandFileRef {
+    return {
+        ...state.ref,
+        ...(state.change === null ? {} : { change: state.change }),
+        ...(state.counted ? { added: state.added, removed: state.removed } : {})
+    };
 }
 
 const UTF8 = new TextDecoder('utf-8');
@@ -291,7 +327,7 @@ export abstract class TranscriptNormaliser {
 
     /** Starts reading inside a turn whose start is earlier in the file. Emits nothing. */
     seedTurn(id: string, at = 0): void {
-        this.turn = { id, startAt: at, lastAt: at, steps: 0, files: new Map(), outcome: 'done', ended: false, hasItems: false };
+        this.turn = newTurn(id, at);
     }
 
     // ── for the adapters ────────────────────────────────────────────────────────────
@@ -362,7 +398,7 @@ export abstract class TranscriptNormaliser {
         if (previous !== null && previous.id === id) return;
         if (previous !== null && !previous.ended && previous.hasItems) this.emitTurnEnd(previous, null, previous.lastAt, offset);
         this.cut(offset);
-        this.turn = { id, startAt: at, lastAt: at, steps: 0, files: new Map(), outcome: 'done', ended: false, hasItems: false };
+        this.turn = newTurn(id, at);
     }
 
     /**
@@ -380,7 +416,7 @@ export abstract class TranscriptNormaliser {
         const id = `${turn.id}:end`;
         const previous = this.get<TurnEndItem>(id);
         const measured = turn.startAt > 0 && at >= turn.startAt ? at - turn.startAt : 0;
-        const item: TurnEndItem = {
+        const base: TurnEndItem = {
             kind: 'turn-end',
             id,
             turn: turn.id,
@@ -389,6 +425,15 @@ export abstract class TranscriptNormaliser {
             steps: turn.steps,
             filesChanged: [...turn.files.values()],
             outcome: turn.outcome
+        };
+        // Optional fields left off when empty, so a turn with no command changes is the same JSON
+        // an older daemon sent, and two ends compare by their serialisation.
+        const named = [...turn.commandFiles.values()].slice(0, TRANSCRIPT_LIMITS.commandFiles).map(commandFileRef);
+        const more = turn.commandUnnamed + Math.max(0, turn.commandFiles.size - TRANSCRIPT_LIMITS.commandFiles);
+        const item: TurnEndItem = {
+            ...base,
+            ...(named.length > 0 ? { commandFiles: named } : {}),
+            ...(more > 0 ? { commandFilesMore: more } : {})
         };
         turn.ended = true;
         this.put(item, offset);
@@ -410,9 +455,45 @@ export abstract class TranscriptNormaliser {
         }
     }
 
-    /** Records a file the turn changed, for its "Files changed" strip. */
+    /**
+     * Records a file an edit tool changed, for the turn's "Files changed" strip. A file a command
+     * changed earlier in the turn is an edited file from now on: the edit is the better account.
+     */
     protected fileChanged(ref: FileRef): void {
-        if (this.turn !== null && !this.turn.files.has(ref.path)) this.turn.files.set(ref.path, ref);
+        if (this.turn === null) return;
+        if (!this.turn.files.has(ref.path)) this.turn.files.set(ref.path, ref);
+        this.turn.commandFiles.delete(ref.path);
+    }
+
+    /**
+     * Records a file a shell command changed (Claude's `bashEditDiff`), apart from the edited
+     * ones. A file an edit tool changed in the turn stays an edited file. Counts add up across
+     * commands only while every command that changed the file carried its hunks.
+     */
+    protected commandFileChanged(ref: FileRef, what: CommandChange = {}): void {
+        const turn = this.turn;
+        if (turn === null || turn.files.has(ref.path)) return;
+        const held = turn.commandFiles.get(ref.path);
+        if (held === undefined) {
+            turn.commandFiles.set(ref.path, {
+                ref,
+                change: what.change ?? null,
+                added: what.lines?.added ?? 0,
+                removed: what.lines?.removed ?? 0,
+                counted: what.lines !== undefined
+            });
+            return;
+        }
+        // Created and then changed is still new; a later delete is what is left of it.
+        if (what.change === 'delete' || (what.change === 'create' && held.change !== 'create')) held.change = what.change;
+        held.counted = held.counted && what.lines !== undefined;
+        held.added += what.lines?.added ?? 0;
+        held.removed += what.lines?.removed ?? 0;
+    }
+
+    /** Files a command changed without naming them (Claude's `moreFiles` past its 200 names). */
+    protected commandFilesUnnamed(count: number): void {
+        if (this.turn !== null && count > 0) this.turn.commandUnnamed += count;
     }
 
     /** Records a path the session named (§4 rule 4). */

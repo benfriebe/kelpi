@@ -13,7 +13,7 @@
  * rows) draws three, and the scene is built so that reads naturally.
  */
 
-import type { AgentTextItem, ChatItem, Diff, FileRef, ImageRef, NoticeItem, OutputPreview, PeerItem, PromptItem, ThinkingItem, ToolItem, TurnEndItem } from '@kelpi/core/transcript';
+import type { AgentTextItem, ChatItem, CommandFileRef, Diff, FileRef, ImageRef, NoticeItem, OutputPreview, PeerItem, PromptItem, ThinkingItem, ToolItem, TurnEndItem } from '@kelpi/core/transcript';
 
 /** 2026-12-08 09:00 UTC: the scenes' morning. */
 export const FIXTURE_EPOCH = Date.UTC(2026, 11, 8, 9, 0, 0);
@@ -95,8 +95,14 @@ export class Conversation {
         return item;
     }
 
-    end(durationMs: number, steps: number, filesChanged: readonly FileRef[] = [], outcome: TurnEndItem['outcome'] = 'done'): TurnEndItem {
-        const item: TurnEndItem = { ...this.base(), kind: 'turn-end', durationMs, steps, filesChanged, outcome };
+    end(
+        durationMs: number,
+        steps: number,
+        filesChanged: readonly FileRef[] = [],
+        outcome: TurnEndItem['outcome'] = 'done',
+        commands: Pick<TurnEndItem, 'commandFiles' | 'commandFilesMore'> = {}
+    ): TurnEndItem {
+        const item: TurnEndItem = { ...this.base(), kind: 'turn-end', durationMs, steps, filesChanged, outcome, ...commands };
         this.items.push(item);
         return item;
     }
@@ -238,6 +244,9 @@ export function fileCardsScene(): ChatScene {
     const csvRows = ['paddock,ha,cover,residual', 'North,12,2650,1500', 'Creek,9,2400,1500', 'Hill,6,1900,1500'];
     c.tool({ tool: 'read', name: 'Read', summary: 'Read paddocks.csv', file: fileRef('data/paddocks.csv'), output: output(csvRows.join('\n'), { tail: 'River,18,2800,1500', lines: 25 }) });
     c.tool({ tool: 'search', name: 'Grep', summary: 'Searched for "nextMove"', output: output('src/rotation.js\nsrc/plan.js') });
+    // The new doc before the code's edit: the edit is the open diff (C3), and the doc its card (§5.2).
+    const plan = ['# Rotation, week of 15 December', '', '| Paddock | Mob | In | Days |', '| --- | --- | --- | --- |', '| North | A | Mon | 12 |'];
+    c.tool({ tool: 'write', name: 'Write', summary: 'Created rotation.md', file: fileRef('docs/rotation.md'), diff: { ...createdDiff('docs/rotation.md', plan), added: 42 } });
     c.tool({
         tool: 'edit',
         name: 'Edit',
@@ -249,8 +258,6 @@ export function fileCardsScene(): ChatScene {
             removed: 4
         }
     });
-    const plan = ['# Rotation, week of 15 December', '', '| Paddock | Mob | In | Days |', '| --- | --- | --- | --- |', '| North | A | Mon | 12 |'];
-    c.tool({ tool: 'write', name: 'Write', summary: 'Created rotation.md', file: fileRef('docs/rotation.md'), diff: { ...createdDiff('docs/rotation.md', plan), added: 42 } });
     c.tool({ tool: 'shell', name: 'Bash', summary: 'Ran npm test', command: 'npm test', durationMs: 6_200, output: output(' Test Files  4 passed (4)\n      Tests  12 passed (12)', { exitCode: 0 }) });
     c.text(
         'The plan is in **docs/rotation.md**: six paddocks, three mobs, and North comes back on the 19th. Gate rests all week because it is at the residual.',
@@ -270,6 +277,46 @@ export function fileCardsScene(): ChatScene {
         now: c.now + 30_000,
         initialOpen: new Map([[`worked:${turn}`, true]])
     };
+}
+
+// ── A turn that only read (the owner's report of a fold that restyled its steps) ─────────
+
+/**
+ * A finished turn that listed the repo's files, read six of them (a doc, JSON, code, scripts),
+ * thought, and answered: seven steps, so "4 earlier steps" holds the first four and the last three
+ * Reads are rows. SYNTHETIC, shaped like the turn of the owner's report (2026-12-05, "tapping the
+ * 'worked 15s' makes all the icons above the messages change"): its steps must look the same
+ * whether a fold is open or not.
+ */
+export function readTurnScene(): ChatScene {
+    const c = new Conversation(FIXTURE_EPOCH, 'reads');
+    c.prompt('What is paddock-planner for? Two lines, and only read.');
+    const tracked = ['README.md', 'package.json', 'src/grazing.js', 'test/grazing.test.js', 'scripts/seed.sh', 'scripts/backup.sh'];
+    c.tool({ tool: 'shell', name: 'Bash', summary: 'List tracked files in the repo', command: 'git ls-files', durationMs: 300, output: output(tracked.join('\n'), { exitCode: 0 }) });
+    for (const display of tracked) c.tool({ tool: 'read', name: 'Read', summary: `Read ${display.split('/').pop() ?? display}`, file: fileRef(display), durationMs: 200 });
+    c.thinking(2_000, null);
+    c.text(
+        'paddock-planner works out how many days each mob can graze a paddock and plans the week of moves from that. It comes with a seed script for demo paddocks and a nightly backup script.',
+        '<p>paddock-planner works out how many days each mob can graze a paddock and plans the week of moves from that. It comes with a seed script for demo paddocks and a nightly backup script.</p>\n'
+    );
+    c.end(18_000, 7);
+    return { name: 'read-turn', title: 'Claude · What paddock-planner is for', agent: 'claude', status: 'finished', items: c.items, pending: null, running: false, workingSince: null, now: c.now + 30_000 };
+}
+
+/**
+ * The same turn once a short one follows it: now an earlier turn, its Worked row sits under its
+ * prompt and is the toggle that opens its steps right below it, while the newest turn (one Read,
+ * so no "N earlier steps") ends in its summary, "Worked 5s · 1 step", a quiet line and no fold.
+ * SYNTHETIC.
+ */
+export function readTurnThenScene(): ChatScene {
+    const first = readTurnScene();
+    const c = new Conversation(first.now, 'reads-then');
+    c.prompt('Which script runs every night?');
+    c.tool({ tool: 'read', name: 'Read', summary: 'Read backup.sh', file: fileRef('scripts/backup.sh'), durationMs: 200 });
+    c.text('scripts/backup.sh, at 2 am: it copies the paddock data to the backup folder.', '<p>scripts/backup.sh, at 2 am: it copies the paddock data to the backup folder.</p>\n');
+    c.end(5_000, 1);
+    return { ...first, name: 'read-turn-then', items: [...first.items, ...c.items], now: c.now + 30_000 };
 }
 
 // ── 06: waiting on a permission ──────────────────────────────────────────────────────────
@@ -595,11 +642,67 @@ export function threadsScene(): ChatScene {
     };
 }
 
+// ── A merge: three edits and 60 files a command changed (the "Files changed" strip) ──────
+
+/**
+ * `count` invented paths a `git merge` changed, spread over the paddock world's folders so names
+ * repeat across them (north.js in three places), as a real tree's do. The first five carry
+ * counts, as Claude's `bashEditDiff` gives hunks for the first five of a command.
+ */
+export function mergedFiles(count: number): CommandFileRef[] {
+    const folders = ['src/paddocks', 'src/mobs', 'src/rotation', 'docs/plans', 'test/grazing', 'web/map'];
+    const names = ['north', 'river', 'gate', 'hill', 'creek', 'ridge', 'flat', 'dam', 'spring', 'oak'];
+    return Array.from({ length: count }, (_, index) => {
+        const folder = folders[index % folders.length] as string;
+        const ext = folder.startsWith('docs') ? 'md' : folder.startsWith('test') ? 'test.js' : 'js';
+        const ref = fileRef(`${folder}/${names[Math.floor(index / folders.length) % names.length] as string}${index >= 60 ? String(index) : ''}.${ext}`);
+        if (index === 1) return { ...ref, change: 'create' as const, added: 2, removed: 0 };
+        if (index < 5) return { ...ref, added: 2, removed: 1 };
+        return ref;
+    });
+}
+
+/**
+ * A finished turn that merged a branch through Bash (60 files changed in the working tree, as
+ * Claude's `bashEditDiff` reports them) and made three edits: PLAN.md (+14), grazing.js (+3 −1)
+ * and a new rotation.md. The owner's report, in the paddock world.
+ */
+export function mergeScene(): ChatScene {
+    const c = new Conversation(FIXTURE_EPOCH, 'merge');
+    c.prompt('Sketch the paddock map');
+    c.text('Sketched the five paddocks.', '<p>Sketched the five paddocks.</p>\n');
+    c.end(20_000, 0);
+    c.advance(600_000);
+    c.prompt('Merge the rotation branch, then fix the plan and the grazing maths');
+    c.tool({ tool: 'shell', name: 'Bash', summary: 'Merge the rotation branch', command: 'git merge rotation-2', output: output('Merge made by the ort strategy.\n 60 files changed', { exitCode: 0 }) });
+    c.text('Merged. Now the plan and the grazing maths.', '<p>Merged. Now the plan and the grazing maths.</p>\n');
+    c.tool({ tool: 'edit', name: 'Edit', summary: 'Edited PLAN.md', file: fileRef('PLAN.md'), diff: diffOf('PLAN.md', 3, 3, [' ## Steps', ...Array.from({ length: 14 }, (_, step) => `+- step ${String(step + 1)}`)]) });
+    c.tool({ tool: 'edit', name: 'Edit', summary: 'Edited grazing.js', file: fileRef('src/grazing.js'), diff: diffOf('src/grazing.js', 40, 40, ['-  return days;', '+  const whole = Math.floor(days);', '+  if (whole < 0) return 0;', '+  return whole;']) });
+    c.tool({ tool: 'write', name: 'Write', summary: 'Created rotation.md', file: fileRef('docs/rotation.md'), diff: createdDiff('docs/rotation.md', ['# Rotation', '', 'North, then River.']) });
+    c.tool({ tool: 'shell', name: 'Bash', summary: 'Run the grazing tests', command: 'npm test', output: output('42 passing', { exitCode: 0 }), facts: { tests: { passed: 42, failed: 0, skipped: 0 } } });
+    c.text('Merged rotation-2, wrote the rotation doc and rounded grazing days down. All 42 tests pass.', '<p>Merged rotation-2, wrote the rotation doc and rounded grazing days down. All 42 tests pass.</p>\n');
+    c.end(3_120_000, 13, [fileRef('PLAN.md'), fileRef('src/grazing.js'), fileRef('docs/rotation.md')], 'done', { commandFiles: mergedFiles(60) });
+    return {
+        name: 'files-strip',
+        title: 'Merge the rotation branch',
+        agent: 'claude',
+        status: 'finished',
+        items: c.items,
+        pending: null,
+        running: false,
+        workingSince: null,
+        now: (c.items.at(-1)?.at ?? FIXTURE_EPOCH) + 60_000
+    };
+}
+
 export const CHAT_SCENES: Readonly<Record<string, () => ChatScene>> = {
     't8-threads': threadsScene,
+    'files-strip': mergeScene,
     '01-claude-chat': claudeChatScene,
     '02-image-inline': imageInlineScene,
     '04-file-cards': fileCardsScene,
+    'read-turn': readTurnScene,
+    'read-turn-then': readTurnThenScene,
     '06-permission-tray': permissionScene,
     '08-codex-chat': codexChatScene,
     parts: partsScene,

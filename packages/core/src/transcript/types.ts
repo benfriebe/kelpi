@@ -206,8 +206,51 @@ export interface TurnEndItem extends ItemBase {
     readonly durationMs: number;
     /** Tool items in the turn. */
     readonly steps: number;
+    /**
+     * Files an EDIT TOOL changed (Claude's Edit, Write, MultiEdit and NotebookEdit; Codex's
+     * patches and file changes), each carrying its diff on its own tool item, in the order the
+     * turn first changed them. A file a shell command changed too is here, and only here: an edit
+     * is the better account of it.
+     *
+     * A daemon from before `commandFiles` put the files its commands changed here as well, so a
+     * phone reading one cannot tell them apart and treats every file here as edited.
+     */
     readonly filesChanged: readonly FileRef[];
+    /**
+     * NOT IN §2.1: files only a shell command was seen to change (Claude's Bash `bashEditDiff`:
+     * a `git checkout`, a `git merge`, a formatter), in the order first changed, and never one in
+     * `filesChanged`. Kept apart because a command's change has no tool item of its own to show,
+     * and one `git merge` can name hundreds, so the phone collapses them into one quiet chip
+     * rather than a chip each. At most `TRANSCRIPT_LIMITS.commandFiles`; `commandFilesMore`
+     * counts the rest. Left off when there are none, so an older phone, which never reads it,
+     * shows the turn's edited files alone. Codex records no such change (its rollouts name the
+     * files a command reads, never the ones it writes), so it is Claude's only.
+     */
+    readonly commandFiles?: readonly CommandFileRef[];
+    /**
+     * NOT IN §2.1: files the turn's commands changed beyond those `commandFiles` names: past the
+     * cap, or past the 200 paths Claude names for one command (its `moreFiles`). A command's
+     * unnamed files cannot be told apart, so two commands that changed the same ones count them
+     * twice. Left off when nothing is unnamed.
+     */
+    readonly commandFilesMore?: number;
     readonly outcome: 'done' | 'interrupted' | 'error';
+}
+
+/**
+ * NOT IN §2.1: a file a shell command changed (`TurnEndItem.commandFiles`), with what the
+ * command's own diff said of it.
+ */
+export interface CommandFileRef extends FileRef {
+    /** The command created it, or deleted it. Left off for a change to a file that stays. */
+    readonly change?: 'create' | 'delete';
+    /**
+     * Lines added and removed over every command of the turn that changed it, present only when
+     * each of them carried the file's hunks (Claude sends hunks for the first five files of a
+     * command). Left off when any did not: an unknown count is never shown as "+0".
+     */
+    readonly added?: number;
+    readonly removed?: number;
 }
 
 export type NoticeKind =

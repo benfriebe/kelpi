@@ -163,6 +163,34 @@
  * key that was never touched (a screen reader's double tap, an assistive switch), and the click a
  * browser raises after a touch it already handled is dropped ({@link KeyBar}'s `swallowClick`).
  * None of it changes the rule above: still no `focus()` anywhere but the keyboard toggle.
+ *
+ * ## Shift, the third sticky modifier, and a middle the person chooses
+ *
+ * The owner, 2026-12-05: "can we also add back tab to the bar, shift tab should be a modifier +
+ * tab, but maybe we just build the customisable keybar". So:
+ *
+ *   - **⇧ latches like Ctrl and Alt** (one tap is one-shot, a double tap locks, a tap on a lit one
+ *     releases it) and it is shown the same way. It applies only where a shifted key MEANS
+ *     something ({@link shiftApplies}): Tab becomes back-tab (`ESC [ Z`), and the arrows, Home,
+ *     End, PgUp, PgDn, Insert, Delete and F1 to F12 take the xterm modifier (`ESC [ 1 ; 2 A`,
+ *     `ESC [ 5 ; 2 ~`). Enter is left alone unless the pane's application negotiated the kitty
+ *     protocol, where Shift+Enter is a key of its own (`ESC [ 13 ; 2 u`); in the legacy encoding
+ *     the engine would send `ESC [ 27 ; 2 ; 13 ~`, which no shell asked for. Esc and Backspace are
+ *     left alone, and so is every printable key: a phone keyboard has its own ⇧ for letters, and
+ *     a bar symbol is the character it shows. A one-shot ⇧ is still SPENT by such a key, as a
+ *     one-shot Ctrl is by a key it cannot apply to: a latch left armed surprises the key after.
+ *     Measured against the real engine in `KeyBar.test.tsx`, exactly as Ctrl and Alt are.
+ *   - **Tab is back on every set by default**, and the Claude set's dedicated ⇧Tab key became Tab
+ *     plus ⇧. A swipe up on Tab is still Shift+Tab in one gesture (the ⇧ in its corner).
+ *   - **The middle is the person's** (`key-bar-layout.ts`, Settings ▸ Terminal on this phone ▸
+ *     Key bar keys): per set, in their order, from {@link KEY_BAR_CATALOG}. The host passes it as
+ *     {@link KeyBarProps.middleKeys}; the default is {@link KEY_BAR_MIDDLE_KEYS}. The ends are not
+ *     part of it: Esc and Ctrl, the arrows and Enter stay where device rounds 1 to 3 put them.
+ *
+ * Isolated renderers (a plugin's terminal in a frame) are told about Ctrl and Alt only
+ * ({@link InputModifiers}), which is the plugin SDK's `modifiers` action as it stands. The bar's
+ * own keys carry ⇧ to them like any other modifier, through `dispatchKey`; their soft keyboard
+ * spends it without applying it.
  */
 
 import {
@@ -416,11 +444,21 @@ export function dispatchPaste(target: HTMLElement | null, text: string): boolean
     return true;
 }
 
-/** The two modifiers that latch. */
-export type StickyModifier = 'ctrl' | 'alt';
+/** The three modifiers that latch (⇧ since the customisable bar, 2026-12-05). */
+export type StickyModifier = 'ctrl' | 'alt' | 'shift';
 
 /** Which modifiers are armed for the next key. */
 export interface StickyModifiers {
+    readonly ctrl: boolean;
+    readonly alt: boolean;
+    readonly shift: boolean;
+}
+
+/**
+ * What an ISOLATED renderer is told is armed: Ctrl and Alt, the plugin SDK's `modifiers` action as
+ * it stands (`plugin-sdk/terminal.d.ts`). See the header for what that means for ⇧.
+ */
+export interface InputModifiers {
     readonly ctrl: boolean;
     readonly alt: boolean;
 }
@@ -431,22 +469,69 @@ export interface StickyModifiers {
  */
 export type ModifierLatch = 'off' | 'once' | 'locked';
 
-/** Both latches. {@link armedModifiers} is the boolean view everything downstream takes. */
+/** All three latches. {@link armedModifiers} is the boolean view everything downstream takes. */
 export interface ModifierLatches {
     readonly ctrl: ModifierLatch;
     readonly alt: ModifierLatch;
+    readonly shift: ModifierLatch;
 }
 
-const NO_LATCH: ModifierLatches = { ctrl: 'off', alt: 'off' };
+const NO_LATCH: ModifierLatches = { ctrl: 'off', alt: 'off', shift: 'off' };
 
 /** Which modifiers apply to the next key, whichever way they were armed. */
 export function armedModifiers(latches: ModifierLatches): StickyModifiers {
+    return { ctrl: latches.ctrl !== 'off', alt: latches.alt !== 'off', shift: latches.shift !== 'off' };
+}
+
+/** The part of {@link armedModifiers} an isolated renderer is told about (see {@link InputModifiers}). */
+export function inputModifiers(latches: ModifierLatches): InputModifiers {
     return { ctrl: latches.ctrl !== 'off', alt: latches.alt !== 'off' };
 }
 
 /** What is left after a key spends the latches: a lock survives, a one-shot does not. */
 export function spentLatches(latches: ModifierLatches): ModifierLatches {
-    return { ctrl: latches.ctrl === 'locked' ? 'locked' : 'off', alt: latches.alt === 'locked' ? 'locked' : 'off' };
+    const keep = (latch: ModifierLatch): ModifierLatch => (latch === 'locked' ? 'locked' : 'off');
+    return { ctrl: keep(latches.ctrl), alt: keep(latches.alt), shift: keep(latches.shift) };
+}
+
+/** Whether any latch is armed at all, one-shot or locked. */
+function anyLatched(latches: ModifierLatches): boolean {
+    return latches.ctrl !== 'off' || latches.alt !== 'off' || latches.shift !== 'off';
+}
+
+/**
+ * The keys a latched ⇧ is applied to: the named keys whose shifted form is a different key
+ * (measured in `KeyBar.test.tsx` against the real engine). Tab is back-tab; the arrows, Home and
+ * End take `1;2`; PgUp, PgDn, Insert and Delete take `;2~`; F1 to F12 the same. Enter is not here:
+ * see {@link shiftApplies}.
+ */
+export const SHIFTED_NAMED_KEYS: ReadonlySet<string> = new Set([
+    'Tab',
+    'ArrowUp',
+    'ArrowDown',
+    'ArrowLeft',
+    'ArrowRight',
+    'Home',
+    'End',
+    'PageUp',
+    'PageDown',
+    'Insert',
+    'Delete',
+    ...Array.from({ length: 12 }, (_, index) => `F${String(index + 1)}`)
+]);
+
+/**
+ * Whether a latched ⇧ applies to a key whose `KeyboardEvent.key` is `key`.
+ *
+ * The keys in {@link SHIFTED_NAMED_KEYS}, and Enter only while the pane's application has
+ * negotiated the kitty keyboard protocol (`kitty`), where Shift+Enter is `ESC [ 13 ; 2 u`, a key an
+ * agent can bind (a newline that does not submit). Without the protocol the engine encodes
+ * Shift+Enter as xterm's `ESC [ 27 ; 2 ; 13 ~`, which nothing on the other end asked for, so Enter
+ * stays Enter. Esc, Backspace and every printable key are never shifted by the latch.
+ */
+export function shiftApplies(key: string, kitty: boolean): boolean {
+    if (key === 'Enter') return kitty;
+    return SHIFTED_NAMED_KEYS.has(key);
 }
 
 /**
@@ -600,6 +685,18 @@ const KEY = {
         modifier: 'alt',
         width: 'modifier'
     },
+    /*
+     * ⇧ (2026-12-05): a modifier like Ctrl and Alt, drawn as the glyph at a one-glyph key's floor
+     * rather than at a modifier's width, because it shares the first screen with Tab and every
+     * pixel there is a pixel of the next key. `shiftApplies` says which keys it reaches.
+     */
+    shift: {
+        id: 'shift',
+        label: '⇧',
+        name: 'Shift',
+        title: 'Shift, applied to the next key: Tab, the arrows, Home, End, PgUp, PgDn. Double tap to lock it',
+        modifier: 'shift'
+    },
     left: {
         id: 'left',
         label: '←',
@@ -658,6 +755,11 @@ const KEY = {
         up: SHIFT_TAB,
         corner: true
     },
+    /*
+     * The dedicated ⇧Tab key the Claude set led with until 2026-12-05, when it became Tab plus ⇧
+     * (the owner's "shift tab should be a modifier + tab"). Kept in the catalog, so a person who
+     * wants the one-tap key back can add it.
+     */
     'shift-tab': {
         id: 'shift-tab',
         label: '⇧Tab',
@@ -677,6 +779,31 @@ const KEY = {
     backtick: character('backtick', '`', 'Backtick', 'Backquote', false, symbol('"', 'Double quote', 'Quote', true)),
     at: character('at', '@', 'At sign', 'Digit2', true, symbol('#', 'Hash', 'Digit3', true)),
     bang: character('bang', '!', 'Exclamation mark', 'Digit1', true, symbol('?', 'Question mark', 'Slash', true)),
+    /*
+     * The customisable bar's symbols (2026-12-05): every one a printable on the US layout, so each
+     * is the event its physical key raises (`characterKey` names the same code and Shift). No
+     * corner alternates: a person who wants both halves of a pair adds both.
+     */
+    underscore: character('underscore', '_', 'Underscore', 'Minus', true),
+    colon: character('colon', ':', 'Colon', 'Semicolon', true),
+    semicolon: character('semicolon', ';', 'Semicolon', 'Semicolon', false),
+    quote: character('quote', "'", 'Single quote', 'Quote', false),
+    'double-quote': character('double-quote', '"', 'Double quote', 'Quote', true),
+    less: character('less', '<', 'Less than', 'Comma', true),
+    greater: character('greater', '>', 'Greater than', 'Period', true),
+    'bracket-left': character('bracket-left', '[', 'Left bracket', 'BracketLeft', false),
+    'bracket-right': character('bracket-right', ']', 'Right bracket', 'BracketRight', false),
+    'brace-left': character('brace-left', '{', 'Left brace', 'BracketLeft', true),
+    'brace-right': character('brace-right', '}', 'Right brace', 'BracketRight', true),
+    dollar: character('dollar', '$', 'Dollar sign', 'Digit4', true),
+    ampersand: character('ampersand', '&', 'Ampersand', 'Digit7', true),
+    asterisk: character('asterisk', '*', 'Asterisk', 'Digit8', true),
+    hash: character('hash', '#', 'Hash', 'Digit3', true),
+    backslash: character('backslash', '\\', 'Backslash', 'Backslash', false),
+    equals: character('equals', '=', 'Equals sign', 'Equal', false),
+    percent: character('percent', '%', 'Percent sign', 'Digit5', true),
+    caret: character('caret', '^', 'Caret', 'Digit6', true),
+    question: character('question', '?', 'Question mark', 'Slash', true),
     'ctrl-c': control('c', 'interrupt'),
     'ctrl-d': control('d', 'end of input'),
     'ctrl-g': control('g', 'open the prompt in an editor (Codex)'),
@@ -733,12 +860,33 @@ export const KEY_BAR_LEFT_KEYS: readonly KeyBarKey[] = [KEY.esc, KEY.ctrl];
 export const KEY_BAR_RIGHT_KEYS: readonly KeyBarKey[] = [KEY.left, KEY.down, KEY.up, KEY.right, KEY.enter];
 
 /**
- * The scrolling middle, per set (DESIGN.md §4.1, as the B3 brief lists it). Paste is in every set
- * and the keyboard toggle ends every set. Alt is in the shell's; an agent's is in the Ctrl panel.
+ * The scrolling middle, per set, BY DEFAULT (DESIGN.md §4.1 as the B3 brief listed it, then the
+ * customisable bar, 2026-12-05). A person can reorder, remove and add keys per set on their phone
+ * (`key-bar-layout.ts`); these are what a phone that never did shows, and what Reset goes back to.
+ *
+ * The first screen is the rule. In raw mode at 393 pt the middle is 112 px (see
+ * {@link KEY_CAP_WIDTH_PX}): Tab (39 px with the ⇧ in its corner) and two one-glyph keys at the
+ * 34 px floor, about 2.9 keys. So every set opens on keys a phone keyboard cannot send at all, and
+ * the symbols a keyboard has on its second page come after them:
+ *
+ *   - **Tab first in every set**, the owner's "add back tab", in the same place whichever pane
+ *     is shown. A swipe up on it is Shift+Tab.
+ *   - **Claude Code: Tab, ⇧, ⌃C.** The old first key, ⇧Tab (the permission-mode cycle), is now ⇧
+ *     then Tab, or one swipe up on Tab; ⌃C keeps its place on the first screen. Then `/`, `@`,
+ *     ⌃J, ⌃O, ⌃R, `!`, PgUp, PgDn as before.
+ *   - **Codex: Tab, ⌃C, `/`.** ⇧ is left to the catalog here rather than pushing ⌃C to the
+ *     first screen's faded edge: Codex's keys are its ⌃ combos. The rest is the set it was.
+ *   - **Shell: Tab, ⇧, Alt.** Tab and its modifier together (zsh's and fish's reverse completion
+ *     is Shift+Tab; ⇧ with an arrow, Home or End is a selection in an editor), then Alt, then the
+ *     symbols and the control keys as before.
+ *
+ * Paste and then the keyboard toggle end every set. Alt is in the shell's; an agent's is in the
+ * Ctrl panel.
  */
 export const KEY_BAR_MIDDLE_KEYS: Readonly<Record<KeyBarSet, readonly KeyBarKey[]>> = {
     claude: [
-        KEY['shift-tab'],
+        KEY.tab,
+        KEY.shift,
         KEY['ctrl-c'],
         KEY.slash,
         KEY.at,
@@ -751,9 +899,10 @@ export const KEY_BAR_MIDDLE_KEYS: Readonly<Record<KeyBarSet, readonly KeyBarKey[
         KEY.paste,
         KEYBOARD_TOGGLE_KEY
     ],
-    codex: [KEY['ctrl-c'], KEY.slash, KEY.at, KEY['ctrl-j'], KEY['ctrl-g'], KEY['ctrl-o'], KEY['ctrl-r'], KEY.paste, KEYBOARD_TOGGLE_KEY],
+    codex: [KEY.tab, KEY['ctrl-c'], KEY.slash, KEY.at, KEY['ctrl-j'], KEY['ctrl-g'], KEY['ctrl-o'], KEY['ctrl-r'], KEY.paste, KEYBOARD_TOGGLE_KEY],
     shell: [
         KEY.tab,
+        KEY.shift,
         KEY.alt,
         KEY.pipe,
         KEY.slash,
@@ -773,9 +922,13 @@ export const KEY_BAR_MIDDLE_KEYS: Readonly<Record<KeyBarSet, readonly KeyBarKey[
     ]
 };
 
-/** Every key on the bar for a set, left to right. */
-export function keyBarKeys(set: KeyBarSet): readonly KeyBarKey[] {
-    return [...KEY_BAR_LEFT_KEYS, ...KEY_BAR_MIDDLE_KEYS[set], ...KEY_BAR_RIGHT_KEYS];
+/** The sets in the order Settings shows them, with the names it shows. */
+export const KEY_BAR_SETS: readonly KeyBarSet[] = ['claude', 'codex', 'shell'];
+export const KEY_BAR_SET_LABEL: Readonly<Record<KeyBarSet, string>> = { claude: 'Claude Code', codex: 'Codex', shell: 'Shell' };
+
+/** Every key on the bar for a set, left to right: the fixed ends around `middle` (the set's default). */
+export function keyBarKeys(set: KeyBarSet, middle: readonly KeyBarKey[] = KEY_BAR_MIDDLE_KEYS[set]): readonly KeyBarKey[] {
+    return [...KEY_BAR_LEFT_KEYS, ...middle, ...KEY_BAR_RIGHT_KEYS];
 }
 
 /** The shell set's bar, left to right: the bar a pane with no agent shows, and the default. */
@@ -805,6 +958,109 @@ export const KEY_PANEL_FUNCTION_KEYS: readonly KeyBarKey[] = Array.from({ length
 
 /** Alt and Paste: Alt for the agent sets, whose middles have no room for it, and Paste for every set. */
 export const KEY_PANEL_EXTRA_KEYS: readonly KeyBarKey[] = [KEY.alt, KEY.paste];
+
+// ── the catalog: every key a middle can hold (the customisable bar, 2026-12-05) ──────
+
+/** One heading of the catalog, as Settings' palette groups it. */
+export interface KeyBarCatalogGroup {
+    readonly id: string;
+    readonly label: string;
+    readonly keys: readonly KeyBarKey[];
+}
+
+const PANEL_CONTROL = new Map(KEY_PANEL_CONTROL_KEYS.map((key) => [key.id, key]));
+
+function panelControl(id: string): KeyBarKey {
+    const key = PANEL_CONTROL.get(id);
+    if (key === undefined) throw new Error(`no panel key ${id}`);
+    return key;
+}
+
+/**
+ * Every key the bar knows that is not one of the fixed ends, grouped as the palette shows them.
+ *
+ * The ends are deliberately absent: Esc and Ctrl, the arrows and Enter are always on the bar, so a
+ * stored layout that names one names a key it cannot place, and `key-bar-layout.ts` drops it like
+ * any other unknown id. The Ctrl panel's slash commands are absent too: they are typed words, and
+ * which ones exist depends on the agent.
+ */
+export const KEY_BAR_CATALOG_GROUPS: readonly KeyBarCatalogGroup[] = [
+    { id: 'keys', label: 'Keys and modifiers', keys: [KEY.tab, KEY.shift, KEY.alt, KEY['shift-tab']] },
+    {
+        id: 'control',
+        label: 'Control',
+        keys: [
+            KEY['ctrl-c'],
+            KEY['ctrl-d'],
+            KEY['ctrl-z'],
+            KEY['ctrl-l'],
+            KEY['ctrl-r'],
+            panelControl('ctrl-a'),
+            panelControl('ctrl-e'),
+            panelControl('ctrl-k'),
+            panelControl('ctrl-u'),
+            panelControl('ctrl-w'),
+            KEY['ctrl-j'],
+            KEY['ctrl-o'],
+            KEY['ctrl-g']
+        ]
+    },
+    {
+        id: 'symbols',
+        label: 'Symbols',
+        keys: [
+            KEY.slash,
+            KEY.pipe,
+            KEY.tilde,
+            KEY.backtick,
+            KEY.minus,
+            KEY.underscore,
+            KEY.colon,
+            KEY.semicolon,
+            KEY.quote,
+            KEY['double-quote'],
+            KEY.less,
+            KEY.greater,
+            KEY['bracket-left'],
+            KEY['bracket-right'],
+            KEY['brace-left'],
+            KEY['brace-right'],
+            KEY.dollar,
+            KEY.ampersand,
+            KEY.asterisk,
+            KEY.at,
+            KEY.hash,
+            KEY.backslash,
+            KEY.bang,
+            KEY.question,
+            KEY.equals,
+            KEY.percent,
+            KEY.caret
+        ]
+    },
+    { id: 'moving', label: 'Moving', keys: [KEY.home, KEY.end, KEY.pgup, KEY.pgdn] },
+    { id: 'function', label: 'Function keys', keys: KEY_PANEL_FUNCTION_KEYS },
+    { id: 'actions', label: 'Actions', keys: [KEY.paste, KEYBOARD_TOGGLE_KEY] }
+];
+
+/** The catalog by id: the one place a stored layout's ids are resolved. */
+export const KEY_BAR_CATALOG: ReadonlyMap<string, KeyBarKey> = new Map(KEY_BAR_CATALOG_GROUPS.flatMap((group) => group.keys.map((key) => [key.id, key] as const)));
+
+/**
+ * A middle from a list of ids, as a stored layout names it: in order, each id at most once, and an
+ * id the catalog does not know (a key a later version removed, a fixed end, a typo) dropped.
+ */
+export function keyBarMiddleFromIds(ids: readonly string[]): readonly KeyBarKey[] {
+    const seen = new Set<string>();
+    const keys: KeyBarKey[] = [];
+    for (const id of ids) {
+        const key = KEY_BAR_CATALOG.get(id);
+        if (key === undefined || seen.has(id)) continue;
+        seen.add(id);
+        keys.push(key);
+    }
+    return keys;
+}
 
 /**
  * An agent pane's common slash commands (B3 brief). Typed, never submitted: see {@link KeyBarKey.text}.
@@ -839,6 +1095,18 @@ export interface KeyBarProps {
      */
     readonly keySet?: KeyBarSet | undefined;
     /**
+     * The customisable bar (2026-12-05): the middle to show for `keySet`, as this phone's person
+     * arranged it (`key-bar-layout.ts`). Omitted is the set's default, {@link KEY_BAR_MIDDLE_KEYS}.
+     * The fixed ends are never part of it.
+     */
+    readonly middleKeys?: readonly KeyBarKey[] | undefined;
+    /**
+     * Whether the target pane's application has negotiated the kitty keyboard protocol, read at
+     * the moment a key goes: it is what decides whether a latched ⇧ reaches Enter
+     * ({@link shiftApplies}). Omitted is no.
+     */
+    readonly kittyKeyboardActive?: (() => boolean) | undefined;
+    /**
      * Raise a key at the engine the way a physical one arrives. Returns false when there was
      * nowhere to send it (an engine that is gone or not yet open), which is how a tap on a dead
      * pane stays a no-op instead of a thrown error.
@@ -853,8 +1121,8 @@ export interface KeyBarProps {
      * unbind from the old root and bind to the new one.
      */
     readonly captureRoot: RefObject<HTMLElement | null>;
-    /** Isolated renderers apply these modifiers inside their own keyboard event path. */
-    readonly setInputModifiers?: ((modifiers: StickyModifiers) => void) | undefined;
+    /** Isolated renderers apply these modifiers inside their own keyboard event path (Ctrl and Alt). */
+    readonly setInputModifiers?: ((modifiers: InputModifiers) => void) | undefined;
     /** Drop the caret inside the pane, which is what dismisses the software keyboard. */
     readonly hideKeyboard: () => void;
     /**
@@ -1063,12 +1331,18 @@ export function characterKey(character: string): CharacterKey | null {
  */
 export const CONSUMED_INPUT_WINDOW_MS = 100;
 
-/** `init` plus whatever is latched. A key's own modifier (`|`'s Shift) is never taken away. */
-export function withSticky(init: TerminalKeyInit, sticky: StickyModifiers): TerminalKeyInit {
+/**
+ * `init` plus whatever is latched. A key's own modifier (`|`'s Shift) is never taken away. A
+ * latched ⇧ is added only where {@link shiftApplies} says it means something; `kitty` is whether
+ * the pane's application negotiated the kitty protocol (Enter's case).
+ */
+export function withSticky(init: TerminalKeyInit, sticky: StickyModifiers, kitty = false): TerminalKeyInit {
+    const shift = sticky.shift && shiftApplies(init.key, kitty);
     return {
         ...init,
         ctrlKey: sticky.ctrl || init.ctrlKey === true,
-        altKey: sticky.alt || init.altKey === true
+        altKey: sticky.alt || init.altKey === true,
+        ...(shift ? { shiftKey: true } : {})
     };
 }
 
@@ -1159,9 +1433,82 @@ function capStyle(key: KeyBarKey, state: { readonly down: boolean; readonly latc
     };
 }
 
+/**
+ * One drawn key: the cap, its label, the alternate in its corner and a lock's underline. The bar's
+ * buttons draw it, and so does the preview in Settings (`KeyBarPreview.tsx`), so a key looks the
+ * same in both places. Decorative: the button around it (or the preview's own label) carries the
+ * name.
+ */
+export function KeyCap(props: {
+    readonly keyDef: KeyBarKey;
+    readonly label?: string | undefined;
+    readonly down?: boolean | undefined;
+    readonly latch?: ModifierLatch | undefined;
+}): ReactElement {
+    const key = props.keyDef;
+    const latch = props.latch ?? 'off';
+    return (
+        <span aria-hidden className="relative flex items-center justify-center whitespace-nowrap" style={capStyle(key, { down: props.down === true, latch })}>
+            {props.label ?? key.label}
+            {key.corner === true && key.up !== undefined ? (
+                <span
+                    className="absolute"
+                    style={{
+                        top: 3,
+                        right: 4,
+                        fontSize: 9,
+                        fontWeight: 500,
+                        lineHeight: 1,
+                        color: latch === 'locked' ? tokens.windowBackground : tokens.textSecondary
+                    }}
+                >
+                    {key.up.label}
+                </span>
+            ) : null}
+            {latch === 'locked' ? (
+                // Filled AND underlined: a lock must not read as a one-shot that happens to
+                // be lit, and a fill alone is a colour, which is not enough on its own.
+                <span className="absolute" style={{ left: 12, right: 12, bottom: 5, height: 2, borderRadius: 1, backgroundColor: tokens.windowBackground }} />
+            ) : null}
+        </span>
+    );
+}
+
+/**
+ * Raw mode's Done, drawn: a check at Enter's width (device round 3). Round 1's word was a 50 px
+ * key, which at 393 pt left Claude Code's middle ONE key (see `KEY_CAP_WIDTH_PX`); a check is the
+ * platforms' own compact Done and cannot be read as Enter (⏎) or as Hide, the keyboard toggle that
+ * stays raw. The accent wash, stronger than Enter's, is unchanged: it is the one key that leaves
+ * the bar.
+ */
+export function DoneCap(): ReactElement {
+    return (
+        <span
+            aria-hidden
+            data-done-glyph=""
+            className="flex items-center justify-center"
+            style={{
+                height: KEY_CAP_HEIGHT_PX,
+                minWidth: KEY_CAP_WIDTH_PX.enter,
+                padding: 0,
+                borderRadius: 9,
+                background: `color-mix(in srgb, ${tokens.accent} 42%, ${tokens.headerBackground})`,
+                border: `1px solid color-mix(in srgb, ${tokens.accent} 70%, ${tokens.headerBackground})`,
+                color: tokens.textPrimary
+            }}
+        >
+            <svg width={18} height={18} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2.6} strokeLinecap="round" strokeLinejoin="round">
+                <path d="M5 12.5l4.5 4.5L19 7" />
+            </svg>
+        </span>
+    );
+}
+
 export function KeyBar({
     paneID,
     keySet,
+    middleKeys: customMiddle,
+    kittyKeyboardActive,
     sendKey,
     captureRoot,
     setInputModifiers,
@@ -1178,7 +1525,14 @@ export function KeyBar({
     const set: KeyBarSet = keySet ?? 'shell';
     // Device round 1: compose mode drops the keyboard toggle (⌨ is the way into raw typing).
     const withToggle = keyboardToggle !== false;
-    const middleKeys = withToggle ? KEY_BAR_MIDDLE_KEYS[set] : KEY_BAR_MIDDLE_KEYS[set].filter((key) => key.action !== 'toggleKeyboard');
+    const setMiddle = customMiddle ?? KEY_BAR_MIDDLE_KEYS[set];
+    const middleKeys = withToggle ? setMiddle : setMiddle.filter((key) => key.action !== 'toggleKeyboard');
+    /** What the middle holds, as one value: a change of it re-measures the edge fades. */
+    const middleSignature = middleKeys.map((key) => key.id).join(' ');
+    /** Read at the moment a key goes, never closed over: the protocol can be negotiated mid-hold. */
+    const kittyRef = useRef(kittyKeyboardActive);
+    kittyRef.current = kittyKeyboardActive;
+    const kitty = useCallback((): boolean => kittyRef.current?.() === true, []);
     const [latches, setLatches] = useState<ModifierLatches>(NO_LATCH);
     /**
      * The ref is the AUTHORITY and the state is only for painting. The interceptor below clears
@@ -1223,12 +1577,12 @@ export function KeyBar({
         setLatches(next);
         // Every time, unchanged or not: an isolated renderer spends its own copy of a modifier on
         // the key it applies it to, and a LOCKED one has to be handed back to it after that.
-        modifiersRef.current?.(armedModifiers(next));
+        modifiersRef.current?.(inputModifiers(next));
     }, []);
     /** A key went through: one-shot modifiers are spent, locked ones stay (B3). */
     const spendLatch = useCallback((): void => {
         const current = stickyRef.current;
-        if (current.ctrl === 'off' && current.alt === 'off') return;
+        if (!anyLatched(current)) return;
         setLatch(spentLatches(current));
     }, [setLatch]);
     useEffect(() => {
@@ -1237,8 +1591,8 @@ export function KeyBar({
         // lock on THAT pane's keys.
         stickyRef.current = NO_LATCH;
         setLatches(NO_LATCH);
-        setInputModifiers?.(armedModifiers(NO_LATCH));
-        return () => { setInputModifiers?.(armedModifiers(NO_LATCH)); };
+        setInputModifiers?.(inputModifiers(NO_LATCH));
+        return () => { setInputModifiers?.(inputModifiers(NO_LATCH)); };
     }, [captureRoot, setInputModifiers]);
     useEffect(() => {
         const root = captureRoot.current;
@@ -1329,7 +1683,10 @@ export function KeyBar({
             // raise has to know an Enter already went past, whoever ends up handling it.
             if (event.key === 'Enter') enterSeenRef.current = Date.now();
             const latch = armedModifiers(stickyRef.current);
+            /** Ctrl or Alt: the latches that apply to every key, printable or not. */
             const latched = latch.ctrl || latch.alt;
+            /** ⇧, where it means something for THIS key (see `shiftApplies`). */
+            const shifted = latch.shift && shiftApplies(event.key, kitty());
             // A modifier held on a hardware keyboard is not the key the latch is waiting for.
             if (MODIFIER_KEYS.has(event.key)) return;
             // Mid-composition the key belongs to the IME, which owns its own commit; taking it
@@ -1341,8 +1698,12 @@ export function KeyBar({
 
             // A key the engine can already map. Only a latched modifier is a reason to touch it.
             if (event.code !== '') {
-                if (!latched) return;
-                reraise(event, event.key, event.code, event.shiftKey, latch);
+                if (latched || shifted) {
+                    reraise(event, event.key, event.code, event.shiftKey || shifted, latch);
+                    return;
+                }
+                // A one-shot ⇧ this key cannot use is spent by it all the same (see the header).
+                if (latch.shift) spendLatch();
                 return;
             }
 
@@ -1350,7 +1711,7 @@ export function KeyBar({
             if (NAMED_KEYS_WITHOUT_CODE.has(event.key)) {
                 // Named keys are rescued whether or not anything is latched: with an empty `code`
                 // the engine drops them outright, which is why Enter never reached the PTY.
-                reraise(event, event.key, event.key, event.shiftKey, latch);
+                reraise(event, event.key, event.key, event.shiftKey || shifted, latch);
                 return;
             }
             const character = event.key.length === 1 ? characterKey(event.key) : null;
@@ -1362,11 +1723,11 @@ export function KeyBar({
             // fallback (`input-handler.ts:391-411`), which rescues exactly that case; a one-shot
             // latch that cannot be applied is released rather than left armed to surprise the next
             // key. A lock stays: the person asked for it until they tap it off.
-            if (latched) spendLatch();
+            if (latched || latch.shift) spendLatch();
         };
         root.addEventListener('keydown', onKeyDown, true);
         return () => root.removeEventListener('keydown', onKeyDown, true);
-    }, [captureRoot, raise, spendLatch]);
+    }, [captureRoot, kitty, raise, spendLatch]);
 
     /**
      * …and the OTHER half of a keystroke, which a cancelled keydown does not always take with it.
@@ -1428,7 +1789,13 @@ export function KeyBar({
                 }
                 const latch = armedModifiers(stickyRef.current);
                 spendLatch();
-                raise({ key: 'Enter', code: 'Enter', ctrlKey: latch.ctrl, altKey: latch.alt });
+                raise({
+                    key: 'Enter',
+                    code: 'Enter',
+                    ctrlKey: latch.ctrl,
+                    altKey: latch.alt,
+                    ...(latch.shift && shiftApplies('Enter', kitty()) ? { shiftKey: true } : {})
+                });
                 return;
             }
 
@@ -1436,8 +1803,14 @@ export function KeyBar({
             //    whole of "Ctrl then c": the keydown that preceded it was keyCode 229 with an
             //    empty `code` and `key` `'Unidentified'`, and the letter is here.
             const latch = armedModifiers(stickyRef.current);
-            if (!latch.ctrl && !latch.alt) return;
             if (input.inputType !== 'insertText') return;
+            if (!latch.ctrl && !latch.alt) {
+                // ⇧ alone: the soft keyboard's own case is the letter's (it has a ⇧ of its own),
+                // so the text goes in as typed and a one-shot ⇧ is spent on it, as a hardware
+                // key with a code spends it above.
+                if (latch.shift) spendLatch();
+                return;
+            }
             // A suggestion strip inserting a whole word, or a glyph no US key produces: there is
             // no single key to put a modifier on, so the latch is released and the text is left
             // to the engine, which inserts it itself.
@@ -1464,7 +1837,7 @@ export function KeyBar({
         };
         root.addEventListener('beforeinput', onBeforeInput, true);
         return () => root.removeEventListener('beforeinput', onBeforeInput, true);
-    }, [captureRoot, raise, spendLatch]);
+    }, [captureRoot, kitty, raise, spendLatch]);
 
     // ── C4: paste ───────────────────────────────────────────────────────────────────
 
@@ -1655,9 +2028,9 @@ export function KeyBar({
         (init: TerminalKeyInit): void => {
             const latch = armedModifiers(stickyRef.current);
             spendLatch();
-            raise(withSticky(init, latch));
+            raise(withSticky(init, latch, kitty()));
         },
-        [raise, spendLatch]
+        [kitty, raise, spendLatch]
     );
 
     /**
@@ -1914,7 +2287,7 @@ export function KeyBar({
                             tick();
                         }
                         gesture.fired = true;
-                        raise(withSticky(init, gesture.latch));
+                        raise(withSticky(init, gesture.latch, kitty()));
                         repeat(count + 1);
                     });
                 };
@@ -1935,7 +2308,7 @@ export function KeyBar({
                 });
             }
         },
-        [dropGesture, openPanel, raise, sendWithLatch, spendLatch, tick]
+        [dropGesture, kitty, openPanel, raise, sendWithLatch, spendLatch, tick]
     );
 
     const moveKey = useCallback((event: ReactPointerEvent<HTMLElement>): void => {
@@ -2006,14 +2379,15 @@ export function KeyBar({
         const right = middle.scrollLeft + middle.clientWidth < middle.scrollWidth - 1;
         setFade((previous) => (previous.left === left && previous.right === right ? previous : { left, right }));
     }, []);
-    // A new set starts at its first key: the keys a set leads with are the ones it is for.
+    // A new set starts at its first key: the keys a set leads with are the ones it is for. So does
+    // a set the person has just rearranged in Settings.
     useLayoutEffect(() => {
         const middle = middleRef.current;
         if (middle !== null) middle.scrollLeft = 0;
-    }, [set]);
+    }, [set, middleSignature]);
     useLayoutEffect(() => {
         measureFade();
-    }, [set, keyboardShown, withToggle, measureFade]);
+    }, [set, middleSignature, keyboardShown, withToggle, measureFade]);
     useEffect(() => {
         const win = (globalThis as { window?: Window }).window;
         win?.addEventListener('resize', measureFade);
@@ -2086,32 +2460,7 @@ export function KeyBar({
                     touchAction: zone === 'middle' ? 'pan-x' : 'none'
                 }}
             >
-                <span aria-hidden className="relative flex items-center justify-center whitespace-nowrap" style={capStyle(key, { down, latch })}>
-                    {label}
-                    {key.corner === true && key.up !== undefined ? (
-                        <span
-                            className="absolute"
-                            style={{
-                                top: 3,
-                                right: 4,
-                                fontSize: 9,
-                                fontWeight: 500,
-                                lineHeight: 1,
-                                color: latch === 'locked' ? tokens.windowBackground : tokens.textSecondary
-                            }}
-                        >
-                            {key.up.label}
-                        </span>
-                    ) : null}
-                    {latch === 'locked' ? (
-                        // Filled AND underlined: a lock must not read as a one-shot that happens to
-                        // be lit, and a fill alone is a colour, which is not enough on its own.
-                        <span
-                            className="absolute"
-                            style={{ left: 12, right: 12, bottom: 5, height: 2, borderRadius: 1, backgroundColor: tokens.windowBackground }}
-                        />
-                    ) : null}
-                </span>
+                <KeyCap keyDef={key} label={label} down={down} latch={latch} />
             </button>
         );
     };
@@ -2436,32 +2785,7 @@ export function KeyBar({
                             className="relative flex h-full shrink-0 items-center justify-center"
                             style={{ padding: 0, border: 0, background: 'transparent', touchAction: 'none' }}
                         >
-                            {/*
-                             * A check, drawn at Enter's width (device round 3). Round 1's word was
-                             * a 50 px key, which at 393 pt left Claude Code's middle ONE key (see
-                             * `KEY_CAP_WIDTH_PX`); a check is the platforms' own compact Done and
-                             * cannot be read as Enter (⏎) or as Hide, the keyboard toggle that
-                             * stays raw. The accent wash, stronger than Enter's, is unchanged: it
-                             * is the one key that leaves the bar.
-                             */}
-                            <span
-                                aria-hidden
-                                data-done-glyph=""
-                                className="flex items-center justify-center"
-                                style={{
-                                    height: KEY_CAP_HEIGHT_PX,
-                                    minWidth: KEY_CAP_WIDTH_PX.enter,
-                                    padding: 0,
-                                    borderRadius: 9,
-                                    background: `color-mix(in srgb, ${tokens.accent} 42%, ${tokens.headerBackground})`,
-                                    border: `1px solid color-mix(in srgb, ${tokens.accent} 70%, ${tokens.headerBackground})`,
-                                    color: tokens.textPrimary
-                                }}
-                            >
-                                <svg width={18} height={18} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2.6} strokeLinecap="round" strokeLinejoin="round">
-                                    <path d="M5 12.5l4.5 4.5L19 7" />
-                                </svg>
-                            </span>
+                            <DoneCap />
                         </button>
                     )}
                 </div>

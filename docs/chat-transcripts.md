@@ -85,6 +85,8 @@ What §2.1 named without spelling out, or the phone's chat parts asked for, is m
 | `ToolItem.url` | the URL a fetch reads | the pending card shows "the URL for a fetch" (§5.4) |
 | `ToolItem.questions` | `ChatQuestion[]`: question, header, options, multiSelect, answer | the pending card shows the questions and options (§5.4) |
 | `ToolItem.facts` | `{ tests?, matches?, files? }` | the meta on the right of a row ("4 passed", "7 matches") |
+| `TurnEndItem.commandFiles` | `CommandFileRef[]`: a `FileRef` with `change?` (`create`, `delete`) and `added?`, `removed?` | files only a shell command changed, kept apart from `filesChanged` (edit tools only); [below](#files-a-command-changed) |
+| `TurnEndItem.commandFilesMore` | a count | files the commands changed past what `commandFiles` names |
 | `ChatWindow` | `{ items, older, newer, pending }` | §2.1's window paragraph |
 | `TranscriptWindow` | `ChatWindow` plus `agent`, `title` | §3.2's `transcript-window` reply |
 | `ChatCursor` / `Cursor` | an opaque string | §2.6 |
@@ -144,6 +146,38 @@ A pending Edit or Write already carries the change it asks permission for, from
 `old_string` and `new_string` or the content, so the pending card can show it (§5.4); the
 result's `structuredPatch` replaces it.
 
+### Files a command changed
+
+A turn's end says which files it changed in two lists, by where the change came from:
+
+- `filesChanged`: files an edit tool changed (Edit, Write, MultiEdit, NotebookEdit; Codex's
+  patches and file changes). Each has a tool item with its diff, so the phone can count its lines.
+- `commandFiles`: files only a shell command was seen to change. Claude Code 2.1.x records them
+  on a Bash result as `bashEditDiff` (a `git checkout`, a `git merge`, a formatter).
+
+A file in both counts as edited: an edit after the command takes the file over, and a command
+after an edit leaves it where it is. Before this split, a `git merge` put about 60 files into
+`filesChanged` with no tool item to count them, and the phone drew 60 chips saying "+0".
+
+As surveyed (structure only, 28,702 results with a `bashEditDiff`):
+
+- `changedFiles` names up to 200 absolute paths, every created and deleted one among them.
+- `createdFiles` and `deletedFiles` (newer releases) say which those are.
+- `files` carries the hunks of the first five, `{filePath, hunks, created?, deleted?}`. Every hunk
+  surveyed held all the lines its header counts.
+- `files.length + moreFiles` is how many changed in all. It is more than `changedFiles` names only
+  past the 200.
+- `shared`, `screened`, `unavailable` and `skipped` say nothing about which files changed.
+- No error result carried one.
+
+So a command file has `added` and `removed` only when every command of the turn that changed it
+carried its hunks. A file past the first five has none, and the phone draws no count for it, never
+"+0". A turn names at most `TRANSCRIPT_LIMITS.commandFiles` (200). `commandFilesMore` counts the
+rest, and the files a command did not name. Both fields are left off when empty, so a turn with no
+command changes is the JSON an older daemon sent. An older phone ignores both, and shows the
+edited files alone. A newer phone reading an older daemon sees every file in `filesChanged`, and
+treats them all as edited.
+
 ## 4. Codex
 
 C4 settled the order: the items format (0.153 and later) first. `event_msg` / `item_completed`
@@ -173,6 +207,13 @@ where the items leave a gap. How the two line up, as surveyed (structure only):
   cut inside a frame.
 - `SubAgentActivity`, `CollabAgentToolCall` and a sleep's `Extension` reuse the call's
   `call_id` and arrive between the call and its output.
+- **Files a command changed** are not recorded, so a Codex turn has no `commandFiles`. Surveyed
+  (structure only, 1,011 rollouts, 45,325 `CommandExecution` items):
+  - a `CommandExecution` carries `command`, `cwd`, `parsed_cmd` (`read`, `search`, `list_files`,
+    `unknown`, with the `path` it reads), its output and exit code;
+  - no item or event names a file a command wrote, and no rollout has a `turn_diff`;
+  - only `FileChange` items and `patch_apply_end` events carry changes, with diffs, and those
+    are edits (`filesChanged`).
 - A compaction is announced up to three times (`compacted`, `context_compacted`,
   `ContextCompaction`) and is one notice. The `compacted` line is read from its first 64 KB
   only: its `replacement_history` is the whole new context.
@@ -259,7 +300,9 @@ turn that forces the walk back for its turn id, in about 80 ms.
 8 MB per line, 64 KB of agent text, 2 KB of command, 12 head and 4 tail lines of output in at
 most 2 KB, 400 diff lines per file, 256 KB and 5,000 lines for `transcript-item`. Reading
 details are there too with their reasons: 256 KB chunks, a 512-byte prefix, a 256 MB turn
-search, 5,000 items held by a long-lived reducer, 64 KB read of a `compacted` line.
+search, 5,000 items held by a long-lived reducer, 64 KB read of a `compacted` line. One
+addition is not in §3.6: a turn-end names at most 200 files a command changed
+(`commandFiles`), and counts the rest.
 The daemon adds the wire's own caps (`TRANSCRIPT_WIRE_LIMITS`, `@kelpi/protocol`): `limit` turns
 at most 20, 32 follows per connection, an image served at most 20 MB decoded and its thumbnail at
 most 640 px on its long edge, and a 200 MB thumbnail cache (socket-handlers.md §15).

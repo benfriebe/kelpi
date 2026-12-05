@@ -120,6 +120,16 @@ export interface CsvGridProps {
     readonly onFocusRequest?: ((paneID: string) => void) | undefined;
     /** Test seam: the size jsdom cannot measure. */
     readonly viewportSize?: { readonly width: number; readonly height: number } | undefined;
+    /**
+     * The line under the grid. `full` (the default, every pane) is the desktop's status line:
+     * the size, what the document is doing, the phone's Undo, Redo and Header buttons, Go to row.
+     * `quiet` is for a surface that offers those elsewhere (the phone's file viewer, from its ⋯
+     * menu): only an error, a notice, the scan's progress or a sort under way, and nothing at all
+     * when there is none. The grid's own menu then has no Go to row, whose field is not drawn.
+     */
+    readonly statusLine?: 'full' | 'quiet' | undefined;
+    /** Go to a body row (1-based) from outside: each new `seq` goes once, as Go to row would. */
+    readonly goToRow?: { readonly row: number; readonly seq: number } | undefined;
 }
 
 interface Selection {
@@ -181,6 +191,7 @@ const sameSelection = (a: Selection | null, b: Selection | null): boolean =>
 export function CsvGrid(props: CsvGridProps): ReactElement {
     const { paneID, model } = props;
     const phone = props.phone === true;
+    const quietStatus = props.statusLine === 'quiet';
     const modelVersion = useModelVersion(model);
     const state = model.state();
 
@@ -1057,6 +1068,17 @@ export function CsvGrid(props: CsvGridProps): ReactElement {
         select({ view, col: selectionRef.current.col }, { align: 'top' });
         return true;
     };
+    // From outside (the phone viewer's Go to row…): once per request, as the field's Enter is.
+    const goToRowRef = useRef(goToRow);
+    goToRowRef.current = goToRow;
+    const goSeq = props.goToRow?.seq ?? 0;
+    const goRow = props.goToRow?.row ?? 0;
+    const lastGoSeq = useRef(goSeq);
+    useEffect(() => {
+        if (goSeq === lastGoSeq.current) return;
+        lastGoSeq.current = goSeq;
+        goToRowRef.current(String(goRow));
+    }, [goSeq, goRow]);
 
     // ── phone scrubber ─────────────────────────────────────────────────────────────
     const scrubberShown = phone && bodyCount * rowPx > CSV_SCRUBBER_MIN_VIEWPORTS * bodyViewportPx;
@@ -1137,18 +1159,23 @@ export function CsvGrid(props: CsvGridProps): ReactElement {
                 onSelect: () => void model.setHeaderRow(!current.headerRow)
             },
             { id: 'undo', label: 'Undo', disabled: !current.canUndo, onSelect: () => model.undo() },
-            { id: 'redo', label: 'Redo', disabled: !current.canRedo, onSelect: () => model.redo() },
-            { id: 'sep-goto', label: '', kind: 'separator' },
-            {
-                id: 'go-to-row',
-                label: 'Go to row…',
-                onSelect: () => {
-                    menuMovedFocus.current = true;
-                    gotoRef.current?.focus();
-                    gotoRef.current?.select?.();
-                }
-            }
+            { id: 'redo', label: 'Redo', disabled: !current.canRedo, onSelect: () => model.redo() }
         );
+        // A quiet status line draws no Go to row field for the row to focus.
+        if (!quietStatus) {
+            items.push(
+                { id: 'sep-goto', label: '', kind: 'separator' },
+                {
+                    id: 'go-to-row',
+                    label: 'Go to row…',
+                    onSelect: () => {
+                        menuMovedFocus.current = true;
+                        gotoRef.current?.focus();
+                        gotoRef.current?.select?.();
+                    }
+                }
+            );
+        }
         return items;
     };
 
@@ -1304,6 +1331,7 @@ export function CsvGrid(props: CsvGridProps): ReactElement {
             error={error}
             notice={notice}
             phone={phone}
+            quiet={quietStatus}
             gotoRef={gotoRef}
             gotoDraft={gotoDraft}
             onGotoDraft={setGotoDraft}
@@ -1519,6 +1547,8 @@ interface CsvStatusLineProps {
     readonly error: string | null;
     readonly notice: string | null;
     readonly phone: boolean;
+    /** Only what needs saying, and no controls (`CsvGridProps.statusLine`). */
+    readonly quiet?: boolean | undefined;
     readonly gotoRef: RefObject<HTMLInputElement | null>;
     readonly gotoDraft: string;
     readonly onGotoDraft: (value: string) => void;
@@ -1530,10 +1560,11 @@ interface CsvStatusLineProps {
 }
 
 /** The one line under the grid: what the document is doing, and Go to row. */
-function CsvStatusLine(props: CsvStatusLineProps): ReactElement {
+function CsvStatusLine(props: CsvStatusLineProps): ReactElement | null {
     const { state, paneID } = props;
     const scanning = scanningText(state);
     const saving = state.saving || props.busyEdits > 0 ? 'Saving…' : state.dirty ? 'Unsaved changes' : null;
+    if (props.quiet === true) return <CsvQuietStatus {...props} scanning={scanning} />;
     const button = (label: string, testID: string, onClick: () => void, disabled = false): ReactElement => (
         <button
             type="button"
@@ -1623,6 +1654,48 @@ function CsvStatusLine(props: CsvStatusLineProps): ReactElement {
                     }}
                 />
             </label>
+        </div>
+    );
+}
+
+/**
+ * The quiet line (`CsvGridProps.statusLine`): nothing while the table has nothing to say, and
+ * then only that, an error, a notice, the scan's progress or a sort under way. No size, no
+ * controls: the surface that asked for it offers the header row and Go to row itself.
+ */
+function CsvQuietStatus(props: CsvStatusLineProps & { readonly scanning: string | null }): ReactElement | null {
+    const { state, paneID } = props;
+    const sorting = state.sort?.pending === true;
+    if (props.error === null && props.notice === null && props.scanning === null && !sorting) return null;
+    return (
+        <div
+            data-testid={`csv-status-${paneID}`}
+            data-quiet="true"
+            className="flex shrink-0 items-center gap-3 overflow-hidden px-3"
+            style={{
+                minHeight: props.phone ? 36 : STATUS_PX,
+                fontSize: props.phone ? 13 : 11,
+                borderTop: `1px solid ${tokens.divider}`,
+                background: tokens.headerBackground,
+                color: tokens.textSecondary
+            }}
+        >
+            {props.scanning === null ? null : (
+                <span data-testid={`csv-status-rows-${paneID}`} className="shrink-0 tabular-nums">
+                    {props.scanning}
+                </span>
+            )}
+            {sorting ? <span className="shrink-0">Sorting…</span> : null}
+            {props.error === null ? null : (
+                <span data-testid={`csv-status-error-${paneID}`} role="alert" className="min-w-0 truncate" style={{ color: '#E5484D' }} title={props.error}>
+                    {props.error}
+                </span>
+            )}
+            {props.notice === null ? null : (
+                <span data-testid={`csv-status-notice-${paneID}`} role="status" className="min-w-0 truncate" title={props.notice}>
+                    {props.notice}
+                </span>
+            )}
         </div>
     );
 }

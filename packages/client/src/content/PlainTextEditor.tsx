@@ -32,7 +32,8 @@ import {
     useMemo,
     useRef,
     useState,
-    type ReactElement
+    type ReactElement,
+    type ReactNode
 } from 'react';
 
 import { PANE_SURFACE_ATTR, armCaretClaim } from '../app/pane-focus';
@@ -142,7 +143,40 @@ export interface PlainTextEditorProps {
     /** SET-219's overridable find-highlight colours; absent = the Swift defaults (§3.13). */
     readonly findPalette?: Partial<FindPalette> | undefined;
     readonly testID?: string | undefined;
+    /**
+     * Open at a line (1-based): the phone's file viewer passes a Read's first line or an Edit's
+     * first change. Once per value, when the text is there and the box has been measured (and its
+     * wrapped heights, when it wraps): three whole lines of context above it, its number marked in the
+     * gutter. Absent, as on every desktop pane, the editor opens where it always has.
+     */
+    readonly revealLine?: number | undefined;
+    /**
+     * Draw the find bar here instead of the pane's `PaneSearchOverlay`: the phone's file viewer
+     * draws its own, thumb-sized, with a 16 px field. Same state and handlers; the bar is mounted
+     * where the overlay would be, once per request (`seq`), and takes the caret itself.
+     */
+    readonly renderFindBar?: ((bar: EditorFindBar) => ReactNode) | undefined;
 }
+
+/** The find bar's state and handlers, for a surface that draws its own (`renderFindBar`). */
+export interface EditorFindBar {
+    readonly paneID: string;
+    /** Bumped on each request to open: a key, so a bar asked for again takes the caret again. */
+    readonly seq: number;
+    readonly needle: string;
+    readonly total: number;
+    /** 0-based, or null before a match is selected. */
+    readonly selected: number | null;
+    /** "Find in …", the bar's accessible name. */
+    readonly label: string;
+    readonly onNeedleChange: (needle: string) => void;
+    readonly onNext: () => void;
+    readonly onPrevious: () => void;
+    readonly onClose: () => void;
+}
+
+/** How many whole lines show above a revealed line, so it reads in its context. */
+export const REVEAL_CONTEXT_LINES = 3;
 
 export function PlainTextEditor(props: PlainTextEditorProps): ReactElement {
     const { paneID, value: incoming, ariaLabel } = props;
@@ -450,10 +484,18 @@ export function PlainTextEditor(props: PlainTextEditorProps): ReactElement {
         findState.current = { matches, selected: selectedMatch, text: value };
     });
 
-    // The app's `toggle_search` binding: a token bump opens the bar and claims the caret.
+    /*
+     * The app's `toggle_search` binding: a token bump opens the bar and claims the caret.
+     *
+     * A LAYOUT effect, so the bar is drawn in the same commit as the bump. On a desktop that is
+     * the same open a frame sooner. On a phone it is the difference between a keyboard and none:
+     * the file viewer bumps the token inside the tap (`flushSync`), and iOS raises the keyboard
+     * only for a field focused before the tap's handler returns, which a passive effect's update,
+     * rendered later, never is.
+     */
     const findToken = props.findToken ?? 0;
     const lastFindToken = useRef(findToken);
-    useEffect(() => {
+    useLayoutEffect(() => {
         if (findToken === lastFindToken.current) return;
         lastFindToken.current = findToken;
         // The app hands every OTHER pane a 0 when a request moves elsewhere: that is this pane
@@ -658,6 +700,32 @@ export function PlainTextEditor(props: PlainTextEditorProps): ReactElement {
         area.setSelectionRange(fieldOffset(value, match.start), fieldOffset(value, match.end));
     }, [findOpen, matches, selectedMatch, value]);
 
+    /*
+     * `revealLine`: open at a line, once per value. Every render until it can (the text there, the
+     * box measured, and when it wraps the measured heights, which a layout effect above sets and
+     * re-renders for), then never again for that line: a reader who scrolled away keeps their place
+     * when the file changes under them.
+     */
+    const revealLine = props.revealLine ?? null;
+    const revealedLine = useRef<number | null>(null);
+    useLayoutEffect(() => {
+        if (revealLine === null || revealedLine.current === revealLine) return;
+        const area = areaRef.current;
+        if (area === null || value === '' || !(area.clientHeight > 0)) return;
+        const measured = metricsRef.current;
+        if (wrapping && measured === null) return;
+        const startsNow = cachedLineStarts(value);
+        const line = Math.min(Math.max(1, Math.floor(revealLine)), startsNow.length) - 1;
+        // Whole lines of context above it, however many rows each wraps to.
+        const above = line - REVEAL_CONTEXT_LINES;
+        const firstRow = measured !== null && measured.rows.length === startsNow.length ? (measured.offsets[above] ?? above) : above;
+        revealedLine.current = revealLine;
+        area.scrollTop = above <= 0 ? 0 : EDITOR_PADDING + firstRow * EDITOR_LINE_PX;
+        // Answered now rather than by the `scroll` event a frame later, so the gutter moves with it.
+        onScroll();
+    });
+    const markedLine = revealLine === null ? null : Math.min(Math.max(1, Math.floor(revealLine)), lines);
+
     const firstLine = lineWindow === null ? 1 : Math.min(lineWindow.first, lines);
     const lastLine = lineWindow === null ? lines : Math.min(lineWindow.last, lines);
     const gutterPx = showGutter ? gutterWidth(lines) : 0;
@@ -758,11 +826,21 @@ export function PlainTextEditor(props: PlainTextEditorProps): ReactElement {
                             // `lineFragmentRect` — so the node is as tall as the whole line and
                             // its single 16 px text row lands at the top of that box.
                             const rows = wrapRows === null ? 1 : (wrapRows[line - 1] ?? 1);
+                            // `revealLine`'s number, in the accent: where the surface opened it.
+                            const marked = line === markedLine;
                             return (
                                 <div
                                     key={line}
                                     data-rows={wrapRows === null ? undefined : rows}
-                                    style={rows > 1 ? { height: rows * EDITOR_LINE_PX } : undefined}
+                                    data-marked={marked ? 'true' : undefined}
+                                    style={
+                                        rows > 1 || marked
+                                            ? {
+                                                  ...(rows > 1 ? { height: rows * EDITOR_LINE_PX } : {}),
+                                                  ...(marked ? { color: 'var(--kelpi-accent, #6F9BD8)', fontWeight: 700 } : {})
+                                              }
+                                            : undefined
+                                    }
                                 >
                                     {line}
                                 </div>
@@ -1037,6 +1115,20 @@ export function PlainTextEditor(props: PlainTextEditorProps): ReactElement {
              * `display: contents` keeps the pane body as the bar's containing block.
              */
             <div style={{ display: onScreen ? 'contents' : 'none' }}>
+            {props.renderFindBar !== undefined ? (
+                props.renderFindBar({
+                    paneID,
+                    seq: findSeq,
+                    needle,
+                    total: matches.length,
+                    selected: selectedMatch >= 0 ? selectedMatch : null,
+                    label: `Find in ${ariaLabel}`,
+                    onNeedleChange: changeNeedle,
+                    onNext: () => stepFind(1),
+                    onPrevious: () => stepFind(-1),
+                    onClose: closeFind
+                })
+            ) : (
             <PaneSearchOverlay
                 key={findSeq}
                 paneID={paneID}
@@ -1052,6 +1144,7 @@ export function PlainTextEditor(props: PlainTextEditorProps): ReactElement {
                 onPrevious={() => stepFind(-1)}
                 onClose={closeFind}
             />
+            )}
             </div>
         ) : null}
         </>

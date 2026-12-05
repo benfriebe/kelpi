@@ -67,6 +67,18 @@ export function rowWithKey(element: HTMLElement, key: string): HTMLElement | nul
     return Array.from(element.querySelectorAll<HTMLElement>(ROW_SELECTOR)).find((row) => row.dataset['rowKey'] === key) ?? null;
 }
 
+/** A part of a row that holds its own place when tapped (`data-hold-key`): a "Files changed" toggle. */
+const HOLD_SELECTOR = '[data-hold-key]';
+
+/**
+ * What a tap holds in place: the row with this key, or a part of a row that holds its own place
+ * (`data-hold-key`, a "Files changed" toggle whose row is long, so the toggle and not the row's
+ * top is what stays under the finger).
+ */
+export function holdTarget(element: HTMLElement, key: string): HTMLElement | null {
+    return rowWithKey(element, key) ?? Array.from(element.querySelectorAll<HTMLElement>(HOLD_SELECTOR)).find((part) => part.dataset['holdKey'] === key) ?? null;
+}
+
 /** A row and how far its top is below the scroller's top edge (negative: partly above it). */
 export interface RowAnchor {
     readonly key: string;
@@ -169,11 +181,14 @@ export function clearRoom(room: ListRoom): void {
  * opens or closes (§5.3), or the first row before a page is mounted above it. What changed before
  * it moves the scroll by as much; where the scroll cannot go that far, the list makes room
  * (`ListRoom`). Returns where the row is now, which is where it was, or null when it is gone.
+ *
+ * `anchor.key` may name a part of a row instead (`holdTarget`): that part is held, and what is
+ * returned is the row that holds it, as the reader's place is always a row.
  */
 export function holdRow(element: HTMLElement, place: ScrollPlace, room: ListRoom, anchor: RowAnchor): RowAnchor | null {
     // One pass is exact; a second is for a layout that a first change of room reflowed.
     for (let pass = 0; pass < 3; pass += 1) {
-        const row = rowWithKey(element, anchor.key);
+        const row = holdTarget(element, anchor.key);
         if (row === null) return null;
         const shift = row.getBoundingClientRect().top - element.getBoundingClientRect().top - anchor.top;
         if (Math.abs(shift) < 0.5) break;
@@ -192,8 +207,9 @@ export function holdRow(element: HTMLElement, place: ScrollPlace, room: ListRoom
             scrollListTo(element, place, target);
         }
     }
-    const row = rowWithKey(element, anchor.key);
-    return row === null ? null : { key: anchor.key, top: row.getBoundingClientRect().top - element.getBoundingClientRect().top };
+    const held = holdTarget(element, anchor.key);
+    const row = held === null ? null : held.matches(ROW_SELECTOR) ? held : held.closest<HTMLElement>(ROW_SELECTOR);
+    return row === null ? null : { key: row.dataset['rowKey'] ?? anchor.key, top: row.getBoundingClientRect().top - element.getBoundingClientRect().top };
 }
 
 /**
@@ -231,9 +247,9 @@ export function settleRoom(element: HTMLElement, place: ScrollPlace, room: ListR
  * the anchor does not move. With no anchor, the rows that start above the viewport count.
  *
  * Returns `noteHeights`: after the list has held a row through a change it made (a fold opened
- * or closed), every row's height as it is now, so a row that changed in that same change (a tool
- * row drawn as a card in an opened turn) is not counted a second time when the observer reports
- * it. `room` is let go of at the end before the end is held.
+ * or closed), every row's height as it is now, so a row that changed in that same change ("N
+ * earlier steps", whose list of summaries goes as it opens) is not counted a second time when the
+ * observer reports it. `room` is let go of at the end before the end is held.
  */
 export function useKeepPlace(
     scroller: RefObject<HTMLElement | null>,

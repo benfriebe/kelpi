@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { Diff } from '@kelpi/core/transcript';
 
-import { DIFF_OPEN_LINES, diffView, hunkHeader, showAllDiffLabel } from './diff';
+import { DIFF_OPEN_LINES, diffOpenLine, diffView, hunkHeader, showAllDiffLabel } from './diff';
 import { createdDiff, diffOf, longDiff } from './fixtures';
 
 describe('diffView', () => {
@@ -57,5 +57,21 @@ describe('diffView', () => {
 
     it('writes hunk headers with the counts of the hunk itself', () => {
         expect(hunkHeader({ oldStart: 16, newStart: 16, lines: ['   if', '-  return a', '+  return b'] })).toBe('@@ −16,2 +16,2 @@');
+    });
+});
+
+describe('diffOpenLine (the file viewer opened from a diff)', () => {
+    it("is the new file's number of the first changed line, past the hunk's context", () => {
+        expect(diffOpenLine(diffOf('src/grazing.js', 14, 14, [' a', ' b', ' c', '-d', '+e']))).toBe(17);
+        expect(diffOpenLine(diffOf('src/grazing.js', 120, 118, ['+added at the top']))).toBe(118);
+        // A pure removal: where it was, in the new file.
+        expect(diffOpenLine(diffOf('src/grazing.js', 40, 40, [' a', '-gone']))).toBe(41);
+    });
+
+    it('is null for a new file, a deletion, and hunks with no line numbers', () => {
+        expect(diffOpenLine(createdDiff('src/export.js', ['a', 'b']))).toBeNull();
+        expect(diffOpenLine({ ...diffOf('src/old.js', 1, 0, ['-a']), change: 'delete' })).toBeNull();
+        // An Edit waiting for permission, a Codex patch before it ran.
+        expect(diffOpenLine(diffOf('src/grazing.js', 0, 0, ['-a', '+b']))).toBeNull();
     });
 });

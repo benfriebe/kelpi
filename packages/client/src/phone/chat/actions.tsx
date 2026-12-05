@@ -51,7 +51,11 @@ export function fullPartKey(itemID: string, part: ShowAllPart): string {
 export interface ChatActions {
     readonly imageSource: (image: ImageRef, size: 'thumb' | 'full') => string | null;
     readonly onOpenImage: (image: ImageRef) => void;
-    readonly onOpenFile: (file: FileRef) => void;
+    /**
+     * `line`: where to open it, when the part knows (a diff's header: its first change). A Read's
+     * card needs none: its `FileRef.lines` says where the Read started.
+     */
+    readonly onOpenFile: (file: FileRef, line?: number | null) => void;
     readonly onShowAll: (item: ShowAllItem, part: ShowAllPart) => void;
     readonly onOpenSubagent: (item: ToolItem) => void;
     readonly onWatchTerminal: () => void;

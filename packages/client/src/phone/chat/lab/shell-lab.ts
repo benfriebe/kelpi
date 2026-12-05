@@ -9,7 +9,8 @@
  * (`../fake-transport.ts`) with the lab's invented pictures (`./images.ts`). The header, the dock,
  * the tray, the toolbar and the panes are the sandbox's own; only the conversation is invented.
  *
- *   ?chat-lab=01-claude-chat     one of `../fixtures.ts`'s scenes (the mockups' and `parts`)
+ *   ?chat-lab=01-claude-chat     one of `../fixtures.ts`'s scenes (the mockups', `parts`, `read-turn`,
+ *                                `read-turn-then`)
  *   ?chat-lab=t1-claude          T1's synthetic transcripts through T1's normaliser
  *   ?chat-lab=t1-codex           (`./t1-scenes.json`, kept current by `../t1-scenes.test.ts`)
  *   &chat-lab-live=1             append the scene's last turn a step a second, to watch following

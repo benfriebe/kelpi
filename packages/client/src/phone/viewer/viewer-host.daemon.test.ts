@@ -21,9 +21,10 @@ import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
 
-import { ClaudeTranscriptBuilder, claudeResults } from '@kelpi/core/transcript/fixtures';
+import { ClaudeTranscriptBuilder, claudeResults, paddockPng } from '@kelpi/core/transcript/fixtures';
 import { createDaemon, type Daemon } from '@kelpi/daemon';
 import { mintDevice, readToken } from '@kelpi/daemon/lifecycle';
+import { IMAGE_CHANGED_MESSAGE } from '@kelpi/protocol';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { createContentClient } from '../../content/client';
@@ -199,5 +200,86 @@ describe("the phone's file viewer against a booted daemon", () => {
         await until(() => filesOnMac().filter((file) => file === doc).length === onMacBefore.filter((file) => file === doc).length + 1, 'a second pane on the Mac');
         expect(filesOnMac()).not.toContain(diary);
         expect(filesOnMac()).not.toContain(env);
+    }, 30_000);
+
+    it("refreshes an image viewer when its picture is rewritten, telling the phone that opened it and nobody else", async () => {
+        const root = fs.mkdtempSync(path.join('/tmp', 'kelpi-viewer-img-'));
+        cleanups.push(() => fs.rmSync(root, { recursive: true, force: true }));
+        const home = path.join(root, 'home');
+        const work = path.join(root, 'paddock-map');
+        fs.mkdirSync(path.join(work, 'shots'), { recursive: true });
+        fs.mkdirSync(home, { recursive: true });
+        const shot = path.join(fs.realpathSync(work), 'shots', 'map.png');
+        fs.writeFileSync(shot, paddockPng());
+
+        const daemon = createDaemon({
+            env: { KELPID_DEVICES_PATH: path.join(root, 'devices.json') },
+            home,
+            runDir: path.join(root, 'run'),
+            controlSocketPath: path.join(root, 'kelpi.sock'),
+            dbPath: path.join(root, 'kelpi.db'),
+            configPath: path.join(root, 'config'),
+            httpPort: 0,
+            settleMs: 0,
+            spawn: { cols: 80, rows: 24, shell: '/bin/sh' },
+            bootDeferWindowMs: 0
+        });
+        cleanups.push(() => daemon.stop());
+        await daemon.start();
+        await daemon.restored;
+        const paneID = daemon.store.getState().workspaces[0]?.panes[0]?.id ?? '';
+
+        const c = new ClaudeTranscriptBuilder({ seed: 't6-img', sessionId: SESSION, cwd: work });
+        c.prompt('Take a screenshot of the map');
+        const read = c.reply([{ type: 'tool_use', name: 'Read', input: { file_path: shot } }]);
+        const png = paddockPng();
+        c.results([{ toolId: read.toolIds[0] as string, content: [{ type: 'image', source: { type: 'base64', media_type: 'image/png', data: png.toString('base64') } }], toolUseResult: claudeResults.readImage(png) }]);
+        c.reply([{ type: 'text', text: 'The map is in shots/map.png.' }]);
+        const transcript = path.join(home, '.claude', 'projects', '-work', `${SESSION}.jsonl`);
+        fs.mkdirSync(path.dirname(transcript), { recursive: true });
+        fs.writeFileSync(transcript, `${c.lines.join('\n')}\n`);
+        await hook(daemon, { command: 'session-start', pane_id: paneID, session_id: SESSION, transcript_path: transcript, agent: 'claude' });
+        await until(() => daemon.store.getState().workspaces[0]?.panes[0]?.agentTranscriptPath !== null, 'the transcript is on the pane');
+
+        const token = readToken(daemon.paths) ?? '';
+        const connect = (name: string): KelpiRuntime => {
+            const runtime = createKelpiRuntime({
+                url: `ws://127.0.0.1:${String(daemon.ws?.port ?? 0)}/ws`,
+                token,
+                client: { kind: 'browser', name },
+                store: createKelpiStore(),
+                notifications: null,
+                shellWindowID: null,
+                tokenStorage: null,
+                heartbeatIntervalMs: 0
+            });
+            cleanups.push(() => runtime.dispose());
+            runtime.connect();
+            return runtime;
+        };
+        const phone = connect('viewer image e2e');
+        const mac = connect('the mac');
+        await until(() => phone.connection.isConnected && mac.connection.isConnected, 'both connected');
+        const heard = (runtime: KelpiRuntime): string[] => {
+            const ids: string[] = [];
+            cleanups.push(runtime.connection.on('message', (message) => {
+                if (message['type'] === IMAGE_CHANGED_MESSAGE) ids.push(String(message['paneID']));
+            }));
+            return ids;
+        };
+        const phoneHeard = heard(phone);
+        const macHeard = heard(mac);
+
+        const opened = await viewerHostFor(phone).open({ paneID, source: { kind: 'path', path: shot } });
+        expect(opened).toMatchObject({ viewer: 'image', pane: { type: 'image', filePath: shot } });
+        const viewerPane = opened.pane?.paneID ?? '';
+        // Let the watch attach before the write.
+        await new Promise((resolve) => setTimeout(resolve, 150));
+
+        // Rewritten in place (same file): the phone's image pane is told to load it again.
+        fs.writeFileSync(shot, Buffer.concat([paddockPng(), Buffer.alloc(16)]));
+        await until(() => phoneHeard.includes(viewerPane), 'the phone hears image-changed for its viewer');
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        expect(macHeard).toEqual([]);
     }, 30_000);
 });

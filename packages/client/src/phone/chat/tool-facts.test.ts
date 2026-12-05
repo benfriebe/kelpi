@@ -171,11 +171,18 @@ describe('toolFact (the trailing fact)', () => {
 });
 
 describe('icons, words and names', () => {
-    it('draws a read by its file kind and a change as a pencil', () => {
+    it("draws a file step by its file's kind, the glyph its card's tile has (§5.2: doc, table, image, code)", () => {
         expect(toolIcon({ tool: 'read', file: fileRef('data/paddocks.csv') })).toBe('table');
         expect(toolIcon({ tool: 'read', file: fileRef('assets/gate.png') })).toBe('image');
-        expect(toolIcon({ tool: 'read', file: fileRef('src/grazing.js') })).toBe('doc');
+        expect(toolIcon({ tool: 'read', file: fileRef('src/grazing.js') })).toBe('code');
+        expect(toolIcon({ tool: 'read', file: fileRef('scripts/seed.sh') })).toBe('code');
+        expect(toolIcon({ tool: 'read', file: fileRef('README.md') })).toBe('doc');
+        expect(toolIcon({ tool: 'edit', file: fileRef('src/grazing.js') })).toBe('code');
+        expect(toolIcon({ tool: 'write', file: fileRef('docs/rotation.md') })).toBe('doc');
+        // A change known only by its diff takes the diff's path; one that names no file is a pencil.
+        expect(toolIcon({ tool: 'edit', diff: diffOf('src/a.js', 1, 1, ['+x']) })).toBe('code');
         expect(toolIcon({ tool: 'edit' })).toBe('pencil');
+        expect(toolIcon({ tool: 'read' })).toBe('doc');
         expect(toolIcon({ tool: 'shell' })).toBe('terminal');
         expect(toolIcon({ tool: 'mcp', name: 'mcp__browser__screenshot' })).toBe('globe');
         expect(toolIcon({ tool: 'mcp', name: 'mcp__tracker__create_issue' })).toBe('plug');
@@ -195,6 +202,21 @@ describe('icons, words and names', () => {
         expect(toolOpens(tool({ tool: 'fetch', summary: 'Fetched a' }))).toBeNull();
     });
 
+    it('opens a finished file step with no diff in the viewer, whatever else it carries, and nothing else', () => {
+        // A Claude Read: no output, so before, a row that opened nothing.
+        expect(toolOpens(tool({ tool: 'read', summary: 'Read a.js', file: fileRef('src/a.js') }))).toBe('file');
+        // A Codex Read carries its command, and a Read may carry a preview: the file is what it read.
+        expect(toolOpens(tool({ tool: 'read', summary: 'Read a.js', file: fileRef('src/a.js'), command: "sed -n '1,80p' src/a.js", output: out('x') }))).toBe('file');
+        expect(toolOpens(tool({ tool: 'edit', summary: 'Edited a.js', file: fileRef('src/a.js') }))).toBe('file');
+        expect(toolOpens(tool({ tool: 'write', summary: 'Wrote a.md', file: fileRef('docs/a.md') }))).toBe('file');
+        // An Edit with a diff opens the diff in place; the diff's header opens the file.
+        expect(toolOpens(tool({ tool: 'edit', summary: 'Edited a.js', file: fileRef('src/a.js'), diff: diffOf('src/a.js', 1, 1, ['+x']) }))).toBe('diff');
+        // A failed Read keeps its error to show; a Read of several files names no one file.
+        expect(toolOpens(tool({ tool: 'read', summary: 'Read a.js', status: 'error', file: fileRef('src/a.js'), output: out('ENOENT: no such file') }))).toBe('output');
+        expect(toolOpens(tool({ tool: 'read', summary: 'Read a.js, b.js', command: 'cat a.js b.js' }))).toBe('input');
+        expect(toolOpens(tool({ tool: 'read', summary: 'Reading a.js', status: 'running', file: fileRef('src/a.js') }))).toBeNull();
+    });
+
     it('names a row by what happened and what a tap does (§5.6)', () => {
         const edit = tool({ tool: 'edit', summary: 'Edited grazing.js', diff: diffOf('src/grazing.js', 1, 1, [' a', '-b', '+c', '+d']) });
         expect(toolRowLabel(edit, false)).toBe('Edited grazing.js, 2 lines added, 1 removed. Show the diff.');
@@ -202,5 +224,9 @@ describe('icons, words and names', () => {
         const failed = tool({ tool: 'shell', summary: 'Ran make', status: 'error', output: out('error: no rule', { exitCode: 2 }) });
         expect(toolRowLabel(failed, false)).toBe('Ran make, exit 2, failed: error: no rule. Show the output.');
         expect(toolRowLabel(tool({ tool: 'shell', summary: 'Running npm test', status: 'running', command: 'npm test' }), false)).toBe('Running npm test, running. Show the output.');
+        // A file row says it opens the file, and where a partial Read started.
+        expect(toolRowLabel(tool({ tool: 'read', summary: 'Read seed.sh', file: fileRef('scripts/seed.sh') }), false)).toBe('Read seed.sh, scripts/. Open the file.');
+        expect(toolRowLabel(tool({ tool: 'read', summary: 'Read rotation.js', file: fileRef('src/rotation.js', { lines: { from: 40, to: 59 } }) }), true)).toBe('Read rotation.js, lines 40 to 59. Open the file at line 40.');
+        expect(toolRowLabel(tool({ tool: 'edit', summary: 'Edited a.js', file: fileRef('src/a.js') }), false)).toBe('Edited a.js. Open the file.');
     });
 });

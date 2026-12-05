@@ -22,6 +22,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
+import zlib from 'node:zlib';
 
 import { claudeTranscriptFile, countItems, jpegMarkers, lineReaderScript, loadAttachWriter, loadChatFixtures, openMacClient, permissionMenuScript } from './chat-audit.mjs';
 import { WS_PROTOCOL_VERSION } from './stack.mjs';
@@ -33,6 +34,31 @@ const SIZE_RELEASE_GRACE_MS = 2000;
 const AGENT_VIEW_KEY = 'kelpi.phone.agent-view';
 /** T8: this phone's Chat text size (`phone/chat/text-size.ts`). */
 const CHAT_SIZE_KEY = 'kelpi.phone.chat-size';
+
+/** `phone-chat-files`: the line the agent's Read of the code starts at, and the line its Edit changed. */
+const CODE_READ_LINE = 40;
+const CODE_CHANGE_LINE = 63;
+
+/** A synthetic one-colour PNG of a given size: the picture the image viewer follows. */
+function solidPng(width, height, [r, g, b]) {
+    const row = Buffer.alloc(1 + width * 3);
+    for (let x = 0; x < width; x += 1) row.set([r, g, b], 1 + x * 3);
+    const raw = Buffer.concat(Array.from({ length: height }, () => row));
+    const chunk = (type, data) => {
+        const length = Buffer.alloc(4);
+        length.writeUInt32BE(data.length);
+        const body = Buffer.concat([Buffer.from(type, 'ascii'), data]);
+        const crc = Buffer.alloc(4);
+        crc.writeUInt32BE(zlib.crc32(body) >>> 0);
+        return Buffer.concat([length, body, crc]);
+    };
+    const header = Buffer.alloc(13);
+    header.writeUInt32BE(width, 0);
+    header.writeUInt32BE(height, 4);
+    header[8] = 8; // bit depth
+    header[9] = 2; // truecolour
+    return Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), chunk('IHDR', header), chunk('IDAT', zlib.deflateSync(raw)), chunk('IEND', Buffer.alloc(0))]);
+}
 
 /**
  * @param ctx      `{ page, runtime, cli, sandbox, repoRoot }` from `buildFlows`
@@ -211,21 +237,81 @@ export function chatFlows(ctx, helpers) {
     /** Append records to the file, as the agent writes them. */
     const append = (file, lines) => fs.appendFileSync(file, `${lines.join('\n')}\n`);
 
-    /** Every turn's Worked row on screen, in order: its key, its kind (`fold` or the quiet `duration`), whether it is a button, its words. */
+    /**
+     * Every turn's Worked row on screen, in order: its key, its kind (`fold`, or the quiet
+     * `duration` line, which is also the newest finished turn's summary), whether it is a button,
+     * has `aria-expanded` or a chevron, the words it shows and the words a screen reader hears
+     * instead (the quiet line's `.sr-only`, "Worked 52 seconds, 6 steps").
+     */
     const readWorkedRows = async (view) =>
         JSON.parse(
             String(
                 await view.eval(
-                    `JSON.stringify(Array.from(document.querySelectorAll('[data-testid="phone-chat-list"] [data-row-key^="worked:"]')).map((row) => ({
-                        key: row.getAttribute('data-row-key'),
-                        kind: row.getAttribute('data-row-kind'),
-                        button: row.querySelector('button') !== null,
-                        open: row.querySelector('button[aria-expanded]')?.getAttribute('aria-expanded') ?? null,
-                        text: (row.textContent ?? '').trim()
-                    })))`
+                    `JSON.stringify(Array.from(document.querySelectorAll('[data-testid="phone-chat-list"] [data-row-key^="worked:"]')).map((row) => {
+                        const shown = row.cloneNode(true);
+                        for (const hidden of Array.from(shown.querySelectorAll('.sr-only'))) hidden.remove();
+                        return {
+                            key: row.getAttribute('data-row-key'),
+                            kind: row.getAttribute('data-row-kind'),
+                            button: row.querySelector('button, [role="button"]') !== null,
+                            expandable: row.querySelector('[aria-expanded]') !== null,
+                            chevron: row.querySelector('[data-glyph^="chevron"], svg') !== null,
+                            open: row.querySelector('button[aria-expanded]')?.getAttribute('aria-expanded') ?? null,
+                            text: (shown.textContent ?? '').trim(),
+                            spoken: row.querySelector('.sr-only')?.textContent ?? null
+                        };
+                    }))`
                 )
             )
         );
+
+    /**
+     * The step rows of the turn that ends in the Worked row `workedKey` (its tool and thinking rows
+     * on screen, between its prompt and that row), each with its glyph, its height and its words, and
+     * whether it is a file card: what must not change when either of the turn's handles opens or
+     * closes its fold (the owner's report of 2026-12-05, "tapping the 'worked 15s' makes all the
+     * icons above the messages change").
+     */
+    const readSteps = async (view, workedKey) =>
+        JSON.parse(
+            String(
+                await view.eval(
+                    `(() => {
+                        const rows = Array.from(document.querySelectorAll('[data-testid="phone-chat-list"] [data-row-key]'));
+                        const end = rows.findIndex((row) => row.getAttribute('data-row-key') === ${JSON.stringify(workedKey)});
+                        let start = end;
+                        while (start > 0 && rows[start].getAttribute('data-row-kind') !== 'prompt') start -= 1;
+                        const steps = end < 0 ? [] : rows.slice(start, end).filter((row) => ['tool', 'thinking'].includes(row.getAttribute('data-row-kind') ?? ''));
+                        return JSON.stringify(steps.map((row) => ({
+                            key: row.getAttribute('data-row-key'),
+                            glyph: row.querySelector('[data-glyph]')?.getAttribute('data-glyph') ?? null,
+                            height: Math.round(row.getBoundingClientRect().height * 10) / 10,
+                            text: (row.textContent ?? '').trim(),
+                            card: row.querySelector('[data-chat-part="file-card"]') !== null
+                        })));
+                    })()`
+                )
+            )
+        );
+
+    /**
+     * The steps that showed before a fold moved, as they are after: each still there, in the same
+     * order among them, with the same glyph and words, within half a pixel of its height, and none a
+     * card. Null when they are; else what differs, in words.
+     */
+    const stepsChanged = (before, after) => {
+        const kept = after.filter((step) => before.some((was) => was.key === step.key));
+        if (kept.length !== before.length) return `${String(before.length - kept.length)} of ${String(before.length)} gone`;
+        for (const [index, was] of before.entries()) {
+            const now = kept[index];
+            if (now.key !== was.key) return `order: ${String(now.key)} where ${String(was.key)} was`;
+            if (now.glyph !== was.glyph) return `${String(was.key)}: glyph ${String(was.glyph)} became ${String(now.glyph)}`;
+            if (now.text !== was.text) return `${String(was.key)}: "${was.text}" became "${now.text}"`;
+            if (Math.abs(now.height - was.height) > 0.5) return `${String(was.key)}: ${String(was.height)} px became ${String(now.height)} px`;
+        }
+        const card = after.find((step) => step.card);
+        return card === undefined ? null : `${String(card.key)} is a card`;
+    };
 
     /**
      * Tap a fold, by its row key, as a person does, and measure its row's screen top on every
@@ -292,6 +378,60 @@ export function chatFlows(ctx, helpers) {
         return { label, opened: want === 'true', flipped, before: probe.before, after: probe.after, moved, worst, frames: probe.frames, missing: probe.missing, trace: probe.trace };
     }
 
+    /**
+     * `tapFoldMeasured` for a part of a row that holds its own place (`data-hold-key`, a "Files
+     * changed" toggle): tap it, and measure ITS screen top on every frame, as the fold's row is.
+     */
+    async function tapPartMeasured(view, holdKey, label) {
+        const part = `[data-testid="phone-chat-list"] [data-hold-key=${JSON.stringify(holdKey)}]`;
+        await view.eval(`document.querySelector(${JSON.stringify(part)})?.scrollIntoView({ block: 'center' })`);
+        await sleep(250);
+        await view.eval(
+            `(() => {
+                const top = () => { const el = document.querySelector(${JSON.stringify(part)}); return el === null ? null : el.getBoundingClientRect().top; };
+                const probe = { before: top(), samples: [], done: false };
+                const tick = () => {
+                    if (probe.done) return;
+                    probe.samples.push(top());
+                    requestAnimationFrame(tick);
+                };
+                requestAnimationFrame(tick);
+                window.__kelpiPartProbe = probe;
+                return true;
+            })()`
+        );
+        const was = String(await view.eval(`document.querySelector(${JSON.stringify(part)})?.getAttribute('aria-expanded') ?? ''`));
+        await view.tap(part);
+        const want = was === 'true' ? 'false' : 'true';
+        const flipped = await view
+            .waitFor(`document.querySelector(${JSON.stringify(part)})?.getAttribute('aria-expanded') === ${JSON.stringify(want)}`, { timeoutMs: 5000, label })
+            .then(() => true, () => false);
+        await sleep(900);
+        const probe = JSON.parse(
+            String(
+                await view.eval(
+                    `(() => {
+                        const probe = window.__kelpiPartProbe;
+                        probe.done = true;
+                        delete window.__kelpiPartProbe;
+                        const el = document.querySelector(${JSON.stringify(part)});
+                        const seen = probe.samples.filter((top) => top !== null);
+                        return JSON.stringify({
+                            before: probe.before,
+                            after: el === null ? null : el.getBoundingClientRect().top,
+                            frames: probe.samples.length,
+                            missing: probe.samples.length - seen.length,
+                            worst: probe.before === null ? null : seen.reduce((most, top) => Math.max(most, Math.abs(top - probe.before)), 0)
+                        });
+                    })()`
+                )
+            )
+        );
+        const moved = probe.before === null || probe.after === null ? null : Math.round(Math.abs(probe.after - probe.before) * 100) / 100;
+        const worst = probe.worst === null ? null : Math.round(probe.worst * 100) / 100;
+        return { label, opened: want === 'true', flipped, before: probe.before, after: probe.after, moved, worst, frames: probe.frames, missing: probe.missing };
+    }
+
     /** A tap that kept its row in place: it flipped, and on no frame was the row gone or more than 1 px away. */
     const heldInPlace = (tap) => tap.flipped && tap.missing === 0 && tap.moved !== null && tap.moved <= 1 && tap.worst !== null && tap.worst <= 1;
     const tapWords = (tap) => `${tap.opened ? 'open' : 'close'}: moved ${String(tap.moved)} px, worst ${String(tap.worst)} px over ${String(tap.frames)} frames (missing ${String(tap.missing)}, flipped ${String(tap.flipped)})`;
@@ -303,7 +443,7 @@ export function chatFlows(ctx, helpers) {
         {
             id: 'phone-chat',
             expect:
-                'An agent pane whose hooks named its transcript opens on the phone in CHAT (C1), with the header saying the agent and the transcript\'s title ("Claude · Round grazing days down") and the toggle on Chat. The window renders the newest turns; the pasted picture is a thumbnail loaded through `/transcript-assets/c/<credential>/…?size=thumb` (never the token); paging back loads the earlier turns down to "Start of the conversation" without moving the reader; a command\'s row opens on its first lines and Show all fetches the whole output with `transcript-item`; the agent\'s appends arrive live; a tap on the picture opens the image viewer with the full picture, and Back closes it into Chat. A turn that did no steps ends in a quiet "Worked 6s" line, not a fold, and nothing says "0 steps"; the newest turn\'s Worked fold, its "3 earlier steps" and an earlier turn\'s Worked fold each open and close in place, the tapped row moving 1 px or less on every frame, and the opened newest turn draws each of its six steps once above its Worked row. C6: while Chat shows the phone sends NO attach-pane and NO resize for the pane and the Mac\'s 150x40 grid holds; Terminal attaches it; after the phone takes size control the PTY is the phone\'s; and going back to Chat detaches it and puts the pane back at the Mac\'s 150x40 at once; once the phone has shown no terminal for the 2 s grace, size control itself is the Mac\'s again (the Mac client\'s last `size-control` names the Mac, so it has no take-back chip; terminal-surface.md §5.1). The choice is remembered per agent kind.',
+                'An agent pane whose hooks named its transcript opens on the phone in CHAT (C1), with the header saying the agent and the transcript\'s title ("Claude · Round grazing days down") and the toggle on Chat. The window renders the newest turns; the pasted picture is a thumbnail loaded through `/transcript-assets/c/<credential>/…?size=thumb` (never the token); paging back loads the earlier turns down to "Start of the conversation" without moving the reader; a command\'s row opens on its first lines and Show all fetches the whole output with `transcript-item`; the agent\'s appends arrive live; a tap on the picture opens the image viewer with the full picture, and Back closes it into Chat. A turn that did no steps ends in a quiet "Worked 6s" line, not a fold, and nothing says "0 steps". The finished newest turn ends in its summary, "Worked 52s · 6 steps", the same kind of quiet line: not a button, no chevron, no aria-expanded, heard as "Worked 52 seconds, 6 steps", and a tap on it opens and moves nothing (the owner\'s report: a tap on it opened steps far above it, off screen). "3 earlier steps" is the newest turn\'s only fold: it alone opens and closes the turn in place, its row moving 1 px or less on every frame, and opened it draws each of its six steps once right under it and says only "3 earlier steps", while the summary stays the same line. An earlier turn\'s Worked fold, under its prompt, still opens and closes in place. Every step row that showed before the fold is tapped keeps its glyph (a Read its file\'s kind), its height and its words after the fold opens and after it closes again, and none is ever a file card (the owner\'s report: opening Worked turned the steps above it into cards). A SYNTHETIC turn that merged 60 files through Bash (its `bashEditDiff`) and made three edits ends in a "Files changed" strip of three chips with their real lines (PLAN.md +14, grazing.js +3 −1, rotation.md new), no "+0" anywhere, and the 60 as one quieter chip, last, "60 files changed by commands", whose tap lists them in place and closes again, the chip moving 1 px or less on every frame. C6: while Chat shows the phone sends NO attach-pane and NO resize for the pane and the Mac\'s 150x40 grid holds; Terminal attaches it; after the phone takes size control the PTY is the phone\'s; and going back to Chat detaches it and puts the pane back at the Mac\'s 150x40 at once; once the phone has shown no terminal for the 2 s grace, size control itself is the Mac\'s again (the Mac client\'s last `size-control` names the Mac, so it has no take-back chip; terminal-surface.md §5.1). The choice is remembered per agent kind.',
             async run(recorder) {
                 const view = viewOf();
                 const fixtures = await loadChatFixtures(sandbox.root, repoRoot);
@@ -529,7 +669,7 @@ export function chatFlows(ctx, helpers) {
                     recorder.note(`the newest Worked row after the live turn: ${JSON.stringify(quiet)}`);
                     recorder.check(
                         'a turn that did no steps ends in a quiet "Worked 6s" line: not a button, no chevron, and nothing on screen says "0 steps"',
-                        quiet !== null && quiet.kind === 'duration' && quiet.button === false && quiet.text === 'Worked 6s' && !zeroSteps,
+                        quiet !== null && quiet.kind === 'duration' && quiet.button === false && !quiet.expandable && !quiet.chevron && quiet.text === 'Worked 6s' && !zeroSteps,
                         `row=${JSON.stringify(quiet)} "0 steps" on screen=${String(zeroSteps)}`
                     );
 
@@ -560,9 +700,52 @@ export function chatFlows(ctx, helpers) {
                     await sleep(500);
                     const worked = await readWorkedRows(view);
                     recorder.note(`Worked rows: ${JSON.stringify(worked)}`);
+                    // The newest turn's row under its key is its summary; the earlier turns' are folds.
                     const newest = worked.at(-1) ?? null;
-                    const earlierWorked = worked.filter((row) => row.kind === 'fold').at(-2) ?? null;
-                    const newestOpen = newest === null ? null : await tapFoldMeasured(view, newest.key, 'the newest turn\'s Worked fold to open');
+                    const earlierWorked = worked.filter((row) => row.kind === 'fold' && row.key !== newest?.key).at(-1) ?? null;
+                    recorder.check(
+                        'the finished newest turn ends in its summary "Worked 52s · 6 steps": a quiet line, not a button, no chevron, no aria-expanded, heard as "Worked 52 seconds, 6 steps"',
+                        newest !== null &&
+                            newest.kind === 'duration' &&
+                            !newest.button &&
+                            !newest.expandable &&
+                            !newest.chevron &&
+                            newest.text === 'Worked 52s · 6 steps' &&
+                            newest.spoken === 'Worked 52 seconds, 6 steps',
+                        JSON.stringify(newest)
+                    );
+                    // A tap on the summary opens nothing and moves nothing.
+                    const rowKeys = async () => JSON.parse(String(await view.eval(`JSON.stringify(Array.from(document.querySelectorAll('[data-testid="phone-chat-list"] [data-row-key]')).map((row) => row.getAttribute('data-row-key')))`)));
+                    const summaryLine = `[data-testid="phone-chat-list"] [data-row-key=${JSON.stringify(newest?.key ?? '')}] [data-chat-part="duration"]`;
+                    const summaryTop = async () => Number(await view.eval(`document.querySelector(${JSON.stringify(summaryLine)})?.getBoundingClientRect().top ?? -1`));
+                    const earlierFold = '[data-testid="phone-chat-list"] [data-row-key^="earlier:"] button[data-chat-part="fold"]';
+                    await view.eval(`document.querySelector(${JSON.stringify(summaryLine)})?.scrollIntoView({ block: 'center' })`);
+                    await sleep(250);
+                    const summaryTap = { keysBefore: await rowKeys(), topBefore: await summaryTop(), tapped: false, keysAfter: [], topAfter: -1, earlierAfter: '' };
+                    if (newest !== null) {
+                        await view.tap(summaryLine);
+                        summaryTap.tapped = true;
+                    }
+                    await sleep(500);
+                    summaryTap.keysAfter = await rowKeys();
+                    summaryTap.topAfter = await summaryTop();
+                    summaryTap.earlierAfter = String(await view.eval(`document.querySelector(${JSON.stringify(earlierFold)})?.getAttribute('aria-expanded') ?? ''`));
+                    recorder.check(
+                        'a tap on the newest turn\'s summary opens nothing and moves nothing: the same rows, the line where it was, and "3 earlier steps" still closed',
+                        summaryTap.tapped &&
+                            JSON.stringify(summaryTap.keysAfter) === JSON.stringify(summaryTap.keysBefore) &&
+                            summaryTap.topBefore >= 0 &&
+                            Math.abs(summaryTap.topAfter - summaryTap.topBefore) <= 1 &&
+                            summaryTap.earlierAfter === 'false',
+                        `rows ${String(summaryTap.keysBefore.length)} then ${String(summaryTap.keysAfter.length)}, top ${String(summaryTap.topBefore)} then ${String(summaryTap.topAfter)}, "3 earlier steps" aria-expanded ${summaryTap.earlierAfter}`
+                    );
+                    // "3 earlier steps", the newest turn's only fold, alone opens and closes it.
+                    const earlierSteps = String(await view.eval(`document.querySelector('[data-testid="phone-chat-list"] [data-row-key^="earlier:"]')?.getAttribute('data-row-key') ?? ''`));
+                    const summaryNow = async () => (await readWorkedRows(view)).find((row) => row.key === newest?.key) ?? null;
+                    const stepsClosed = newest === null ? [] : await readSteps(view, newest.key);
+                    const stepsOpen = earlierSteps === '' ? null : await tapFoldMeasured(view, earlierSteps, '"3 earlier steps" to open');
+                    const stepsEarlierOpen = newest === null ? [] : await readSteps(view, newest.key);
+                    const summaryOpen = await summaryNow();
                     const openedTurn = JSON.parse(
                         String(
                             await view.eval(
@@ -573,43 +756,161 @@ export function chatFlows(ctx, helpers) {
                                     let start = end;
                                     while (start > 0 && rows[start].getAttribute('data-row-kind') !== 'prompt') start -= 1;
                                     const kinds = end < 0 ? [] : rows.slice(start, end + 1).map((row) => row.getAttribute('data-row-kind'));
-                                    return JSON.stringify({ kinds, unique: new Set(keys).size === keys.length, earlier: keys.some((key) => key.startsWith('earlier:')) });
+                                    const head = rows.find((row) => (row.getAttribute('data-row-key') ?? '').startsWith('earlier:'))?.querySelector('button[data-chat-part="fold"]') ?? null;
+                                    return JSON.stringify({
+                                        kinds,
+                                        unique: new Set(keys).size === keys.length,
+                                        earlier: head !== null,
+                                        earlierOpen: head?.getAttribute('aria-expanded') ?? null,
+                                        earlierText: (head?.textContent ?? '').trim()
+                                    });
                                 })()`
                             )
                         )
                     );
-                    await recorder.shot(view, 'phone-chat-worked-open');
-                    const newestClose = newest === null ? null : await tapFoldMeasured(view, newest.key, 'the newest turn\'s Worked fold to close');
-                    recorder.note(`newest Worked fold: ${newestOpen === null ? 'none' : tapWords(newestOpen)}; ${newestClose === null ? 'none' : tapWords(newestClose)}; opened rows ${JSON.stringify(openedTurn)}`);
-                    recorder.check(
-                        'the newest turn\'s Worked fold opens and closes in place: its row moves 1 px or less on every frame, both ways',
-                        newest?.kind === 'fold' && newestOpen !== null && newestClose !== null && heldInPlace(newestOpen) && heldInPlace(newestClose),
-                        newestOpen === null || newestClose === null ? `no fold: ${JSON.stringify(newest)}` : `${tapWords(newestOpen)}; ${tapWords(newestClose)}`
-                    );
-                    recorder.check(
-                        'opened, the newest turn draws its six steps above its Worked row, each once, with no "N earlier steps" row',
-                        openedTurn.kinds.filter((kind) => kind === 'tool').length === 6 && openedTurn.kinds.at(-1) === 'fold' && openedTurn.unique && !openedTurn.earlier,
-                        JSON.stringify(openedTurn)
-                    );
-                    const earlierSteps = String(await view.eval(`document.querySelector('[data-testid="phone-chat-list"] [data-row-key^="earlier:"]')?.getAttribute('data-row-key') ?? ''`));
-                    const stepsOpen = earlierSteps === '' ? null : await tapFoldMeasured(view, earlierSteps, '"3 earlier steps" to open');
+                    await recorder.shot(view, 'phone-chat-earlier-steps-open');
                     const stepsClose = earlierSteps === '' ? null : await tapFoldMeasured(view, earlierSteps, '"3 earlier steps" to close');
-                    recorder.note(`"N earlier steps": ${stepsOpen === null ? 'none' : tapWords(stepsOpen)}; ${stepsClose === null ? 'none' : tapWords(stepsClose)}`);
+                    const stepsEarlierClosed = newest === null ? [] : await readSteps(view, newest.key);
+                    const summaryClosed = await summaryNow();
+                    recorder.note(`"3 earlier steps": ${stepsOpen === null ? 'none' : tapWords(stepsOpen)}; ${stepsClose === null ? 'none' : tapWords(stepsClose)}; opened rows ${JSON.stringify(openedTurn)}`);
+                    recorder.note(`the newest turn's steps on screen, closed: ${JSON.stringify(stepsClosed.map(({ key, glyph, height }) => ({ key, glyph, height })))}`);
+                    const earlierOpenChange = stepsChanged(stepsClosed, stepsEarlierOpen);
+                    const earlierCloseChange = stepsChanged(stepsClosed, stepsEarlierClosed);
                     recorder.check(
-                        'the newest turn\'s "3 earlier steps" opens and closes in place: its row moves 1 px or less on every frame',
+                        'every step row that showed keeps its glyph, its height and its words when "3 earlier steps" opens, and again when it closes; none is a card, and a Read shows its file\'s kind',
+                        stepsClosed.length === 3 &&
+                            stepsClosed.filter((step) => step.glyph === 'code').length === 1 &&
+                            earlierOpenChange === null &&
+                            earlierCloseChange === null &&
+                            stepsEarlierOpen.length === 6 &&
+                            JSON.stringify(stepsEarlierClosed) === JSON.stringify(stepsClosed),
+                        `closed ${String(stepsClosed.length)} [${stepsClosed.map((step) => `${String(step.glyph)} ${String(step.height)}px`).join(', ')}], opened ${String(stepsEarlierOpen.length)}: ${earlierOpenChange ?? 'unchanged'}; closed again ${String(stepsEarlierClosed.length)}: ${earlierCloseChange ?? 'unchanged'}`
+                    );
+                    recorder.check(
+                        '"3 earlier steps" alone opens and closes the newest turn in place: its row, the one tapped, moves 1 px or less on every frame, both ways',
                         stepsOpen !== null && stepsClose !== null && heldInPlace(stepsOpen) && heldInPlace(stepsClose),
-                        stepsOpen === null || stepsClose === null ? 'no "earlier steps" fold' : `${tapWords(stepsOpen)}; ${tapWords(stepsClose)}`
+                        stepsOpen === null || stepsClose === null ? `no "earlier steps" fold: ${JSON.stringify(worked)}` : `${tapWords(stepsOpen)}; ${tapWords(stepsClose)}`
+                    );
+                    recorder.check(
+                        'opened, the newest turn draws its six steps under "3 earlier steps", each once, and it says only "3 earlier steps"; its summary at the end is the same quiet line, open and closed, still not a button',
+                        openedTurn.kinds.filter((kind) => kind === 'tool').length === 6 &&
+                            openedTurn.kinds.at(-1) === 'duration' &&
+                            openedTurn.kinds[1] === 'fold' &&
+                            openedTurn.unique &&
+                            openedTurn.earlier &&
+                            openedTurn.earlierOpen === 'true' &&
+                            openedTurn.earlierText === '3 earlier steps' &&
+                            JSON.stringify(summaryOpen) === JSON.stringify(newest) &&
+                            JSON.stringify(summaryClosed) === JSON.stringify(newest),
+                        JSON.stringify({ openedTurn, summaryOpen, summaryClosed })
                     );
                     const earlierOpen = earlierWorked === null ? null : await tapFoldMeasured(view, earlierWorked.key, 'an earlier turn\'s Worked fold to open');
                     await recorder.shot(view, 'phone-chat-earlier-open');
                     const earlierClose = earlierWorked === null ? null : await tapFoldMeasured(view, earlierWorked.key, 'an earlier turn\'s Worked fold to close');
                     recorder.note(`earlier Worked fold (${String(earlierWorked?.text)}): ${earlierOpen === null ? 'none' : tapWords(earlierOpen)}; ${earlierClose === null ? 'none' : tapWords(earlierClose)}`);
                     recorder.check(
-                        'an earlier turn\'s Worked fold ("Now run the tests", its long output open inside) opens and closes in place: its row moves 1 px or less on every frame',
-                        earlierOpen !== null && earlierClose !== null && heldInPlace(earlierOpen) && heldInPlace(earlierClose),
+                        'an earlier turn\'s Worked fold ("Now run the tests", its long output open inside) is still a toggle under its prompt, and opens and closes in place: its row moves 1 px or less on every frame',
+                        earlierWorked !== null &&
+                            earlierWorked.button &&
+                            earlierWorked.expandable &&
+                            earlierOpen !== null &&
+                            earlierClose !== null &&
+                            heldInPlace(earlierOpen) &&
+                            heldInPlace(earlierClose),
                         earlierOpen === null || earlierClose === null ? `no earlier fold: ${JSON.stringify(worked)}` : `${tapWords(earlierOpen)}; ${tapWords(earlierClose)}`
                     );
-                    recorder.artifact('phone-chat-folds.json', JSON.stringify({ quiet, worked, newestOpen, newestClose, openedTurn, stepsOpen, stepsClose, earlierOpen, earlierClose }, null, 2));
+                    recorder.artifact(
+                        'phone-chat-folds.json',
+                        JSON.stringify({ quiet, worked, summaryTap, openedTurn, summaryOpen, summaryClosed, stepsClosed, stepsEarlierOpen, stepsEarlierClosed, stepsOpen, stepsClose, earlierOpen, earlierClose }, null, 2)
+                    );
+
+                    // ── "Files changed" (the owner's report): a `git merge` through Bash changed 60 files, and three edits ──
+                    // SYNTHETIC: the merge's bashEditDiff names 60 invented paths, the first five with hunks.
+                    mark = c.lines.length;
+                    c.prompt('Merge the rotation branch, then fix the plan and the grazing maths');
+                    append(file, c.lines.slice(mark));
+                    await hook(paneID, 'start', { session_id: sessionID, transcript_path: file, hook_event_name: 'UserPromptSubmit' });
+                    mark = c.lines.length;
+                    const mergeFolders = ['src/paddocks', 'src/mobs', 'src/rotation', 'docs/plans', 'test/grazing', 'web/map'];
+                    const mergeNames = ['north', 'river', 'gate', 'hill', 'creek', 'ridge', 'flat', 'dam', 'spring', 'oak'];
+                    const merged = Array.from({ length: 60 }, (_, index) => {
+                        const folder = mergeFolders[index % mergeFolders.length];
+                        return `/work/paddock-map/${folder}/${mergeNames[Math.floor(index / mergeFolders.length)]}.${folder.startsWith('docs') ? 'md' : 'js'}`;
+                    });
+                    const mergeRun = c.reply([{ type: 'tool_use', name: 'Bash', input: { command: 'git merge rotation-2', description: 'Merge the rotation branch' } }]);
+                    c.results([{ toolId: mergeRun.toolIds[0], content: 'Merge made by the ort strategy.', toolUseResult: fixtures.claudeResults.bashChanged('Merge made by the ort strategy.\n', merged, { created: [merged[1]] }) }]);
+                    const planPath = '/work/paddock-map/PLAN.md';
+                    const grazingPath = '/work/paddock-map/src/grazing.js';
+                    const rotationPath = '/work/paddock-map/docs/rotation.md';
+                    const stripHunk = (start, minus, plus) => ({ oldStart: start, oldLines: minus.length + 1, newStart: start, newLines: plus.length + 1, lines: [' // paddock', ...minus.map((line) => `-${line}`), ...plus.map((line) => `+${line}`)] });
+                    const stripEdits = c.reply([
+                        { type: 'text', text: 'Merged. Now the plan and the grazing maths.' },
+                        { type: 'tool_use', name: 'Edit', input: { file_path: planPath, old_string: 'a', new_string: 'b' } },
+                        { type: 'tool_use', name: 'Edit', input: { file_path: grazingPath, old_string: 'c', new_string: 'd' } },
+                        { type: 'tool_use', name: 'Write', input: { file_path: rotationPath, content: '# Rotation\n\nNorth, then River.\n' } }
+                    ]);
+                    c.results([
+                        { toolId: stripEdits.toolIds[0], content: 'ok', toolUseResult: fixtures.claudeResults.edit(planPath, 'a', 'b', [stripHunk(3, [], Array.from({ length: 14 }, (_, step) => `- step ${step + 1}`))]) },
+                        { toolId: stripEdits.toolIds[1], content: 'ok', toolUseResult: fixtures.claudeResults.edit(grazingPath, 'c', 'd', [stripHunk(40, ['return days;'], ['const whole = Math.floor(days);', 'if (whole < 0) return 0;', 'return whole;'])]) },
+                        { toolId: stripEdits.toolIds[2], content: 'ok', toolUseResult: fixtures.claudeResults.writeCreate(rotationPath, '# Rotation\n\nNorth, then River.\n') }
+                    ]);
+                    c.reply([{ type: 'text', text: 'Merged rotation-2 and fixed the plan and the grazing maths.' }]);
+                    c.turnDuration(3_120_000, 13);
+                    append(file, c.lines.slice(mark));
+                    await hook(paneID, 'stop', { session_id: sessionID, transcript_path: file, hook_event_name: 'Stop' });
+                    await view
+                        .waitFor(`document.querySelector('[data-testid="phone-chat-list"]')?.textContent.includes('Merged rotation-2 and fixed the plan') === true`, { timeoutMs: 10_000, label: 'the merge turn' })
+                        .catch(() => {});
+                    await view.eval(`(() => { const list = document.querySelector('[data-testid="phone-chat-list"]'); list.scrollTop = list.scrollHeight; return true; })()`);
+                    await sleep(500);
+                    const readStrip = async () =>
+                        JSON.parse(
+                            String(
+                                await view.eval(
+                                    `(() => {
+                                        const strips = Array.from(document.querySelectorAll('[data-testid="phone-chat-list"] [data-chat-part="files"]'));
+                                        const strip = strips.at(-1);
+                                        if (strip === undefined) return JSON.stringify(null);
+                                        const buttons = Array.from(strip.querySelectorAll('button'));
+                                        const commands = strip.querySelector('[data-chat-part="files-commands"]');
+                                        return JSON.stringify({
+                                            chips: Array.from(strip.querySelectorAll('[data-chat-part="file-chip"]')).map((chip) => chip.textContent.trim()),
+                                            more: strip.querySelector('[data-chat-part="files-more"]')?.textContent ?? null,
+                                            commands: commands === null ? null : { text: commands.textContent.trim(), expanded: commands.getAttribute('aria-expanded'), last: buttons.filter((b) => b.closest('[data-chat-part="command-files"]') === null).at(-1) === commands, dashed: getComputedStyle(commands.firstElementChild).borderTopStyle, hold: commands.getAttribute('data-hold-key') },
+                                            listed: strip.querySelectorAll('[data-chat-part="command-file"]').length,
+                                            zero: strip.textContent.includes('+0'),
+                                            text: strip.textContent.slice(0, 400)
+                                        });
+                                    })()`
+                                )
+                            )
+                        );
+                    const stripShape = await readStrip();
+                    recorder.note(`the merge turn's strip: ${JSON.stringify(stripShape)}`);
+                    await recorder.shot(view, 'phone-chat-files-strip');
+                    recorder.check(
+                        'a turn that merged 60 files through Bash and made three edits shows three chips with their real lines (PLAN.md +14, grazing.js +3 −1, rotation.md new), and no "+0" anywhere in its strip',
+                        stripShape !== null && JSON.stringify(stripShape.chips) === JSON.stringify(['PLAN.md+14', 'grazing.js+3 −1', 'rotation.mdnew']) && stripShape.zero === false && stripShape.more === null,
+                        JSON.stringify(stripShape)
+                    );
+                    recorder.check(
+                        'the merge\'s 60 files are one quieter chip, last: "60 files changed by commands", dashed and closed, with none of its files drawn as chips',
+                        stripShape?.commands?.text === '60 files changed by commands' && stripShape.commands.expanded === 'false' && stripShape.commands.last === true && stripShape.commands.dashed === 'dashed' && stripShape.listed === 0,
+                        JSON.stringify(stripShape?.commands ?? null)
+                    );
+                    const commandsHold = stripShape?.commands?.hold ?? '';
+                    const listOpen = commandsHold === '' ? null : await tapPartMeasured(view, commandsHold, 'the commands chip to open its list');
+                    const stripOpened = await readStrip();
+                    await recorder.shot(view, 'phone-chat-files-strip-open');
+                    const listClose = commandsHold === '' ? null : await tapPartMeasured(view, commandsHold, 'the commands chip to close its list');
+                    const stripClosed = await readStrip();
+                    recorder.note(`the commands chip: ${listOpen === null ? 'none' : tapWords(listOpen)}; ${listClose === null ? 'none' : tapWords(listClose)}; listed open ${String(stripOpened?.listed)}, closed ${String(stripClosed?.listed)}`);
+                    recorder.check(
+                        'a tap on the commands chip lists its 60 files in place and a second tap closes the list, the chip moving 1 px or less on every frame, both ways',
+                        listOpen !== null && listClose !== null && heldInPlace(listOpen) && heldInPlace(listClose) && stripOpened?.listed === 60 && stripClosed?.listed === 0,
+                        listOpen === null || listClose === null ? 'no commands chip' : `${tapWords(listOpen)}; ${tapWords(listClose)}; listed ${String(stripOpened?.listed)} then ${String(stripClosed?.listed)}`
+                    );
+                    recorder.artifact('phone-chat-files-strip.json', JSON.stringify({ stripShape, listOpen, listClose, stripOpened, stripClosed }, null, 2));
 
                     // C6, both ways: Terminal attaches; the phone sizes it; Chat gives the Mac its grid back.
                     const terminalMark = Date.now();
@@ -2008,14 +2309,15 @@ export function chatFlows(ctx, helpers) {
         },
 
         /**
-         * T6, the file viewer (CHAT-VIEW.md §3.4, §5.2, C5): a file card opens the file in a
+         * T6, the file viewer (CHAT-VIEW.md §3.4, §5.2, C5): a file step's row opens the file in a
          * viewer pane the Mac never sees, Back returns, and the Mac's roster and layout are as
-         * they were.
+         * they were. And its polish: the markdown in phone type, a table with no desktop status
+         * bar, code opened at the line the chat named, Find, and a picture that follows its file.
          */
         {
             id: 'phone-chat-files',
             expect:
-                'A finished turn whose agent wrote a markdown file shows it as a file card (inside the turn\'s Worked fold) and as a "Files changed" chip. A tap on the card pushes the file viewer over Chat ("‹ Chat", the file\'s name, "docs · written by Claude", "Markdown preview · read only" and "Open on the Mac" in the foot) showing the file through the existing markdown preview, read from a VIEWER PANE that `transcript-file` opened for the phone outside every layout: the phone sends one `transcript-file` naming the path the transcript holds. Back closes it into Chat and sends `viewer-close`; the chip opens it again, and the system\'s back gesture (one history entry) closes it too. Throughout, the Mac (a second client of the daemon) is told nothing about the viewer panes: no message names them, no layout or focus change arrives, and the CLI\'s pane roster is exactly what it was.',
+                'A finished turn whose agent read a markdown plan and then rewrote it shows its steps as file rows, each with its file\'s kind for its icon (the doc, the table, the code, the picture), never as cards (the owner\'s report of 2026-12-05), and the doc as a "Files changed" chip. A tap on the doc\'s Read row (inside the turn\'s fold) pushes the file viewer over Chat ("‹ Chat", the file\'s name, "docs · written by Claude", "Markdown preview · read only" and "Open on the Mac" in the foot) showing the file through the existing markdown preview, read from a VIEWER PANE that `transcript-file` opened for the phone outside every layout: the phone sends one `transcript-file` naming the path the transcript holds. The preview is set in the phone\'s type, measured inside its frame: 15 px text, a 22 px title with no rule, 17 px heads, 13.5 px tables, 16 by 18 px of padding. Back closes it into Chat and sends `viewer-close`; the chip opens it again, and the system\'s back gesture (one history entry) closes it too. The table the agent read, opened from its Read row, shows the grid with none of the desktop\'s status bar (no size, Undo, Redo, Header or Go to row field), and its ⋯ has "First row is a header", ticked, and Go to row…. The code the agent read from line 40 opens there from the Read\'s row, and from the Edit\'s diff header at the change (line 63), each under three whole lines of context, its number marked and on screen. Find… from ⋯ opens a bar whose 16 px field holds the caret, finds "graze" ("1 of 9"), steps to "2 of 9" with the match selected, and Done closes it. The picture the agent read, opened by its path from its Read row, follows the file: rewritten in place at 128 × 80, the daemon tells this phone (`image-changed` for its viewer pane) and the image pane shows the new one. Throughout, the Mac (a second client of the daemon) is told nothing about the viewer panes, the picture\'s change included: no message names them, no layout or focus change arrives, and the CLI\'s pane roster is exactly what it was.',
             async run(recorder) {
                 const view = viewOf();
                 const fixtures = await loadChatFixtures(sandbox.root, repoRoot);
@@ -2023,6 +2325,7 @@ export function chatFlows(ctx, helpers) {
                 const { paneID } = held;
                 let mac = null;
                 let offFrames = null;
+                let offReceived = null;
                 const work = fs.realpathSync(fs.mkdtempSync(path.join(sandbox.root, 'chat-files-')));
                 try {
                     // ── a workspace of the step's own, and the doc the agent writes in it ─────────
@@ -2051,9 +2354,13 @@ export function chatFlows(ctx, helpers) {
                     const sessionID = '6a7b8c9d-0e1f-4a2b-8c3d-4e5f6a7b8c9d';
                     const c = new fixtures.ClaudeTranscriptBuilder({ seed: 'audit-files', sessionId: sessionID, cwd: work });
                     c.title('Rotation plan doc');
-                    c.prompt("Write up next week's rotation plan as a doc. Keep it short.");
-                    // Four steps, so the finished turn folds the first under its Worked row (the
-                    // newest turn shows its last three as rows); opened, its files are cards.
+                    c.prompt("Update the rotation plan doc for next week. Keep it short.");
+                    // Eight steps, so the finished turn folds the first five ("5 earlier steps") and
+                    // shows its last three as rows; opened, every file step is a row that opens its
+                    // file, as it is closed. First the plan as it was (SYNTHETIC, last week's).
+                    const OLD_PLAN = ['# Rotation plan, week of 8 Dec', '', 'Two mobs over five paddocks.'];
+                    const readDoc = c.reply([{ type: 'tool_use', name: 'Read', input: { file_path: doc } }]);
+                    c.results([{ toolId: readDoc.toolIds[0], content: OLD_PLAN.join('\n'), toolUseResult: fixtures.claudeResults.readText(doc, 1, OLD_PLAN.length, OLD_PLAN.length) }]);
                     const csv = path.join(work, 'data', 'paddocks.csv');
                     fs.mkdirSync(path.dirname(csv), { recursive: true });
                     fs.writeFileSync(csv, 'paddock,mob,days\nCreek,B,8\nHill,A,3\nNorth,A,12\n');
@@ -2061,12 +2368,62 @@ export function chatFlows(ctx, helpers) {
                     c.results([{ toolId: read.toolIds[0], content: 'paddock,mob,days', toolUseResult: fixtures.claudeResults.readText(csv, 1, 4, 4) }]);
                     const grep = c.reply([{ type: 'tool_use', name: 'Grep', input: { pattern: 'nextMove' } }]);
                     c.results([{ toolId: grep.toolIds[0], content: 'src/rotation.js\nsrc/plan.js' }]);
+                    // Code the agent read part of (lines 40 to 59) and edited at line 63: the viewer
+                    // opens it at the Read's first line from its row, at the change from the diff.
+                    const code = path.join(work, 'src', 'rotation.js');
+                    const CHANGED = '    return Math.min(30, Math.floor(left / mob.demand));';
+                    const codeLines = Array.from({ length: 90 }, (_unused, index) => {
+                        const n = index + 1;
+                        if (n === CODE_CHANGE_LINE) return CHANGED;
+                        if (n % 10 === 5) return `export function graze${String(n)}(paddock, mob) { return paddock.cover - mob.demand; }`;
+                        return `// rotation rule ${String(n)}: a paddock rests until its cover is back over 1,800 kg/ha`;
+                    });
+                    fs.mkdirSync(path.dirname(code), { recursive: true });
+                    fs.writeFileSync(code, `${codeLines.join('\n')}\n`);
+                    const readCode = c.reply([{ type: 'tool_use', name: 'Read', input: { file_path: code, offset: CODE_READ_LINE, limit: 20 } }]);
+                    c.results([{ toolId: readCode.toolIds[0], content: codeLines.slice(CODE_READ_LINE - 1, CODE_READ_LINE + 19).join('\n'), toolUseResult: fixtures.claudeResults.readText(code, CODE_READ_LINE, 20, 90) }]);
+                    const before = '    return Math.floor(left / mob.demand);';
+                    const edit = c.reply([{ type: 'tool_use', name: 'Edit', input: { file_path: code, old_string: before, new_string: CHANGED } }]);
+                    const context = (from, to) => codeLines.slice(from - 1, to).map((line) => ` ${line}`);
+                    c.results([
+                        {
+                            toolId: edit.toolIds[0],
+                            content: `The file ${code} has been updated.`,
+                            toolUseResult: fixtures.claudeResults.edit(code, before, CHANGED, [
+                                { oldStart: 60, oldLines: 7, newStart: 60, newLines: 7, lines: [...context(60, 62), `-${before}`, `+${CHANGED}`, ...context(64, 66)] }
+                            ])
+                        }
+                    ]);
+                    // A picture the agent read: opened by its path, the image viewer follows it.
+                    const shot = path.join(work, 'shots', 'map.png');
+                    const firstShot = solidPng(64, 40, [40, 110, 70]);
+                    fs.mkdirSync(path.dirname(shot), { recursive: true });
+                    fs.writeFileSync(shot, firstShot);
+                    const readShot = c.reply([{ type: 'tool_use', name: 'Read', input: { file_path: shot } }]);
+                    c.results([
+                        {
+                            toolId: readShot.toolIds[0],
+                            content: [{ type: 'image', source: { type: 'base64', media_type: 'image/png', data: firstShot.toString('base64') } }],
+                            toolUseResult: fixtures.claudeResults.readImage(firstShot)
+                        }
+                    ]);
+                    // The plan rewritten over last week's: the newest diff, so it opens (C3), and the
+                    // doc's provenance is "written" (the last thing the agent did to it).
+                    const bodyLines = body.replace(/\n$/, '').split('\n');
                     const write = c.reply([{ type: 'tool_use', name: 'Write', input: { file_path: doc, content: body } }]);
-                    c.results([{ toolId: write.toolIds[0], content: `File created successfully at: ${doc}`, toolUseResult: fixtures.claudeResults.writeCreate(doc, body) }]);
+                    c.results([
+                        {
+                            toolId: write.toolIds[0],
+                            content: `The file ${doc} has been updated successfully.`,
+                            toolUseResult: fixtures.claudeResults.writeUpdate(doc, body, [
+                                { oldStart: 1, oldLines: OLD_PLAN.length, newStart: 1, newLines: bodyLines.length, lines: [...OLD_PLAN.map((line) => `-${line}`), ...bodyLines.map((line) => `+${line}`)] }
+                            ])
+                        }
+                    ]);
                     const tests = c.reply([{ type: 'tool_use', name: 'Bash', input: { command: 'npm test', description: 'Run the tests' } }]);
                     c.results([{ toolId: tests.toolIds[0], content: 'Tests  12 passed (12)', toolUseResult: fixtures.claudeResults.bash('Tests  12 passed (12)\n') }]);
                     c.reply([{ type: 'text', text: 'The plan is in docs/rotation.md: three mobs, and North comes back on the 19th.' }]);
-                    c.turnDuration(190_000, 4);
+                    c.turnDuration(190_000, 8);
                     const file = await startSession(recorder, paneID, sessionID, work, c.lines);
                     await hook(paneID, 'stop', { session_id: sessionID, transcript_path: file, hook_event_name: 'Stop' });
 
@@ -2091,22 +2448,63 @@ export function chatFlows(ctx, helpers) {
                             // not one of ours
                         }
                     });
+                    // What the phone is told about its viewers (an image viewer's `image-changed`).
+                    const received = [];
+                    offReceived = view.on('Network.webSocketFrameReceived', ({ response }) => {
+                        if (response?.opcode !== 1) return;
+                        try {
+                            const message = JSON.parse(response.payloadData);
+                            if (message?.type === 'image-changed') received.push({ type: message.type, paneID: message.paneID });
+                        } catch {
+                            // not one of ours
+                        }
+                    });
 
                     await openPhoneOn(view, paneID);
                     const macMark = mac.messages().length;
 
-                    // ── the card, inside the turn's Worked fold ─────────────────────────────
-                    const fold = '[data-testid="phone-chat-list"] [data-row-key^="worked:"] button[data-chat-part="fold"]';
-                    await view.waitFor(`document.querySelector('${fold}') !== null`, { timeoutMs: 8000, label: "the turn's Worked fold" });
+                    // ── the doc's Read row, inside the turn's fold ─────────────────────────────
+                    // The turn is the newest: its only fold is "5 earlier steps" (its Worked line at
+                    // the end is a summary, not a button).
+                    const fold = '[data-testid="phone-chat-list"] [data-row-key^="earlier:"] button[data-chat-part="fold"]';
+                    /** A step's row by its summary, and what a tap on it does (`data-opens`: the file, or its diff). */
+                    const rowFor = (summary, opens) => `[data-testid="phone-chat-list"] [data-chat-part="tool"] button[data-opens="${opens}"][aria-label^=${JSON.stringify(`${summary},`)}]`;
+                    await view.waitFor(`document.querySelector('${fold}') !== null`, { timeoutMs: 8000, label: 'the turn\'s "5 earlier steps"' });
                     await view.eval(`document.querySelector('${fold}')?.scrollIntoView({ block: 'center' })`);
                     await sleep(250);
                     await view.tap(fold);
-                    const card = '[data-testid="phone-chat-list"] [data-chat-part="file-card"][data-action="new"]';
-                    await view.waitFor(`document.querySelector('${card}') !== null`, { timeoutMs: 8000, label: "the new file's card" });
-                    await view.eval(`document.querySelector('${card}')?.scrollIntoView({ block: 'center' })`);
+                    const docRow = rowFor('Read rotation.md', 'file');
+                    await view.waitFor(`document.querySelector(${JSON.stringify(docRow)}) !== null`, { timeoutMs: 8000, label: "the doc's Read row" });
+                    await view.eval(`document.querySelector(${JSON.stringify(docRow)})?.scrollIntoView({ block: 'center' })`);
                     await sleep(250);
-                    await recorder.shot(view, 'phone-chat-files-card');
-                    await view.tap(card);
+                    await recorder.shot(view, 'phone-chat-files-rows');
+                    // Every file step is a row with its file's kind for its icon, and none is a card.
+                    const fileRows = JSON.parse(
+                        String(
+                            await view.eval(
+                                `JSON.stringify({
+                                    rows: Array.from(document.querySelectorAll('[data-testid="phone-chat-list"] [data-chat-part="tool"] button[data-opens]')).map((button) => [
+                                        (button.getAttribute('aria-label') ?? '').split(',')[0],
+                                        button.getAttribute('data-opens'),
+                                        button.querySelector('[data-glyph]')?.getAttribute('data-glyph') ?? null
+                                    ]),
+                                    cards: document.querySelectorAll('[data-testid="phone-chat-list"] [data-chat-part="file-card"]').length
+                                })`
+                            )
+                        )
+                    );
+                    const glyphOf = (summary) => fileRows.rows.find((row) => row[0] === summary) ?? null;
+                    recorder.check(
+                        "the turn's file steps are rows with their file's kind for an icon (the doc, the table, the code, the picture), a Read's tap opens its file, and none is a card",
+                        JSON.stringify(glyphOf('Read rotation.md')) === JSON.stringify(['Read rotation.md', 'file', 'doc']) &&
+                            JSON.stringify(glyphOf('Read paddocks.csv')) === JSON.stringify(['Read paddocks.csv', 'file', 'table']) &&
+                            JSON.stringify(glyphOf('Read rotation.js')) === JSON.stringify(['Read rotation.js', 'file', 'code']) &&
+                            JSON.stringify(glyphOf('Edited rotation.js')) === JSON.stringify(['Edited rotation.js', 'diff', 'code']) &&
+                            JSON.stringify(glyphOf('Read map.png')) === JSON.stringify(['Read map.png', 'file', 'image']) &&
+                            fileRows.cards === 0,
+                        JSON.stringify(fileRows)
+                    );
+                    await view.tap(docRow);
                     const readViewer = async () =>
                         JSON.parse(
                             String(
@@ -2142,7 +2540,7 @@ export function chatFlows(ctx, helpers) {
                     recorder.note(`viewer: ${JSON.stringify(shown)}; sent: ${JSON.stringify(sent)}`);
                     await recorder.shot(view, 'phone-chat-files-viewer');
                     recorder.check(
-                        'a tap on the file card pushes the file viewer over Chat with the markdown preview of the file the agent wrote',
+                        "a tap on the doc's Read row pushes the file viewer over Chat with the markdown preview of the file the agent wrote",
                         shown.open && shown.state === 'ready' && shown.viewer === 'markdown' && shown.framed && shown.pane !== '',
                         JSON.stringify(shown)
                     );
@@ -2156,6 +2554,45 @@ export function chatFlows(ctx, helpers) {
                         'the phone asked for it once, by pane and the path the transcript holds (transcript-file)',
                         opens.length === 1 && opens[0]?.pane === paneID && opens[0]?.path === doc,
                         JSON.stringify(sent)
+                    );
+
+                    // ── the markdown in phone type (mockup 05), measured inside the frame ───
+                    const frameSelector = '[data-testid="phone-file-viewer"] iframe[data-testid^="content-iframe-"]';
+                    const typeSet = await view
+                        .evalInFrame(
+                            frameSelector,
+                            `(() => {
+                                const px = (el, prop) => el === null ? null : getComputedStyle(el).getPropertyValue(prop);
+                                const body = document.body;
+                                const h1 = document.querySelector('h1');
+                                const h2 = document.querySelector('h2');
+                                const table = document.querySelector('table');
+                                return JSON.stringify({
+                                    body: px(body, 'font-size'),
+                                    line: px(body, 'line-height'),
+                                    padLeft: px(body, 'padding-left'),
+                                    padTop: px(body, 'padding-top'),
+                                    h1: px(h1, 'font-size'),
+                                    h1Rule: px(h1, 'border-bottom-style'),
+                                    h2: px(h2, 'font-size'),
+                                    table: px(table, 'font-size'),
+                                    sheet: document.querySelector('style[data-kelpi-document-style]') !== null
+                                });
+                            })()`
+                        )
+                        .then((text) => JSON.parse(String(text)), (error) => ({ error: String(error) }));
+                    recorder.note(`the viewer's markdown, measured in its frame: ${JSON.stringify(typeSet)}`);
+                    recorder.check(
+                        "the markdown is set in the phone's type, not the desktop preview's: 15 px text, a 22 px title with no rule, 17 px heads, 13.5 px tables, 16 by 18 px of padding",
+                        typeSet.sheet === true &&
+                            typeSet.body === '15px' &&
+                            typeSet.h1 === '22px' &&
+                            typeSet.h1Rule === 'none' &&
+                            typeSet.h2 === '17px' &&
+                            typeSet.table === '13.5px' &&
+                            typeSet.padLeft === '18px' &&
+                            typeSet.padTop === '16px',
+                        JSON.stringify(typeSet)
                     );
 
                     // ── Back ──────────────────────────────────────────────────────────────
@@ -2172,7 +2609,7 @@ export function chatFlows(ctx, helpers) {
                     await recorder.shot(view, 'phone-chat-files-back');
 
                     // ── the chip, and the system's back gesture ────────────────────────────
-                    const chip = '[data-testid="phone-chat-list"] [data-chat-part="files"] button';
+                    const chip = '[data-testid="phone-chat-list"] [data-chat-part="files"] button[aria-label^="rotation.md"]';
                     await view.eval(`document.querySelector('${chip}')?.scrollIntoView({ block: 'center' })`);
                     await sleep(250);
                     await view.tap(chip);
@@ -2189,8 +2626,219 @@ export function chatFlows(ctx, helpers) {
                     recorder.check("the Files changed chip opens it too, and the system's back (one history entry) closes it into Chat", again && gestured, `again=${String(again)} back=${String(gestured)}`);
                     await sleep(400);
 
+                    // ── the viewer polish: a table, code at its line, Find, a picture that follows ──
+                    /** The turn's fold open, so the steps it holds are drawn (as the rows they are anywhere). */
+                    const foldOpen = async () => {
+                        const expanded = await view.eval(`document.querySelector('${fold}')?.getAttribute('aria-expanded') ?? ''`);
+                        if (expanded === 'true') return;
+                        await view.eval(`document.querySelector('${fold}')?.scrollIntoView({ block: 'center' })`);
+                        await sleep(250);
+                        await view.tap(fold);
+                        await sleep(400);
+                    };
+                    const tapPart = async (selector, label) => {
+                        await view.waitFor(`document.querySelector(${JSON.stringify(selector)}) !== null`, { timeoutMs: 8000, label });
+                        await view.eval(`document.querySelector(${JSON.stringify(selector)})?.scrollIntoView({ block: 'center' })`);
+                        await sleep(250);
+                        await view.tap(selector);
+                    };
+                    const viewerOf = (kind, inner) =>
+                        view
+                            .waitFor(`document.querySelector('[data-testid="phone-file-viewer"][data-state="ready"][data-viewer="${kind}"] ${inner}') !== null`, { timeoutMs: 10_000, label: `the ${kind} viewer` })
+                            .then(() => true, () => false);
+                    const backToChat = async () => {
+                        await view.tap('[data-testid="phone-file-viewer-back"]');
+                        await view.waitFor(`document.querySelector('[data-testid="phone-file-viewer"]') === null`, { timeoutMs: 8000, label: 'Back into Chat' }).catch(() => {});
+                        await sleep(300);
+                    };
+
+                    // A table: the grid without the desktop's status bar; ⋯ has its header row and Go to row.
+                    await foldOpen();
+                    await tapPart(rowFor('Read paddocks.csv', 'file'), "the table's Read row");
+                    const gridShown = await viewerOf('csv', '[data-testid^="csv-grid-"]');
+                    await sleep(500);
+                    const table = JSON.parse(
+                        String(
+                            await view.eval(
+                                `(() => {
+                                    const v = document.querySelector('[data-testid="phone-file-viewer"]');
+                                    const has = (selector) => v !== null && v.querySelector(selector) !== null;
+                                    return JSON.stringify({
+                                        grid: has('[data-testid^="csv-grid-"]'),
+                                        status: has('[data-testid^="csv-status-"]'),
+                                        undo: has('[data-testid^="csv-undo-"]'),
+                                        redo: has('[data-testid^="csv-redo-"]'),
+                                        header: has('[data-testid^="csv-header-toggle-"]'),
+                                        goto: has('[data-testid^="csv-goto-"]'),
+                                        firstCell: (v?.querySelector('[data-testid="csv-cell-1-0"]')?.textContent ?? '').trim()
+                                    });
+                                })()`
+                            )
+                        )
+                    );
+                    await recorder.shot(view, 'phone-chat-files-csv');
+                    recorder.check(
+                        "a table shows the grid without the desktop's status bar: no size, no Undo or Redo, no Header toggle, no Go to row field",
+                        gridShown && table.grid && table.firstCell === 'Creek' && !table.status && !table.undo && !table.redo && !table.header && !table.goto,
+                        JSON.stringify(table)
+                    );
+                    await view.tap('[data-testid="phone-file-viewer-menu"]');
+                    await sleep(300);
+                    const tableMenu = JSON.parse(
+                        String(
+                            await view.eval(
+                                `JSON.stringify({
+                                    header: document.querySelector('[data-testid="phone-file-viewer-header-row"]')?.getAttribute('aria-checked') ?? null,
+                                    headerWords: (document.querySelector('[data-testid="phone-file-viewer-header-row"]')?.textContent ?? '').trim(),
+                                    goTo: (document.querySelector('[data-testid="phone-file-viewer-go-to-row"]')?.textContent ?? '').trim()
+                                })`
+                            )
+                        )
+                    );
+                    await recorder.shot(view, 'phone-chat-files-csv-menu');
+                    recorder.check(
+                        "the table's ⋯ has \"First row is a header\", ticked as the grid has it, and Go to row…",
+                        tableMenu.header === 'true' && tableMenu.headerWords === 'First row is a header' && tableMenu.goTo === 'Go to row…',
+                        JSON.stringify(tableMenu)
+                    );
+                    await view.tap('[data-testid="phone-file-viewer-menu"]');
+                    await sleep(200);
+                    await backToChat();
+
+                    /** Where a code viewer opened, whether its line is on screen, and the three lines above it. */
+                    const readLine = async () =>
+                        JSON.parse(
+                            String(
+                                await view.eval(
+                                    `(() => {
+                                        const v = document.querySelector('[data-testid="phone-file-viewer"]');
+                                        const area = v?.querySelector('[data-testid="phone-file-viewer-text"] textarea') ?? null;
+                                        const mark = v?.querySelector('[data-testid="phone-file-viewer-text"] [data-marked="true"]') ?? null;
+                                        const a = area?.getBoundingClientRect();
+                                        const m = mark?.getBoundingClientRect();
+                                        const open = Number(v?.getAttribute('data-open-line') ?? 0);
+                                        const gutter = v?.querySelector('[data-testid="content-gutter-' + (v?.getAttribute('data-viewer-pane') ?? '') + '"]') ?? null;
+                                        const context = Array.from(gutter?.querySelectorAll('div > div') ?? []).find((row) => (row.textContent ?? '').trim() === String(open - 3));
+                                        const c = context?.getBoundingClientRect();
+                                        return JSON.stringify({
+                                            open: v?.getAttribute('data-open-line') ?? null,
+                                            marked: (mark?.textContent ?? '').trim(),
+                                            scrollTop: Math.round(area?.scrollTop ?? 0),
+                                            onScreen: a !== undefined && m !== undefined && m.top >= a.top && m.bottom <= a.bottom,
+                                            contextOnScreen: a !== undefined && c !== undefined && c.top >= a.top - 1 && c.top < a.top + 40
+                                        });
+                                    })()`
+                                )
+                            )
+                        );
+
+                    // Code from the Read's row: at the line the Read started at (its offset).
+                    await foldOpen();
+                    await tapPart(rowFor('Read rotation.js', 'file'), "the code Read's row");
+                    const readShown = await viewerOf('text', 'textarea');
+                    await sleep(600);
+                    const fromRead = await readLine();
+                    recorder.check(
+                        `code opened from a partial Read's row opens at the Read's first line (${String(CODE_READ_LINE)}) under three whole lines of context, on screen, its number marked`,
+                        readShown && fromRead.open === String(CODE_READ_LINE) && fromRead.marked === String(CODE_READ_LINE) && fromRead.onScreen && fromRead.contextOnScreen && fromRead.scrollTop > 0,
+                        JSON.stringify(fromRead)
+                    );
+                    await backToChat();
+
+                    // Code from the Edit's diff header: at the change, from the hunk's line numbers.
+                    await foldOpen();
+                    await tapPart(rowFor('Edited rotation.js', 'diff'), "the Edit's row (its diff)");
+                    await tapPart('[data-testid="phone-chat-list"] [data-chat-part="diff"] button[aria-label^="Open rotation.js"]', "the diff's header");
+                    const editShown = await viewerOf('text', 'textarea');
+                    await sleep(600);
+                    const fromEdit = await readLine();
+                    await recorder.shot(view, 'phone-chat-files-code-line');
+                    recorder.check(
+                        `code opened from an Edit's diff header opens at the change (line ${String(CODE_CHANGE_LINE)}) under three whole lines of context, on screen, its number marked`,
+                        editShown && fromEdit.open === String(CODE_CHANGE_LINE) && fromEdit.marked === String(CODE_CHANGE_LINE) && fromEdit.onScreen && fromEdit.contextOnScreen && fromEdit.scrollTop > 0,
+                        JSON.stringify(fromEdit)
+                    );
+
+                    // Find…, from ⋯: the field takes the caret, finds, steps, and Done closes it.
+                    await view.tap('[data-testid="phone-file-viewer-menu"]');
+                    await sleep(300);
+                    await view.tap('[data-testid="phone-file-viewer-find"]');
+                    const findOpened = JSON.parse(
+                        String(
+                            await view.eval(
+                                `JSON.stringify({
+                                    focused: document.activeElement?.getAttribute('data-testid') ?? '',
+                                    size: getComputedStyle(document.querySelector('[data-testid="phone-file-viewer-find-field"]') ?? document.body).fontSize,
+                                    menu: document.querySelector('[data-testid="phone-file-viewer-menu-sheet"]') !== null
+                                })`
+                            )
+                        )
+                    );
+                    await view.insertText('graze');
+                    await sleep(300);
+                    const countOf = async () => String(await view.eval(`(document.querySelector('[data-testid="phone-file-viewer-find-count"]')?.textContent ?? '').trim()`));
+                    const firstCount = await countOf();
+                    await view.tap('[data-testid="phone-file-viewer-find-next"]');
+                    await sleep(300);
+                    const secondCount = await countOf();
+                    const selected = String(await view.eval(`(() => { const t = document.querySelector('[data-testid="phone-file-viewer-text"] textarea'); return t === null ? '' : t.value.slice(t.selectionStart, t.selectionEnd); })()`));
+                    await recorder.shot(view, 'phone-chat-files-find');
+                    await view.tap('[data-testid="phone-file-viewer-find-done"]');
+                    const findClosed = await view
+                        .waitFor(`document.querySelector('[data-testid="phone-file-viewer-find-bar"]') === null`, { timeoutMs: 4000, label: 'Find closes' })
+                        .then(() => true, () => false);
+                    recorder.check(
+                        "Find… opens a bar under the header whose 16 px field holds the caret, finds every match (\"1 of 9\"), steps to the next, and Done closes it",
+                        findOpened.focused === 'phone-file-viewer-find-field' && findOpened.size === '16px' && !findOpened.menu && firstCount === '1 of 9' && secondCount === '2 of 9' && selected === 'graze' && findClosed,
+                        JSON.stringify({ ...findOpened, firstCount, secondCount, selected, findClosed })
+                    );
+                    await backToChat();
+
+                    // A picture opened by its path: rewritten in place, the viewer shows the new one.
+                    await foldOpen();
+                    await tapPart(rowFor('Read map.png', 'file'), "the picture's Read row");
+                    const imageShown = await viewerOf('image', 'img[data-testid^="image-pane-img-"]');
+                    await sleep(400);
+                    const readImage = async () =>
+                        JSON.parse(
+                            String(
+                                await view.eval(
+                                    `(() => {
+                                        const v = document.querySelector('[data-testid="phone-file-viewer"]');
+                                        const img = v?.querySelector('img[data-testid^="image-pane-img-"]') ?? null;
+                                        return JSON.stringify({
+                                            pane: v?.getAttribute('data-viewer-pane') ?? '',
+                                            src: img?.getAttribute('src') ?? '',
+                                            width: img?.naturalWidth ?? 0,
+                                            caption: (v?.querySelector('[data-testid^="image-pane-caption-"]')?.textContent ?? '').trim()
+                                        });
+                                    })()`
+                                )
+                            )
+                        );
+                    const imageBefore = await readImage();
+                    await recorder.shot(view, 'phone-chat-files-image');
+                    fs.writeFileSync(shot, solidPng(128, 80, [200, 150, 60]));
+                    const refreshed = await view
+                        .waitFor(`(() => { const img = document.querySelector('[data-testid="phone-file-viewer"] img[data-testid^="image-pane-img-"]'); return img !== null && img.naturalWidth === 128 && (img.getAttribute('src') ?? '').includes('?v='); })()`, {
+                            timeoutMs: 10_000,
+                            label: 'the picture reloads'
+                        })
+                        .then(() => true, () => false);
+                    await sleep(300);
+                    const imageAfter = await readImage();
+                    await recorder.shot(view, 'phone-chat-files-image-refreshed');
+                    const imageTold = received.filter((message) => message.type === 'image-changed' && message.paneID === imageBefore.pane);
+                    recorder.check(
+                        'a picture opened by its path follows the file: rewritten in place, the daemon tells this phone (image-changed for its viewer pane) and the image pane shows the new one',
+                        imageShown && imageBefore.width === 64 && imageBefore.caption.startsWith('64 × 40') && refreshed && imageAfter.caption.startsWith('128 × 80') && imageTold.length >= 1,
+                        JSON.stringify({ imageBefore, imageAfter, told: imageTold.length })
+                    );
+                    await backToChat();
+
                     // ── the Mac saw nothing ──────────────────────────────────────────────────
                     const viewerPanes = new Set(sent.filter((frame) => frame.command === 'viewer-close').map((frame) => frame.pane));
+                    const openedAll = sent.filter((frame) => frame.command === 'transcript-file');
                     const told = mac.messages().slice(macMark);
                     const events = told.filter((message) => message.type === 'delta').flatMap((message) => message.events ?? []);
                     const named = told.filter((message) => [...viewerPanes].some((pane) => JSON.stringify(message).includes(pane)));
@@ -2198,13 +2846,14 @@ export function chatFlows(ctx, helpers) {
                     const rosterAfter = await roster();
                     recorder.note(`the Mac was told, since the phone opened Chat: ${String(told.length)} messages, ${String(events.length)} events (${[...new Set(events.map((event) => event.kind))].join(', ')})`);
                     recorder.check(
-                        'the Mac is told nothing of the viewer panes: no message names them, and no layout, focus or pane change arrives',
-                        viewerPanes.size === 2 && named.length === 0 && moved.length === 0,
-                        `viewers=${JSON.stringify([...viewerPanes])} named=${JSON.stringify(named).slice(0, 400)} moved=${JSON.stringify(moved).slice(0, 400)}`
+                        'the Mac is told nothing of the viewer panes (the picture\'s change included): no message names them, and no layout, focus or pane change arrives',
+                        openedAll.length === 6 && viewerPanes.size === openedAll.length && named.length === 0 && moved.length === 0,
+                        `opened=${String(openedAll.length)} viewers=${JSON.stringify([...viewerPanes])} named=${JSON.stringify(named).slice(0, 400)} moved=${JSON.stringify(moved).slice(0, 400)}`
                     );
                     recorder.check("the Mac's pane roster is exactly what it was (the CLI's pane list)", JSON.stringify(rosterAfter) === JSON.stringify(rosterBefore), `before=${JSON.stringify(rosterBefore)} after=${JSON.stringify(rosterAfter)}`);
                 } finally {
                     offFrames?.();
+                    offReceived?.();
                     await view.send('Network.disable').catch(() => {});
                     mac?.close();
                     await release(view, recorder, held);

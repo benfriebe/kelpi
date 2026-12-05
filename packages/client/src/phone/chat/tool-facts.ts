@@ -13,10 +13,12 @@
  *     (C3), so "Ran npm test" in red says why without a tap;
  *   - an opened row shows the input, the first 12 and last 4 lines of output, and "Show all 240
  *     lines" for the rest (C3, §3.6). The daemon already cuts the preview to that size; the phone
- *     cuts again, so a daemon that sends more (a bug, an older build) still costs one row.
+ *     cuts again, so a daemon that sends more (a bug, an older build) still costs one row;
+ *   - a file step is a row with its file's kind for its icon (§5.2 "File cards"), and one with
+ *     no diff to show (a Read, a change whose diff never came) opens the file in the viewer.
  */
 
-import type { OutputPreview, ToolItem, ToolKind } from '@kelpi/core/transcript';
+import type { FileRef, OutputPreview, ToolItem, ToolKind } from '@kelpi/core/transcript';
 
 import { baseName, folderOf, formatDuration, formatRunTime, plural, type ChatFileKind, fileKind } from './format';
 
@@ -307,18 +309,33 @@ export function subagentReport(item: ToolItem): string | null {
 
 // ── Icons and words ──────────────────────────────────────────────────────────────────────
 
-/** The glyph a row draws for its kind. Reads take their file's kind (a table, an image, a doc). */
-export type ToolIcon = 'doc' | 'table' | 'image' | 'pencil' | 'terminal' | 'search' | 'globe' | 'agent' | 'question' | 'plug' | 'plugin';
+/**
+ * The file a step read or changed (§5.2 "File cards": "Every Read, Write and Edit is a file row"):
+ * the Read's, Write's or Edit's `file`, or, for a change that only carried a diff, the diff's
+ * path. Null for every other tool, and for a Read that named several files (Codex's `cat a b`).
+ */
+export function toolFile(item: Pick<ToolItem, 'tool' | 'file' | 'diff'>): FileRef | null {
+    if (item.tool !== 'read' && item.tool !== 'write' && item.tool !== 'edit') return null;
+    if (item.file !== undefined) return item.file;
+    if (item.diff !== undefined) return { path: item.diff.path, display: item.diff.path, viewer: 'text' };
+    return null;
+}
+
+/**
+ * The glyph a row draws for its kind. A file step takes its file's kind (§5.2: doc, table, image,
+ * code), the glyph its card's tile has, so a Read, a Write and an Edit of one file look alike.
+ */
+export type ToolIcon = ChatFileKind | 'pencil' | 'terminal' | 'search' | 'globe' | 'agent' | 'question' | 'plug' | 'plugin';
 
 /** An MCP tool that drives a browser: drawn as the web, as the mockup draws a screenshot. */
 const BROWSER_TOOL = /browser|chrome|playwright|puppeteer|webview/i;
 
-export function toolIcon(item: Pick<ToolItem, 'tool' | 'file'> & { readonly name?: string }): ToolIcon {
+export function toolIcon(item: Pick<ToolItem, 'tool' | 'file'> & Partial<Pick<ToolItem, 'diff'>> & { readonly name?: string }): ToolIcon {
+    const file = toolFile(item);
+    if (file !== null) return fileKind(file);
     switch (item.tool) {
-        case 'read': {
-            const kind: ChatFileKind = item.file === undefined ? 'doc' : fileKind(item.file);
-            return kind === 'table' ? 'table' : kind === 'image' ? 'image' : 'doc';
-        }
+        case 'read':
+            return 'doc';
         case 'write':
         case 'edit':
             return 'pencil';
@@ -368,8 +385,11 @@ export function toolKindWord(item: Pick<ToolItem, 'tool' | 'name'>): string {
     return KIND_WORDS[item.tool];
 }
 
-/** What opening a row shows, for its name and for whether it opens at all. */
-export type ToolOpens = 'diff' | 'output' | 'input' | 'subagent' | null;
+/**
+ * What a tap on a row does, for its name and for whether it is a button at all: show its diff,
+ * its output or its input in place, push a subagent's chat, or push the file viewer on its file.
+ */
+export type ToolOpens = 'diff' | 'output' | 'input' | 'subagent' | 'file' | null;
 
 /**
  * The thread a subagent row opens: the one its result named, or (T8) for Claude's Agent call still
@@ -382,9 +402,16 @@ export function subagentThread(item: ToolItem): string | null {
     return null;
 }
 
+/**
+ * A row's tap. A file step that finished with no diff to show (a Read, or a Write or Edit whose
+ * diff never came) opens its file in the viewer, as its card's tap did (§5.2 "File cards"), at the
+ * line a partial Read started at (`viewerOpenLine`); what it read is the file, not a preview of it.
+ * An Edit or Write with a diff opens the diff in place, and the diff's header opens the file.
+ */
 export function toolOpens(item: ToolItem): ToolOpens {
     if (subagentThread(item) !== null) return 'subagent';
     if (item.diff !== undefined) return 'diff';
+    if (item.status === 'ok' && toolFile(item) !== null) return 'file';
     if (item.output !== undefined && (item.output.head !== '' || item.output.tail !== null)) return 'output';
     if (item.command !== undefined && item.command !== '') return 'input';
     return null;
@@ -421,8 +448,16 @@ export function toolRowLabel(item: ToolItem, open: boolean): string {
                   : 'Show the output.'
               : opens === 'subagent'
                 ? "Open the subagent's chat."
-                : '';
+                : opens === 'file'
+                  ? openFileWords(item)
+                  : '';
     return `${words.join(', ')}.${action === '' ? '' : ` ${action}`}`;
+}
+
+/** "Open the file.", or where a partial Read started, "Open the file at line 40." */
+function openFileWords(item: ToolItem): string {
+    const from = toolFile(item)?.lines?.from;
+    return from === undefined ? 'Open the file.' : `Open the file at line ${String(from)}.`;
 }
 
 /** A file's name for a row or card: the display path's last segment. */

@@ -17,9 +17,9 @@ import type { NoticeItem, PeerItem, PromptItem, ThinkingItem, ToolItem, TurnEndI
 import { useChatActions } from './actions';
 import { LiveTime } from './clock';
 import { DiffBlock } from './DiffBlock';
-import { agentWord, baseName, fileKind, formatDuration, plural, thumbBox, type ChatAgent } from './format';
+import { agentWord, baseName, changeWords, commandFilesLabel, fileKind, folderOf, formatDuration, plural, spokenDuration, thumbBox, type ChatAgent } from './format';
 import { ChatGlyph } from './glyphs';
-import type { ChangedFile } from './layout';
+import { commandFilesKey, FILES_STRIP_CAP, filesMoreKey, type ChangedFile, type FilesRowFields } from './layout';
 import { BUBBLE_THUMB_MAX_PX, Delta, ImageTile, fileGlyph } from './media';
 import { CHAT_MONO_STYLE, chatFont, chatStyle } from './style';
 import { promptParts, type ChatFileChip, type ChatSendPhoto } from './sends';
@@ -277,9 +277,9 @@ export const ThinkingRow = memo(function ThinkingRow(props: { readonly item: Thi
 
 // ── Folds ────────────────────────────────────────────────────────────────────────────────
 
-/** What an interrupted or failed turn adds to its Worked row. */
-function outcomeWords(end: TurnEndItem): string {
-    return end.outcome === 'interrupted' ? ' · stopped' : end.outcome === 'error' ? ' · ended in an error' : '';
+/** What an interrupted or failed turn adds to its Worked row, after `separator`. */
+function outcomeWords(end: TurnEndItem, separator = ' · '): string {
+    return end.outcome === 'interrupted' ? `${separator}stopped` : end.outcome === 'error' ? `${separator}ended in an error` : '';
 }
 
 /** "Worked 9m · 14 steps", and what an interrupted or failed turn adds to it. Never "0 steps". */
@@ -288,32 +288,52 @@ export function workedWords(end: TurnEndItem): { readonly lead: string; readonly
     return { lead: `Worked ${formatDuration(end.durationMs)}`, rest: `${steps}${outcomeWords(end)}` };
 }
 
-/** "Worked 6s": a turn's duration with no step count, for the line that holds nothing. */
-export function durationWords(end: TurnEndItem): string {
-    return `Worked ${formatDuration(end.durationMs)}${outcomeWords(end)}`;
+/**
+ * A quiet Worked line's words: "Worked 6s" for a turn with nothing to unfold, and "Worked 23s · 5
+ * steps" for the newest finished turn's summary at its end, which says its `steps` (nothing when
+ * there are none, so never "0 steps"), and then what an interrupted or failed turn adds.
+ */
+export function durationWords(end: TurnEndItem, steps = 0): string {
+    const count = steps > 0 ? ` · ${plural(steps, 'step')}` : '';
+    return `Worked ${formatDuration(end.durationMs)}${count}${outcomeWords(end)}`;
 }
 
-/** "2 earlier steps: read grazing.js, searched for "feedOnOffer"" (§2.3, the live turn's fold). */
-export function earlierWords(steps: number, summaries: readonly string[]): string {
+/** The same line as a screen reader says it, in plain words: "Worked 23 seconds, 5 steps". */
+export function spokenDurationWords(end: TurnEndItem, steps = 0): string {
+    const count = steps > 0 ? `, ${plural(steps, 'step')}` : '';
+    return `Worked ${spokenDuration(end.durationMs)}${count}${outcomeWords(end, ', ')}`;
+}
+
+/**
+ * "2 earlier steps: read grazing.js, searched for "feedOnOffer"" (§2.3, the newest turn's fold).
+ * Open, the steps themselves show under it, so it says only how many ("2 earlier steps").
+ */
+export function earlierWords(steps: number, summaries: readonly string[], open = false): string {
     const head = `${plural(steps, 'earlier step')}`;
-    if (summaries.length === 0) return head;
+    if (summaries.length === 0 || open) return head;
     const named = summaries.map((summary) => summary.charAt(0).toLowerCase() + summary.slice(1));
     return `${head}: ${named.join(', ')}`;
 }
 
 export interface FoldRowProps {
+    /** The row's key: what stays under the finger when it is tapped (`holdRow`). */
+    readonly rowKey: string;
+    /** The key its open state is kept under: its turn's (`worked:<turn>`), "N earlier steps" too. */
     readonly fold: string;
     readonly variant: 'worked' | 'earlier';
     readonly open: boolean;
     readonly end: TurnEndItem | null;
     readonly steps: number;
     readonly summaries: readonly string[];
-    readonly onToggle: (key: string, open: boolean) => void;
+    readonly onToggle: (key: string, open: boolean, hold?: string) => void;
 }
 
 /**
  * A fold (§5.2 "Folds"): a button with `aria-expanded`, a chevron, the words and a rule to the
- * edge. Its open state is the list's, per fold, for the phone's session.
+ * edge. Its open state is the list's, per fold, for the phone's session. An earlier turn's Worked
+ * row, under its prompt, opens what it holds directly below it. The newest turn's only fold is "N
+ * earlier steps", kept under its turn's key, so it is still open when the turn becomes an earlier
+ * one (`layout.ts`). The row tapped is the one held in place.
  */
 export const FoldRow = memo(function FoldRow(props: FoldRowProps): ReactElement {
     const worked = props.variant === 'worked' && props.end !== null ? workedWords(props.end) : null;
@@ -325,13 +345,13 @@ export const FoldRow = memo(function FoldRow(props: FoldRowProps): ReactElement 
             aria-expanded={props.open}
             className="flex min-h-[44px] w-full min-w-0 items-center gap-[7px] text-left"
             style={{ fontSize: chatFont(13), color: chatStyle.foldText, marginBlock: -6 }}
-            onClick={() => props.onToggle(props.fold, !props.open)}
+            onClick={() => props.onToggle(props.fold, !props.open, props.rowKey)}
         >
             <span aria-hidden className="flex w-[15px] shrink-0 justify-center">
                 <ChatGlyph name={props.open ? 'chevron-down' : 'chevron-right'} size={13} weight={2.2} />
             </span>
             {worked === null ? (
-                <span className="line-clamp-2 min-w-0">{earlierWords(props.steps, props.summaries)}</span>
+                <span className="line-clamp-2 min-w-0">{earlierWords(props.steps, props.summaries, props.open)}</span>
             ) : (
                 <span className="shrink-0">
                     <span className="font-semibold" style={{ color: chatStyle.foldStrong }}>
@@ -346,14 +366,24 @@ export const FoldRow = memo(function FoldRow(props: FoldRowProps): ReactElement 
 });
 
 /**
- * A Worked row with nothing in it (`layout.ts`): a fold with nothing to open is not a fold, so the
- * turn says how long it took in a quiet line, with no chevron and no step count, and it is not a
- * button. Dimmer than a fold's words and never bold, so it does not read as one.
+ * A quiet Worked line (`layout.ts`), not a fold: no chevron, not a button, no `aria-expanded`.
+ * Dimmer than a fold's words and never bold, so it does not read as one. Two lines are drawn so:
+ *
+ *   - a turn with nothing to unfold says how long it took ("Worked 6s") where its fold would be;
+ *   - the newest finished turn sums itself up at its end, above its files: how long it took and,
+ *     when it has steps, how many ("Worked 23s · 5 steps"). Its steps open from "N earlier
+ *     steps", where they appear, not from here (the owner's report of 2026-12-05: a tap on this
+ *     line opened steps far above it, off screen).
+ *
+ * A screen reader hears it as plain words ("Worked 23 seconds, 5 steps"), not "23s".
  */
-export const DurationLine = memo(function DurationLine(props: { readonly end: TurnEndItem }): ReactElement {
+export const DurationLine = memo(function DurationLine(props: { readonly end: TurnEndItem; readonly steps: number }): ReactElement {
     return (
         <p data-chat-part="duration" className="m-0 flex min-h-[32px] w-full min-w-0 items-center gap-[7px]" style={{ fontSize: chatFont(13), color: chatStyle.dim }}>
-            <span className="shrink-0">{durationWords(props.end)}</span>
+            <span aria-hidden className="shrink-0">
+                {durationWords(props.end, props.steps)}
+            </span>
+            <span className="sr-only">{spokenDurationWords(props.end, props.steps)}</span>
             <span aria-hidden className="h-px min-w-[16px] flex-1" style={{ background: chatStyle.foldRule }} />
         </p>
     );
@@ -452,39 +482,165 @@ function Detail(props: { readonly text: string }): ReactElement {
 
 // ── Files changed ────────────────────────────────────────────────────────────────────────
 
-/** "Files changed" at a finished turn's end (§2.3): a chip per file, each a tap to open it. */
-export const FilesStrip = memo(function FilesStrip(props: { readonly files: readonly ChangedFile[]; readonly labelled: boolean }): ReactElement {
+/** What a changed file says after its name: "new", "deleted", "+3 −1", or nothing when not known. */
+function ChangeMark(props: { readonly changed: ChangedFile }): ReactElement | null {
+    const { changed } = props;
+    if (changed.change === 'create') return <span style={{ color: chatStyle.added }}>new</span>;
+    if (changed.change === 'delete') return <span style={{ color: chatStyle.removed }}>deleted</span>;
+    return changed.lines === null ? null : <Delta added={changed.lines.added} removed={changed.lines.removed} />;
+}
+
+/** A tap that opens a file's name: "grazing.js, 3 lines added, 1 removed. Open the file." */
+function openLabel(changed: ChangedFile, where: string): string {
+    const words = changeWords(changed);
+    return `${baseName(changed.file.display)}${where}${words === '' ? '' : `, ${words}`}. Open the file.`;
+}
+
+/** The strip's chip: 30 pt drawn, a 44 pt target. */
+const CHIP_CLASS = 'flex h-[30px] max-w-full items-center gap-[6px] rounded-[15px] border pr-[10px] pl-[8px] whitespace-nowrap';
+
+export interface FilesStripProps extends FilesRowFields {
+    /** The files row's key: the row held in place while "+N more" opens. */
+    readonly rowKey: string;
+    /** `hold` names what stays under the finger: the row, or the chip that was tapped. */
+    readonly onToggle: (key: string, open: boolean, hold?: string) => void;
+}
+
+/**
+ * "Files changed" at a finished turn's end (§2.3). Each file an edit tool changed is a chip that
+ * opens it, saying "new" for a new file, its lines ("+3 −1") when the phone knows them all, and
+ * nothing when it does not: never a "+0" for a count it never had. The first six show, then
+ * "+N more", which opens the rest in place and becomes "Show fewer". The files only commands
+ * changed (a `git merge`, a formatter) are one quieter chip last, "60 files changed by commands",
+ * whose tap opens a list of them under the chips, each a tap to open it in the viewer under its
+ * usual rules. Each toggle keeps what was tapped under the finger: an opening "+N more" holds the
+ * row (what it adds comes after), "Show fewer" holds its chip (what goes was above it), and the
+ * commands chip holds itself (its list is below it).
+ */
+export const FilesStrip = memo(function FilesStrip(props: FilesStripProps): ReactElement {
     const actions = useChatActions();
     const id = useId();
+    const listID = useId();
+    const hidden = props.files.length - FILES_STRIP_CAP;
+    const shown = props.moreOpen || hidden <= 0 ? props.files : props.files.slice(0, FILES_STRIP_CAP);
+    const commandCount = props.commands.length + props.commandsMore;
+    const moreKey = filesMoreKey(props.end);
+    const commandsKey = commandFilesKey(props.end);
     return (
         <div data-chat-part="files" className="flex flex-col gap-[6px]">
-            <h3 id={id} className={props.labelled ? 'm-0 font-bold tracking-[0.04em] uppercase' : 'sr-only'} style={{ fontSize: chatFont(11.5), color: chatStyle.dim }}>
+            {/* For a screen reader: open or closed, a turn's fold never changes how its strip looks. */}
+            <h3 id={id} className="sr-only">
                 Files changed
             </h3>
             <ul aria-labelledby={id} className="m-0 flex list-none flex-wrap gap-[6px] p-0">
-                {props.files.map((changed) => {
-                    const name = baseName(changed.file.display);
-                    const words = changed.created ? 'new' : `${plural(changed.added, 'line')} added, ${String(changed.removed)} removed`;
-                    return (
-                        <li key={changed.file.path} className="min-w-0 max-w-full">
-                            <button
-                                type="button"
-                                aria-label={`${name}, ${words}. Open the file.`}
-                                className="-my-[7px] flex h-[44px] max-w-full items-center"
-                                onClick={() => actions.onOpenFile(changed.file)}
-                            >
-                                <span className="flex h-[30px] max-w-full items-center gap-[6px] rounded-[15px] border pr-[10px] pl-[8px] whitespace-nowrap" style={{ borderColor: chatStyle.chipBorder, background: chatStyle.chipFill, color: chatStyle.chipText, fontSize: chatFont(12.5) }}>
-                                    <span aria-hidden style={{ color: chatStyle.secondary }}>
+                {shown.map((changed) => (
+                    <li key={changed.file.path} className="min-w-0 max-w-full">
+                        <button
+                            type="button"
+                            data-chat-part="file-chip"
+                            data-change={changed.change}
+                            aria-label={openLabel(changed, '')}
+                            className="-my-[7px] flex h-[44px] max-w-full items-center"
+                            onClick={() => actions.onOpenFile(changed.file)}
+                        >
+                            <span className={CHIP_CLASS} style={{ borderColor: chatStyle.chipBorder, background: chatStyle.chipFill, color: chatStyle.chipText, fontSize: chatFont(12.5) }}>
+                                <span aria-hidden style={{ color: chatStyle.secondary }}>
+                                    <ChatGlyph name={fileGlyph(fileKind(changed.file))} size={13} weight={2.2} />
+                                </span>
+                                <span className="truncate">{baseName(changed.file.display)}</span>
+                                <ChangeMark changed={changed} />
+                            </span>
+                        </button>
+                    </li>
+                ))}
+                {hidden > 0 ? (
+                    <li className="min-w-0 max-w-full">
+                        <button
+                            type="button"
+                            data-chat-part="files-more"
+                            data-hold-key={moreKey}
+                            aria-expanded={props.moreOpen}
+                            aria-label={props.moreOpen ? 'Show fewer files' : `Show ${plural(hidden, 'more file')}`}
+                            className="-my-[7px] flex h-[44px] max-w-full items-center"
+                            // Opening adds chips after it: the row stays. Closing takes away chips above it: its chip stays.
+                            onClick={() => props.onToggle(moreKey, !props.moreOpen, props.moreOpen ? moreKey : props.rowKey)}
+                        >
+                            <span className={`${CHIP_CLASS} font-semibold`} style={{ borderColor: chatStyle.chipBorder, color: chatStyle.accent, fontSize: chatFont(12.5) }}>
+                                {props.moreOpen ? 'Show fewer' : `+${String(hidden)} more`}
+                            </span>
+                        </button>
+                    </li>
+                ) : null}
+                {commandCount > 0 ? (
+                    <li className="min-w-0 max-w-full">
+                        <button
+                            type="button"
+                            data-chat-part="files-commands"
+                            data-hold-key={commandsKey}
+                            aria-expanded={props.commandsOpen}
+                            aria-controls={props.commandsOpen ? listID : undefined}
+                            className="-my-[7px] flex h-[44px] max-w-full items-center"
+                            onClick={() => props.onToggle(commandsKey, !props.commandsOpen, commandsKey)}
+                        >
+                            <span className={`${CHIP_CLASS} border-dashed`} style={{ borderColor: chatStyle.chipBorder, color: chatStyle.secondary, fontSize: chatFont(12.5) }}>
+                                <span aria-hidden>
+                                    <ChatGlyph name="terminal" size={13} weight={2.2} />
+                                </span>
+                                <span className="truncate">{commandFilesLabel(commandCount)}</span>
+                                <span aria-hidden style={{ color: chatStyle.dim }}>
+                                    <ChatGlyph name={props.commandsOpen ? 'chevron-down' : 'chevron-right'} size={12} />
+                                </span>
+                            </span>
+                        </button>
+                    </li>
+                ) : null}
+            </ul>
+            {props.commandsOpen && commandCount > 0 ? (
+                <ul
+                    id={listID}
+                    data-chat-part="command-files"
+                    aria-label="Files changed by commands"
+                    className="m-0 mt-[2px] flex list-none flex-col overflow-hidden rounded-[12px] border p-0"
+                    style={{ borderColor: chatStyle.blockBorder, background: chatStyle.blockFill }}
+                >
+                    {props.commands.map((changed) => {
+                        const folder = folderOf(changed.file.display);
+                        return (
+                            <li key={changed.file.path} className="min-w-0">
+                                <button
+                                    type="button"
+                                    data-chat-part="command-file"
+                                    data-change={changed.change}
+                                    aria-label={openLabel(changed, folder === '' ? '' : ` in ${folder}`)}
+                                    className="flex min-h-[44px] w-full min-w-0 items-center gap-[8px] px-[10px] text-left"
+                                    style={{ fontSize: chatFont(12.5), color: chatStyle.chipText }}
+                                    onClick={() => actions.onOpenFile(changed.file)}
+                                >
+                                    <span aria-hidden className="shrink-0" style={{ color: chatStyle.secondary }}>
                                         <ChatGlyph name={fileGlyph(fileKind(changed.file))} size={13} weight={2.2} />
                                     </span>
-                                    <span className="truncate">{name}</span>
-                                    {changed.created ? <span style={{ color: chatStyle.added }}>new</span> : <Delta added={changed.added} removed={changed.removed} />}
-                                </span>
-                            </button>
+                                    <span className="flex min-w-0 flex-1 items-baseline gap-[6px]">
+                                        <span className="shrink-0">{baseName(changed.file.display)}</span>
+                                        {folder === '' ? null : (
+                                            <span className="min-w-0 truncate" style={{ color: chatStyle.dim, fontSize: chatFont(11.5) }}>
+                                                {folder}
+                                            </span>
+                                        )}
+                                    </span>
+                                    <span className="shrink-0 whitespace-nowrap">
+                                        <ChangeMark changed={changed} />
+                                    </span>
+                                </button>
+                            </li>
+                        );
+                    })}
+                    {props.commandsMore > 0 ? (
+                        <li className="flex min-h-[36px] items-center px-[10px]" style={{ fontSize: chatFont(12), color: chatStyle.dim }}>
+                            {props.commands.length === 0 ? `${plural(props.commandsMore, 'file')}, not listed` : `and ${String(props.commandsMore)} more, not listed`}
                         </li>
-                    );
-                })}
-            </ul>
+                    ) : null}
+                </ul>
+            ) : null}
         </div>
     );
 });

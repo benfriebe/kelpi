@@ -14,7 +14,7 @@ import type { Diff, FileRef, ToolItem } from '@kelpi/core/transcript';
 import { useState, type CSSProperties, type ReactElement } from 'react';
 
 import { useChatActions, useFullPart } from './actions';
-import { DIFF_OPEN_LINES, diffView, showAllDiffLabel, type DiffRow } from './diff';
+import { DIFF_OPEN_LINES, diffOpenLine, diffView, showAllDiffLabel, type DiffRow } from './diff';
 import { baseName, folderOf } from './format';
 import { ChatGlyph } from './glyphs';
 import { Delta } from './media';
@@ -47,7 +47,8 @@ export function DiffBlock(props: DiffBlockProps): ReactElement {
                 className="flex h-[44px] w-full min-w-0 items-center gap-[8px] border-b px-[10px] text-left"
                 style={{ borderColor: chatStyle.blockRule, fontSize: chatFont(13), color: chatStyle.rowStrong }}
                 aria-label={`Open ${name}${folder === '' ? '' : ` in ${folder}`}: ${String(diff.added)} lines added, ${String(diff.removed)} removed`}
-                onClick={() => actions.onOpenFile(file)}
+                // At the change: its first changed line, from the hunk's line numbers.
+                onClick={() => actions.onOpenFile(file, diffOpenLine(diff))}
             >
                 <span aria-hidden style={{ color: chatStyle.secondary }}>
                     <ChatGlyph name="code" size={13} />

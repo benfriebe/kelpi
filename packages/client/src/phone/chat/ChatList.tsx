@@ -51,9 +51,9 @@ import { chatAnnouncement, type AnnounceMemory } from './announce';
 import { ChatClockProvider, createTickingClock, fixedClock, type ChatClock } from './clock';
 import { agentWord, type ChatAgent } from './format';
 import { revealFor, type ChatFindMatch } from './find';
-import { foldsToReveal, layoutChat, rowKeyForItem, ROW_HEIGHT_GUESS, type ChatRow } from './layout';
+import { commandFilesKey, filesMoreKey, foldsToReveal, layoutChat, rowKeyForItem, ROW_HEIGHT_GUESS, type ChatRow } from './layout';
 import { AgentText } from './markdown';
-import { clearRoom, firstVisibleRow, holdRow, readerScrolled, restoreRow, rowWithKey, scrollListTo, settleRoom, useKeepPlace, type ListRoom, type RowAnchor, type ScrollPlace } from './keep-place';
+import { clearRoom, firstVisibleRow, holdRow, holdTarget, readerScrolled, restoreRow, rowWithKey, scrollListTo, settleRoom, useKeepPlace, type ListRoom, type RowAnchor, type ScrollPlace } from './keep-place';
 import { INITIAL_MOUNT, MOUNT_LIMITS, mountAround, mountRange, pageEarlier, pageLater, type MountLimits, type MountState } from './mount';
 import { DurationLine, FilesStrip, FoldRow, NoticeRow, PeerBubble, PendingCard, PromptBubble, SendingBubble, ThinkingRow, WorkingRow } from './parts';
 import { sentFileChip, type ChatSend } from './sends';
@@ -101,9 +101,9 @@ export interface ChatListProps {
     /** A pinch on the list ended on this text size (px); live while it moves. */
     readonly onPinchTextSize?: ((size: number) => void) | undefined;
     /**
-     * Folds and rows open when the list mounts, by key (`worked:<turn>`, `earlier:<turn>`, an
-     * item's id, `detail:<id>`): a view coming back to a pane restores what was open (T5), and the
-     * lab shows an opened turn.
+     * Folds and rows open when the list mounts, by key (`worked:<turn>`, an item's id,
+     * `detail:<id>`; an `earlier:<turn>` kept from before reads as its turn's fold, `layout.ts`): a
+     * view coming back to a pane restores what was open (T5), and the lab shows an opened turn.
      */
     readonly initialOpen?: ReadonlyMap<string, boolean>;
     readonly testID?: string;
@@ -194,19 +194,20 @@ export function ChatList(props: ChatListProps): ReactElement {
     const noteAnchor = useCallback((rowKey?: string): void => {
         const element = scroller.current;
         if (element === null) return;
-        const rows = Array.from(element.querySelectorAll<HTMLElement>('[data-row-key]'));
-        const row = rowKey === undefined ? rows[0] : rows.find((each) => each.dataset['rowKey'] === rowKey);
-        if (row === undefined) return;
-        anchor.current = { key: row.dataset['rowKey'] ?? '', top: row.getBoundingClientRect().top - element.getBoundingClientRect().top };
+        // A row by its key, or a part of one that holds its own place (a "Files changed" toggle).
+        const row = rowKey === undefined ? element.querySelector<HTMLElement>('[data-row-key]') : holdTarget(element, rowKey);
+        if (row === null) return;
+        anchor.current = { key: rowKey ?? row.dataset['rowKey'] ?? '', top: row.getBoundingClientRect().top - element.getBoundingClientRect().top };
     }, []);
 
     const selecting = props.selecting === true;
     const selectingRef = useRef(selecting);
     selectingRef.current = selecting;
-    const onToggle = useCallback((key: string, next: boolean) => {
+    /** `hold` names what stays under the finger, when it is not the row the key names. */
+    const onToggle = useCallback((key: string, next: boolean, hold?: string) => {
         // Select text: a press that starts a selection on a row never also unfolds it.
         if (selectingRef.current) return;
-        noteAnchor(key.startsWith('detail:') ? key.slice('detail:'.length) : key);
+        noteAnchor(hold ?? (key.startsWith('detail:') ? key.slice('detail:'.length) : key));
         setOpen((current) => {
             const copy = new Map(current);
             copy.set(key, next);
@@ -248,7 +249,7 @@ export function ChatList(props: ChatListProps): ReactElement {
         let held: RowAnchor | null = null;
         if (noted !== null) {
             anchor.current = null;
-            if (rowWithKey(element, noted.key) !== null) {
+            if (holdTarget(element, noted.key) !== null) {
                 // What follows is the reader's doing, not new output: stop holding the end.
                 place.current.atEnd = false;
                 held = holdRow(element, place.current, room.current, noted);
@@ -294,6 +295,9 @@ export function ChatList(props: ChatListProps): ReactElement {
         const needs = revealFor(match.part);
         if (needs === 'open') opens.push(match.item);
         if (needs === 'detail') opens.push(`detail:${match.item}`);
+        // A file in a turn's strip: the item is the turn's end, which keys its strip's toggles.
+        if (needs === 'files-more') opens.push(filesMoreKey(match.item));
+        if (needs === 'command-files') opens.push(commandFilesKey(match.item));
         const missing = opens.filter((key) => open.get(key) !== true);
         reveal.current = { item: match.item, seq: find.seq, waiting: missing.length > 0 };
         if (missing.length > 0) {
@@ -664,7 +668,7 @@ function ChatRowView(props: {
     readonly row: ChatRow;
     readonly agent: ChatAgent;
     readonly open: ReadonlyMap<string, boolean>;
-    readonly onToggle: (key: string, open: boolean) => void;
+    readonly onToggle: (key: string, open: boolean, hold?: string) => void;
     readonly workingSince: number | null;
 }): ReactElement {
     const { row, open, onToggle } = props;
@@ -678,15 +682,17 @@ function ChatRowView(props: {
         case 'thinking':
             return <ThinkingRow item={row.item} open={open.get(row.item.id) === true} onToggle={onToggle} />;
         case 'tool':
-            return <ToolRow item={row.item} style={row.style} open={open.get(row.item.id) ?? row.defaultOpen} defaultOpen={row.defaultOpen} onToggle={onToggle} />;
+            return <ToolRow item={row.item} open={open.get(row.item.id) ?? row.defaultOpen} defaultOpen={row.defaultOpen} onToggle={onToggle} />;
         case 'notice':
             return <NoticeRow item={row.item} open={open.get(`detail:${row.item.id}`) === true} onToggle={onToggle} />;
         case 'fold':
-            return <FoldRow fold={row.fold} variant={row.variant} open={row.open} end={row.end} steps={row.steps} summaries={row.summaries} onToggle={onToggle} />;
+            return <FoldRow rowKey={row.key} fold={row.fold} variant={row.variant} open={row.open} end={row.end} steps={row.steps} summaries={row.summaries} onToggle={onToggle} />;
         case 'duration':
-            return <DurationLine end={row.end} />;
-        case 'files':
-            return <FilesStrip files={row.files} labelled={row.labelled} />;
+            return <DurationLine end={row.end} steps={row.steps} />;
+        case 'files': {
+            const { kind: _kind, key, ...fields } = row;
+            return <FilesStrip {...fields} rowKey={key} onToggle={onToggle} />;
+        }
         case 'pending':
             return <PendingCard item={row.item} agent={props.agent} />;
         case 'working':

@@ -31,6 +31,27 @@ export function formatDuration(ms: number): string {
 }
 
 /**
+ * The same duration as a screen reader should say it, by `formatDuration`'s rules in words: "23
+ * seconds", "1 minute 52 seconds", "6 minutes", "1 hour 5 minutes", "under 1 second". A reader
+ * given "23s" says "23 s" or "23 seconds" depending on the reader; this says it one way.
+ */
+export function spokenDuration(ms: number): string {
+    if (!Number.isFinite(ms) || ms < 0) return '0 seconds';
+    if (ms < 1000) return 'under 1 second';
+    const totalSeconds = Math.floor(ms / 1000);
+    if (totalSeconds < 60) return plural(totalSeconds, 'second');
+    const totalMinutes = Math.floor(totalSeconds / 60);
+    if (totalMinutes < 60) {
+        const seconds = totalSeconds % 60;
+        if (totalMinutes >= 10 || seconds === 0) return plural(totalMinutes, 'minute');
+        return `${plural(totalMinutes, 'minute')} ${plural(seconds, 'second')}`;
+    }
+    const hours = Math.floor(totalMinutes / 60);
+    const minutes = totalMinutes % 60;
+    return minutes === 0 ? plural(hours, 'hour') : `${plural(hours, 'hour')} ${plural(minutes, 'minute')}`;
+}
+
+/**
  * A short duration with a tenth of a second, for a command's own run ("3.1s"), which is where a
  * tenth tells a fast test run from a slow one. A minute or more falls back to `formatDuration`.
  */
@@ -42,6 +63,35 @@ export function formatRunTime(ms: number): string {
 
 export function plural(count: number, one: string, many: string = `${one}s`): string {
     return `${String(count)} ${count === 1 ? one : many}`;
+}
+
+/**
+ * Lines added and removed as `Delta` draws them: "+3 −1", "+14" (a "−0" is noise), "−3" for a
+ * change that only removed, and "+0" only for a diff that really changed no line.
+ */
+export function deltaText(added: number, removed: number): string {
+    if (removed === 0) return `+${String(added)}`;
+    if (added === 0) return `−${String(removed)}`;
+    return `+${String(added)} −${String(removed)}`;
+}
+
+/** What a "Files changed" entry says of its file: "new", "deleted", "+3 −1", or nothing when its lines are not known. */
+export function changeText(changed: { readonly change: 'create' | 'delete' | 'edit'; readonly lines: { readonly added: number; readonly removed: number } | null }): string {
+    if (changed.change === 'create') return 'new';
+    if (changed.change === 'delete') return 'deleted';
+    return changed.lines === null ? '' : deltaText(changed.lines.added, changed.lines.removed);
+}
+
+/** The same, as a screen reader hears it: "new", "deleted", "3 lines added, 1 removed", or "". */
+export function changeWords(changed: { readonly change: 'create' | 'delete' | 'edit'; readonly lines: { readonly added: number; readonly removed: number } | null }): string {
+    if (changed.change === 'create') return 'new';
+    if (changed.change === 'delete') return 'deleted';
+    return changed.lines === null ? '' : `${plural(changed.lines.added, 'line')} added, ${String(changed.lines.removed)} removed`;
+}
+
+/** "60 files changed by commands", "1 file changed by commands". */
+export function commandFilesLabel(count: number): string {
+    return `${plural(count, 'file')} changed by commands`;
 }
 
 /** The last path segment: "src/grazing.js" is "grazing.js". */

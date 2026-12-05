@@ -2,11 +2,16 @@ import { describe, expect, it } from 'vitest';
 
 import { CommandTimeoutError, type CommandReply } from '../../connection';
 import {
+    ATTACH_AGENTS,
     ENTER_DELAY_MS,
     STEER_WAIT_MS,
+    attachableAgent,
+    attachmentPaste,
     composerAgent,
     composerLayout,
+    countImagePlaceholders,
     deliver,
+    messageWithAttachments,
     outgoingText,
     placeholderFor,
     stopKeyFor,
@@ -43,6 +48,8 @@ describe('what the composer shows', () => {
 
 interface Script {
     readonly paste?: CommandReply | Error;
+    /** Answers per paste, in order, for a message that pastes more than once. */
+    readonly pastes?: readonly (CommandReply | Error)[];
     readonly keys?: Record<string, CommandReply | Error>;
     /** Whether the pane leaves `running` during Steer's wait. */
     readonly stops?: boolean;
@@ -59,7 +66,8 @@ function ports(script: Script = {}): { ports: DeliveryPorts; calls: string[]; ph
         ports: {
             paste: (text) => {
                 calls.push(`paste ${text}`);
-                return answer(script.paste);
+                const pasted = calls.filter((call) => call.startsWith('paste ')).length;
+                return answer(script.pastes !== undefined ? script.pastes[pasted - 1] : script.paste);
             },
             key: (key) => {
                 calls.push(`key ${key}`);
@@ -73,7 +81,15 @@ function ports(script: Script = {}): { ports: DeliveryPorts; calls: string[]; ph
                 calls.push(`wait ${String(ms)}`);
                 return Promise.resolve(script.stops === true);
             },
-            onPhase: (phase) => phases.push(phase)
+            onPhase: (phase) => phases.push(phase),
+            countAttachments: () => {
+                calls.push('count');
+                return Promise.resolve(3);
+            },
+            settleAttachments: (baseline, count) => {
+                calls.push(`settle ${String(baseline)}+${String(count)}`);
+                return Promise.resolve();
+            }
         }
     };
 }
@@ -145,5 +161,74 @@ describe('sending', () => {
         });
         const silent = ports({ keys: { enter: new CommandTimeoutError('pane-send-key', 15_000) } });
         await expect(deliver('send', 'x', 'claude', silent.ports)).resolves.toMatchObject({ ok: false, reach: 'typed' });
+    });
+});
+
+describe('a message with photos (CHAT-VIEW.md §5.5)', () => {
+    const A = '/var/folders/x1/T/kelpi-clipboard-images/phone-aaa.jpg';
+    const B = '/var/folders/x1/T/kelpi-clipboard-images/phone-bbb.jpg';
+
+    it('pastes each path on its own, waits for the agent to show them, then the text, then Enter', async () => {
+        const run = ports();
+        await expect(deliver('send', 'Which way does this gate open?', 'claude', run.ports, [A, B])).resolves.toEqual({ ok: true });
+        expect(run.calls).toEqual([
+            'count',
+            `paste ${A}`,
+            `delay ${String(ENTER_DELAY_MS)}`,
+            `paste  ${B}`,
+            `delay ${String(ENTER_DELAY_MS)}`,
+            'settle 3+2',
+            'paste  Which way does this gate open?',
+            `delay ${String(ENTER_DELAY_MS)}`,
+            'key enter'
+        ]);
+        // What a pane that does not attach images receives: `<path> <path> <text>`.
+        expect(messageWithAttachments('Which way does this gate open?', [A, B])).toBe(`${A} ${B} Which way does this gate open?`);
+    });
+
+    it('sends photos with no words: the paths, the wait, Enter', async () => {
+        const run = ports();
+        await expect(deliver('send', '', 'claude', run.ports, [A])).resolves.toEqual({ ok: true });
+        expect(run.calls).toEqual(['count', `paste ${A}`, 'settle 3+1', `delay ${String(ENTER_DELAY_MS)}`, 'key enter']);
+    });
+
+    it('steers with photos: Esc and the wait first, then the paths and the text', async () => {
+        const run = ports();
+        await deliver('steer', 'use this one', 'claude', run.ports, [A]);
+        expect(run.calls.slice(0, 4)).toEqual(['key escape', `wait ${String(STEER_WAIT_MS)}`, 'count', `paste ${A}`]);
+    });
+
+    it('shell-escapes a path, as a dropped file is', () => {
+        expect(attachmentPaste('/tmp/my photos/gate (1).jpg', 0)).toBe('/tmp/my\\ photos/gate\\ \\(1\\).jpg');
+        expect(attachmentPaste('/tmp/b.jpg', 1)).toBe(' /tmp/b.jpg');
+    });
+
+    it('sends nothing more after the first path is refused, and calls a later refusal partial', async () => {
+        const first = ports({ pastes: [{ ok: false, error: 'pane not found' }] });
+        await expect(deliver('send', 'x', 'claude', first.ports, [A, B])).resolves.toEqual({ ok: false, reach: 'none', message: 'Not sent: pane not found.' });
+        expect(first.calls).toEqual(['count', `paste ${A}`]);
+
+        const later = ports({ pastes: [{ ok: true }, { ok: false, error: 'pane not found' }] });
+        const outcome = await deliver('send', 'x', 'claude', later.ports, [A, B]);
+        expect(outcome).toEqual({ ok: false, reach: 'maybe', message: 'Part of this message reached the pane. Clear its input before sending again.' });
+        expect(later.calls.filter((call) => call.startsWith('key'))).toEqual([]);
+
+        const silent = ports({ pastes: [{ ok: true }, new CommandTimeoutError('pane-send', 15_000)] });
+        await expect(deliver('send', 'x', 'claude', silent.ports, [A])).resolves.toMatchObject({ ok: false, reach: 'maybe' });
+    });
+
+    it('offers photos to agent panes only, and counts the placeholders both agents draw', () => {
+        expect(ATTACH_AGENTS).toEqual(['claude', 'codex']);
+        expect(attachableAgent('claude')).toBe(true);
+        expect(attachableAgent('codex')).toBe(true);
+        expect(attachableAgent(null)).toBe(false);
+        expect(countImagePlaceholders('> [Image #1] [Image #2] which way\n  [Image #12]')).toBe(3);
+        expect(countImagePlaceholders('[Image] [image 1x1 PNG]')).toBe(0);
+    });
+
+    it('shows Steer and Queue for photos alone while the agent works', () => {
+        expect(composerLayout('running', '', 0)).toBe('stop');
+        expect(composerLayout('running', '', 1)).toBe('steer-or-queue');
+        expect(composerLayout('idle', '', 2)).toBe('send');
     });
 });

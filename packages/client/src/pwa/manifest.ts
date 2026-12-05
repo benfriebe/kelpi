@@ -21,6 +21,7 @@
  */
 
 import { CHROME_TOKEN_FALLBACKS } from '../chrome/tokens';
+import { SHARE_FIELD, SHARE_TARGET_PATH } from './share-target';
 
 /** The file the manifest is served as, and the href `index.html` asks for. */
 export const MANIFEST_FILE_NAME = 'manifest.webmanifest';
@@ -62,6 +63,18 @@ export interface WebManifestIcon {
     readonly purpose: string;
 }
 
+/**
+ * The Web Share Target entry (CHAT-VIEW.md §5.5): Kelpi in Android's share sheet for photos. A
+ * POST of `multipart/form-data`, which only a service worker can take (`sw.ts`, `share-target.ts`);
+ * iOS reads none of it.
+ */
+export interface WebShareTarget {
+    readonly action: string;
+    readonly method: 'POST';
+    readonly enctype: 'multipart/form-data';
+    readonly params: { readonly files: readonly { readonly name: string; readonly accept: readonly string[] }[] };
+}
+
 export interface WebAppManifest {
     readonly name: string;
     readonly short_name: string;
@@ -71,6 +84,7 @@ export interface WebAppManifest {
     readonly background_color: string;
     readonly theme_color: string;
     readonly icons: readonly WebManifestIcon[];
+    readonly share_target: WebShareTarget;
 }
 
 /**
@@ -130,7 +144,15 @@ export function buildWebManifest(): WebAppManifest {
             sizes: `${String(icon.size)}x${String(icon.size)}`,
             type: 'image/png',
             purpose: 'any'
-        }))
+        })),
+        // Photos shared from another app land in the worker, then in the composer of the agent
+        // pane the person picks (`share-target.ts`). The same no-query rule as `start_url`.
+        share_target: {
+            action: SHARE_TARGET_PATH,
+            method: 'POST',
+            enctype: 'multipart/form-data',
+            params: { files: [{ name: SHARE_FIELD, accept: ['image/*'] }] }
+        }
     };
 }
 

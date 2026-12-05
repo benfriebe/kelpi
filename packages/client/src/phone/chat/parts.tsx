@@ -17,11 +17,12 @@ import type { NoticeItem, PeerItem, PromptItem, ThinkingItem, ToolItem, TurnEndI
 import { useChatActions } from './actions';
 import { LiveTime } from './clock';
 import { DiffBlock } from './DiffBlock';
-import { agentWord, baseName, fileKind, formatDuration, plural, type ChatAgent } from './format';
+import { agentWord, baseName, fileKind, formatDuration, plural, thumbBox, type ChatAgent } from './format';
 import { ChatGlyph } from './glyphs';
 import type { ChangedFile } from './layout';
 import { BUBBLE_THUMB_MAX_PX, Delta, ImageTile, fileGlyph } from './media';
 import { CHAT_MONO_STYLE, chatFont, chatStyle } from './style';
+import { promptWords, type ChatSendPhoto } from './sends';
 import { summaryParts, toolKindWord } from './tool-facts';
 
 // ── Your bubble ──────────────────────────────────────────────────────────────────────────
@@ -50,6 +51,8 @@ export const PromptBubble = memo(function PromptBubble(props: { readonly item: P
     const waiting = item.queued === 'waiting';
     const images = item.images;
     const single = images.length === 1 ? images[0] : undefined;
+    // With the pictures drawn, the agents' `[Image #1]` placeholders say nothing more (§5.5).
+    const words = images.length > 0 ? promptWords(item.text) : item.text;
     return (
         <div data-chat-part="prompt" data-origin={item.origin} data-queued={item.queued ?? 'no'} className="flex max-w-[82%] flex-col items-end self-end">
             <div
@@ -68,10 +71,10 @@ export const PromptBubble = memo(function PromptBubble(props: { readonly item: P
                         ))}
                     </div>
                 )}
-                {item.text === '' ? null : (
+                {words === '' ? null : (
                     <p className="m-0 break-words whitespace-pre-wrap" style={{ fontSize: chatFont(15), lineHeight: 1.4, padding: images.length > 0 ? '6px 8px 0' : 0, overflowWrap: 'anywhere' }}>
                         <span className="sr-only">You said: </span>
-                        {item.text}
+                        {words}
                     </p>
                 )}
             </div>
@@ -98,16 +101,45 @@ export const PromptBubble = memo(function PromptBubble(props: { readonly item: P
  * a little quieter, marked "Sending…" and then "Sent" until the agent's own record of it takes its
  * place.
  */
-export const SendingBubble = memo(function SendingBubble(props: { readonly text: string; readonly phase: 'sending' | 'sent' }): ReactElement {
+export const SendingBubble = memo(function SendingBubble(props: {
+    readonly text: string;
+    readonly phase: 'sending' | 'sent';
+    /** The photos that went with it (§5.5), drawn from the phone's own thumbnails. */
+    readonly photos?: readonly ChatSendPhoto[] | undefined;
+}): ReactElement {
+    const photos = props.photos ?? [];
     return (
-        <div data-chat-part="sending" data-phase={props.phase} className="flex max-w-[82%] flex-col items-end self-end">
-            <p
-                className="m-0 max-w-full rounded-[18px] rounded-br-[6px] px-[13px] py-[9px] break-words whitespace-pre-wrap"
-                style={{ fontSize: chatFont(15), lineHeight: 1.4, background: chatStyle.sendingBubble, color: chatStyle.bubbleText, overflowWrap: 'anywhere' }}
+        <div data-chat-part="sending" data-phase={props.phase} data-photos={photos.length} className="flex max-w-[82%] flex-col items-end self-end">
+            <div
+                className="flex max-w-full flex-col rounded-[18px] rounded-br-[6px]"
+                style={{ background: chatStyle.sendingBubble, color: chatStyle.bubbleText, padding: photos.length > 0 ? '5px 5px 9px' : '9px 13px' }}
             >
-                <span className="sr-only">You said: </span>
-                {props.text}
-            </p>
+                {photos.length === 0 ? null : (
+                    <div className="flex flex-wrap gap-[5px]">
+                        {photos.map((photo, index) => {
+                            const box = thumbBox(photo, photos.length === 1 ? BUBBLE_THUMB_MAX_PX : 96);
+                            return (
+                                <span
+                                    key={index}
+                                    role="img"
+                                    aria-label={`Photo ${String(index + 1)}, ${String(photo.width)} by ${String(photo.height)}`}
+                                    data-chat-part="sending-photo"
+                                    className="block shrink-0 overflow-hidden rounded-[12px] border"
+                                    style={{ width: box.width, height: box.height, borderColor: chatStyle.thumbBorder, background: chatStyle.thumbFill }}
+                                >
+                                    {photo.thumb === '' ? null : <img src={photo.thumb} alt="" width={box.width} height={box.height} draggable={false} className="block h-full w-full object-cover" />}
+                                </span>
+                            );
+                        })}
+                    </div>
+                )}
+                {props.text === '' ? null : (
+                    <p className="m-0 break-words whitespace-pre-wrap" style={{ fontSize: chatFont(15), lineHeight: 1.4, padding: photos.length > 0 ? '6px 8px 0' : 0, overflowWrap: 'anywhere' }}>
+                        <span className="sr-only">You said: </span>
+                        {props.text}
+                    </p>
+                )}
+            </div>
             <span className="mt-[3px]" role="status" style={{ fontSize: chatFont(11.5), color: chatStyle.dim }}>
                 {props.phase === 'sending' ? 'Sending…' : 'Sent'}
             </span>

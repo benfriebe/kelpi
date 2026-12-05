@@ -5,7 +5,7 @@ import { ChatActionsProvider } from './actions';
 import { fixedClock, ChatClockProvider } from './clock';
 import { Conversation, createdDiff, fileRef, image } from './fixtures';
 import { Delta, ImageTile } from './media';
-import { durationWords, earlierWords, NoticeRow, PromptBubble, ThinkingRow, workedWords } from './parts';
+import { durationWords, earlierWords, NoticeRow, PromptBubble, SendingBubble, ThinkingRow, workedWords } from './parts';
 import { ToolRow } from './ToolRow';
 
 afterEach(cleanup);
@@ -63,6 +63,16 @@ describe('PromptBubble', () => {
         expect(view.getByRole('button', { name: 'Open the image: Pasted, 1170 by 880' })).toBeTruthy();
         expect(view.container.textContent).toContain('Pasted image · 1170 × 880');
         expect(view.container.textContent).toContain('You said: The labels overlap.');
+    });
+
+    it("drops the agents' [Image #N] placeholders from the words when the pictures are drawn (§5.5)", () => {
+        const c = new Conversation();
+        const prompt = c.prompt('[Image #1] Which way does this gate open?', { images: [image('r', 'Pasted', 1568, 1176)] });
+        const view = render(<PromptBubble item={prompt} agent="claude" />);
+        expect(view.container.textContent).toContain('You said: Which way does this gate open?');
+        expect(view.container.textContent).not.toContain('[Image #1]');
+        const words = c.prompt('See [Image #1] there');
+        expect(render(<PromptBubble item={words} agent="claude" />).container.textContent).toContain('See [Image #1] there');
     });
 
     it('names the agent a queued message waits for', () => {
@@ -127,5 +137,32 @@ describe('ToolRow', () => {
         const asNewest = draw(<ToolRow item={created} style="row" open defaultOpen onToggle={() => undefined} />);
         expect(asNewest.container.querySelector('[data-chat-part="file-card"]')).toBeNull();
         expect(asNewest.container.querySelectorAll('[data-sign="add"]')).toHaveLength(3);
+    });
+});
+
+describe('SendingBubble with photos (§5.5)', () => {
+    it("draws the photos from the phone's thumbnails above the words, each with a name", () => {
+        const view = render(
+            <SendingBubble
+                text="Use the sketch for the north block."
+                phase="sending"
+                photos={[
+                    { thumb: 'data:image/jpeg;base64,AAAA', width: 1568, height: 1176 },
+                    { thumb: '', width: 1176, height: 1568 }
+                ]}
+            />
+        );
+        const photos = view.container.querySelectorAll('[data-chat-part="sending-photo"]');
+        expect(photos).toHaveLength(2);
+        expect(photos[0]?.querySelector('img')?.getAttribute('src')).toBe('data:image/jpeg;base64,AAAA');
+        expect(view.getByRole('img', { name: 'Photo 2, 1176 by 1568' })).toBeTruthy();
+        expect(view.container.textContent).toContain('You said: Use the sketch for the north block.');
+        expect(view.container.textContent).toContain('Sending…');
+    });
+
+    it('is the photos alone when nothing was typed', () => {
+        const view = render(<SendingBubble text="" phase="sent" photos={[{ thumb: 'data:image/jpeg;base64,AAAA', width: 400, height: 300 }]} />);
+        expect(view.container.querySelector('p')).toBeNull();
+        expect(view.container.textContent).toBe('Sent');
     });
 });

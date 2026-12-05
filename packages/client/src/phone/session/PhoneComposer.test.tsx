@@ -1,6 +1,9 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { JsonObject } from '@kelpi/protocol';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { resetAttachmentSets, setAttachmentDeps } from '../attach/attachments';
+import { memoryPhotoCache } from '../attach/photo-cache';
 import { PhoneComposer, SHIFT_TAB_BYTES, type PhoneComposerProps } from './PhoneComposer';
 import { composerKey, createComposerMemory, resetSharedComposerMemory, type ComposerMemory } from './composer-memory';
 import { STEER_WAIT_MS } from './composer-send';
@@ -11,6 +14,7 @@ afterEach(() => {
     cleanup();
     for (const host of hosts.splice(0)) host.dispose();
     resetSharedComposerMemory();
+    resetAttachmentSets();
 });
 
 const instant = (): Promise<void> => Promise.resolve();
@@ -438,5 +442,203 @@ describe('what Queue says', () => {
         cleanup();
         setup({ agentKind: null, status: 'running' }).type('y');
         expect(screen.getByTestId('phone-composer-queue-help').textContent).toBe('The running command gets it');
+    });
+});
+
+describe('photos (CHAT-VIEW.md §5.5)', () => {
+    const PATH = (n: number): string => `/var/folders/x1/T/kelpi-clipboard-images/phone-${String(n)}.jpg`;
+    let made = 0;
+
+    beforeEach(() => {
+        made = 0;
+        setAttachmentDeps({
+            // The browser's canvas is not in jsdom: the pipeline has its own tests (`prepare.test.ts`).
+            prepare: async (file) => ({ jpeg: new Uint8Array([0xff, 0xd8, 0xff, (file as File).name.length]), width: 1568, height: 1176, thumb: `data:image/jpeg;base64,T${(file as File).name}` }),
+            cache: memoryPhotoCache(),
+            newID: () => {
+                made += 1;
+                return `photo-${String(made)}`;
+            }
+        });
+    });
+    afterEach(() => setAttachmentDeps(null));
+
+    const photo = (name: string): File => new File([new Uint8Array([1, 2, 3])], name, { type: 'image/jpeg' });
+
+    /**
+     * A host that writes each upload where `paste-image` would and draws an agent's `[Image #N]`
+     * for every path pasted, so the send's wait for the attachments ends.
+     */
+    function photoHost(h: ReturnType<typeof setup>, uploads: (payload: JsonObject) => Record<string, unknown> | Promise<Record<string, unknown>> | 'hang' = () => ({ ok: true })) {
+        let uploaded = 0;
+        h.host.answer((payload) => {
+            if (payload['command'] === 'paste-image') {
+                const answer = uploads(payload);
+                if (answer !== undefined && typeof answer === 'object' && !(answer instanceof Promise) && answer['ok'] === true && answer['path'] === undefined) {
+                    uploaded += 1;
+                    return { ok: true, pane_id: SESSION_PANE, path: PATH(uploaded), bytes: 4 };
+                }
+                return answer;
+            }
+            if (payload['command'] === 'pane-capture') {
+                const pasted = h.host.commands('pane-send').filter((sent) => String(sent['text']).trimStart().startsWith('/var/')).length;
+                return { ok: true, text: `> ${Array.from({ length: pasted }, (_, index) => `[Image #${String(index + 1)}]`).join(' ')}`, revision: 1 };
+            }
+            return { ok: true };
+        });
+    }
+
+    const pick = (...files: File[]): void => {
+        fireEvent.change(screen.getByTestId('phone-composer-file'), { target: { files } });
+    };
+    const chips = (): string[] => screen.queryAllByTestId('phone-attach-chip').map((chip) => chip.getAttribute('data-state') ?? '');
+    const sendButton = (): HTMLButtonElement => screen.getByTestId('phone-composer-send') as HTMLButtonElement;
+
+    it('offers + for Claude and Codex panes, opening the system photo picker, and none for a shell', () => {
+        setup({ agentKind: 'claude' });
+        expect(screen.getByTestId('phone-composer-attach').getAttribute('aria-label')).toBe('Attach photos');
+        const input = screen.getByTestId('phone-composer-file') as HTMLInputElement;
+        expect(input.type).toBe('file');
+        expect(input.accept).toBe('image/*');
+        expect(input.multiple).toBe(true);
+        const opened = vi.spyOn(input, 'click');
+        fireEvent.click(screen.getByTestId('phone-composer-attach'));
+        expect(opened).toHaveBeenCalledTimes(1);
+        cleanup();
+        setup({ agentKind: 'codex' });
+        expect(screen.queryByTestId('phone-composer-attach')).not.toBeNull();
+        cleanup();
+        setup({ agentKind: null });
+        expect(screen.queryByTestId('phone-composer-attach')).toBeNull();
+        expect(screen.queryByTestId('phone-composer-file')).toBeNull();
+    });
+
+    it('uploads a picked photo at once with type false, shows its chip, and sends the path then the words', async () => {
+        const onSendStart = vi.fn();
+        const h = setup({ agentKind: 'claude' }, { hostName: 'Studio', onSendStart });
+        photoHost(h);
+        pick(photo('gate.jpg'));
+        await waitFor(() => expect(chips()).toEqual(['uploaded']));
+        expect(h.host.commands('paste-image')).toEqual([{ command: 'paste-image', pane_id: SESSION_PANE, data: btoa(String.fromCharCode(0xff, 0xd8, 0xff, 8)), mime: 'image/jpeg', type: false }]);
+        expect(screen.getByTestId('phone-attach-hint').textContent).toBe('Sent to Studio · Claude gets the paths');
+        // Nothing reached the pane yet: the path waits for Send.
+        expect(h.sends()).toEqual([]);
+
+        h.type('Which way does this gate open?');
+        fireEvent.click(sendButton());
+        await waitFor(() => expect(h.onSent).toHaveBeenCalledWith({ text: 'Which way does this gate open?', mode: 'send' }));
+        expect(h.sends()).toEqual([
+            { command: 'pane-send', target: SESSION_PANE, text: PATH(1), bare: true },
+            { command: 'pane-send', target: SESSION_PANE, text: ' Which way does this gate open?', bare: true },
+            { command: 'pane-send-key', target: SESSION_PANE, key: 'enter' }
+        ]);
+        // It looked at the screen before the path, and again until Claude showed the picture.
+        expect(h.host.commands('pane-capture').length).toBeGreaterThanOrEqual(2);
+        expect(onSendStart).toHaveBeenCalledWith(expect.objectContaining({ text: 'Which way does this gate open?', photos: [{ thumb: 'data:image/jpeg;base64,Tgate.jpg', width: 1568, height: 1176, path: PATH(1) }] }));
+        expect(chips()).toEqual([]);
+        expect(h.memory.get(composerKey('origin', SESSION_PANE))).toMatchObject({ attachments: [], sendingAttachments: [], sending: null });
+    });
+
+    it('sends photos with no words', async () => {
+        const h = setup({ agentKind: 'claude' });
+        photoHost(h);
+        pick(photo('a.jpg'), photo('bb.jpg'));
+        await waitFor(() => expect(chips()).toEqual(['uploaded', 'uploaded']));
+        expect(sendButton().disabled).toBe(false);
+        fireEvent.click(sendButton());
+        await waitFor(() => expect(h.sends().map((sent) => sent['text'] ?? sent['key'])).toEqual([PATH(1), ` ${PATH(2)}`, 'enter']));
+    });
+
+    it('holds Send while a photo uploads, and a failed one must be retried or removed', async () => {
+        let release: (answer: Record<string, unknown>) => void = () => undefined;
+        let refuse = true;
+        const h = setup({ agentKind: 'claude' }, { hostName: 'Studio' });
+        photoHost(h, () =>
+            refuse
+                ? new Promise((resolve) => {
+                      release = resolve;
+                  })
+                : { ok: true }
+        );
+        h.type('see this');
+        pick(photo('gate.jpg'));
+        await waitFor(() => expect(chips()).toEqual(['uploading']));
+        expect(sendButton().disabled).toBe(true);
+        expect(screen.getByTestId('phone-attach-hint').textContent).toBe('Uploading to Studio…');
+        fireEvent.keyDown(h.field(), { key: 'Enter', metaKey: true });
+        expect(h.sends()).toEqual([]);
+
+        act(() => release({ ok: false, error: 'pasted image is over the 25165824 byte limit' }));
+        await waitFor(() => expect(chips()).toEqual(['failed']));
+        expect(screen.getByTestId('phone-attach-hint').textContent).toBe("A photo didn't upload: The host refused it: pasted image is over the 25165824 byte limit.");
+        expect(screen.getByTestId('phone-attach-hint').getAttribute('data-tone')).toBe('error');
+        expect(sendButton().disabled).toBe(true);
+
+        refuse = false;
+        fireEvent.click(screen.getByTestId('phone-attach-retry'));
+        await waitFor(() => expect(chips()).toEqual(['uploaded']));
+        expect(sendButton().disabled).toBe(false);
+    });
+
+    it('takes a photo off with its ✕', async () => {
+        const h = setup({ agentKind: 'claude' });
+        photoHost(h);
+        pick(photo('a.jpg'), photo('bb.jpg'));
+        await waitFor(() => expect(chips()).toEqual(['uploaded', 'uploaded']));
+        fireEvent.click(screen.getAllByTestId('phone-attach-remove')[0] as HTMLElement);
+        expect(chips()).toEqual(['uploaded']);
+        expect(h.memory.get(composerKey('origin', SESSION_PANE)).attachments.map((entry) => entry.id)).toEqual(['photo-2']);
+    });
+
+    it('takes an image pasted into the field as a photo, and leaves a paste with words alone', async () => {
+        const h = setup({ agentKind: 'claude' });
+        photoHost(h);
+        fireEvent.paste(h.field(), { clipboardData: { files: [photo('screenshot.png')], getData: () => '' } });
+        await waitFor(() => expect(chips()).toEqual(['uploaded']));
+        fireEvent.paste(h.field(), { clipboardData: { files: [photo('inline.png')], getData: () => 'some words' } });
+        expect(chips()).toEqual(['uploaded']);
+    });
+
+    it('keeps the photos when the person leaves the session and comes back, and across a reload', async () => {
+        const h = setup({ agentKind: 'claude' });
+        photoHost(h);
+        h.type('the gate');
+        pick(photo('gate.jpg'));
+        await waitFor(() => expect(chips()).toEqual(['uploaded']));
+
+        h.view.unmount();
+        render(<PhoneComposer runtime={h.host.runtime} hostKey="origin" paneID={SESSION_PANE} memory={h.memory} sleep={instant} />);
+        expect(chips()).toEqual(['uploaded']);
+        cleanup();
+
+        // A reload: the page's sets are gone; the draft's record is what is left.
+        resetAttachmentSets();
+        render(<PhoneComposer runtime={h.host.runtime} hostKey="origin" paneID={SESSION_PANE} memory={h.memory} sleep={instant} />);
+        expect(chips()).toEqual(['uploaded']);
+        expect((screen.getByTestId('phone-composer-field') as HTMLTextAreaElement).value).toBe('the gate');
+        expect(screen.getByRole('img', { name: /Photo 1 of 1, uploaded/ }).querySelector('img')?.getAttribute('src')).toBe('data:image/jpeg;base64,Tgate.jpg');
+    });
+
+    it('puts the photos back with the words when the send is refused', async () => {
+        const h = setup({ agentKind: 'claude' });
+        photoHost(h);
+        pick(photo('gate.jpg'));
+        await waitFor(() => expect(chips()).toEqual(['uploaded']));
+        h.host.answer((payload) => (payload['command'] === 'pane-send' ? { ok: false, error: 'pane not found' } : { ok: true }));
+        h.type('see this');
+        fireEvent.click(sendButton());
+        await waitFor(() => expect(screen.getByTestId('phone-composer-notice').textContent).toBe('Not sent: pane not found.'));
+        expect(chips()).toEqual(['uploaded']);
+        expect(h.field().value).toBe('see this');
+    });
+
+    it('brings back the photos a dead page was sending, with its words', () => {
+        const storage = createMemoryStorage();
+        const memory = createComposerMemory({ storage });
+        const key = composerKey('origin', SESSION_PANE);
+        memory.beginSend(key, 'which way?', [{ id: 'p1', name: 'gate.jpg', path: PATH(1), width: 1568, height: 1176, bytes: 4, thumb: 'data:image/jpeg;base64,AAAA' }]);
+        const h = setup({ agentKind: 'claude' }, { memory: createComposerMemory({ storage }) });
+        expect(h.field().value).toBe('which way?');
+        expect(chips()).toEqual(['uploaded']);
     });
 });

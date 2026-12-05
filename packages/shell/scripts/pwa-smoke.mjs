@@ -555,6 +555,37 @@ async function main() {
             'clean'
         );
 
+        // 4b. a share from another app (phase 2, CHAT-VIEW.md §5.5) ────────────────────
+        // Android's share sheet POSTs the photos to the manifest's `share_target`. The worker
+        // takes it: the photos and a record of them in `kelpi-share`, and a 303 to the app at
+        // `#kelpi-share=<id>`. A fetch from the controlled page goes through the same handler.
+        const shared = await phone.eval(
+            `(async () => {
+                const manifest = await (await fetch('/manifest.webmanifest', { cache: 'no-store' })).json();
+                const target = manifest.share_target;
+                const form = new FormData();
+                const jpeg = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0, 0x10]);
+                form.append(target.params.files[0].name, new File([jpeg], 'gate.jpg', { type: 'image/jpeg' }));
+                form.append(target.params.files[0].name, new File([jpeg], 'sketch.jpg', { type: 'image/jpeg' }));
+                form.append(target.params.files[0].name, new File(['not a photo'], 'notes.txt', { type: 'text/plain' }));
+                const answer = await fetch(target.action, { method: target.method, body: form, redirect: 'manual' });
+                const cache = await caches.open('kelpi-share');
+                const paths = (await cache.keys()).map((request) => new URL(request.url).pathname).sort();
+                const record = paths.find((path) => /^\\/__kelpi\\/share\\/[^/]+$/.test(path));
+                const body = record === undefined ? null : await (await cache.match(record)).json();
+                await caches.delete('kelpi-share');
+                return { enctype: target.enctype, type: answer.type, paths, names: body?.files?.map((file) => file.name) ?? null };
+            })()`,
+            { timeoutMs: 30_000 }
+        );
+        check('the manifest asks for shared photos by multipart POST', shared.enctype === 'multipart/form-data', String(shared.enctype));
+        check('the worker answers a share with a redirect into the app', shared.type === 'opaqueredirect', String(shared.type));
+        check(
+            'and keeps the two photos, not the text file, with a record naming them',
+            shared.paths.length === 3 && JSON.stringify(shared.names) === JSON.stringify(['gate.jpg', 'sketch.jpg']),
+            JSON.stringify(shared)
+        );
+
         // 6. the Electron shell registers nothing ─────────────────────────────────────
         // Read before the daemon dies, since this window has nothing cached to fall back on.
         const shell = await attach(sandbox, (url) => url.includes('shellWindow'), 'the shell window');

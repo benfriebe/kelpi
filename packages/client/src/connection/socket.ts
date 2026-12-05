@@ -305,6 +305,16 @@ export class KelpiConnection {
         return this.ready;
     }
 
+    /**
+     * Bytes handed to the socket that have not gone out yet (`WebSocket.bufferedAmount`), or null
+     * with no open socket or one that does not say. The phone's photo upload reads it to draw real
+     * progress for its one large frame (`phone/attach/attachments.ts`).
+     */
+    get bufferedAmount(): number | null {
+        const amount = (this.socket as { readonly bufferedAmount?: unknown } | null)?.bufferedAmount;
+        return typeof amount === 'number' && Number.isFinite(amount) ? amount : null;
+    }
+
     get clientID(): string | null {
         return this.welcomeMessage?.clientID ?? null;
     }

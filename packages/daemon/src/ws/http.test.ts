@@ -18,7 +18,8 @@ import {
     resolveStaticPath,
     runDirToken,
     tokensMatch,
-    SERVICE_WORKER_PATH
+    SERVICE_WORKER_PATH,
+    SHARE_TARGET_PATH
 } from './http.js';
 
 const VERSION = { version: '0.1.0', build: '42', protocol: 1 };
@@ -135,6 +136,20 @@ describe('static client serving', () => {
     it('answers a plain GET of the websocket path with 426', async () => {
         const app = createHttpApp({ version: VERSION });
         expect((await app.request('/ws')).status).toBe(426);
+    });
+
+    /**
+     * Phase 2 (CHAT-VIEW.md §5.5): a share from Android's share sheet is a POST the phone's
+     * service worker takes. One that reaches the daemon had no worker to take it, so the photos
+     * are gone; the app opens and says so instead of a 404 page sitting in the share's place.
+     */
+    it('sends a share POST that no worker took to the app, which says the photos did not arrive', async () => {
+        const app = createHttpApp({ version: VERSION, distDir: distDir({ 'index.html': 'SHELL' }) });
+        const form = new FormData();
+        form.append('photos', new Blob([new Uint8Array([0xff, 0xd8, 0xff])], { type: 'image/jpeg' }), 'gate.jpg');
+        const response = await app.request(SHARE_TARGET_PATH, { method: 'POST', body: form });
+        expect(response.status).toBe(303);
+        expect(response.headers.get('location')).toBe('/#kelpi-share=failed');
     });
 
     /**

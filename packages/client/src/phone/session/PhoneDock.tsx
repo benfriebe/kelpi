@@ -104,6 +104,8 @@ export interface PhoneDockProps {
      * much room at its end and the pending card sits just above the tray.
      */
     readonly onTrayCover?: ((px: number) => void) | undefined;
+    /** The host's name, for the line under a message's photos (§5.5, mockup 07). */
+    readonly hostName?: string | undefined;
 }
 
 export function PhoneDock(props: PhoneDockProps): ReactElement | null {
@@ -269,6 +271,7 @@ export function PhoneDock(props: PhoneDockProps): ReactElement | null {
                     onKeys={props.onKeys}
                     onSendStart={props.onSendStart}
                     onSendSettled={props.onSendSettled}
+                    hostName={props.hostName}
                 />
             </div>
             {showTray && target !== null && entry !== undefined ? (

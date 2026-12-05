@@ -272,6 +272,9 @@ export function useKeepPlace(
             const anchorRow = held === null ? null : rowWithKey(element, held.key);
             let shift = 0;
             for (const entry of entries) {
+                // The list itself, shorter or taller from below (the dock grew: a photo's chips, a
+                // longer draft): what the reader sees from the top stays put.
+                if (entry.target === element) continue;
                 // A row the window dropped reports a size of nothing: it moved nothing on screen.
                 if (!entry.target.isConnected) {
                     resize.unobserve(entry.target);
@@ -309,6 +312,13 @@ export function useKeepPlace(
                 scrollListTo(element, now, from + shift);
             }
         });
+        /*
+         * The list's own box too (phase 2 attachments, CHAT-VIEW.md §5.5): when the dock under it
+         * grows, a photo's chips coming in or the draft taking another line, the list is cut from
+         * below. A reader at the end is held at the end, so the last message is not left under the
+         * dock; one reading further up keeps their place, which a box cut from below never moves.
+         */
+        resize.observe(element);
         observer.current = resize;
         return () => {
             resize.disconnect();

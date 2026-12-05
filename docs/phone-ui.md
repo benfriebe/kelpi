@@ -899,9 +899,111 @@ dock for every terminal pane; the phone lab also shows it (below).
 - **Props**: `runtime` (the host's), `hostKey`, `paneID`; optional `agentKind` and `status`
   (read from the runtime's store when left out), `autoFocus`, `onSent`, `onFocusChange`,
   `holdSend`, `writeRaw` (⇧⇥'s fallback), and test seams `memory` and `sleep`.
+- **Photos** (phase 2): for an agent pane, `+`, a pasted image, chips over the field, and the
+  paths ahead of the words when the message is sent. [Photos](#photos) has the rules.
 - **Code**: the rules are plain modules with their own tests: `composer-send.ts` (layout, stop
-  key, the send sequence including Steer), `composer-memory.ts` (drafts, in-flight sends, history
-  storage), `composer-history.ts` (the ↑ walk).
+  key, the send sequence including Steer and photos), `composer-memory.ts` (drafts and their
+  photos, in-flight sends, history storage), `composer-history.ts` (the ↑ walk).
+
+## Photos
+
+Phase 2 (kelpi-docs `mobile-ui-rebuild/phase2/CHAT-VIEW.md` §3.5, §5.5 and §8, task T7; C2 and C9):
+the composer of a Claude Code or Codex pane takes photos, which go to the pane's host at once, and a
+message carries their paths ahead of its words. The code is `phone/attach/`, wired into
+`PhoneComposer.tsx`; Chat and Terminal share it, as they share the composer.
+
+- **The `+`** sits between ⌨ and the field for an agent pane (`composer-send.ts` `ATTACH_AGENTS`:
+  Claude and Codex; a shell has none). A tap opens the system's own picker straight away
+  (`<input type="file" accept="image/*" multiple>`): on an iPhone its menu offers Photo Library,
+  Take Photo and Choose File; on Android, the photo picker. A system Paste of an image into the
+  field (a `paste` event with files and no text) becomes a photo too. Ten photos at most in one
+  message ("Up to 10 photos go in one message").
+- **Prepared on the phone** (`attach/prepare.ts`), before anything leaves it:
+  - **Size.** Scaled to at most **1568 px on the long edge**, re-encoded as **JPEG at 0.85**, a
+    screenshot included (a transparent PNG is laid on white). An image costs a model about
+    `width × height / 750` tokens. Claude's high-resolution models read up to 2576 px and 3.75 MP,
+    and older ones scale anything over 1568 px down, so a 12 MP photo at 1568 × 1176 is about 2,460
+    tokens instead of about 4,800, on every turn it stays in the conversation, and half the upload.
+    Codex's models read a high-detail image at most 768 px on its short side.
+  - **Orientation, then no metadata.** The photo is decoded as the browser draws it, turned
+    upright where the decoder did not (checked from the sizes, and for flips by a two-pixel probe:
+    `decoderOrients`), drawn into a canvas and encoded. A canvas holds pixels, so the file carries
+    no EXIF: no GPS position, no camera, no time. `attach/jpeg.ts` `stripJpegMetadata` then walks
+    the result and drops every APP segment but a JFIF header, and every comment (EXIF, XMP, ICC,
+    IPTC, MPF), so that holds whatever a browser's encoder writes; `jpeg.test.ts` proves it on a
+    fixture with GPS tags, and the lane step below on the file the host wrote.
+  - A thumbnail (160 px, at most 20 KB as a data URL, stripped as well) for the chip and the
+    chat's bubble.
+- **Uploaded at once** (`attach/attachments.ts`): `paste-image` with `mime: "image/jpeg"` and
+  `type: false` on the pane's own host (socket-handlers.md §15.7), which writes
+  `os.tmpdir()/kelpi-clipboard-images/phone-<uuid>.jpg` (C9: the daemon's temp folder, as ⌘V on the
+  Mac does, so nothing appears in `git status`) and answers its path without typing anything.
+  One upload at a time across the page. Progress is real: how much of the command's one large
+  frame has left the phone (`KelpiConnection.bufferedAmount`), held short of 100% until the host
+  answers. The command's deadline is 30 s of silence plus 25 KB a second.
+- **Chips** over the field (mockup 07): the thumbnail, then "…" while preparing or waiting, a
+  percentage and a bar while uploading, a green ✓ once the host has it, and a red wash with Retry
+  when it failed (the reason under the field). ✕ removes a chip (a 44 pt target round a 20 pt
+  circle). The line under the field says "Sent to Studio · Claude gets the paths", "Uploading to
+  Studio…", or why a photo did not upload.
+- **Send waits** while any photo is unfinished or failed: Send, Steer and Queue are disabled, and
+  ⌘↩ says what is holding it. Photos with no words can be sent. A working agent with photos and no
+  words shows Steer and Queue.
+- **The send** (`composer-send.ts` `deliver`): each photo's path, shell-escaped and followed by a
+  space, as its own `pane-send` paste, 30 ms apart; then the words; then Enter, 30 ms later. A pane
+  that does not attach images receives `<path> <path> <text>`. Claude Code 2.1.337 (read from the
+  binary) turns a paste that is nothing but image paths into an attachment, `[Image #1]`, reading
+  the file asynchronously; an Enter that arrived before that read finished would submit the message
+  without the picture. So after the paths the send reads the pane's screen (`pane-capture`) until
+  it shows that many more `[Image #N]`, at most 2.5 s (0.8 s with no screen to read), and only then
+  pastes the words and presses Enter. Codex 0.172 attaches a pasted image path the same way and
+  draws `[Image #N]` at once. A paste refused after a path went in counts as partly typed: words and
+  photos come back with "Part of this message reached the pane. Clear its input before sending
+  again."
+- **Chat** draws the sent message at once with the photos' thumbnails over the words (`SendingBubble`
+  `photos`). The transcript's prompt for it reads `[Image #1] text`, or names the path where an agent
+  kept it as text; matching sets both aside (`chat/sends.ts` `promptWords`), and `PromptBubble` drops
+  the placeholders from the words when it draws the pictures.
+- **Never lost.** The draft's record (`composer-memory.ts`, `kelpi.phone.composer`) keeps each
+  photo's id, size, thumbnail and, once uploaded, its path; a send writes its photos down with its
+  text and a failed send puts both back. The prepared photo waits in cache storage
+  (`attach/photo-cache.ts`, cache `kelpi-attach`) until the host has it. Leaving the session keeps
+  the chips and their uploads running (the set lives in the page); a reload shows uploaded chips as
+  they were and restarts the others from the cache; one whose photo did not survive says "Kelpi
+  closed before this photo was uploaded. Remove it and attach it again." A removed or sent photo's
+  file stays in the host's temp folder, as the Mac's pasted images do.
+- **Shared from another app** (Android; iOS has no share target for web apps, so there a person
+  saves to Photos and taps `+`). The manifest's `share_target` (`pwa/manifest.ts`) is a POST of
+  `multipart/form-data` to `/share-target`, photos under `photos`, images only. The service worker
+  answers it (`pwa/share-target.ts` `receiveShare`, called first in `sw.ts`'s fetch handler): at most
+  ten images, each kept in cache storage `kelpi-share` with a record naming them, then a 303 to
+  `/#kelpi-share=<id>`. The shell (`attach/use-share.ts`) reads the shares on load and whenever the
+  app comes back on screen and opens **Attach to…** (`attach/PhoneShareSheet.tsx`, sheet
+  `attach-to`): the shared photos across the top, then the Claude and Codex panes on every host with
+  a live link, the ones waiting for the person first and the pane last opened on this phone next
+  (`kelpi.phone.last-agent-pane`). A tap puts the photos on that pane's draft, already uploading, and
+  opens its session. Closing the sheet drops the share; one never answered is offered again, and
+  dropped after a day. Anything that goes wrong in the worker lands at `#kelpi-share=failed`, and
+  the sheet says "Kelpi couldn't keep the photos that were shared"; a share POST that reaches the
+  daemon (no worker in control) is answered the same way (`ws/http.ts`, a 303 to
+  `/#kelpi-share=failed`).
+- **What the agents do with it** (§8, checked in a sandbox: a throwaway HOME and config dir, a
+  dummy API key, the installed binaries, this exact paste sequence):
+  - Claude Code 2.1.337 shows each path as `[Image #N]` at once, and its transcript's prompt is a
+    `user` record with `imagePasteIds`, a text block `[Image #1] [Image #2] Which way…` and one
+    base64 `image` block per photo, then an `isMeta` record `[Image: source: <path>]`. T1 draws it
+    as a prompt with the pictures (served from the transcript like any pasted image) and ignores
+    the meta record.
+  - Codex 0.172 shows `[Image #N]` too. Its rollout has the pictures twice: inline as
+    `input_image` data URLs in the user `response_item`, and as `local_image` paths in the
+    `UserMessage` item, which is the one T1 reads. The transcript image route does not serve a
+    path (T4), so Chat draws Codex's prompt with broken picture tiles until it does.
+  - Still for a device: an iPhone's picker handing over JPEG or HEIC, an image paste reaching the
+    field in a Home Screen app, and both agents on the owner's real sessions.
+- **The lane step** `phone-chat-attach` picks a synthetic 4032 × 3024 photo, stored sideways with
+  EXIF orientation 6, a maker and a GPS position, into the file input, and asserts the chip, the
+  file the host wrote (1176 × 1568, upright, no EXIF or GPS, mode 0600), `<path> <text>` in the
+  pane, and the sent bubble's thumbnail.
 
 ## One way to type
 
@@ -1196,6 +1298,8 @@ the session uses them.
   place (a queued message's prompt is the dashed "Queued" bubble). A prompt the chat already held
   when the send began never matches, so "yes" twice waits for two. A failed send follows the
   composer's rules and the bubble goes; one the transcript never shows goes 30 s after it was sent.
+  A message with photos shows their thumbnails over its words ([Photos](#photos)), and its prompt's
+  `[Image #N]` placeholders are set aside when it is matched.
 - **Show all** (`transcript-item`): a long output, a diff past the window's 400 lines and an agent
   text past 64 KB (T1's `more`) fetch the rest and show it in place, an output in a box of its own
   that scrolls.
@@ -1236,7 +1340,7 @@ the session uses them.
   against the normaliser by `chat/t1-scenes.test.ts`); `&chat-lab-live=1` replays the last turn a
   step a second.
 - **Not yet** (later tasks, hooks in `ChatActions`): file cards opening viewers (`onOpenFile`, T6,
-  C5), the image pane (`onOpenImagePane`), attachments and the composer's `+` (T7), a subagent's
+  C5), the image pane (`onOpenImagePane`), a subagent's
   chat (`onOpenSubagent`, T8), Find over the chat's own items (today Find… reads the terminal's
   screen), the text size's A− and A+ (T8).
 

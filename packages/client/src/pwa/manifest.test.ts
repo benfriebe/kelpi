@@ -33,13 +33,27 @@ describe('the web app manifest', () => {
      */
     it('puts no token and no query string in any URL it names', () => {
         const manifest = buildWebManifest();
-        const urls = [manifest.start_url, manifest.scope, ...manifest.icons.map((icon) => icon.src)];
+        const urls = [manifest.start_url, manifest.scope, manifest.share_target.action, ...manifest.icons.map((icon) => icon.src)];
         for (const url of urls) {
             expect([url, url.includes('?')]).toEqual([url, false]);
             expect([url, url.includes('#')]).toEqual([url, false]);
             expect([url, url.startsWith('/')]).toEqual([url, true]);
         }
         expect(webManifestJson()).not.toMatch(/token/i);
+    });
+
+    /**
+     * Phase 2 (CHAT-VIEW.md §5.5): Kelpi in Android's share sheet for photos. A POST of a
+     * multipart form is the only shape that carries files, and the worker takes it
+     * (`share-target.ts`), on the worker's own origin and inside the manifest's scope.
+     */
+    it('offers itself as a share target for images, by multipart POST to the worker', () => {
+        expect(buildWebManifest().share_target).toEqual({
+            action: '/share-target',
+            method: 'POST',
+            enctype: 'multipart/form-data',
+            params: { files: [{ name: 'photos', accept: ['image/*'] }] }
+        });
     });
 
     it('names each icon as a well formed square PNG', () => {

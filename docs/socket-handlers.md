@@ -2462,6 +2462,10 @@ Either way the name is minted by the daemon, the file is written new (`wx`, mode
 daemon's temp folder, never in the workspace, and an image over 24 MB is refused before it is
 decoded.
 
+The phone's composer is the caller of `type: false` (phone-ui.md, "Photos"): it uploads each
+photo as soon as it is picked, prepared on the phone as a JPEG of at most 1568 px with no metadata,
+and pastes the answered paths ahead of the message's words when the person sends it.
+
 ### 15.8 The phone's side
 
 One client file speaks these verbs: `packages/client/src/phone/chat/ws-transport.ts`, typed by

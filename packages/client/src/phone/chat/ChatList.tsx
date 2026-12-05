@@ -412,7 +412,7 @@ function SendBubbles(props: { readonly sends: readonly ChatSend[] }): ReactEleme
         <>
             {props.sends.map((send) => (
                 <div key={`send:${String(send.id)}`} data-send-key={`send:${String(send.id)}`} data-row-kind="send" className="flex min-w-0 flex-col pb-[9px]">
-                    <SendingBubble text={send.text} phase={send.phase} />
+                    <SendingBubble text={send.text} phase={send.phase} photos={send.photos} />
                 </div>
             ))}
         </>

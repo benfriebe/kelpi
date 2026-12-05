@@ -15,6 +15,11 @@
  *   - a bubble the transcript never matches within 30 s of being sent goes too: the transcript is
  *     the record, and a bubble that stayed would be a second, unreliable one.
  *
+ * A message with photos (§5.5) carries their thumbnails, so the bubble shows them over the text
+ * at once. Its prompt in the transcript reads `[Image #1] text` (Claude Code keeps the
+ * placeholder in the text beside the image block), or names the photo's path where an agent did not
+ * attach it; both are set aside when matching (`promptWords`), so the bubble still gives way.
+ *
  * Matching is by text (trimmed, runs of white space as one), against a prompt the transcript
  * holds that no other bubble has taken and that was not there when the send began (the chat
  * notes the prompts it holds, `noteChatPrompts`), newest first, so "yes" sent twice is two
@@ -32,9 +37,18 @@ export const SEND_MATCH_MS = 30_000;
 
 export type ChatSendPhase = 'sending' | 'sent';
 
+/** A photo that went with a message: its thumbnail, a data URL made on the phone, and its size. */
+export interface ChatSendPhoto {
+    readonly thumb: string;
+    readonly width: number;
+    readonly height: number;
+}
+
 export interface ChatSend {
     readonly id: number;
     readonly text: string;
+    /** The photos that went ahead of the text, in order. */
+    readonly photos: readonly ChatSendPhoto[];
     readonly phase: ChatSendPhase;
     /** When the host took it (epoch ms), or null while sending. */
     readonly sentAt: number | null;
@@ -61,9 +75,9 @@ function put(paneKey: string, next: readonly ChatSend[]): void {
 }
 
 /** A send started from the dock for this pane (`host/pane`): its bubble, "Sending…". */
-export function beginChatSend(paneKey: string, text: string): number {
+export function beginChatSend(paneKey: string, text: string, photos: readonly ChatSendPhoto[] = []): number {
     nextID += 1;
-    const send: ChatSend = { id: nextID, text, phase: 'sending', sentAt: null, matched: null, before: knownPrompts.get(paneKey) ?? new Set() };
+    const send: ChatSend = { id: nextID, text, photos, phase: 'sending', sentAt: null, matched: null, before: knownPrompts.get(paneKey) ?? new Set() };
     put(paneKey, [...(sends.get(paneKey) ?? EMPTY), send]);
     return send.id;
 }
@@ -98,6 +112,15 @@ function same(text: string): string {
 }
 
 /**
+ * A prompt's words without what attaching photos put in them: the agents' `[Image #N]`
+ * placeholders, and the path of a photo the phone uploaded (`kelpi-clipboard-images/phone-…`) where
+ * an agent kept it as text.
+ */
+export function promptWords(text: string): string {
+    return same(text.replace(/\[Image #\d+\]/g, ' ').replace(/\S*kelpi-clipboard-images\/(?:phone|clipboard)-[0-9A-Za-z-]+\.(?:jpe?g|png)/g, ' '));
+}
+
+/**
  * Match bubbles against the transcript and drop the ones that are done: a matched bubble is kept
  * (holding its prompt, so that prompt matches nothing else) until it is 30 s old, and an
  * unmatched one goes once it has waited 30 s since it was sent. Returns the list unchanged
@@ -115,7 +138,8 @@ export function reconcileSends(current: readonly ChatSend[], items: readonly Cha
             const want = same(entry.text);
             for (let at = prompts.length - 1; at >= 0; at -= 1) {
                 const prompt = prompts[at] as Extract<ChatItem, { kind: 'prompt' }>;
-                if (taken.has(prompt.id) || entry.before.has(prompt.id) || same(prompt.text) !== want) continue;
+                if (taken.has(prompt.id) || entry.before.has(prompt.id)) continue;
+                if (entry.photos.length === 0 ? same(prompt.text) !== want : promptWords(prompt.text) !== want) continue;
                 taken.add(prompt.id);
                 entry = { ...entry, matched: prompt.id, sentAt: entry.sentAt ?? now };
                 changed = true;

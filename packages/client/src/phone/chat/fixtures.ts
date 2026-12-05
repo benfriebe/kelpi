@@ -556,6 +556,12 @@ export function threadsScene(): ChatScene {
     c.end(48_000, 1);
     c.notice('away-summary', 'While you were away', 'Claude checked every fence and found one loose wire on the north gate. The rotation plan is unchanged and the tests pass.');
     c.turn();
+    c.prompt('Tighten the north gate rule');
+    c.tool({ tool: 'shell', name: 'Bash', summary: 'Ran npm test', status: 'interrupted', command: 'npm test' });
+    c.notice('interrupted', 'Stopped by you');
+    c.end(12_000, 1, [], 'interrupted');
+    c.notice('background-task', 'The nightly pasture report finished');
+    c.turn();
     c.prompt('Where is the rotation decided?');
     c.notice('compacted', 'Context compacted · 182k to 31k tokens', 'We checked the fences and found the north gate loose. Next: find where the rotation is decided.');
     c.peer('scout', 'The water troughs in Creek and Hill are full.');
@@ -565,16 +571,10 @@ export function threadsScene(): ChatScene {
         summary: 'Agent: Find where the rotation is decided',
         durationMs: 95_000,
         subagent: { thread: 'scout01', type: 'Explore', steps: 3 },
-        output: { head: 'Rotation is decided in rotate() in src/grazing.js, from each paddock\'s residual.', tail: null, lines: 1, exitCode: null, more: false }
+        output: { head: "Rotation is decided in rotate() in src/grazing.js, from each paddock's residual.", tail: null, lines: 1, exitCode: null, more: false }
     });
-    c.text('The scout found it: `rotate()` in grazing.js decides the rotation from each paddock\'s residual.', "<p>The scout found it: <code>rotate()</code> in grazing.js decides the rotation from each paddock's residual.</p>");
+    c.text("The scout found it: `rotate()` in grazing.js decides the rotation from each paddock's residual.", "<p>The scout found it: <code>rotate()</code> in grazing.js decides the rotation from each paddock's residual.</p>");
     c.end(110_000, 1);
-    c.turn();
-    c.prompt('Tighten the north gate rule');
-    c.tool({ tool: 'shell', name: 'Bash', summary: 'Ran npm test', status: 'interrupted', command: 'npm test' });
-    c.notice('interrupted', 'Stopped by you');
-    c.end(12_000, 1, [], 'interrupted');
-    c.notice('background-task', 'The nightly pasture report finished');
     const scout = new Conversation(FIXTURE_EPOCH + 60_000, 'scout');
     scout.prompt('Find where the rotation is decided, and from what');
     scout.tool({ tool: 'search', name: 'Grep', summary: 'Searched for "rotate"', facts: { matches: 4 } });
@@ -583,7 +583,7 @@ export function threadsScene(): ChatScene {
     scout.text("Rotation is decided in `rotate()` in src/grazing.js, from each paddock's residual.", "<p>Rotation is decided in <code>rotate()</code> in src/grazing.js, from each paddock's residual.</p>");
     return {
         name: 't8-threads',
-        title: 'Claude · Fence survey',
+        title: 'Fence survey',
         agent: 'claude',
         status: 'finished',
         items: c.items,

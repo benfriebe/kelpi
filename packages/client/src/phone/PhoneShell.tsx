@@ -805,7 +805,7 @@ export function PhoneShell(props: PhoneShellProps): ReactElement {
             items.push({ id: 'select-text', label: 'Select text', glyph: 'text-cursor', detail: 'The pane as plain text, to select and copy', onSelect: () => openTextView('select') });
         }
         // §5.1: an agent pane with no transcript offers no Chat, and says why.
-        if (inSession && chatMissingTranscript(shownPane)) {
+        if (inSession && !chatOn && chatMissingTranscript(chatPane)) {
             items.push({ id: 'chat-needs-hooks', label: "Chat needs Kelpi's hooks", glyph: 'bubble', detail: 'No transcript was found for this agent', disabled: true, onSelect: () => undefined });
         }
         if (workspace !== null && inSession) {
@@ -852,7 +852,7 @@ export function PhoneShell(props: PhoneShellProps): ReactElement {
         items.push({ id: 'settings', label: 'Settings', glyph: 'gear', detail: 'Hosts, notifications, all settings', onSelect: view.openSettings });
         if (shownPane !== null && inSession) items.push({ id: 'close-pane', label: 'Close pane', danger: true, onSelect: () => verbs.closePane(shownPane.id) });
         return items;
-    }, [workspace, shownPane, verbs, tabActions, inSession, sizeOwnedElsewhere, props.runtime, takeSizeControlLabel, workspaceServices, servicesHere, openSheet, view.openSettings, textPaneKey, openTextView, copyLastOutput, chatOn, openChatFind, openChatSelect, chatTextSize, copyAgentName]);
+    }, [workspace, shownPane, verbs, tabActions, inSession, sizeOwnedElsewhere, props.runtime, takeSizeControlLabel, workspaceServices, servicesHere, openSheet, view.openSettings, textPaneKey, openTextView, copyLastOutput, chatOn, openChatFind, openChatSelect, chatTextSize, copyAgentName, chatPane]);
 
     // ── the one mounted pane body (B8) ──────────────────────────────────────────────
 

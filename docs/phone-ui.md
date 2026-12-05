@@ -1501,15 +1501,19 @@ never sees.
   bottom bar:
   - the header: "‹ Chat" (Back), the file's name, and where it came from: its folder and what the
     agent last did to it in the chat the phone holds ("docs · written by Claude", "src · edited by
-    Codex", "data · read by Claude"; `viewer/provenance.ts`), or a picture's caption; ⋯ has Copy
-    path and, for text, Wrap lines;
-  - the body, by the kind the daemon found: the **markdown preview** (`MarkdownPane`), the **image
-    pane** (`ImagePane`, its fit and actual size), the **csv grid** (`CsvPane`, which says "Read-only:
-    Opened from a phone, to read."), and for code and plain text the **editor's read-only view**
-    (`PlainTextEditor` with `readOnly`, line numbers, wrapping until told not to). A binary file
-    says "… is not text or a picture" and offers the Mac. A refusal says why in the daemon's words
-    ("Kelpi won't show this on a phone", "Too large to show here", "This file is not there any
-    more"), with Try again where trying again can help;
+    Codex", "data · read by Claude"; `viewer/provenance.ts`), or a picture's caption; ⋯ has, for
+    text, **Find…**, for a table **First row is a header** (ticked as the grid has it) and **Go to
+    row…**, then Copy path and, for text, Wrap lines;
+  - the body, by the kind the daemon found: the **markdown preview** (`MarkdownPane`, in the
+    phone's type: below), the **image pane** (`ImagePane`, its fit and actual size, reloaded when
+    the file changes: below), the **csv grid** (`CsvPane` with the quiet status line, so none of
+    the desktop's bar: no size, Undo, Redo, Header or Go to row field; only an error, a notice, the
+    scan's progress or a sort, when there is one), and for code and plain text the **editor's
+    read-only view** (`PlainTextEditor` with `readOnly`, line numbers, wrapping until told not to,
+    opened at the chat's line: below). A binary file says "… is not text or a picture" and offers
+    the Mac. A refusal says why in the daemon's words ("Kelpi won't show this on a phone", "Too
+    large to show here", "This file is not there any more"), with Try again where trying again can
+    help;
   - the foot: what it is ("Markdown preview · read only", "Text · read only", "Table · read only",
     "Image · read only") and **Open on the Mac**.
 - **The viewer pane.** The screen asks `transcript-file` (socket-handlers.md §15.9) with the agent
@@ -1523,11 +1527,39 @@ never sees.
 - **Open on the Mac** is the existing `open` verb, beside the agent's pane, without moving the
   Mac's focus (`focus: false`): the one thing in the viewer that changes the Mac, because the
   person asked for it. "Opened on the Mac, beside the agent." says it happened.
-- **Tests.** `viewer/PhoneFileViewer.test.tsx` (the screen against a fake host),
-  `viewer/chat-files.test.tsx` (the cards, the chip and Image pane wired to it, the stack's entry),
-  `viewer/viewer-host.daemon.test.ts` (the adapter and the content verbs against a booted daemon:
-  the Mac's state and the client's mirror never change), and the audit's `phone-chat-files` step
-  (a card opens the markdown viewer in the real shell, Back and the system's back close it, and
+- **The markdown in phone type** (`viewer/markdown-type.ts`, mockup 05): the daemon renders one
+  document at the desktop preview's sizes, so the viewer lays its own sheet over it inside the
+  frame (`MarkdownPane`'s `documentStyle`, placed after the daemon's sheet by
+  `prepareContentDocument`): 15 px text at 1.55, a 22 px title with no rule, 17 px section heads
+  with one, 13.5 px tables, 13 px code, 16 px by 18 px of padding. Type and spacing only: the
+  colours stay the document's, and no desktop preview passes a sheet.
+- **Code opens at the line** the chat named (`viewerOpenLine`): an Edit's first changed line when
+  the file is opened from its diff's header (`chat/diff.ts`, `diffOpenLine`, from the hunk's
+  line numbers), a partial Read's first line (`FileRef.lines.from`, from the Read's `offset`), or
+  the top (a whole Read, a new file, a Files changed chip, a diff with no line numbers yet). The
+  phone passes it on its open call; `transcript-file` is unchanged. The editor shows the line
+  under three whole lines of context, its number in the accent (`PlainTextEditor`'s `revealLine`), once:
+  a reader who scrolled away keeps their place when the file changes.
+- **Find… and Go to row…** draw a bar under the header: a 16 px field (so iOS does not zoom),
+  ▲ ▼ and Done for Find with "3 of 7", Go and Done for a row. The field takes the caret INSIDE
+  the tap: the menu renders the bar in `flushSync` and focuses it before the handler returns, and
+  the editor opens its find in a layout effect, so its bar (`renderFindBar`, the editor's own find
+  drawn the phone's way) is there in the same commit. Go to row takes a whole number from 1 (past
+  the end goes to the last row) and the grid scrolls to it (`CsvPane`'s `goToRow`).
+- **An image viewer follows its file**: when the agent rewrites the picture, the daemon's image
+  watch (now over viewer panes too, socket-handlers.md §15.10) checks it is still the file that
+  was checked and tells this phone alone, and the image pane loads it again in place. A replaced
+  file is told once and then refused, and the caption says it could not be reloaded.
+- **Tests.** `viewer/PhoneFileViewer.test.tsx` (the screen against a fake host, the phone type,
+  the line, Find and Go to row focused inside the tap, the table's header row),
+  `viewer/chat-files.test.tsx` (the cards, the chip and Image pane wired to it, a diff's header
+  opening at its change, the stack's entry), `viewer/viewer-host.daemon.test.ts` (the adapter and
+  the content verbs against a booted daemon: the Mac's state and the client's mirror never change;
+  a rewritten picture reaches the phone that opened it and not the Mac),
+  `content/editor-viewer.test.tsx` (`revealLine`, `renderFindBar`), `content/csv/CsvGrid.test.tsx`
+  (the quiet line, `goToRow`), and the audit's `phone-chat-files` step (a card opens the markdown
+  viewer in the real shell in phone type, Back and the system's back close it, a table has no
+  desktop bar, a diff's header opens the code at its change, Find finds, an image refreshes, and
   the Mac is told nothing).
 
 ## Chat parts

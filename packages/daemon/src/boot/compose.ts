@@ -922,6 +922,11 @@ export function createDaemon(options: DaemonOptions = {}): Daemon {
     const images = createImageWatchService({
         store,
         broadcast: (event) => ws?.broadcast(event),
+        // Phone Chat T6: an image viewer pane's change goes to the connection that opened it alone.
+        viewers,
+        sendTo: (clientID, event) => {
+            ws?.sync.sendToClient(clientID, event as unknown as JsonObject);
+        },
         ...(onError !== undefined ? { onError } : {})
     });
     /**

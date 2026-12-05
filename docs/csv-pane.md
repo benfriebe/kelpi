@@ -552,6 +552,14 @@ when there are edits that cannot be saved, and one-off notices (`notice`). A Go 
 (hinted `1-N`) jumps to a view row. On a phone the status line also carries Undo, Redo and the
 header-row toggle, because phone pane mode hides the pane header.
 
+A surface that offers those itself asks for the **quiet** line (`CsvPane`'s `statusLine:
+'quiet'`): the phone's file viewer, a read-only table whose ⋯ menu has "First row is a header"
+and Go to row… (phone-ui.md, The file viewer). It is drawn only while there is something to
+say (an error, a notice, the scan's progress, a sort under way) and then says only that: no
+size, no Undo, Redo or Header, no Go to row field, and the grid's own menu drops its Go to
+row… row. Go to row from outside is `goToRow: {row, seq}`, once per `seq`, with the field's
+own clamping and sentence.
+
 ### 6.6 Find
 
 ⌘F opens the same `PaneSearchOverlay` as the other content panes, in the same corner with the

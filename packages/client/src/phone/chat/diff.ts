@@ -80,6 +80,25 @@ export function diffView(diff: Diff, cap: number | null): DiffView {
     return { rows, total, shown, truncated: shown < total || diff.more };
 }
 
+/**
+ * The line a file opened from its diff's header shows (the file viewer, phone Chat T6): the new
+ * file's number of the first changed line of the first hunk, as its rows number it. Null for a
+ * new file (it opens at the top anyway), a deletion, and a diff whose hunks carry no line numbers
+ * (0: an Edit still waiting for permission, a Codex patch before it was applied).
+ */
+export function diffOpenLine(diff: Diff): number | null {
+    if (diff.change !== 'edit' && diff.change !== 'move') return null;
+    for (const hunk of diff.hunks) {
+        if (!(hunk.newStart > 0)) return null;
+        let line = hunk.newStart;
+        for (const text of hunk.lines) {
+            if (signOf(text) !== ' ') return line;
+            line += 1;
+        }
+    }
+    return null;
+}
+
 /** The "Show all" button's words: the count when the window holds every line. */
 export function showAllDiffLabel(diff: Diff): string {
     return diff.more ? 'Show the whole diff' : `Show all ${String(diffLineCount(diff))} lines`;

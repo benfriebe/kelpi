@@ -51,6 +51,10 @@ export interface CsvPaneProps {
     readonly scrollStore?: ScrollStore | undefined;
     /** Test seam: the grid's viewport, which jsdom cannot measure. */
     readonly viewportSize?: { readonly width: number; readonly height: number } | undefined;
+    /** The grid's status line (`CsvGridProps.statusLine`): `quiet` for the phone's file viewer. */
+    readonly statusLine?: 'full' | 'quiet' | undefined;
+    /** Go to a body row from outside (`CsvGridProps.goToRow`). */
+    readonly goToRow?: { readonly row: number; readonly seq: number } | undefined;
 }
 
 export function CsvPane(props: CsvPaneProps): ReactElement {
@@ -112,6 +116,8 @@ function CsvGridMode(props: CsvPaneProps): ReactElement {
             findPalette={props.findPalette}
             onFocusRequest={props.onFocusRequest}
             viewportSize={props.viewportSize}
+            statusLine={props.statusLine}
+            goToRow={props.goToRow}
         />
     );
 }

@@ -8,6 +8,7 @@ import { describe, expect, it, vi } from 'vitest';
 import {
     CONTENT_BRIDGE_SOURCE,
     contentBridgeScript,
+    documentStyleTag,
     frameBaseStyle,
     localImagePath,
     openExternalLink,
@@ -91,6 +92,20 @@ describe('prepareContentDocument', () => {
         const prepared = prepareContentDocument('<h1>bare</h1>', { paneID: PANE, background: '#101013' });
         expect(prepared.indexOf('data-kelpi-frame-base')).toBeLessThan(prepared.indexOf('<h1>bare</h1>'));
         expect(frameBaseStyle('#101013', 'dark')).toContain('background-color:#101013');
+    });
+
+    it("lays a surface's own type over the daemon's sheet and the frame base, and nothing without one", () => {
+        const html = '<!DOCTYPE html>\n<html class="dark">\n<head>\n<style>\nbody { font-size: 14px; }\n</style>\n</head>\n<body><p>hi</p></body>\n</html>\n';
+        const prepared = prepareContentDocument(html, { paneID: PANE, background: '#0A0A0C', documentStyle: 'body { font-size: 15px; }' });
+        expect(prepared).toContain('<style data-kelpi-document-style="1">body { font-size: 15px; }</style>');
+        // Last in the head: after the daemon's sheet AND the frame base, so it wins a tie.
+        expect(prepared.indexOf('body { font-size: 14px; }')).toBeLessThan(prepared.indexOf('data-kelpi-document-style'));
+        expect(prepared.indexOf('data-kelpi-frame-base')).toBeLessThan(prepared.indexOf('data-kelpi-document-style'));
+        expect(prepared.indexOf('data-kelpi-document-style')).toBeLessThan(prepared.indexOf('</head>'));
+        // Every desktop preview: the daemon's document alone.
+        expect(prepareContentDocument(html, { paneID: PANE, background: '#0A0A0C' })).not.toContain('data-kelpi-document-style');
+        // Client CSS, but it cannot close its own tag.
+        expect(documentStyleTag('p{}</style><script>x</script>')).toBe('<style data-kelpi-document-style="1">p{}><script>x</script></style>');
     });
 
     it('carries the pane id into the script so a message names its sender', () => {

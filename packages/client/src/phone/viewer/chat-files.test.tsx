@@ -140,6 +140,26 @@ describe('file cards open the file viewer', () => {
         expect(onOpenViewer).toHaveBeenCalledTimes(2);
     });
 
+    it("opens an Edit's file from its diff's header at the change, and a card or chip at the top", async () => {
+        const files = host();
+        const onOpenViewer = vi.fn();
+        const { rerender } = draw({ files, onOpenViewer });
+        await settle();
+        openFold();
+        fireEvent.click(screen.getByRole('button', { name: /^rotation\.js in src\/, edited.*Show the diff\./ }));
+        fireEvent.click(screen.getByRole('button', { name: /^Open rotation\.js in src\/: 12 lines added, 4 removed/ }));
+        rerender({ files, onOpenViewer, viewerOpen: true });
+        await settle();
+        expect(files.opens.at(-1)?.source).toEqual({ kind: 'path', path: '/Users/sam/paddock/src/rotation.js' });
+        // The hunk starts at 20 with one line of context: the change is line 21.
+        expect(screen.getByTestId('phone-file-viewer').getAttribute('data-open-line')).toBe('21');
+        rerender({ files, onOpenViewer, viewerOpen: false });
+        fireEvent.click(screen.getByRole('button', { name: /^rotation\.js, 12 lines added, 4 removed\. Open the file\./ }));
+        rerender({ files, onOpenViewer, viewerOpen: true });
+        await settle();
+        expect(screen.getByTestId('phone-file-viewer').getAttribute('data-open-line')).toBe('');
+    });
+
     it("opens the image viewer's picture in an image pane, and offers no Image pane without a file viewer", async () => {
         const scene = imageInlineScene();
         const files = host();

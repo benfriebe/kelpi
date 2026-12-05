@@ -20,6 +20,11 @@
  *     A connection holds at most 8: opening a ninth closes its oldest.
  *   - **Read only.** Its file was checked by `checkViewerFile` (`./file-rules.ts`) and is read
  *     again by device and inode through `readViewerFile`; the services refuse every edit to it.
+ *   - **Followed.** A markdown or text viewer reads its file again on each change (the content
+ *     service's watch). An image viewer's file is watched by the image watch (`content/image.ts`,
+ *     through `imageViewers`), checked again by `stillChecked` before a change is told, and the
+ *     `image-changed` goes to its owner alone; the asset route serves it only while it is still
+ *     the file that was checked and under the image cap.
  *
  * A picture from inside a transcript (the image viewer's "Image pane") has no file of its own, so
  * its decoded bytes are copied once into a cache folder under the daemon's data dir, named by
@@ -34,10 +39,10 @@ import path from 'node:path';
 import { makePane } from '@kelpi/core/layout';
 import { isImagePath, TRANSCRIPT_WIRE_LIMITS, type ViewerKind } from '@kelpi/protocol';
 
-import { imageAssetPath } from '../content/image.js';
+import { imageAssetPath, type ImageViewerRef, type ImageViewerSource } from '../content/image.js';
 import type { ViewerPaneLocation, ViewerPaneSource } from '../content/viewer-source.js';
 import type { Pane } from '../store/types.js';
-import { readViewerFile, secretReason, type SecretRules } from './file-rules.js';
+import { readViewerFile, secretReason, viewerFileStill, type SecretRules } from './file-rules.js';
 import { isInside } from './validate.js';
 
 export interface ViewerFile {
@@ -81,7 +86,11 @@ export interface ViewerPanesOptions {
     readonly log?: ((line: string) => void) | undefined;
 }
 
-export interface ViewerPanes extends ViewerPaneSource {
+/**
+ * Also the image watch's source (`content/image.ts`): an image viewer's file is watched like an
+ * image pane's, re-checked before a change is told, and the change goes to its owner alone.
+ */
+export interface ViewerPanes extends ViewerPaneSource, ImageViewerSource {
     /** Open a viewer pane over a checked file; closes the owner's oldest past the cap. */
     open(input: OpenViewer): ViewerPane;
     /**
@@ -123,7 +132,19 @@ export function createViewerPanes(options: ViewerPanesOptions): ViewerPanes {
     const log = options.log ?? (() => {});
     const panes = new Map<string, ViewerPane>();
     const listeners = new Set<(paneID: string) => void>();
+    /** The image watch's: any open or close. */
+    const changeListeners = new Set<() => void>();
     let disposed = false;
+
+    const changed = (): void => {
+        for (const listener of [...changeListeners]) {
+            try {
+                listener();
+            } catch (error) {
+                log(`viewer: a change listener failed: ${error instanceof Error ? error.message : String(error)}`);
+            }
+        }
+    };
 
     const closeOne = (paneID: string, why: string): boolean => {
         const viewer = panes.get(paneID);
@@ -137,8 +158,12 @@ export function createViewerPanes(options: ViewerPanesOptions): ViewerPanes {
                 log(`viewer: a close listener failed: ${error instanceof Error ? error.message : String(error)}`);
             }
         }
+        changed();
         return true;
     };
+
+    /** A transcript picture's copy, which never changes. */
+    const isCachedPicture = (viewer: ViewerPane): boolean => isInside(options.imageCacheDir, viewer.file.real);
 
     const reap = (): number => {
         const cutoff = now() - unseenMs;
@@ -220,6 +245,7 @@ export function createViewerPanes(options: ViewerPanesOptions): ViewerPanes {
             };
             panes.set(id, viewer);
             log(`viewer: opened ${input.viewer} viewer ${id} for pane ${input.sourcePaneID}`);
+            changed();
             return viewer;
         },
 
@@ -301,10 +327,11 @@ export function createViewerPanes(options: ViewerPanesOptions): ViewerPanes {
             if (viewer.viewer === 'image') {
                 const served = imageAssetPath(viewer.pane, relativePath);
                 if (served === null) return null;
-                // Still the file that was checked: a replaced file is not served.
+                // Still the file that was checked, and still under the image cap: a replaced
+                // file, or one rewritten past the cap since, is not served.
                 try {
                     const stat = fs.lstatSync(served);
-                    return stat.isFile() && stat.dev === viewer.file.dev && stat.ino === viewer.file.ino ? served : null;
+                    return stat.isFile() && stat.dev === viewer.file.dev && stat.ino === viewer.file.ino && stat.size <= TRANSCRIPT_WIRE_LIMITS.viewerBytes.image ? served : null;
                 } catch {
                     return null;
                 }
@@ -320,12 +347,35 @@ export function createViewerPanes(options: ViewerPanesOptions): ViewerPanes {
             };
         },
 
+        imageViewers() {
+            const out: ImageViewerRef[] = [];
+            for (const viewer of panes.values()) {
+                if (viewer.viewer !== 'image' || isCachedPicture(viewer)) continue;
+                out.push({ paneID: viewer.pane.id, workspaceID: viewer.workspaceID, owner: viewer.owner, filePath: viewer.file.real });
+            }
+            return out;
+        },
+
+        async stillChecked(paneID) {
+            const viewer = panes.get(paneID);
+            if (viewer === undefined || viewer.viewer !== 'image') return false;
+            return viewerFileStill(viewer.file, TRANSCRIPT_WIRE_LIMITS.viewerBytes.image);
+        },
+
+        onViewersChanged(listener) {
+            changeListeners.add(listener);
+            return () => {
+                changeListeners.delete(listener);
+            };
+        },
+
         dispose() {
             if (disposed) return;
             disposed = true;
             if (timer !== null) clearInterval(timer);
             for (const paneID of [...panes.keys()]) closeOne(paneID, 'the daemon is stopping');
             listeners.clear();
+            changeListeners.clear();
         }
     };
 }

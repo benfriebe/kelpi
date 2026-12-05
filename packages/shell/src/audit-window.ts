@@ -390,6 +390,17 @@ export function auditWindowVisibility(placement: AuditWindowPlacement): {
  * accepted verbatim. The y push is belt-and-braces — AppKit does claw the y back so the title
  * strip stays reachable, but with x fully past the edge the window is invisible regardless.
  *
+ * Not on every machine (#500). Measured on 2026-12-05, macOS 26.7.3, built-in 2056×1329 primary
+ * with a 5120×2160 display to its right (CG bounds 2056,-831): the origin asked for here,
+ * 2456,1668, is inside that display's x range, and once shown the window sat fully ON it at
+ * 2456,509 (`screenX` 2456, `devicePixelRatio` 1 from that display, not from being nowhere).
+ * Pushing the origin past the union of every display instead (7576,1668) did not help: AppKit
+ * moved the window back to 5896,509, flush with that display's trailing edge. Battery runs on
+ * 2026-10-18 logged 2456,448 and 776,448, so where it lands follows the arrangement of the day.
+ * `offscreen` means "parked at a display's edge" there, and can be covered. No check should rest
+ * on it being out of sight, and #500's did not: the window was at the same 2456,509 in a passing
+ * run and in the failing ones.
+ *
  * `onscreen` is the fidelity fallback: same size, origin parked at the work area's top-left. It
  * exists so a step class that measurably degrades offscreen can be run visible **without**
  * changing anything else about the window.

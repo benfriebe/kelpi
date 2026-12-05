@@ -1,8 +1,7 @@
 /**
  * The `ChatTransport` over a host's runtime: the ONE file that speaks the transcript wire
- * (CHAT-VIEW.md §3.2 to §3.4, as task T4 built it: `@kelpi/protocol` `transcript.ts` and
- * socket-handlers.md §15 on `chat/t4-verbs`). Everything else in the Chat view talks to
- * `transport.ts`.
+ * (CHAT-VIEW.md §3.2 to §3.4: `@kelpi/protocol` `transcript.ts`, socket-handlers.md §15).
+ * Everything else in the Chat view talks to `transport.ts`.
  *
  *   | Request                                                   | Reply                                                     |
  *   | --------------------------------------------------------- | --------------------------------------------------------- |
@@ -14,11 +13,12 @@
  *   Events, only to the connection that follows: `transcript-appended {paneID, thread, items,
  *   removed, newer, pending}` and `transcript-reset {paneID, thread, reason}` (the follow is over).
  *
- *   Refusals: `{ok: false, error, code}`, the code one of `TranscriptErrorCode` below.
+ *   Refusals: `{ok: false, error, code}`, the code one of `TRANSCRIPT_ERROR_CODES`.
  *
  *   Images: `GET /transcript-assets/c/<credential>/<paneID>/<thread>/<ref>?size=thumb|full` on the
- *   host the runtime dials; the credential is the image pane's (`content/asset-credential.ts`,
- *   `sha256(token)` in base64url), never the token. Anything wrong is a plain 404.
+ *   host the runtime dials (`transcriptAssetPath`); the credential is the image pane's
+ *   (`content/asset-credential.ts`, `sha256(token)` in base64url), never the token. Anything wrong
+ *   is a plain 404.
  *
  * The commands go through the runtime's command channel (`commands.raw`, which every WS-only verb
  * uses, `connection/commands.ts`), so a paired host's pane is read through that host's own
@@ -33,63 +33,44 @@
  */
 
 import type { ChatItem, Diff, TranscriptAgent, TranscriptWindow } from '@kelpi/core/transcript';
+import {
+    TRANSCRIPT_APPENDED_MESSAGE,
+    TRANSCRIPT_ERROR_CODES,
+    TRANSCRIPT_RESET_MESSAGE,
+    TRANSCRIPT_RESET_REASONS,
+    transcriptAssetPath,
+    type TranscriptAppendedMessage,
+    type TranscriptCommand,
+    type TranscriptErrorCode,
+    type TranscriptFollowReply,
+    type TranscriptItemReply,
+    type TranscriptResetMessage,
+    type TranscriptWindowReply
+} from '@kelpi/protocol';
 
 import { assetCredentialFor } from '../../content/asset-credential';
 import { CommandDisconnectedError, CommandTimeoutError, isOkReply, replyError, type CommandReply } from '../../connection/commands';
 import type { KelpiRuntime } from '../../state';
 import { ChatTransportError, MAIN_THREAD, type ChatAppended, type ChatFollow, type ChatFollowEvents, type ChatItemPart, type ChatResetReason, type ChatTransport, type ChatTransportErrorCode } from './transport';
 
-// ── T4's wire, copied ──────────────────────────────────────────────────────────────────
-//
-// REPLACE AT INTEGRATION with `@kelpi/protocol`'s `transcript.ts` (T4, `chat/t4-verbs`):
-// `TRANSCRIPT_COMMANDS`, `TRANSCRIPT_APPENDED_MESSAGE`, `TRANSCRIPT_RESET_MESSAGE`,
-// `TRANSCRIPT_ASSETS_PREFIX`, `transcriptAssetPath`, `TranscriptErrorCode`,
-// `TranscriptWindowReply<ChatItem>`, `TranscriptFollowReply<ChatItem>`, `TranscriptItemReply<Diff>`,
-// `TranscriptAppendedMessage<ChatItem>`, `TranscriptResetMessage`. Only the shapes this file reads
-// are copied, minimal, field for field.
+// ── the wire, as `@kelpi/protocol` states it ─────────────────────────────────────────────
 
-/** The verbs and events, by name. */
-export const TRANSCRIPT_WIRE = {
+/** The replies and events, over T1's items. */
+type WindowReply = TranscriptWindowReply<ChatItem>;
+type FollowReply = TranscriptFollowReply<ChatItem>;
+type AppendedMessage = TranscriptAppendedMessage<ChatItem>;
+type ItemReply = TranscriptItemReply<Diff>;
+
+/** The verbs this adapter sends, each checked against the protocol's list. */
+const VERB = {
     window: 'transcript-window',
     follow: 'transcript-follow',
     unfollow: 'transcript-unfollow',
-    item: 'transcript-item',
-    appended: 'transcript-appended',
-    reset: 'transcript-reset',
-    assets: '/transcript-assets'
-} as const;
+    item: 'transcript-item'
+} as const satisfies Record<string, TranscriptCommand>;
 
-/** T4's refusal codes (`TranscriptErrorCode`). */
-export type WireErrorCode = 'bad-request' | 'not-allowed' | 'no-transcript' | 'bad-cursor' | 'replaced' | 'stale' | 'unknown-item' | 'no-detail' | 'too-many' | 'failed';
-
-/** `TranscriptWindowReply<ChatItem>`. */
-interface WireWindowReply {
-    readonly ok: true;
-    readonly pane_id: string;
-    readonly thread: string;
-    readonly agent: 'claude' | 'codex';
-    readonly title: string | null;
-    readonly items: readonly ChatItem[];
-    readonly older: string | null;
-    readonly newer: string;
-    readonly pending: string | null;
-}
-
-/** `TranscriptFollowReply<ChatItem>`, and the same fields on `TranscriptAppendedMessage<ChatItem>`. */
-interface WireDelta {
-    readonly items: readonly ChatItem[];
-    readonly removed: readonly string[];
-    readonly newer: string;
-    readonly pending: string | null;
-}
-
-/** `TranscriptItemReply<Diff>`, the part this file reads. */
-type WireItemReply = { readonly text: string; readonly truncated: boolean } | { readonly diff: Diff };
-
-/** `transcriptAssetPath`. */
-function wireAssetPath(credential: string, paneID: string, thread: string, ref: string, size: 'thumb' | 'full'): string {
-    const segment = (value: string): string => encodeURIComponent(value);
-    return `${TRANSCRIPT_WIRE.assets}/c/${segment(credential)}/${segment(paneID)}/${segment(thread)}/${segment(ref)}?size=${size}`;
+function isWireErrorCode(value: unknown): value is TranscriptErrorCode {
+    return typeof value === 'string' && (TRANSCRIPT_ERROR_CODES as readonly string[]).includes(value);
 }
 
 // ── reading the wire ───────────────────────────────────────────────────────────────────
@@ -101,14 +82,17 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 /**
- * A refusal in the view's words. T4's `code` decides; the sentence only splits `no-transcript`
- * ("no transcript yet": the file is not there yet, so the view waits for it, §3.1) and, with no
- * code at all, finds a daemon from before Chat (`unknown command`).
+ * A refusal in the view's words. The wire's `code` decides; the sentence only splits
+ * `no-transcript` ("has no transcript yet": the daemon has not found the file, so the view waits
+ * for it, §3.1; "changed while it was opened; try again": a race, so the view asks again) and,
+ * with no code at all, finds a daemon from before Chat (`unknown command`).
  */
 export function wireErrorCode(code: unknown, error: string): ChatTransportErrorCode {
-    switch (code as WireErrorCode | undefined) {
+    if (!isWireErrorCode(code)) return /unknown command/i.test(error) ? 'unsupported' : 'refused';
+    switch (code) {
         case 'no-transcript':
-            return /\byet\b/i.test(error) ? 'missing' : 'no-transcript';
+            if (/\byet\b/i.test(error)) return 'missing';
+            return /\btry again\b/i.test(error) ? 'stale' : 'no-transcript';
         case 'replaced':
             return 'replaced';
         case 'stale':
@@ -121,8 +105,6 @@ export function wireErrorCode(code: unknown, error: string): ChatTransportErrorC
         case 'too-many':
         case 'failed':
             return 'refused';
-        default:
-            return /unknown command/i.test(error) ? 'unsupported' : 'refused';
     }
 }
 
@@ -147,7 +129,7 @@ function cursorOf(value: unknown): string | null {
 
 /** A `transcript-window` reply as T1's `TranscriptWindow`. */
 export function readWindow(reply: CommandReply): TranscriptWindow {
-    const wire = reply as unknown as Partial<WireWindowReply>;
+    const wire = reply as unknown as Partial<WindowReply>;
     const newer = cursorOf(wire.newer);
     if (newer === null) throw new ChatTransportError('refused', 'The host sent a window with no cursor');
     return {
@@ -162,14 +144,15 @@ export function readWindow(reply: CommandReply): TranscriptWindow {
 
 /** A follow's reply, or a `transcript-appended` event, as a delta. */
 export function readAppended(message: Record<string, unknown>): ChatAppended {
-    const wire = message as unknown as Partial<WireDelta>;
+    const wire = message as unknown as Partial<Pick<FollowReply | AppendedMessage, 'items' | 'removed' | 'newer' | 'pending'>>;
     const newer = cursorOf(wire.newer);
     if (newer === null) throw new ChatTransportError('refused', 'The host sent a change with no cursor');
     return { items: itemsOf(wire.items), removed: stringsOf(wire.removed), newer, pending: typeof wire.pending === 'string' ? wire.pending : null };
 }
 
+/** A reset's reason; one this phone does not know yet is a new session (a fresh window). */
 function readReason(value: unknown): ChatResetReason {
-    return value === 'gone' || value === 'replaced' ? value : 'new-session';
+    return typeof value === 'string' && (TRANSCRIPT_RESET_REASONS as readonly string[]).includes(value) ? (value as TranscriptResetMessage['reason']) : 'new-session';
 }
 
 interface Listener {
@@ -213,13 +196,13 @@ export function createWsChatTransport(runtime: WireRuntime): ChatTransport {
         wired = true;
         runtime.connection.on('message', (message) => {
             const type = message['type'];
-            if (type !== TRANSCRIPT_WIRE.appended && type !== TRANSCRIPT_WIRE.reset) return;
+            if (type !== TRANSCRIPT_APPENDED_MESSAGE && type !== TRANSCRIPT_RESET_MESSAGE) return;
             const paneID = message['paneID'];
             if (typeof paneID !== 'string') return;
             const thread = typeof message['thread'] === 'string' ? message['thread'] : MAIN_THREAD;
             const set = listeners.get(key(paneID, thread));
             if (set === undefined) return;
-            if (type === TRANSCRIPT_WIRE.reset) {
+            if (type === TRANSCRIPT_RESET_MESSAGE) {
                 // The follow is over on the daemon; each view opens again from a fresh window.
                 listeners.delete(key(paneID, thread));
                 const reason = readReason(message['reason']);
@@ -245,7 +228,7 @@ export function createWsChatTransport(runtime: WireRuntime): ChatTransport {
     return {
         async window(request) {
             wire();
-            const reply = await send(TRANSCRIPT_WIRE.window, { pane_id: request.paneID, thread: request.thread ?? MAIN_THREAD, before: request.before, limit: request.limit });
+            const reply = await send(VERB.window, { pane_id: request.paneID, thread: request.thread ?? MAIN_THREAD, before: request.before, limit: request.limit });
             return readWindow(reply);
         },
         async follow(request, events) {
@@ -262,11 +245,11 @@ export function createWsChatTransport(runtime: WireRuntime): ChatTransport {
                 if (current === undefined || !current.delete(listener)) return;
                 if (current.size > 0) return;
                 listeners.delete(id);
-                void send(TRANSCRIPT_WIRE.unfollow, { pane_id: request.paneID, thread }).catch(() => undefined);
+                void send(VERB.unfollow, { pane_id: request.paneID, thread }).catch(() => undefined);
             };
             let reply: CommandReply;
             try {
-                reply = await send(TRANSCRIPT_WIRE.follow, { pane_id: request.paneID, thread, after: request.after });
+                reply = await send(VERB.follow, { pane_id: request.paneID, thread, after: request.after });
             } catch (error) {
                 listeners.get(id)?.delete(listener);
                 if (listeners.get(id)?.size === 0) listeners.delete(id);
@@ -285,7 +268,7 @@ export function createWsChatTransport(runtime: WireRuntime): ChatTransport {
         },
         async item(request) {
             wire();
-            const reply = (await send(TRANSCRIPT_WIRE.item, { pane_id: request.paneID, thread: request.thread ?? MAIN_THREAD, item_id: request.itemID, part: request.part })) as unknown as Partial<WireItemReply> & Record<string, unknown>;
+            const reply = (await send(VERB.item, { pane_id: request.paneID, thread: request.thread ?? MAIN_THREAD, item_id: request.itemID, part: request.part })) as unknown as Partial<ItemReply> & Record<string, unknown>;
             if (isRecord(reply['diff'])) return { kind: 'diff', diff: reply['diff'] as unknown as Diff } satisfies ChatItemPart;
             const text = reply['text'];
             if (typeof text !== 'string') throw new ChatTransportError('refused', 'The host sent nothing to show');
@@ -307,7 +290,7 @@ export function createWsChatTransport(runtime: WireRuntime): ChatTransport {
             if (token === null || token.length === 0) return null;
             // The daemon's routes hang off whatever prefix its `/ws` does.
             const root = url.pathname.replace(/\/ws\/?$/, '').replace(/\/$/, '');
-            return `${protocol}//${url.host}${root}${wireAssetPath(assetCredentialFor(token), paneID, thread, image.ref, size)}`;
+            return `${protocol}//${url.host}${root}${transcriptAssetPath(assetCredentialFor(token), paneID, thread, image.ref, size)}`;
         },
         connected: () => runtime.connection.isConnected,
         onConnection(listener) {

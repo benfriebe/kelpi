@@ -78,4 +78,4 @@ export {
     type ChatWindowRequest
 } from './transport';
 export { CHAT_FEED_CACHE_SIZE, cachedChatFeed, useChatFeed, type ChatFeedHandle, type UseChatFeedOptions } from './use-chat-feed';
-export { TRANSCRIPT_WIRE, chatTransportFor, createWsChatTransport } from './ws-transport';
+export { chatTransportFor, createWsChatTransport } from './ws-transport';

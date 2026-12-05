@@ -19,13 +19,14 @@
  */
 
 import type { ChatCursor, ChatDelta, Diff, ImageRef, TranscriptWindow } from '@kelpi/core/transcript';
+import { TRANSCRIPT_MAIN_THREAD, type TranscriptItemPart, type TranscriptResetReason } from '@kelpi/protocol';
 
 import type { ShowAllPart } from './actions';
 
 /** `main`, or a subagent's id (`^[A-Za-z0-9_-]{1,64}$`), resolved by the daemon beside the transcript. */
 export type ChatThread = string;
 
-export const MAIN_THREAD: ChatThread = 'main';
+export const MAIN_THREAD: ChatThread = TRANSCRIPT_MAIN_THREAD;
 
 /** `transcript-window` (§3.2): the newest window, or the one that ends where `before` starts. */
 export interface ChatWindowRequest {
@@ -61,7 +62,7 @@ export interface ChatAppended extends ChatDelta {
  * resume, a fork), `replaced` (the file's identity changed, or it shrank), `gone` (no transcript
  * any more). The phone fetches a fresh window for the first two.
  */
-export type ChatResetReason = 'new-session' | 'replaced' | 'gone';
+export type ChatResetReason = TranscriptResetReason;
 
 export interface ChatFollowEvents {
     appended(event: ChatAppended): void;
@@ -79,7 +80,8 @@ export interface ChatItemRequest {
     readonly paneID: string;
     readonly thread?: ChatThread | undefined;
     readonly itemID: string;
-    readonly part: ShowAllPart;
+    /** "Show all"'s parts are the wire's `transcript-item` parts, both ways (else `never`, and nothing compiles). */
+    readonly part: [ShowAllPart] extends [TranscriptItemPart] ? ([TranscriptItemPart] extends [ShowAllPart] ? ShowAllPart : never) : never;
 }
 
 /** `{ok, text}` capped at 256 KB (`truncated` past it), or `{ok, diff}` for part `diff`. */

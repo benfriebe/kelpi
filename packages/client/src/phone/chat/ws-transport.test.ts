@@ -1,19 +1,18 @@
 /**
  * The wire adapter (`ws-transport.ts`) over a real runtime and a fake socket: what it asks the
  * daemon, how it reads the replies, events and refusals, and how it counts follows, all in T4's
- * shapes (`@kelpi/protocol` `transcript.ts` on `chat/t4-verbs`, copied into the adapter until
- * integration).
+ * shapes (`@kelpi/protocol` `transcript.ts`, socket-handlers.md §15).
  */
 
 import { act } from '@testing-library/react';
-import type { JsonObject } from '@kelpi/protocol';
+import { TRANSCRIPT_APPENDED_MESSAGE, TRANSCRIPT_ERROR_CODES, TRANSCRIPT_RESET_MESSAGE, type JsonObject } from '@kelpi/protocol';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { setAssetCredentialToken } from '../../content/asset-credential';
 import { createSessionHost, SESSION_PANE, type SessionHost } from '../session/testing';
 import { Conversation, image } from './fixtures';
 import { ChatTransportError, type ChatAppended, type ChatResetReason } from './transport';
-import { TRANSCRIPT_WIRE, chatTransportFor, createWsChatTransport, wireErrorCode } from './ws-transport';
+import { chatTransportFor, createWsChatTransport, wireErrorCode } from './ws-transport';
 
 let host: SessionHost | null = null;
 afterEach(() => {
@@ -65,10 +64,10 @@ describe('the transcript wire (§3.2)', () => {
         expect(follow.newer).toBe('c:10');
         expect(follow.pending).toBe('toolu_9');
         await tick();
-        act(() => host?.socket.emit({ type: TRANSCRIPT_WIRE.appended, paneID: SESSION_PANE, thread: 'main', items: [second], removed: ['gone-1'], newer: 'c:11', pending: null }));
+        act(() => host?.socket.emit({ type: TRANSCRIPT_APPENDED_MESSAGE, paneID: SESSION_PANE, thread: 'main', items: [second], removed: ['gone-1'], newer: 'c:11', pending: null }));
         // Another pane's, or another thread's, is not this follow's.
-        act(() => host?.socket.emit({ type: TRANSCRIPT_WIRE.appended, paneID: 'other', thread: 'main', items: [second], newer: 'c:2' }));
-        act(() => host?.socket.emit({ type: TRANSCRIPT_WIRE.appended, paneID: SESSION_PANE, thread: 'a1b2', items: [second], newer: 'c:2' }));
+        act(() => host?.socket.emit({ type: TRANSCRIPT_APPENDED_MESSAGE, paneID: 'other', thread: 'main', items: [second], newer: 'c:2' }));
+        act(() => host?.socket.emit({ type: TRANSCRIPT_APPENDED_MESSAGE, paneID: SESSION_PANE, thread: 'a1b2', items: [second], newer: 'c:2' }));
         expect(heard).toEqual([{ items: [second], removed: ['gone-1'], newer: 'c:11', pending: null }]);
 
         // A second follower of the same pane: the daemon hears one unfollow, when both are done.
@@ -88,7 +87,7 @@ describe('the transcript wire (§3.2)', () => {
         const resets: ChatResetReason[] = [];
         const follow = await transport.follow({ paneID: SESSION_PANE, after: 'c:0' }, { appended: () => undefined, reset: (reason) => resets.push(reason) });
         await tick();
-        act(() => host?.socket.emit({ type: TRANSCRIPT_WIRE.reset, paneID: SESSION_PANE, thread: 'main', reason: 'new-session' }));
+        act(() => host?.socket.emit({ type: TRANSCRIPT_RESET_MESSAGE, paneID: SESSION_PANE, thread: 'main', reason: 'new-session' }));
         expect(resets).toEqual(['new-session']);
         follow.unfollow();
         expect(host.commands('transcript-unfollow')).toHaveLength(0);
@@ -115,13 +114,21 @@ describe('the transcript wire (§3.2)', () => {
         await expect(transport.window({ paneID: SESSION_PANE })).rejects.toMatchObject({ code: 'unsupported' });
         host.answer(() => ({ ok: false, error: 'the follow cursor is too far behind', code: 'stale' }));
         await expect(transport.follow({ paneID: SESSION_PANE, after: 'c:1' }, { appended: () => undefined, reset: () => undefined })).rejects.toMatchObject({ code: 'stale' });
-        expect(wireErrorCode('no-transcript', 'no transcript yet')).toBe('missing');
-        expect(wireErrorCode('no-transcript', 'the pane is not running an agent')).toBe('no-transcript');
-        expect(wireErrorCode('replaced', 'the cursor names another file')).toBe('replaced');
-        expect(wireErrorCode('stale', 'too far behind')).toBe('stale');
-        expect(wireErrorCode('bad-cursor', 'not a cursor')).toBe('stale');
+        // The daemon's own sentences (socket-handlers.md §15.2), as `transcripts/service.ts` words them.
+        expect(wireErrorCode('no-transcript', `pane '${SESSION_PANE}' has no transcript yet`)).toBe('missing');
+        expect(wireErrorCode('no-transcript', `pane '${SESSION_PANE}' is not running an agent`)).toBe('no-transcript');
+        expect(wireErrorCode('no-transcript', `pane not found: ${SESSION_PANE}`)).toBe('no-transcript');
+        expect(wireErrorCode('no-transcript', `pane '${SESSION_PANE}' has no subagent 'a1b2'`)).toBe('no-transcript');
+        // A file swapped between the check and the open is a race: ask again.
+        expect(wireErrorCode('no-transcript', `the transcript of pane '${SESSION_PANE}' changed while it was opened; try again`)).toBe('stale');
+        expect(wireErrorCode('replaced', 'the cursor names another transcript file; take a fresh window')).toBe('replaced');
+        expect(wireErrorCode('stale', 'the cursor is too far behind to catch up from; take a fresh window')).toBe('stale');
+        expect(wireErrorCode('bad-cursor', 'after is not a cursor of this transcript')).toBe('stale');
         for (const code of ['bad-request', 'not-allowed', 'unknown-item', 'no-detail', 'too-many', 'failed']) expect(wireErrorCode(code, 'no')).toBe('refused');
         expect(wireErrorCode(undefined, 'something else')).toBe('refused');
+        expect(wireErrorCode('a-code-from-the-future', 'something else')).toBe('refused');
+        // Every code the protocol names has a meaning here.
+        for (const code of TRANSCRIPT_ERROR_CODES) expect(['missing', 'no-transcript', 'replaced', 'stale', 'refused']).toContain(wireErrorCode(code, 'no'));
     });
 
     it('refuses at once while the link is down, as disconnected', async () => {

@@ -19,7 +19,10 @@
  *     changes, the first row the reader can see and its offset are noted (on every scroll, and
  *     after every layout), and after layout that row is put back where it was. So an older page
  *     arriving above, a fold opening and a row taking its real height never move the text being
- *     read. A fold the person taps is anchored on the fold itself, so it stays under the finger.
+ *     read. A fold the person taps, opening or closing, is held where it was until they next
+ *     scroll (`holdRow`): what it holds appears or goes around it, and where the scroll cannot
+ *     move that far (a list shorter than the screen, a fold closed near the end) the list makes
+ *     blank room above or below its rows, and lets it go when that moves nothing (`ListRoom`).
  *   - **Paging back** (§5.3). Within one screen of the top, the list asks for the page before
  *     (`onLoadEarlier`); a row says "Loading earlier…", then "Start of the conversation".
  *   - **What the dock adds.** Messages sent from the dock that the transcript has not shown yet
@@ -40,9 +43,9 @@ import { ChatClockProvider, createTickingClock, fixedClock, type ChatClock } fro
 import { agentWord, type ChatAgent } from './format';
 import { layoutChat, ROW_HEIGHT_GUESS, type ChatRow } from './layout';
 import { AgentText } from './markdown';
-import { firstVisibleRow, readerScrolled, restoreRow, rowWithKey, scrollListTo, useKeepPlace, type RowAnchor, type ScrollPlace } from './keep-place';
+import { clearRoom, firstVisibleRow, holdRow, readerScrolled, restoreRow, rowWithKey, scrollListTo, settleRoom, useKeepPlace, type ListRoom, type RowAnchor, type ScrollPlace } from './keep-place';
 import { INITIAL_MOUNT, MOUNT_LIMITS, mountRange, pageEarlier, pageLater, type MountLimits, type MountState } from './mount';
-import { FilesStrip, FoldRow, NoticeRow, PeerBubble, PendingCard, PromptBubble, SendingBubble, ThinkingRow, WorkingRow } from './parts';
+import { DurationLine, FilesStrip, FoldRow, NoticeRow, PeerBubble, PendingCard, PromptBubble, SendingBubble, ThinkingRow, WorkingRow } from './parts';
 import type { ChatSend } from './sends';
 import { CHAT_MOTION_CSS, CHAT_TEXT_PX, CHAT_TEXT_VAR, chatFont, chatStyle } from './style';
 import { ToolRow } from './ToolRow';
@@ -104,14 +107,21 @@ export function ChatList(props: ChatListProps): ReactElement {
     const [mount, setMount] = useState<MountState>(INITIAL_MOUNT);
     const scroller = useRef<HTMLDivElement | null>(null);
     const place = useRef<ScrollPlace>({ atEnd: true, setByList: null });
-    const anchor = useRef<{ readonly key: string; readonly top: number } | null>(null);
+    const anchor = useRef<RowAnchor | null>(null);
     /** The first row the reader could see, as of the last scroll or layout: put back after a change. */
     const visible = useRef<RowAnchor | null>(null);
+    /** Blank room above or below the rows, while a row the list holds needs it (`keep-place.ts`). */
+    const room = useRef<ListRoom>({ content: null, top: 0, bottom: 0 });
+    const setContent = useCallback((node: HTMLDivElement | null): void => {
+        room.current.content = node;
+    }, []);
+    const noteHeights = useRef<() => void>(() => {});
 
     /**
      * Note where a row is before the list changes around it, to put it back after: the first
      * mounted row before a page is mounted above it, the row a person tapped before its fold
-     * opens (so the fold stays under the finger and what it held appears below it).
+     * opens or closes (so the fold stays under the finger, and what it held appears or goes
+     * around it).
      */
     const noteAnchor = useCallback((rowKey?: string): void => {
         const element = scroller.current;
@@ -119,7 +129,7 @@ export function ChatList(props: ChatListProps): ReactElement {
         const rows = Array.from(element.querySelectorAll<HTMLElement>('[data-row-key]'));
         const row = rowKey === undefined ? rows[0] : rows.find((each) => each.dataset['rowKey'] === rowKey);
         if (row === undefined) return;
-        anchor.current = { key: row.dataset['rowKey'] ?? '', top: row.getBoundingClientRect().top };
+        anchor.current = { key: row.dataset['rowKey'] ?? '', top: row.getBoundingClientRect().top - element.getBoundingClientRect().top };
     }, []);
 
     const onToggle = useCallback((key: string, next: boolean) => {
@@ -165,14 +175,16 @@ export function ChatList(props: ChatListProps): ReactElement {
         let held: RowAnchor | null = null;
         if (noted !== null) {
             anchor.current = null;
-            const same = rowWithKey(element, noted.key);
-            if (same !== null) {
+            if (rowWithKey(element, noted.key) !== null) {
                 // What follows is the reader's doing, not new output: stop holding the end.
                 place.current.atEnd = false;
-                scrollListTo(element, place.current, element.scrollTop + same.getBoundingClientRect().top - noted.top);
-                held = { key: noted.key, top: same.getBoundingClientRect().top - element.getBoundingClientRect().top };
+                held = holdRow(element, place.current, room.current, noted);
+                // Rows before it that this change resized are held already: not twice.
+                noteHeights.current();
             }
         } else if (place.current.atEnd && range.end === rows.length) {
+            // New rows fill the room a held row left below first, then the end is held.
+            settleRoom(element, place.current, room.current);
             scrollListTo(element, place.current, element.scrollHeight);
         } else if (visible.current !== null) {
             // §5.3: anything that changed above the reader (an older page, a row's real height)
@@ -180,6 +192,7 @@ export function ChatList(props: ChatListProps): ReactElement {
             restoreRow(element, place.current, visible.current);
             if (rowWithKey(element, visible.current.key) !== null) held = visible.current;
         }
+        settleRoom(element, place.current, room.current);
         /*
          * A page mounted above is held in place with its new rows at their guessed heights, and the
          * next frame draws those near the screen at their real ones. The row held here stays the
@@ -189,7 +202,7 @@ export function ChatList(props: ChatListProps): ReactElement {
         visible.current = held ?? firstVisibleRow(element);
     }, [rows, range.start, range.end, sends, bottomInset]);
 
-    useKeepPlace(scroller, place, mounted, visible);
+    noteHeights.current = useKeepPlace(scroller, place, mounted, visible, room);
 
     // Reaching the top mounts the page above; a button does the same where there is no observer.
     const topSentinel = useRef<HTMLDivElement | null>(null);
@@ -254,6 +267,7 @@ export function ChatList(props: ChatListProps): ReactElement {
         place.current.atEnd = true;
         setFresh(0);
         if (range.end < rows.length) setMount((state) => ({ top: state.top, bottom: null }));
+        clearRoom(room.current);
         if (element !== null) scrollListTo(element, place.current, element.scrollHeight);
     }, [range.end, rows.length]);
 
@@ -292,17 +306,20 @@ export function ChatList(props: ChatListProps): ReactElement {
                         const element = event.currentTarget;
                         // The reader's scroll notes their place; the list's own echo keeps the row it held.
                         if (readerScrolled(element, place.current, STICK_TO_END_PX) || visible.current === null) visible.current = firstVisibleRow(element);
+                        settleRoom(element, place.current, room.current);
                         if (place.current.atEnd && fresh > 0) setFresh(0);
                         nearTop();
                     }}
                 >
                     <div
+                        ref={setContent}
                         role="log"
                         aria-live="off"
                         aria-label={`Chat with ${agentWord(props.agent)}`}
+                        // The padding is keep-place.ts's LIST_PAD_PX, and where the list makes room.
                         className="flex min-h-full flex-col gap-[9px] px-[14px] pt-[10px] pb-[10px]"
                     >
-                        <div aria-hidden className="mt-auto" />
+                        <div aria-hidden data-list-spacer className="mt-auto" />
                         {range.start > 0 ? (
                             <div ref={topSentinel} className="flex justify-center">
                                 <button type="button" className="flex min-h-[44px] items-center px-[12px] font-semibold" style={{ color: chatStyle.accent, fontSize: chatFont(12.5) }} onClick={earlier}>
@@ -454,6 +471,8 @@ function ChatRowView(props: {
             return <NoticeRow item={row.item} open={open.get(`detail:${row.item.id}`) === true} onToggle={onToggle} />;
         case 'fold':
             return <FoldRow fold={row.fold} variant={row.variant} open={row.open} end={row.end} steps={row.steps} summaries={row.summaries} onToggle={onToggle} />;
+        case 'duration':
+            return <DurationLine end={row.end} />;
         case 'files':
             return <FilesStrip files={row.files} labelled={row.labelled} />;
         case 'pending':

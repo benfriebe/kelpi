@@ -57,6 +57,47 @@ describe('ChatList: the parts in place', () => {
         expect(view.queryByRole('button', { name: /^map\.js in src\/, read/ })).toBeNull();
     });
 
+    it('draws no fold for a turn with nothing in it: "Worked 6s" is a quiet line, not a button, and never "0 steps"', () => {
+        const c = new Conversation();
+        c.prompt('Mark the water troughs');
+        c.text('Marked three troughs.', '<p>Marked three troughs.</p>');
+        c.end(15_000, 0);
+        c.prompt('Round the grazing days down');
+        c.thinking(2_000, 'Floor, not round.');
+        c.text('Rounded down: 3.7 days is now 3.', '<p>Rounded down: 3.7 days is now 3.</p>');
+        c.end(6_000, 0);
+        const view = render(<ChatList items={c.items} agent="claude" now={0} />);
+        expect(view.container.querySelectorAll('[data-chat-part="fold"]')).toHaveLength(0);
+        expect(view.queryByRole('button', { name: /Worked/ })).toBeNull();
+        expect(view.container.textContent).not.toContain('0 steps');
+        const lines = Array.from(view.container.querySelectorAll<HTMLElement>('[data-chat-part="duration"]'));
+        expect(lines.map((line) => line.textContent)).toEqual(['Worked 15s', 'Worked 6s']);
+        expect(lines.every((line) => line.closest('button') === null)).toBe(true);
+        expect(lines.map((line) => line.closest('[data-row-key]')?.getAttribute('data-row-kind'))).toEqual(['duration', 'duration']);
+        // The newest turn's line is at its end, where its Worked fold would be.
+        expect(rowKinds(view.container).slice(-4)).toEqual(['prompt', 'thinking', 'text', 'duration']);
+    });
+
+    it('opens the newest turn\'s Worked fold in place: its hidden steps above it, each drawn once, the fold still last but the files', () => {
+        const view = drawScene(claudeChatScene());
+        const before = rowKinds(view.container);
+        const fold = view.getAllByRole('button', { name: /^Worked 1m 52s/ })[0] as HTMLElement;
+        fireEvent.click(fold);
+        const after = rowKinds(view.container);
+        expect(after.slice(-2)).toEqual(['fold', 'files']);
+        expect(before.slice(-2)).toEqual(['fold', 'files']);
+        expect(view.getAllByRole('button', { name: /^Worked 1m 52s/ })[0]?.getAttribute('aria-expanded')).toBe('true');
+        // No "N earlier steps" while the Worked fold shows them, and no row twice.
+        expect(view.container.querySelectorAll('[data-chat-part="fold"][data-variant="earlier"]')).toHaveLength(0);
+        const keys = Array.from(view.container.querySelectorAll<HTMLElement>('[data-row-key]')).map((row) => row.dataset['rowKey']);
+        expect(new Set(keys).size).toBe(keys.length);
+        for (const summary of ['grazing.js in src/, read', 'Searched for', 'grazing.test.js in test/, edited']) {
+            expect(view.getAllByRole('button', { name: new RegExp(`^${summary}`) })).toHaveLength(1);
+        }
+        fireEvent.click(view.getAllByRole('button', { name: /^Worked 1m 52s/ })[0] as HTMLElement);
+        expect(rowKinds(view.container)).toEqual(before);
+    });
+
     it('opens a tool row to its output: the command, the head, the gap, the tail and Show all (C3)', () => {
         const onShowAll = vi.fn();
         const view = drawScene(partsScene(), { actions: { onShowAll } });

@@ -5,7 +5,7 @@ import { ChatActionsProvider } from './actions';
 import { fixedClock, ChatClockProvider } from './clock';
 import { Conversation, createdDiff, fileRef, image } from './fixtures';
 import { Delta, ImageTile } from './media';
-import { earlierWords, NoticeRow, PromptBubble, ThinkingRow, workedWords } from './parts';
+import { durationWords, earlierWords, NoticeRow, PromptBubble, ThinkingRow, workedWords } from './parts';
 import { ToolRow } from './ToolRow';
 
 afterEach(cleanup);
@@ -16,6 +16,13 @@ describe('the folds\' words (§2.3)', () => {
         expect(workedWords(c.end(112_000, 5))).toEqual({ lead: 'Worked 1m 52s', rest: ' · 5 steps' });
         expect(workedWords(c.end(25_000, 1, [], 'interrupted'))).toEqual({ lead: 'Worked 25s', rest: ' · 1 step · stopped' });
         expect(workedWords(c.end(60_000, 2, [], 'error')).rest).toBe(' · 2 steps · ended in an error');
+    });
+
+    it('never says "0 steps", and a turn with nothing to open says only how long it took', () => {
+        const c = new Conversation();
+        expect(workedWords(c.end(6_000, 0))).toEqual({ lead: 'Worked 6s', rest: '' });
+        expect(durationWords(c.end(6_000, 0))).toBe('Worked 6s');
+        expect(durationWords(c.end(25_000, 2, [], 'interrupted'))).toBe('Worked 25s · stopped');
     });
 
     it('names the earlier steps of the live turn', () => {

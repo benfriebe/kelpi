@@ -28,6 +28,8 @@ function words(rows: readonly ChatRow[]): string[] {
                 return `notice: ${row.item.notice}`;
             case 'fold':
                 return `fold ${row.variant}${row.open ? ' open' : ''}: ${String(row.steps)}`;
+            case 'duration':
+                return 'duration';
             case 'files':
                 return `files: ${row.files.map((file) => file.file.display).join(', ')}`;
             case 'pending':
@@ -81,13 +83,28 @@ describe('a finished earlier turn (§2.3)', () => {
         ]);
     });
 
-    it('draws a turn with nothing to unfold without a fold', () => {
+    it('draws a turn with nothing to unfold with a quiet line where its fold would be, not a fold', () => {
         const c = new Conversation();
         c.prompt('Why does River show 41 days?');
         c.text('It is 18 ha.', '<p>It is 18 ha.</p>');
         c.end(4_000, 0);
         c.prompt('Thanks');
-        expect(words(layout(c.items))).toEqual(['you: Why does River show 41 days?', 'text: It is 18 ha.', 'you: Thanks']);
+        const rows = layout(c.items);
+        expect(words(rows)).toEqual(['you: Why does River show 41 days?', 'duration', 'text: It is 18 ha.', 'you: Thanks']);
+        expect(rows.some((row) => row.kind === 'fold')).toBe(false);
+        // Opened (a state restored from before), it still holds nothing: the same quiet line.
+        const turn = c.items[0]?.turn ?? '';
+        expect(words(layout(c.items, { folds: new Map([[workedFoldKey(turn), true]]) }))).toEqual(words(rows));
+    });
+
+    it('never folds what is not there: a turn whose steps came back in another segment says how long it took', () => {
+        const c = new Conversation();
+        c.prompt('Go');
+        c.text('Done.', '<p>Done.</p>');
+        // The end says 4 steps, but none of them is in this window.
+        c.end(30_000, 4);
+        c.prompt('Next');
+        expect(words(layout(c.items))).toEqual(['you: Go', 'duration', 'text: Done.', 'you: Next']);
     });
 
     it('never folds a notice or another agent\'s message, and puts what came after the end after the files', () => {
@@ -105,20 +122,26 @@ describe('a finished earlier turn (§2.3)', () => {
     });
 
     it('opens to file cards for the files a turn read and changed (04-file-cards)', () => {
+        // The scene's opened turn is the newest, so its Worked row stays at its end (§5.3).
         const scene = fileCardsScene();
         const rows = layout(scene.items, { folds: scene.initialOpen ?? NONE });
         expect(words(rows)).toEqual([
             "you: Write up next week's rotation plan as a doc, from paddocks.csv. Keep it short.",
-            'fold worked open: 6',
             'card: Read paddocks.csv',
             'row: Searched for "nextMove"',
             'card: Edited rotation.js',
             'card: Created rotation.md [open]',
             'row: Ran npm test',
             'text: The plan is in **doc',
+            'fold worked open: 6',
             'files: docs/rotation.md, src/rotation.js'
         ]);
         expect(rows.find((row) => row.kind === 'files')).toMatchObject({ labelled: true });
+        // Once a turn follows it, it is an earlier turn: the fold under the prompt, as the mockup draws it.
+        const next = new Conversation(0, 'next');
+        next.prompt('Thanks');
+        const earlier = words(layout([...scene.items, ...next.items], { folds: scene.initialOpen ?? NONE }));
+        expect(earlier.slice(0, 3)).toEqual(["you: Write up next week's rotation plan as a doc, from paddocks.csv. Keep it short.", 'fold worked open: 6', 'card: Read paddocks.csv']);
     });
 
     it('counts each changed file\'s lines from the turn\'s own diffs', () => {
@@ -178,14 +201,14 @@ describe('the newest turn (§2.3, brief)', () => {
         expect(earlier.filter((row) => row.kind === 'tool' && row.item.summary === 'Edited map.js').map((row) => (row.kind === 'tool' ? row.defaultOpen : true))).toEqual([false]);
     });
 
-    it('opened by its Worked fold, draws the whole turn with the fold under the prompt', () => {
+    it('opened by its Worked fold, draws the hidden steps where they belong and keeps the fold where it was', () => {
         const scene = claudeChatScene();
         const turn = scene.items.find((item) => item.kind === 'prompt' && item.text.startsWith('grazingDays'))?.turn ?? '';
+        const closed = words(layout(scene.items));
         const rows = words(layout(scene.items, { folds: new Map([[workedFoldKey(turn), true]]) }));
         const start = rows.indexOf('you: grazingDays should round down to whole days and stop at the residual. Fix it and run the tests.');
         expect(rows.slice(start)).toEqual([
             'you: grazingDays should round down to whole days and stop at the residual. Fix it and run the tests.',
-            'fold worked open: 5',
             'card: Read grazing.js',
             'row: Searched for "feedOnOffer"',
             'card: Edited grazing.test.js',
@@ -193,8 +216,62 @@ describe('the newest turn (§2.3, brief)', () => {
             'card: Edited grazing.js [open]',
             'row: Ran node --test test/grazing.test.js',
             'text: Fixed. `grazingDays`',
+            'fold worked open: 5',
             'files: src/grazing.js, test/grazing.test.js'
         ]);
+        // The Worked row is second from the end, open or closed: nothing after it moves.
+        expect(closed.at(-2)).toBe('fold worked: 5');
+        expect(rows.at(-2)).toBe('fold worked open: 5');
+    });
+
+    it('draws no step twice with its Worked fold open, whether "N earlier steps" was open or not', () => {
+        const c = new Conversation();
+        c.prompt('Go');
+        c.thinking(2_000, 'Plan the reads.');
+        for (let index = 1; index <= 6; index += 1) {
+            c.tool({ tool: 'read', name: 'Read', summary: `Read file${String(index)}.js`, file: fileRef(`src/file${String(index)}.js`) });
+            if (index === 2) c.text('Two read.', '<p>Two read.</p>');
+        }
+        c.text('All read.', '<p>All read.</p>');
+        c.end(60_000, 6);
+        const turn = c.items[0]?.turn ?? '';
+        const drawn = (rows: readonly ChatRow[]): string[] =>
+            rows.flatMap((row) => (row.kind === 'prompt' || row.kind === 'text' || row.kind === 'thinking' || row.kind === 'tool' ? [row.item.id] : []));
+        const every = c.items.filter((item) => item.kind !== 'turn-end').map((item) => item.id);
+        for (const earlier of [false, true]) {
+            const rows = layout(c.items, { folds: new Map([[workedFoldKey(turn), true], [earlierFoldKey(turn), earlier]]) });
+            expect(drawn(rows)).toEqual(every);
+            expect(rows.filter((row) => row.kind === 'fold').map((row) => (row.kind === 'fold' ? `${row.variant}:${String(row.open)}` : ''))).toEqual(['worked:true']);
+            const keys = rows.map((row) => row.key);
+            expect(new Set(keys).size).toBe(keys.length);
+        }
+        // Closed, the same turn hides the first three reads, the thinking and the text between.
+        expect(words(layout(c.items))).toEqual(['you: Go', 'fold earlier: 3', 'row: Read file4.js', 'row: Read file5.js', 'row: Read file6.js', 'text: All read.', 'fold worked: 6']);
+    });
+
+    it('ends a finished turn with nothing hidden in the quiet line, not a fold (no "0 steps")', () => {
+        // Nothing at all: a question and its answer.
+        const qa = new Conversation();
+        qa.prompt('Round the grazing days down');
+        qa.text('Rounded down: 3.7 days is now 3.', '<p>Rounded down: 3.7 days is now 3.</p>');
+        qa.end(6_000, 0);
+        expect(words(layout(qa.items))).toEqual(['you: Round the grazing days down', 'text: Rounded down: 3.7 da', 'duration']);
+        // Thinking and no tools: what the brief turn shows is all there is.
+        const thought = new Conversation();
+        thought.prompt('Why 41?');
+        thought.thinking(3_000, 'River is 18 ha.');
+        thought.text('It is 18 ha.', '<p>It is 18 ha.</p>');
+        thought.end(6_000, 0);
+        expect(words(layout(thought.items))).toEqual(['you: Why 41?', 'thinking', 'text: It is 18 ha.', 'duration']);
+        // Three tools: all three are rows already. Opening is not on offer, whatever was restored.
+        const three = new Conversation();
+        turnWithTools(three, 'Go', 3, true);
+        const turn = three.items[0]?.turn ?? '';
+        for (const folds of [NONE, new Map([[workedFoldKey(turn), true]])]) {
+            const rows = layout(three.items, { folds });
+            expect(words(rows)).toEqual(['you: Go', 'row: Read file1.js', 'row: Read file2.js', 'row: Read file3.js', 'text: Reply to Go', 'duration']);
+            expect(rows.at(-1)?.key).toBe(workedFoldKey(turn));
+        }
     });
 });
 

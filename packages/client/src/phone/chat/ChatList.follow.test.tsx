@@ -1,7 +1,9 @@
 /**
- * The list's place as items arrive and pages load (CHAT-VIEW.md §5.3), over a laid-out list: jsdom
- * lays nothing out, so every row here is 100 px tall in a 600 px scroller, and the scroller's
- * scroll position is real (clamped to what there is to scroll).
+ * The list's place as items arrive, pages load and folds open (CHAT-VIEW.md §5.3), over a laid-out
+ * list: jsdom lays nothing out, so every row here is 100 px tall in a 600 px scroller, the content
+ * box is padded as the real one is (`LIST_PAD_PX`, more where the list makes room), rows shorter
+ * than the screen sit at its foot (the `mt-auto` spacer), and the scroller's scroll position is
+ * real (clamped to what there is to scroll).
  */
 
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
@@ -9,7 +11,9 @@ import type { ChatItem } from '@kelpi/core/transcript';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { ChatList, type ChatListProps } from './ChatList';
-import { Conversation } from './fixtures';
+import { Conversation, fileRef } from './fixtures';
+import { LIST_PAD_PX } from './keep-place';
+import { earlierFoldKey, workedFoldKey } from './layout';
 
 const ROW_PX = 100;
 const VIEW_PX = 600;
@@ -35,21 +39,48 @@ function isScroller(element: Element): boolean {
     return element instanceof HTMLElement && element.dataset['testid'] === LIST;
 }
 
-/** A row's height: `ROW_PX` unless a test gives it its "real" one (`rowHeights`). */
+/** A row's height: `ROW_PX` unless a test gives it its "real" one (`rowHeights`), or it is a file card (`cardPx`). */
 const rowHeights = new WeakMap<Element, number>();
+let cardPx: number | null = null;
 
 function heightOf(row: Element): number {
-    return rowHeights.get(row) ?? ROW_PX;
+    const given = rowHeights.get(row);
+    if (given !== undefined) return given;
+    if (cardPx !== null && row.querySelector('[data-chat-part="file-card"]') !== null) return cardPx;
+    return ROW_PX;
+}
+
+function contentOf(scroller: Element): HTMLElement | null {
+    return scroller.querySelector<HTMLElement>('[role="log"]');
+}
+
+function padOf(scroller: Element, side: 'paddingTop' | 'paddingBottom'): number {
+    const value = contentOf(scroller)?.style[side] ?? '';
+    return value === '' ? LIST_PAD_PX : Number.parseFloat(value);
+}
+
+/** The rows and the content box's padding, whether or not they fill the screen. */
+function naturalHeight(scroller: Element): number {
+    return padOf(scroller, 'paddingTop') + rowsOf(scroller).reduce((sum, row) => sum + heightOf(row), 0) + padOf(scroller, 'paddingBottom');
 }
 
 function contentHeight(scroller: Element): number {
-    return rowsOf(scroller).reduce((sum, row) => sum + heightOf(row), 0);
+    return Math.max(VIEW_PX, naturalHeight(scroller));
+}
+
+/** What the spacer takes to sit rows shorter than the screen at its foot. */
+function footOf(scroller: Element): number {
+    return Math.max(0, VIEW_PX - naturalHeight(scroller));
 }
 
 beforeEach(() => {
     patch(HTMLElement.prototype, 'scrollTop', {
         get(this: HTMLElement) {
-            return isScroller(this) ? (positions.get(this) ?? 0) : 0;
+            if (!isScroller(this)) return 0;
+            // Content that shrank under the scroll clamps it, as a browser's layout does.
+            const top = Math.max(0, Math.min(positions.get(this) ?? 0, contentHeight(this) - VIEW_PX));
+            positions.set(this, top);
+            return top;
         },
         set(this: HTMLElement, value: number) {
             if (!isScroller(this)) return;
@@ -73,7 +104,12 @@ beforeEach(() => {
             if (scroller !== null && this.hasAttribute('data-row-key')) {
                 const rows = rowsOf(scroller);
                 const above = rows.slice(0, rows.indexOf(this)).reduce((sum, row) => sum + heightOf(row), 0);
-                return DOMRect.fromRect({ x: 0, y: above - scroller.scrollTop, width: 393, height: heightOf(this) });
+                const top = padOf(scroller, 'paddingTop') + footOf(scroller) + above - scroller.scrollTop;
+                return DOMRect.fromRect({ x: 0, y: top, width: 393, height: heightOf(this) });
+            }
+            if (scroller !== null && this === contentOf(scroller)) return DOMRect.fromRect({ x: 0, y: -scroller.scrollTop, width: 393, height: contentHeight(scroller) });
+            if (scroller !== null && this.hasAttribute('data-list-spacer')) {
+                return DOMRect.fromRect({ x: 0, y: padOf(scroller, 'paddingTop') + footOf(scroller) - scroller.scrollTop, width: 393, height: 0 });
             }
             return DOMRect.fromRect({ x: 0, y: 0, width: 0, height: 0 });
         }
@@ -82,6 +118,7 @@ beforeEach(() => {
 
 afterEach(() => {
     cleanup();
+    cardPx = null;
     for (const entry of saved.splice(0).reverse()) {
         if (entry.descriptor === undefined) delete (entry.target as Record<string, unknown>)[entry.name];
         else Object.defineProperty(entry.target, entry.name, entry.descriptor);
@@ -198,35 +235,191 @@ describe('anchoring by hand (§5.3)', () => {
     });
 });
 
-describe('a page held in place while its rows take their real heights (§5.7, the audit\'s phone-chat-long)', () => {
-    /** A ResizeObserver the test reports for, as the browser would after the next frame's layout. */
-    function fakeResizeObserver() {
-        const observed = new Set<Element>();
-        let callback: ResizeObserverCallback | null = null;
-        class FakeObserver {
-            constructor(next: ResizeObserverCallback) {
-                callback = next;
-            }
-            observe(target: Element): void {
-                observed.add(target);
-            }
-            unobserve(target: Element): void {
-                observed.delete(target);
-            }
-            disconnect(): void {
-                observed.clear();
-            }
+/** A ResizeObserver the test reports for, as the browser would after the next frame's layout. */
+function fakeResizeObserver() {
+    const observed = new Set<Element>();
+    let callback: ResizeObserverCallback | null = null;
+    class FakeObserver {
+        constructor(next: ResizeObserverCallback) {
+            callback = next;
         }
-        patch(globalThis, 'ResizeObserver', { value: FakeObserver, writable: true });
-        return {
-            /** Every observed row, at its height now. */
-            report(): void {
-                const entries = [...observed].map((target) => ({ target, borderBoxSize: [{ blockSize: heightOf(target), inlineSize: 393 }], contentRect: { height: heightOf(target) } }));
-                act(() => callback?.(entries as unknown as ResizeObserverEntry[], {} as ResizeObserver));
-            }
-        };
+        observe(target: Element): void {
+            observed.add(target);
+        }
+        unobserve(target: Element): void {
+            observed.delete(target);
+        }
+        disconnect(): void {
+            observed.clear();
+        }
     }
+    patch(globalThis, 'ResizeObserver', { value: FakeObserver, writable: true });
+    return {
+        /** Every observed row, at its height now. */
+        report(): void {
+            const entries = [...observed].map((target) => ({ target, borderBoxSize: [{ blockSize: heightOf(target), inlineSize: 393 }], contentRect: { height: heightOf(target) } }));
+            act(() => callback?.(entries as unknown as ResizeObserverEntry[], {} as ResizeObserver));
+        }
+    };
+}
 
+/** Where the row with this key is, below the list's top edge. */
+function topOf(scroller: HTMLElement, key: string): number {
+    const row = rowsOf(scroller).find((candidate) => (candidate as HTMLElement).dataset['rowKey'] === key);
+    return row === undefined ? Number.NaN : row.getBoundingClientRect().top;
+}
+
+function foldButton(scroller: HTMLElement, key: string): HTMLElement {
+    const row = rowsOf(scroller).find((candidate) => (candidate as HTMLElement).dataset['rowKey'] === key) as HTMLElement;
+    return row.querySelector('button[data-chat-part="fold"]') as HTMLElement;
+}
+
+/** Tap a fold, as a person does, and say how far its row moved on screen, in px. */
+function tapMoves(scroller: HTMLElement, key: string, observer?: { report(): void }): number {
+    const top = topOf(scroller, key);
+    act(() => foldButton(scroller, key).click());
+    // The next frame: rows drawn at their real heights (cards are taller than their guess).
+    observer?.report();
+    return Math.abs(topOf(scroller, key) - top);
+}
+
+/**
+ * `earlier` turns that worked (each its prompt, its Worked fold and its reply when closed), then
+ * the newest turn: `steps` file reads and a reply, or only a prompt when `steps` is 0.
+ */
+function workedConversation(earlier: number, steps: number): Conversation {
+    const c = new Conversation(Date.UTC(2026, 11, 8, 9), 'w');
+    for (let turn = 1; turn <= earlier; turn += 1) {
+        c.prompt(`Question ${String(turn)}`);
+        c.tool({ tool: 'read', name: 'Read', summary: `Read file${String(turn)}.js` });
+        c.tool({ tool: 'shell', name: 'Bash', summary: 'Ran npm test', command: 'npm test' });
+        c.text(`Answer ${String(turn)}`, `<p>Answer ${String(turn)}</p>`);
+        c.end(60_000, 2);
+    }
+    c.prompt('Check every paddock file');
+    if (steps > 0) {
+        for (let step = 1; step <= steps; step += 1) c.tool({ tool: 'read', name: 'Read', summary: `Read paddock${String(step)}.json`, file: fileRef(`data/paddock${String(step)}.json`) });
+        c.text('Every paddock file checks out.', '<p>Every paddock file checks out.</p>');
+        c.end(52_000, steps);
+    }
+    return c;
+}
+
+const turnOf = (c: Conversation, index: number): string => c.items.filter((item) => item.kind === 'prompt')[index]?.turn ?? '';
+
+describe('a fold the person taps stays under the finger, opening and closing (§5.3)', () => {
+    it('the newest turn\'s Worked fold: its hidden steps open above it, each once, and it does not move', () => {
+        const c = workedConversation(4, 6);
+        const { scroller } = list({ items: c.items });
+        const key = workedFoldKey(turnOf(c, 4));
+        expect(scroller.scrollTop).toBe(maxScroll(scroller));
+        expect(rowsOf(scroller).at(-1)?.getAttribute('data-row-key')).toBe(key);
+        expect(tapMoves(scroller, key)).toBeLessThanOrEqual(1);
+        expect(foldButton(scroller, key).getAttribute('aria-expanded')).toBe('true');
+        // Every step between the prompt and the Worked row, each once, and no "N earlier steps".
+        const keys = rowsOf(scroller).map((row) => row.getAttribute('data-row-key') ?? '');
+        const turnRows = rowsOf(scroller).slice(keys.indexOf(c.items.find((item) => item.kind === 'prompt' && item.text === 'Check every paddock file')?.id ?? ''));
+        expect(turnRows.map((row) => row.getAttribute('data-row-kind'))).toEqual(['prompt', 'tool', 'tool', 'tool', 'tool', 'tool', 'tool', 'text', 'fold']);
+        expect(new Set(keys).size).toBe(keys.length);
+        expect(keys).not.toContain(earlierFoldKey(turnOf(c, 4)));
+        expect(tapMoves(scroller, key)).toBeLessThanOrEqual(1);
+        expect(foldButton(scroller, key).getAttribute('aria-expanded')).toBe('false');
+        expect(keys).not.toEqual(rowsOf(scroller).map((row) => row.getAttribute('data-row-key')));
+    });
+
+    it('the newest turn\'s Worked fold, when its steps are drawn as taller cards a frame later', () => {
+        const observer = fakeResizeObserver();
+        cardPx = 160;
+        const c = workedConversation(4, 6);
+        const { scroller } = list({ items: c.items });
+        observer.report();
+        const key = workedFoldKey(turnOf(c, 4));
+        // Opened, all six reads are cards, the three that were rows among them: held once, not twice.
+        expect(tapMoves(scroller, key, observer)).toBeLessThanOrEqual(1);
+        expect(scroller.querySelectorAll('[data-chat-part="file-card"]')).toHaveLength(6);
+        expect(tapMoves(scroller, key, observer)).toBeLessThanOrEqual(1);
+        expect(scroller.querySelectorAll('[data-chat-part="file-card"]')).toHaveLength(0);
+    });
+
+    it('the newest turn\'s Worked fold at the very end, when what opened above it is shorter than its guess a frame later', () => {
+        const observer = fakeResizeObserver();
+        const c = workedConversation(4, 6);
+        const { scroller } = list({ items: c.items });
+        observer.report();
+        const key = workedFoldKey(turnOf(c, 4));
+        expect(scroller.scrollTop).toBe(maxScroll(scroller));
+        const top = topOf(scroller, key);
+        act(() => foldButton(scroller, key).click());
+        expect(Math.abs(topOf(scroller, key) - top)).toBeLessThanOrEqual(1);
+        // The three reads that opened are 40 px, not the 100 they were held at. The list is 180 px
+        // shorter, and at its end the browser has already clamped the scroll by as much.
+        const opened = c.items.filter((item) => item.kind === 'tool' && item.turn === turnOf(c, 4)).slice(0, 3);
+        for (const item of opened) rowHeights.set(rowsOf(scroller).find((row) => row.getAttribute('data-row-key') === item.id) as Element, 40);
+        observer.report();
+        expect(Math.abs(topOf(scroller, key) - top)).toBeLessThanOrEqual(1);
+    });
+
+    it('the newest turn\'s "N earlier steps": what it held opens below it, and it does not move', () => {
+        const c = workedConversation(4, 6);
+        const { scroller } = list({ items: c.items });
+        const key = earlierFoldKey(turnOf(c, 4));
+        readerScrollsTo(scroller, maxScroll(scroller) - 150);
+        expect(tapMoves(scroller, key)).toBeLessThanOrEqual(1);
+        expect(foldButton(scroller, key).getAttribute('aria-expanded')).toBe('true');
+        expect(tapMoves(scroller, key)).toBeLessThanOrEqual(1);
+        expect(foldButton(scroller, key).getAttribute('aria-expanded')).toBe('false');
+    });
+
+    it('an earlier turn\'s Worked fold: opening and closing, the reader mid-list', () => {
+        const c = workedConversation(6, 6);
+        const { scroller } = list({ items: c.items });
+        readerScrollsTo(scroller, 400);
+        const key = workedFoldKey(turnOf(c, 3));
+        expect(topOf(scroller, key)).toBeGreaterThan(0);
+        expect(tapMoves(scroller, key)).toBeLessThanOrEqual(1);
+        expect(foldButton(scroller, key).getAttribute('aria-expanded')).toBe('true');
+        expect(tapMoves(scroller, key)).toBeLessThanOrEqual(1);
+        expect(foldButton(scroller, key).getAttribute('aria-expanded')).toBe('false');
+        expect(scroller.scrollTop).toBe(400);
+    });
+
+    it('in a list shorter than the screen, where what opens below a fold would push it up', () => {
+        // One turn that worked and the next prompt: four rows at the foot of the list.
+        const c = workedConversation(1, 0);
+        const { scroller } = list({ items: c.items });
+        const key = workedFoldKey(turnOf(c, 0));
+        expect(naturalHeight(scroller)).toBeLessThan(VIEW_PX);
+        const content = contentOf(scroller) as HTMLElement;
+        expect(tapMoves(scroller, key)).toBeLessThanOrEqual(1);
+        expect(naturalHeight(scroller)).toBeGreaterThan(VIEW_PX);
+        expect(content.style.paddingTop).not.toBe('');
+        expect(tapMoves(scroller, key)).toBeLessThanOrEqual(1);
+        // Short again, the room above made no difference, and is gone.
+        expect(content.style.paddingTop).toBe('');
+    });
+
+    it('closed near the end, where what it held was what the scroll stood on; the room goes as the reader scrolls back up', () => {
+        const c = workedConversation(6, 0);
+        const { scroller } = list({ items: c.items });
+        const key = workedFoldKey(turnOf(c, 5));
+        expect(tapMoves(scroller, key)).toBeLessThanOrEqual(1);
+        readerScrollsTo(scroller, maxScroll(scroller));
+        const top = topOf(scroller, key);
+        expect(top).toBeGreaterThan(0);
+        expect(top).toBeLessThan(VIEW_PX);
+        expect(tapMoves(scroller, key)).toBeLessThanOrEqual(1);
+        const content = contentOf(scroller) as HTMLElement;
+        expect(content.style.paddingBottom).toBe(`${String(LIST_PAD_PX + 2 * ROW_PX)}px`);
+        // The reader scrolls up 50 px: only the 150 px the screen still reaches stays.
+        readerScrollsTo(scroller, scroller.scrollTop - 50);
+        expect(topOf(scroller, key)).toBe(top + 50);
+        expect(content.style.paddingBottom).toBe(`${String(LIST_PAD_PX + 150)}px`);
+        readerScrollsTo(scroller, scroller.scrollTop - 400);
+        expect(content.style.paddingBottom).toBe('');
+    });
+});
+
+describe('a page held in place while its rows take their real heights (§5.7, the audit\'s phone-chat-long)', () => {
     it("keeps the reader's row when the page's rows near it turn out shorter than their guess", () => {
         const observer = fakeResizeObserver();
         const items = turns(6, 5);

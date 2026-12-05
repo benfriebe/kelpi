@@ -206,6 +206,91 @@ export function chatFlows(ctx, helpers) {
     /** Append records to the file, as the agent writes them. */
     const append = (file, lines) => fs.appendFileSync(file, `${lines.join('\n')}\n`);
 
+    /** Every turn's Worked row on screen, in order: its key, its kind (`fold` or the quiet `duration`), whether it is a button, its words. */
+    const readWorkedRows = async (view) =>
+        JSON.parse(
+            String(
+                await view.eval(
+                    `JSON.stringify(Array.from(document.querySelectorAll('[data-testid="phone-chat-list"] [data-row-key^="worked:"]')).map((row) => ({
+                        key: row.getAttribute('data-row-key'),
+                        kind: row.getAttribute('data-row-kind'),
+                        button: row.querySelector('button') !== null,
+                        open: row.querySelector('button[aria-expanded]')?.getAttribute('aria-expanded') ?? null,
+                        text: (row.textContent ?? '').trim()
+                    })))`
+                )
+            )
+        );
+
+    /**
+     * Tap a fold, by its row key, as a person does, and measure its row's screen top on every
+     * frame from just before the tap until well after it settles (§5.3: the row you tap never
+     * moves). `worst` is the furthest it was from where it started on any frame; `moved` is
+     * where it ended up. A frame without the row (it went, or was drawn elsewhere and not yet
+     * back) counts as `missing`.
+     */
+    async function tapFoldMeasured(view, key, label) {
+        const row = `[data-testid="phone-chat-list"] [data-row-key=${JSON.stringify(key)}]`;
+        const button = `${row} button[data-chat-part="fold"]`;
+        await view.eval(`document.querySelector(${JSON.stringify(row)})?.scrollIntoView({ block: 'center' })`);
+        await sleep(250);
+        await view.eval(
+            `(() => {
+                const top = () => { const el = document.querySelector(${JSON.stringify(row)}); return el === null ? null : el.getBoundingClientRect().top; };
+                const list = document.querySelector('[data-testid="phone-chat-list"]');
+                const probe = { before: top(), samples: [], trace: [], done: false };
+                // Every frame's top, and each change of where the row, the scroll and the list's height stood.
+                const tick = (now) => {
+                    if (probe.done) return;
+                    const at = top();
+                    probe.samples.push(at);
+                    const state = [at === null ? null : Math.round(at * 10) / 10, Math.round(list.scrollTop * 10) / 10, list.scrollHeight];
+                    const last = probe.trace.at(-1);
+                    if (last === undefined || last[1] !== state[0] || last[2] !== state[1] || last[3] !== state[2]) probe.trace.push([Math.round(now), ...state]);
+                    requestAnimationFrame(tick);
+                };
+                requestAnimationFrame(tick);
+                window.__kelpiFoldProbe = probe;
+                return true;
+            })()`
+        );
+        const was = String(await view.eval(`document.querySelector(${JSON.stringify(button)})?.getAttribute('aria-expanded') ?? ''`));
+        await view.tap(button);
+        const want = was === 'true' ? 'false' : 'true';
+        const flipped = await view
+            .waitFor(`document.querySelector(${JSON.stringify(button)})?.getAttribute('aria-expanded') === ${JSON.stringify(want)}`, { timeoutMs: 5000, label })
+            .then(() => true, () => false);
+        await sleep(900);
+        const probe = JSON.parse(
+            String(
+                await view.eval(
+                    `(() => {
+                        const probe = window.__kelpiFoldProbe;
+                        probe.done = true;
+                        delete window.__kelpiFoldProbe;
+                        const el = document.querySelector(${JSON.stringify(row)});
+                        const seen = probe.samples.filter((top) => top !== null);
+                        return JSON.stringify({
+                            before: probe.before,
+                            after: el === null ? null : el.getBoundingClientRect().top,
+                            frames: probe.samples.length,
+                            missing: probe.samples.length - seen.length,
+                            worst: probe.before === null ? null : seen.reduce((most, top) => Math.max(most, Math.abs(top - probe.before)), 0),
+                            trace: probe.trace.slice(0, 40)
+                        });
+                    })()`
+                )
+            )
+        );
+        const moved = probe.before === null || probe.after === null ? null : Math.round(Math.abs(probe.after - probe.before) * 100) / 100;
+        const worst = probe.worst === null ? null : Math.round(probe.worst * 100) / 100;
+        return { label, opened: want === 'true', flipped, before: probe.before, after: probe.after, moved, worst, frames: probe.frames, missing: probe.missing, trace: probe.trace };
+    }
+
+    /** A tap that kept its row in place: it flipped, and on no frame was the row gone or more than 1 px away. */
+    const heldInPlace = (tap) => tap.flipped && tap.missing === 0 && tap.moved !== null && tap.moved <= 1 && tap.worst !== null && tap.worst <= 1;
+    const tapWords = (tap) => `${tap.opened ? 'open' : 'close'}: moved ${String(tap.moved)} px, worst ${String(tap.worst)} px over ${String(tap.frames)} frames (missing ${String(tap.missing)}, flipped ${String(tap.flipped)})`;
+
     return [
         /**
          * The Chat place end to end against the real daemon (§5.1 to §5.3, C1, C6).
@@ -213,7 +298,7 @@ export function chatFlows(ctx, helpers) {
         {
             id: 'phone-chat',
             expect:
-                'An agent pane whose hooks named its transcript opens on the phone in CHAT (C1), with the header saying the agent and the transcript\'s title ("Claude · Round grazing days down") and the toggle on Chat. The window renders the newest turns; the pasted picture is a thumbnail loaded through `/transcript-assets/c/<credential>/…?size=thumb` (never the token); paging back loads the earlier turns down to "Start of the conversation" without moving the reader; a command\'s row opens on its first lines and Show all fetches the whole output with `transcript-item`; the agent\'s appends arrive live; a tap on the picture opens the image viewer with the full picture, and Back closes it into Chat. C6: while Chat shows the phone sends NO attach-pane and NO resize for the pane and the Mac\'s 150x40 grid holds; Terminal attaches it; after the phone takes size control the PTY is the phone\'s; and going back to Chat detaches it and puts the pane back at the Mac\'s 150x40 at once. The choice is remembered per agent kind.',
+                'An agent pane whose hooks named its transcript opens on the phone in CHAT (C1), with the header saying the agent and the transcript\'s title ("Claude · Round grazing days down") and the toggle on Chat. The window renders the newest turns; the pasted picture is a thumbnail loaded through `/transcript-assets/c/<credential>/…?size=thumb` (never the token); paging back loads the earlier turns down to "Start of the conversation" without moving the reader; a command\'s row opens on its first lines and Show all fetches the whole output with `transcript-item`; the agent\'s appends arrive live; a tap on the picture opens the image viewer with the full picture, and Back closes it into Chat. A turn that did no steps ends in a quiet "Worked 6s" line, not a fold, and nothing says "0 steps"; the newest turn\'s Worked fold, its "3 earlier steps" and an earlier turn\'s Worked fold each open and close in place, the tapped row moving 1 px or less on every frame, and the opened newest turn draws each of its six steps once above its Worked row. C6: while Chat shows the phone sends NO attach-pane and NO resize for the pane and the Mac\'s 150x40 grid holds; Terminal attaches it; after the phone takes size control the PTY is the phone\'s; and going back to Chat detaches it and puts the pane back at the Mac\'s 150x40 at once. The choice is remembered per agent kind.',
             async run(recorder) {
                 const view = viewOf();
                 const fixtures = await loadChatFixtures(sandbox.root, repoRoot);
@@ -432,6 +517,95 @@ export function chatFlows(ctx, helpers) {
                         .then(() => true, () => false);
                     recorder.check('Back closes the image viewer, into Chat', closed);
 
+                    // ── Folds (§2.3, §5.3): a fold with nothing in it is not a fold, and the row you tap never moves ──
+                    // The live turn above did no steps: its Worked row is a quiet line, not "0 steps".
+                    const quiet = (await readWorkedRows(view)).at(-1) ?? null;
+                    const zeroSteps = (await view.eval(`document.querySelector('[data-testid="phone-chat-list"]')?.textContent.includes('0 steps') === true`)) === true;
+                    recorder.note(`the newest Worked row after the live turn: ${JSON.stringify(quiet)}`);
+                    recorder.check(
+                        'a turn that did no steps ends in a quiet "Worked 6s" line: not a button, no chevron, and nothing on screen says "0 steps"',
+                        quiet !== null && quiet.kind === 'duration' && quiet.button === false && quiet.text === 'Worked 6s' && !zeroSteps,
+                        `row=${JSON.stringify(quiet)} "0 steps" on screen=${String(zeroSteps)}`
+                    );
+
+                    // A turn with steps to hide: six, so three are under "3 earlier steps".
+                    mark = c.lines.length;
+                    c.prompt('Check every paddock file');
+                    append(file, c.lines.slice(mark));
+                    await hook(paneID, 'start', { session_id: sessionID, transcript_path: file, hook_event_name: 'UserPromptSubmit' });
+                    mark = c.lines.length;
+                    for (const [index, name] of ['north', 'river', 'gate', 'hill'].entries()) {
+                        const filePath = `/work/paddock-map/data/${name}.json`;
+                        const blocks = [{ type: 'tool_use', name: 'Read', input: { file_path: filePath } }];
+                        const readCall = c.reply(index === 0 ? [{ type: 'text', text: 'I will check each paddock file.' }, ...blocks] : blocks);
+                        c.results([{ toolId: readCall.toolIds[0], content: fixtures.outputLines(8, name), toolUseResult: fixtures.claudeResults.readText(filePath, 1, 8, 8) }]);
+                    }
+                    const search = c.reply([{ type: 'tool_use', name: 'Grep', input: { pattern: 'restDays', path: '/work/paddock-map/src' } }]);
+                    c.results([{ toolId: search.toolIds[0], content: 'src/grazing.js\nsrc/rotation.js' }]);
+                    const checkRun = c.reply([{ type: 'tool_use', name: 'Bash', input: { command: 'npm run check', description: 'Check the paddock data' } }]);
+                    c.results([{ toolId: checkRun.toolIds[0], content: 'ok', toolUseResult: fixtures.claudeResults.bash('ok\n') }]);
+                    c.reply([{ type: 'text', text: 'Every paddock file checks out.' }]);
+                    c.turnDuration(52_000, 14);
+                    append(file, c.lines.slice(mark));
+                    await hook(paneID, 'stop', { session_id: sessionID, transcript_path: file, hook_event_name: 'Stop' });
+                    await view
+                        .waitFor(`document.querySelector('[data-testid="phone-chat-list"]')?.textContent.includes('Every paddock file checks out.') === true`, { timeoutMs: 10_000, label: 'the six-step turn' })
+                        .catch(() => {});
+                    await view.eval(`(() => { const list = document.querySelector('[data-testid="phone-chat-list"]'); list.scrollTop = list.scrollHeight; return true; })()`);
+                    await sleep(500);
+                    const worked = await readWorkedRows(view);
+                    recorder.note(`Worked rows: ${JSON.stringify(worked)}`);
+                    const newest = worked.at(-1) ?? null;
+                    const earlierWorked = worked.filter((row) => row.kind === 'fold').at(-2) ?? null;
+                    const newestOpen = newest === null ? null : await tapFoldMeasured(view, newest.key, 'the newest turn\'s Worked fold to open');
+                    const openedTurn = JSON.parse(
+                        String(
+                            await view.eval(
+                                `(() => {
+                                    const rows = Array.from(document.querySelectorAll('[data-testid="phone-chat-list"] [data-row-key]'));
+                                    const keys = rows.map((row) => row.getAttribute('data-row-key'));
+                                    const end = keys.indexOf(${JSON.stringify(newest?.key ?? '')});
+                                    let start = end;
+                                    while (start > 0 && rows[start].getAttribute('data-row-kind') !== 'prompt') start -= 1;
+                                    const kinds = end < 0 ? [] : rows.slice(start, end + 1).map((row) => row.getAttribute('data-row-kind'));
+                                    return JSON.stringify({ kinds, unique: new Set(keys).size === keys.length, earlier: keys.some((key) => key.startsWith('earlier:')) });
+                                })()`
+                            )
+                        )
+                    );
+                    await recorder.shot(view, 'phone-chat-worked-open');
+                    const newestClose = newest === null ? null : await tapFoldMeasured(view, newest.key, 'the newest turn\'s Worked fold to close');
+                    recorder.note(`newest Worked fold: ${newestOpen === null ? 'none' : tapWords(newestOpen)}; ${newestClose === null ? 'none' : tapWords(newestClose)}; opened rows ${JSON.stringify(openedTurn)}`);
+                    recorder.check(
+                        'the newest turn\'s Worked fold opens and closes in place: its row moves 1 px or less on every frame, both ways',
+                        newest?.kind === 'fold' && newestOpen !== null && newestClose !== null && heldInPlace(newestOpen) && heldInPlace(newestClose),
+                        newestOpen === null || newestClose === null ? `no fold: ${JSON.stringify(newest)}` : `${tapWords(newestOpen)}; ${tapWords(newestClose)}`
+                    );
+                    recorder.check(
+                        'opened, the newest turn draws its six steps above its Worked row, each once, with no "N earlier steps" row',
+                        openedTurn.kinds.filter((kind) => kind === 'tool').length === 6 && openedTurn.kinds.at(-1) === 'fold' && openedTurn.unique && !openedTurn.earlier,
+                        JSON.stringify(openedTurn)
+                    );
+                    const earlierSteps = String(await view.eval(`document.querySelector('[data-testid="phone-chat-list"] [data-row-key^="earlier:"]')?.getAttribute('data-row-key') ?? ''`));
+                    const stepsOpen = earlierSteps === '' ? null : await tapFoldMeasured(view, earlierSteps, '"3 earlier steps" to open');
+                    const stepsClose = earlierSteps === '' ? null : await tapFoldMeasured(view, earlierSteps, '"3 earlier steps" to close');
+                    recorder.note(`"N earlier steps": ${stepsOpen === null ? 'none' : tapWords(stepsOpen)}; ${stepsClose === null ? 'none' : tapWords(stepsClose)}`);
+                    recorder.check(
+                        'the newest turn\'s "3 earlier steps" opens and closes in place: its row moves 1 px or less on every frame',
+                        stepsOpen !== null && stepsClose !== null && heldInPlace(stepsOpen) && heldInPlace(stepsClose),
+                        stepsOpen === null || stepsClose === null ? 'no "earlier steps" fold' : `${tapWords(stepsOpen)}; ${tapWords(stepsClose)}`
+                    );
+                    const earlierOpen = earlierWorked === null ? null : await tapFoldMeasured(view, earlierWorked.key, 'an earlier turn\'s Worked fold to open');
+                    await recorder.shot(view, 'phone-chat-earlier-open');
+                    const earlierClose = earlierWorked === null ? null : await tapFoldMeasured(view, earlierWorked.key, 'an earlier turn\'s Worked fold to close');
+                    recorder.note(`earlier Worked fold (${String(earlierWorked?.text)}): ${earlierOpen === null ? 'none' : tapWords(earlierOpen)}; ${earlierClose === null ? 'none' : tapWords(earlierClose)}`);
+                    recorder.check(
+                        'an earlier turn\'s Worked fold ("Now run the tests", its long output open inside) opens and closes in place: its row moves 1 px or less on every frame',
+                        earlierOpen !== null && earlierClose !== null && heldInPlace(earlierOpen) && heldInPlace(earlierClose),
+                        earlierOpen === null || earlierClose === null ? `no earlier fold: ${JSON.stringify(worked)}` : `${tapWords(earlierOpen)}; ${tapWords(earlierClose)}`
+                    );
+                    recorder.artifact('phone-chat-folds.json', JSON.stringify({ quiet, worked, newestOpen, newestClose, openedTurn, stepsOpen, stepsClose, earlierOpen, earlierClose }, null, 2));
+
                     // C6, both ways: Terminal attaches; the phone sizes it; Chat gives the Mac its grid back.
                     const terminalMark = Date.now();
                     await view.tap('[data-testid="phone-place-terminal"]');
@@ -486,7 +660,7 @@ export function chatFlows(ctx, helpers) {
         {
             id: 'phone-chat-tray',
             expect:
-                'A pane whose transcript ends in an Edit the agent has called and not had answered shows that call as an ordinary running row while the pane works, and NO pending card. When the agent stops on its permission menu (the menu on the pane\'s screen and the Notification hook), the real prompt tray rises over the dock with the menu\'s answers, and Chat shows the call last as the amber "Waiting for you" card with its diff, sitting just above the tray and on screen. Answering in the tray sends the menu its key; when the result lands and the turn ends, the card and the tray go, the Edit row is finished, and the reply is on screen.',
+                'A pane whose transcript ends in an Edit the agent has called and not had answered shows that call as an ordinary running row while the pane works, and NO pending card. When the agent stops on its permission menu (the menu on the pane\'s screen and the Notification hook), the real prompt tray rises over the dock with the menu\'s answers, and Chat shows the call last as the amber "Waiting for you" card with its diff, sitting just above the tray and on screen. Answering in the tray sends the menu its key; when the result lands and the turn ends, the card and the tray go, the Edit row is finished, and the reply is on screen. With a second short turn the conversation is shorter than the screen (its rows at the foot of the list), and the first turn\'s Worked fold opens and closes in place there too, its row moving 1 px or less on every frame.',
             async run(recorder) {
                 const view = viewOf();
                 const fixtures = await loadChatFixtures(sandbox.root, repoRoot);
@@ -604,6 +778,35 @@ export function chatFlows(ctx, helpers) {
                         gone && after.pending === false && after.dock !== 'tray' && (editStatus === 'ok' || editStatus === '(folded)'),
                         `gone=${String(gone)} pending=${String(after.pending)} dock=${String(after.dock)} edit=${editStatus}`
                     );
+
+                    // ── A conversation shorter than the screen (§5.3): its rows sit at the foot of the
+                    // list, so what opens below a fold would push the fold up. The list makes room instead.
+                    const more = c.lines.length;
+                    c.prompt('Thanks. And the rest days?');
+                    append(file, c.lines.slice(more));
+                    await hook(paneID, 'start', { session_id: sessionID, transcript_path: file, hook_event_name: 'UserPromptSubmit' });
+                    const reply = c.lines.length;
+                    c.reply([{ type: 'text', text: 'Rest days are unchanged.' }]);
+                    c.turnDuration(3_000, 1);
+                    append(file, c.lines.slice(reply));
+                    await hook(paneID, 'stop', { session_id: sessionID, transcript_path: file, hook_event_name: 'Stop' });
+                    await view
+                        .waitFor(`document.querySelector('[data-testid="phone-chat-list"]')?.textContent.includes('Rest days are unchanged.') === true`, { timeoutMs: 10_000, label: 'the second turn' })
+                        .catch(() => {});
+                    await sleep(500);
+                    const size = JSON.parse(String(await view.eval(`(() => { const list = document.querySelector('[data-testid="phone-chat-list"]'); return JSON.stringify({ scrollHeight: list.scrollHeight, clientHeight: list.clientHeight }); })()`)));
+                    const trayWorked = await readWorkedRows(view);
+                    const firstFold = trayWorked.find((row) => row.kind === 'fold') ?? null;
+                    const shortOpen = firstFold === null ? null : await tapFoldMeasured(view, firstFold.key, 'the first turn\'s Worked fold to open');
+                    await recorder.shot(view, 'phone-chat-short-open');
+                    const shortClose = firstFold === null ? null : await tapFoldMeasured(view, firstFold.key, 'the first turn\'s Worked fold to close');
+                    recorder.note(`a short conversation (${JSON.stringify(size)}), Worked rows ${JSON.stringify(trayWorked)}: ${shortOpen === null ? 'none' : tapWords(shortOpen)}; ${shortClose === null ? 'none' : tapWords(shortClose)}`);
+                    recorder.check(
+                        'in a conversation shorter than the screen, the earlier turn\'s Worked fold opens and closes in place: its row moves 1 px or less on every frame',
+                        size.scrollHeight <= size.clientHeight && shortOpen !== null && shortClose !== null && heldInPlace(shortOpen) && heldInPlace(shortClose),
+                        shortOpen === null || shortClose === null ? `no fold: ${JSON.stringify(trayWorked)}` : `short=${String(size.scrollHeight <= size.clientHeight)} ${tapWords(shortOpen)}; ${tapWords(shortClose)}`
+                    );
+                    recorder.artifact('phone-chat-tray-folds.json', JSON.stringify({ size, trayWorked, shortOpen, shortClose }, null, 2));
                 } finally {
                     await cli.run(['pane', 'send-key', '--target', paneID, 'ctrl-c']).catch(() => {});
                     await release(view, recorder, held);

@@ -22,11 +22,18 @@
  *     later counts.
  *
  * Changes the list makes on purpose (a page mounted above, a fold opened) are anchored by the list
- * itself; the observer only absorbs the browser's own re-measuring. Where there is no
- * `ResizeObserver` (jsdom) it does nothing, and nothing there has a height anyway.
+ * itself (`holdRow`), and the heights they changed are noted again then, so the observer only
+ * absorbs the browser's own re-measuring. Where there is no `ResizeObserver` (jsdom) it does
+ * nothing, and nothing there has a height anyway.
+ *
+ * A fold a person taps is held where it was, opening or closing, until they next scroll (§5.3,
+ * "the row you tap never moves"): what it holds appears or goes around it, and the scroll moves
+ * by whatever changed above it. Where the scroll cannot move that far (a list shorter than the
+ * screen, a fold closed near the end) the list adds blank room above or below its rows instead
+ * (`ListRoom`), and lets it go again as soon as that moves nothing on screen.
  */
 
-import { useLayoutEffect, useRef, type RefObject } from 'react';
+import { useCallback, useLayoutEffect, useRef, type RefObject } from 'react';
 
 const ROW_SELECTOR = '[data-row-key]';
 
@@ -106,12 +113,135 @@ export function restoreRow(element: HTMLElement, place: ScrollPlace, anchor: Row
     return true;
 }
 
+// ── Holding a tapped row, and the room that takes ───────────────────────────────────────
+
+/** The padding the list's content box gives its rows at each end (`ChatList`'s log: `pt-[10px] pb-[10px]`). */
+export const LIST_PAD_PX = 10;
+
+/** The empty block that sits a short list's rows at its foot (`mt-auto`): the first child of the content box. */
+const SPACER_SELECTOR = '[data-list-spacer]';
+
+/**
+ * Room the list adds above or below its rows, so that a row it holds stays where it was when the
+ * scroll alone cannot put it there (§5.3, "the row you tap never moves"):
+ *
+ *   - **above**, when what changed below a row would need the scroll above its top: a fold opened
+ *     in a list shorter than the screen, whose rows sit at its foot, so what opens below the fold
+ *     would otherwise push it up;
+ *   - **below**, when what went would need the scroll past its end: a fold closed near the end,
+ *     where what it held was what the scroll stood on.
+ *
+ * It is padding on the content box (`content`), blank, and only ever where nothing was drawn. It
+ * goes as soon as it can without moving anything on screen (`settleRoom`): room below as the reader
+ * scrolls back up or new rows fill it, room above once the reader has scrolled past it or the rows
+ * fit the screen again (they sit at its foot then, room or not).
+ */
+export interface ListRoom {
+    content: HTMLElement | null;
+    top: number;
+    bottom: number;
+}
+
+function applyRoom(room: ListRoom): void {
+    const content = room.content;
+    if (content === null) return;
+    content.style.paddingTop = room.top > 0 ? `${String(LIST_PAD_PX + room.top)}px` : '';
+    content.style.paddingBottom = room.bottom > 0 ? `${String(LIST_PAD_PX + room.bottom)}px` : '';
+}
+
+/** How much of a short list's height its spacer takes to sit the rows at the foot (none when they fill it). */
+function footSpace(room: ListRoom): number {
+    const content = room.content;
+    const spacer = content?.querySelector<HTMLElement>(SPACER_SELECTOR) ?? null;
+    if (content === null || spacer === null) return 0;
+    return Math.max(0, spacer.getBoundingClientRect().top - content.getBoundingClientRect().top - LIST_PAD_PX - room.top);
+}
+
+/** No room: the list as it is drawn when nothing is held. */
+export function clearRoom(room: ListRoom): void {
+    room.top = 0;
+    room.bottom = 0;
+    applyRoom(room);
+}
+
+/**
+ * Hold a row `anchor.top` px below the scroller's top edge: the row a person tapped, as its fold
+ * opens or closes (§5.3), or the first row before a page is mounted above it. What changed before
+ * it moves the scroll by as much; where the scroll cannot go that far, the list makes room
+ * (`ListRoom`). Returns where the row is now, which is where it was, or null when it is gone.
+ */
+export function holdRow(element: HTMLElement, place: ScrollPlace, room: ListRoom, anchor: RowAnchor): RowAnchor | null {
+    // One pass is exact; a second is for a layout that a first change of room reflowed.
+    for (let pass = 0; pass < 3; pass += 1) {
+        const row = rowWithKey(element, anchor.key);
+        if (row === null) return null;
+        const shift = row.getBoundingClientRect().top - element.getBoundingClientRect().top - anchor.top;
+        if (Math.abs(shift) < 0.5) break;
+        const target = element.scrollTop + shift;
+        const end = element.scrollHeight - element.clientHeight;
+        if (target < -0.5) {
+            // Room above, beyond what a short list's spacer would take back before it moved anything.
+            room.top += footSpace(room) - target;
+            applyRoom(room);
+            scrollListTo(element, place, 0);
+        } else if (target > end + 0.5) {
+            room.bottom += target - end;
+            applyRoom(room);
+            scrollListTo(element, place, target);
+        } else {
+            scrollListTo(element, place, target);
+        }
+    }
+    const row = rowWithKey(element, anchor.key);
+    return row === null ? null : { key: anchor.key, top: row.getBoundingClientRect().top - element.getBoundingClientRect().top };
+}
+
+/**
+ * Let go of the room nothing needs any more, moving nothing on screen: below, all but what the
+ * screen still reaches past the last row; above, all of it once the reader has scrolled past it
+ * (the scroll moves back by as much), or once the rows are short enough to sit at the foot of
+ * the list again, where it makes no difference.
+ */
+export function settleRoom(element: HTMLElement, place: ScrollPlace, room: ListRoom): void {
+    if (room.top === 0 && room.bottom === 0) return;
+    if (room.bottom > 0) {
+        const lastRowEnd = element.scrollHeight - room.bottom;
+        const reached = Math.max(0, Math.ceil(element.scrollTop + element.clientHeight - lastRowEnd));
+        if (reached < room.bottom) {
+            room.bottom = reached;
+            applyRoom(room);
+        }
+    }
+    if (room.top > 0) {
+        if (element.scrollHeight <= element.clientHeight + 0.5) {
+            room.top = 0;
+            applyRoom(room);
+        } else if (element.scrollTop >= room.top) {
+            const top = element.scrollTop - room.top;
+            room.top = 0;
+            applyRoom(room);
+            scrollListTo(element, place, top);
+        }
+    }
+}
+
 /**
  * `anchor` is the reader's place as the list keeps it (`ChatList`'s first visible row, or the row
  * it just held in place): a row BEFORE it that changes size moves the scroll by the change, so
  * the anchor does not move. With no anchor, the rows that start above the viewport count.
+ *
+ * Returns `noteHeights`: after the list has held a row through a change it made (a fold opened
+ * or closed), every row's height as it is now, so a row that changed in that same change (a tool
+ * row drawn as a card in an opened turn) is not counted a second time when the observer reports
+ * it. `room` is let go of at the end before the end is held.
  */
-export function useKeepPlace(scroller: RefObject<HTMLElement | null>, place: RefObject<ScrollPlace>, rowsVersion: unknown, anchor?: RefObject<RowAnchor | null>): void {
+export function useKeepPlace(
+    scroller: RefObject<HTMLElement | null>,
+    place: RefObject<ScrollPlace>,
+    rowsVersion: unknown,
+    anchor?: RefObject<RowAnchor | null>,
+    room?: RefObject<ListRoom>
+): () => void {
     const observer = useRef<ResizeObserver | null>(null);
     const heights = useRef(new WeakMap<Element, number>());
 
@@ -133,6 +263,7 @@ export function useKeepPlace(scroller: RefObject<HTMLElement | null>, place: Ref
             }
             if (now.atEnd) {
                 for (const entry of entries) heights.current.set(entry.target, sizeOf(entry));
+                if (room?.current !== undefined) settleRoom(element, now, room.current);
                 scrollListTo(element, now, element.scrollHeight);
                 return;
             }
@@ -165,7 +296,18 @@ export function useKeepPlace(scroller: RefObject<HTMLElement | null>, place: Ref
                         : entry.target.getBoundingClientRect().top < top - 0.5;
                 if (before) shift += next - previous;
             }
-            if (shift !== 0) scrollListTo(element, now, element.scrollTop + shift);
+            if (shift !== 0) {
+                /*
+                 * Rows that shrank before the reader's place while the scroll stood at the very
+                 * end (a fold held open there, its new rows shorter than their guess) have already
+                 * pulled the scroll back with them: the browser clamps it to the shorter list. Count
+                 * from where the list last put it, or the same change is taken off twice.
+                 */
+                const end = element.scrollHeight - element.clientHeight;
+                const set = now.setByList;
+                const from = set !== null && set > element.scrollTop && element.scrollTop >= end - 1 ? set : element.scrollTop;
+                scrollListTo(element, now, from + shift);
+            }
         });
         observer.current = resize;
         return () => {
@@ -194,6 +336,12 @@ export function useKeepPlace(scroller: RefObject<HTMLElement | null>, place: Ref
             resize.observe(row);
         }
     }, [scroller, rowsVersion]);
+
+    return useCallback(() => {
+        const element = scroller.current;
+        if (element === null) return;
+        for (const row of Array.from(element.querySelectorAll(ROW_SELECTOR))) heights.current.set(row, row.getBoundingClientRect().height);
+    }, [scroller]);
 }
 
 function sizeOf(entry: ResizeObserverEntry): number {

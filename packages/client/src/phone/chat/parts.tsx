@@ -192,10 +192,20 @@ export const ThinkingRow = memo(function ThinkingRow(props: { readonly item: Thi
 
 // ── Folds ────────────────────────────────────────────────────────────────────────────────
 
-/** "Worked 9m · 14 steps", and what an interrupted or failed turn adds to it. */
+/** What an interrupted or failed turn adds to its Worked row. */
+function outcomeWords(end: TurnEndItem): string {
+    return end.outcome === 'interrupted' ? ' · stopped' : end.outcome === 'error' ? ' · ended in an error' : '';
+}
+
+/** "Worked 9m · 14 steps", and what an interrupted or failed turn adds to it. Never "0 steps". */
 export function workedWords(end: TurnEndItem): { readonly lead: string; readonly rest: string } {
-    const outcome = end.outcome === 'interrupted' ? ' · stopped' : end.outcome === 'error' ? ' · ended in an error' : '';
-    return { lead: `Worked ${formatDuration(end.durationMs)}`, rest: ` · ${plural(end.steps, 'step')}${outcome}` };
+    const steps = end.steps > 0 ? ` · ${plural(end.steps, 'step')}` : '';
+    return { lead: `Worked ${formatDuration(end.durationMs)}`, rest: `${steps}${outcomeWords(end)}` };
+}
+
+/** "Worked 6s": a turn's duration with no step count, for the line that holds nothing. */
+export function durationWords(end: TurnEndItem): string {
+    return `Worked ${formatDuration(end.durationMs)}${outcomeWords(end)}`;
 }
 
 /** "2 earlier steps: read grazing.js, searched for "feedOnOffer"" (§2.3, the live turn's fold). */
@@ -247,6 +257,20 @@ export const FoldRow = memo(function FoldRow(props: FoldRowProps): ReactElement 
             )}
             <span aria-hidden className="h-px min-w-[16px] flex-1" style={{ background: chatStyle.foldRule }} />
         </button>
+    );
+});
+
+/**
+ * A Worked row with nothing in it (`layout.ts`): a fold with nothing to open is not a fold, so the
+ * turn says how long it took in a quiet line, with no chevron and no step count, and it is not a
+ * button. Dimmer than a fold's words and never bold, so it does not read as one.
+ */
+export const DurationLine = memo(function DurationLine(props: { readonly end: TurnEndItem }): ReactElement {
+    return (
+        <p data-chat-part="duration" className="m-0 flex min-h-[32px] w-full min-w-0 items-center gap-[7px]" style={{ fontSize: chatFont(13), color: chatStyle.dim }}>
+            <span className="shrink-0">{durationWords(props.end)}</span>
+            <span aria-hidden className="h-px min-w-[16px] flex-1" style={{ background: chatStyle.foldRule }} />
+        </p>
     );
 });
 

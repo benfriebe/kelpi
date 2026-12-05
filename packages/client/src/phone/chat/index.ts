@@ -13,7 +13,8 @@
  *                    the quiet log and its announcements
  *   `layoutChat`     the grouping rules (§2.3) as a pure function, items to rows
  *   `PromptBubble`, `PeerBubble`, `AgentText`, `ThinkingRow`, `ToolRow`, `DiffBlock`,
- *   `ImageTile`, `FileCard`, `FilesStrip`, `FoldRow`, `NoticeRow`, `WorkingRow`, `PendingCard`
+ *   `ImageTile`, `FileCard`, `FilesStrip`, `FoldRow`, `DurationLine`, `NoticeRow`, `WorkingRow`,
+ *   `PendingCard`
  *                    the parts, each usable alone inside `ChatActionsProvider`
  *   `ChatActions`    what a tap asks of the screen around the chat (viewers, Show all, Terminal)
  *   the model        T1's `@kelpi/core/transcript` types (CHAT-VIEW.md §2.1), re-exported by name
@@ -53,7 +54,7 @@ export type {
     TurnEndItem
 } from '@kelpi/core/transcript';
 export { MOUNT_LIMITS, mountRange, pageEarlier, pageLater, type MountLimits, type MountState } from './mount';
-export { FilesStrip, FoldRow, NoticeRow, PeerBubble, PendingCard, PromptBubble, ThinkingRow, WorkingRow, type FoldRowProps, type WorkingRowProps } from './parts';
+export { DurationLine, FilesStrip, FoldRow, NoticeRow, PeerBubble, PendingCard, PromptBubble, ThinkingRow, WorkingRow, type FoldRowProps, type WorkingRowProps } from './parts';
 export { CHAT_TEXT_PX, CHAT_TEXT_VAR, chatFont, chatStyle } from './style';
 export { OUTPUT_HEAD_LINES, OUTPUT_TAIL_LINES, outputView, summaryParts, toolFact, toolRowLabel, type ToolFact } from './tool-facts';
 export { ToolRow, type ToolRowProps } from './ToolRow';

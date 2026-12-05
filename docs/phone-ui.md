@@ -1168,7 +1168,12 @@ the session uses them.
   reader where they are and a pill above the dock says "↓ 2 new" (a tap goes to the end).
   Anchoring is by hand (`overflow-anchor: none`): the first row the reader can see is noted on every
   scroll and after every layout, and put back after any change above it (an older page, a row's
-  real height); a tapped fold stays under the finger. The row a layout holds in place stays the
+  real height). A fold the reader taps, opening or closing, stays under the finger: it is held
+  where it was while what it holds appears or goes around it, and where the scroll cannot move
+  that far (a list shorter than the screen, whose rows sit at its foot; a fold closed near the
+  end) the list makes blank room above or below its rows (`ListRoom`), which goes as soon as that
+  moves nothing on screen (the reader scrolls past it, new rows fill it, the rows fit the screen
+  again). The row a layout holds in place stays the
   reader's place until they scroll (`chat/keep-place.ts`): a page is mounted with its rows at
   guessed heights (`content-visibility: auto`) and the next frame draws those near the screen at
   their real ones, so every row before the held one that changes moves the scroll, and each row's
@@ -1251,8 +1256,14 @@ says how the session mounts them; the parts themselves fetch nothing.
   text and the files it changed; the fold holds every tool, thinking item and intermediate text.
   The newest turn is brief: its last three tool rows under "N earlier steps: read grazing.js, …",
   then the working row while the pane works, or "Worked 1m 52s · 5 steps" and the files once it has
-  finished (as the mockup's newest turn reads). Opening a Worked fold draws the whole turn with the
-  fold under the prompt and the files it read and changed as cards (04-file-cards). Prompts,
+  finished (as the mockup's newest turn reads). Opening an earlier turn's Worked fold draws the
+  whole turn under it, the files it read and changed as cards (04-file-cards). The newest turn's
+  Worked fold holds what "N earlier steps" holds: opened, those steps are drawn where they belong
+  (cards where they are files, and no "N earlier steps" row, so no step is drawn twice), and the
+  Worked row stays at the turn's end, where it was tapped. A fold with nothing in it is not a fold:
+  a turn with nothing to unfold, and a newest turn with nothing hidden (three tools or fewer), says
+  how long it took in a quiet line where its Worked row would be ("Worked 6s", `DurationLine`): no
+  chevron, not a button, no step count, and no row ever says "0 steps". Prompts,
   notices and other agents' messages never fold. The tool the window names as `pending` is drawn
   last as the amber card (§5.4), and a running tool at the very end becomes the working row's line.
   Every row's key is its item's id (or `worked:<turn>`, `earlier:<turn>`, `files:<turn>`), so an
@@ -1268,7 +1279,7 @@ says how the session mounts them; the parts themselves fetch nothing.
   open; 40 lines then "Show all 212 lines", in place when the window holds every line),
   `ImageTile` (a fixed box at the image's aspect, at most 240 pt, lazy and async, a button for the
   viewer), `FileCard` (Read, Edited or New, the folder and the facts; a new file is highlighted
-  with Open), `FilesStrip`, `FoldRow`, `NoticeRow`, `WorkingRow` ("Running npm run lint · 12s",
+  with Open), `FilesStrip`, `FoldRow`, `DurationLine`, `NoticeRow`, `WorkingRow` ("Running npm run lint · 12s",
   "Writing…" or "Working · 2m", with Watch in Terminal) and `PendingCard`. A tap that leaves the
   chat (a file, an image, Show all past the window, a subagent, Terminal, a link) is a callback in
   `ChatActions`, which T5 and T6 fill in; the defaults do nothing that needs a daemon.
@@ -1287,7 +1298,8 @@ says how the session mounts them; the parts themselves fetch nothing.
   moves nothing out of the window), so a 5,000-item session is a few hundred DOM rows (§5.7). It
   sets `overflow-anchor: none` and keeps the reader's place itself (`chat/keep-place.ts`): at the
   end it stays at the end, a row taking its real height above the reader is compensated, a page
-  mounted above and a fold opened keep their row where it was, and only the reader's own scrolling
+  mounted above and a fold opened or closed keep their row where it was (with blank room above or
+  below the rows where the scroll alone cannot), and only the reader's own scrolling
   (never the echo of the list's) decides whether they are at the end.
 - **Speech** (§5.6): the list is a `log` region with `aria-live="off"`, and a separate status line
   announces a turn ending ("Claude finished: Added the label to each paddock.") and a new wait,

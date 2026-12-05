@@ -63,6 +63,7 @@ import {
     WS_WINDOW_TABS_MESSAGE,
     WS_SETTINGS_CHANGED_MESSAGE,
     WS_SETTINGS_COMMANDS,
+    TRANSCRIPT_MAIN_THREAD,
     TRANSCRIPT_RESET_MESSAGE,
     TRANSCRIPT_WIRE_LIMITS,
     decodeTranscriptFileRequest,
@@ -71,6 +72,7 @@ import {
     decodeTranscriptUnfollowRequest,
     decodeTranscriptWindowRequest,
     isTranscriptCommand,
+    isTranscriptThread,
     isUploadCommand,
     isViewerCommand,
     decodeViewerRequest,
@@ -91,6 +93,8 @@ import {
     type UploadCommand,
     type ViewerCommand,
     type JsonObject,
+    type OpenMessage,
+    type WireDecodeSuccess,
     type WsClientInfo,
     type WsClientKind,
     type WsProfile,
@@ -114,6 +118,7 @@ import type { CsvChannel, CsvSubscription } from '../content/csv/channel.js';
 import { renderReleaseNotes } from '../content/markdown.js';
 import { dualFireMessage } from '../control/server.js';
 import { dispatchAgentEvent, type AgentTurns } from '../handlers/app/agent-turns.js';
+import { resolveOpenTarget } from '../handlers/app/files.js';
 import { promoteRepo } from '../git/registry.js';
 import type { BroadcastOptions, ControlDispatchItem, ControlDispatcher, DomainStore, ReplyHandle } from '../seams.js';
 import {
@@ -3156,6 +3161,21 @@ export function createSyncHub(options: SyncHubOptions): SyncHub {
                 return;
             }
 
+            // socket-handlers.md §8.1.1: a paired device's `open` puts on the Mac only what its
+            // file viewer could open. Checked first, then dispatched as any other command.
+            if (decoded.message.command === 'open' && this.pairedDevice) {
+                this.pairedOpen(id, decoded, decoded.message, isRecord(payload) ? payload : {});
+                return;
+            }
+
+            this.dispatchDecoded(id, decoded, createRequestID);
+        }
+
+        /**
+         * The decoded line's dispatch sequence (the message, then any dual-fire session start)
+         * through the dispatcher; a fire-and-forget verb is acknowledged here.
+         */
+        private dispatchDecoded(id: string, decoded: WireDecodeSuccess, createRequestID: string | undefined): void {
             let answered = false;
             const batch: ControlDispatchItem[] = [];
             for (const item of dispatchSequence(decoded)) {
@@ -3192,6 +3212,51 @@ export function createSyncHub(options: SyncHubOptions): SyncHub {
 
             // Fire-and-forget verbs get an acknowledgement so the client's promise settles.
             if (!answered) this.send({ type: 'command-reply', id, reply: { ok: true } });
+        }
+
+        /**
+         * `open` from a paired device (socket-handlers.md §8.1.1): only a plain absolute path (or a
+         * relative one, resolved against the caller's pane as the handler would), named by the
+         * judging pane's session or inside its workspace's roots or its working directory, never a
+         * secret, as named or after links, and a regular file; or the image viewer's copy of a
+         * transcript's picture. Refused with `{ok: false, error, code}` in §15's codes. Allowed, it
+         * is dispatched as sent with the path it resolved to, so the Mac opens the file that was
+         * checked. Owner sessions, the control socket and a plugin's session never come here.
+         */
+        private pairedOpen(id: string, decoded: WireDecodeSuccess, message: OpenMessage, payload: Record<string, unknown>): void {
+            const reply = (answer: JsonObject): void => this.send({ type: 'command-reply', id, reply: answer });
+            const channel = options.transcripts;
+            if (channel === undefined) {
+                reply({ ok: false, error: 'opening files on this host is not available to a paired device', code: 'failed' });
+                return;
+            }
+            const rawThread = payload['thread'];
+            const thread = typeof rawThread === 'string' && rawThread !== '' ? rawThread : TRANSCRIPT_MAIN_THREAD;
+            if (!isTranscriptThread(thread)) {
+                reply({ ok: false, error: "open: thread must be 'main' or a subagent id", code: 'bad-request' });
+                return;
+            }
+            const target = resolveOpenTarget(store.getState(), message.pane_id, message.path);
+            if (target === null) {
+                // Nowhere to open it: the handler drops it, as it does for every caller.
+                this.dispatchDecoded(id, decoded, undefined);
+                return;
+            }
+            channel.checkOpen({ workspaceID: target.workspaceID, paneID: target.judgePaneID, path: target.path, thread }).then(
+                (checked) => {
+                    if (!checked.ok) {
+                        reply({ ok: false, error: checked.error, code: checked.code });
+                        return;
+                    }
+                    // Gone while it was checked: a caller that went away changes nothing on the Mac.
+                    if (this.disposed) return;
+                    this.dispatchDecoded(id, { ...decoded, message: { ...message, path: checked.real } }, undefined);
+                },
+                (error: unknown) => {
+                    report(error, 'ws-command open');
+                    reply({ ok: false, error: toError(error).message, code: 'failed' });
+                }
+            );
         }
 
         /** #294: `workspace-create-cancel`, scoped to this session's own creates. */

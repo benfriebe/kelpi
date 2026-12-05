@@ -89,6 +89,12 @@ export interface ViewerPanes extends ViewerPaneSource {
      * `hash` is the sha256 of `bytes` (hex), `extension` from its sniffed type.
      */
     storeImage(bytes: Buffer, hash: string, extension: 'png' | 'jpg' | 'gif' | 'webp'): Promise<ViewerFile & { readonly size: number; readonly mtimeMs: number }>;
+    /**
+     * Is `file` exactly one of those copies (`<cache>/<sha256>.<ext>`, a regular file and not a
+     * link)? "Open on the Mac" from an image viewer opens the copy, which sits in Kelpi's own
+     * data folder (socket-handlers.md §8.1.1).
+     */
+    isCachedPicture(file: string): Promise<boolean>;
     /** Close it; with `owner`, only if that connection owns it. True when it was open. */
     close(paneID: string, owner?: string): boolean;
     /** Every viewer pane `owner` holds goes (its connection closed). */
@@ -244,6 +250,12 @@ export function createViewerPanes(options: ViewerPanesOptions): ViewerPanes {
             } finally {
                 await handle.close();
             }
+        },
+
+        async isCachedPicture(file) {
+            if (path.dirname(file) !== options.imageCacheDir || !IMAGE_NAME.test(path.basename(file))) return false;
+            const stat = await fsp.lstat(file).catch(() => null);
+            return stat !== null && stat.isFile();
         },
 
         close(paneID, owner) {

@@ -71,6 +71,31 @@ function resolveAgainstPane(state: DaemonState, target: Route, filePath: string)
     return cwd === null ? filePath : path.join(cwd, filePath);
 }
 
+/** Where an `open` lands, and what a paired device's is judged against (`resolveOpenTarget`). */
+export interface OpenTarget {
+    readonly workspaceID: string;
+    /**
+     * The pane the open is judged by (socket-handlers.md §8.1.1): the caller's pane when it is a
+     * visible one, else the workspace's focused pane (whose directory a relative path also
+     * resolves against), else null.
+     */
+    readonly judgePaneID: string | null;
+    /** The path as the handler will open it: a relative one joined onto that pane's directory. */
+    readonly path: string;
+}
+
+/**
+ * The routing and path resolution the `open` handler below performs, read without dispatching:
+ * `ws/sync.ts` checks a paired device's open against it before the handler runs. Null when the
+ * handler would drop the open (no caller pane and no active workspace).
+ */
+export function resolveOpenTarget(state: DaemonState, paneID: string | undefined, filePath: string): OpenTarget | null {
+    const target = route(state, paneID);
+    if (target === null) return null;
+    const focused = workspaceByID(state, target.workspaceID)?.focusedPaneID ?? null;
+    return { workspaceID: target.workspaceID, judgePaneID: target.paneID ?? focused, path: resolveAgainstPane(state, target, filePath) };
+}
+
 /** The pane type `open` picks by extension; markdown (the reducer's default) when neither. */
 function routedPaneType(filePath: string): { readonly paneType?: 'csv' | 'image' } {
     if (isCsvPath(filePath)) return { paneType: 'csv' };

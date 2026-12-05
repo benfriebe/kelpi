@@ -12,7 +12,9 @@
  *
  * PRECONDITIONS, the same two `dock-bounce-stop-only` spells out: the shell must see an unfocused
  * window (`harness.blur()`) and the daemon must believe the app inactive, which only an
- * `app.hide()` delivers (`harness.hide()`); hence the `offscreen` floor below. On top of those,
+ * `app.hide()` delivers (`harness.hide()`), and only once the PAGE hears it. macOS never tells the
+ * page while the screen is locked or the display asleep (#500), so the hide goes through
+ * `driver.mjs` ▸ `hideApp`, which says in the record which way the page learned it. On top of those,
  * neither agent pane may be the focused pane of the active workspace when the window comes back,
  * or §5.8's focus acknowledgment would clear its waiting status under the footer check. So the
  * run hands the active workspace back to the one it started on before it hides the app.
@@ -174,14 +176,13 @@ export default async function ({ page, harness, cli, sandbox, rec, d, sleep, dae
         await harness.blur();
         const win = await harness.window();
         rec.check('the window is unfocused, so the SHELL would allow a bounce', win.focused === false, JSON.stringify(win));
-        const hidden = await harness.hide();
-        const wentHidden = await d.settle(async () => (await page.eval(`document.visibilityState === 'hidden'`)) === true, {
-            ceilingMs: 8_000,
-            intervalMs: 100
-        });
+        // ⌘H, and the page hearing it whatever the machine's screen is doing (#500): with the
+        // screen locked macOS never tells the page, so `hideApp` tells it what AppKit says, and
+        // only once the shell confirms the window really left AppKit's visible set.
+        const hidden = await d.hideApp(page, harness, { note: (message) => rec.note(message) });
         rec.check(
             'the page reports itself hidden, so the DAEMON calls the app inactive',
-            wentHidden,
+            hidden.hidden,
             JSON.stringify(hidden)
         );
 
@@ -237,12 +238,7 @@ export default async function ({ page, harness, cli, sandbox, rec, d, sleep, dae
         );
 
         // ── 5 · back in front: the footer counts the two apart ───────────────────────────
-        await harness.restore();
-        await harness.focus();
-        await d.settle(async () => (await page.eval(`document.visibilityState === 'visible'`)) === true, {
-            ceilingMs: 5_000,
-            intervalMs: 100
-        });
+        await d.showApp(page, harness);
         const footerReady = await d.settleDom(
             page,
             `${chipCount('waiting')} === ${String(baseline.waiting + 1)} && ${chipCount('muted')} === ${String(baseline.muted + 1)}`,
@@ -375,14 +371,9 @@ export default async function ({ page, harness, cli, sandbox, rec, d, sleep, dae
                 intervalMs: 100
             });
         }
-        // `restore` before `focus` (`focus` does not undo `app.hide()`), and both before the
-        // clean-up, because a hidden, unfocused window is the next scenario's problem.
-        await harness.restore();
-        await harness.focus();
-        await d.settle(async () => (await page.eval(`document.visibilityState === 'visible'`)) === true, {
-            ceilingMs: 5_000,
-            intervalMs: 100
-        });
+        // Back in front before the clean-up, because a hidden, unfocused window (or a page still
+        // told it is hidden) is the next scenario's problem. `showApp` restores before it focuses.
+        await d.showApp(page, harness);
         for (const workspaceID of created) await cli.run(['workspace', 'delete', workspaceID, '--force']);
     }
 }

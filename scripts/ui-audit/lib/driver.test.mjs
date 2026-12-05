@@ -39,7 +39,7 @@ vi.mock('node:net', () => ({ default: { createConnection: () => {
     return socket;
 } } }));
 
-import { boot, bringWindowForward, pressesInFront } from './driver.mjs';
+import { boot, bringWindowForward, hideApp, pressesInFront, showApp } from './driver.mjs';
 
 beforeEach(() => {
     state.order = [];
@@ -304,5 +304,99 @@ describe('pressesInFront routes every primary press of a scenario through bringW
         expect(notes[0]).toMatch(/^the take-size-control chip: the window was in the background/);
         await routed.clickAt(10.4, 20.6);
         expect(notes[1]).toMatch(/^the press at \(10, 21\): /);
+    });
+});
+
+describe('hideApp: ⌘H, and the page hearing it whatever the screen is doing (#500)', () => {
+    /**
+     * A page whose `document.visibilityState` is whatever the test says the browser reports, plus
+     * what `hideApp` tells it. It runs no script: it recognises the three expressions by shape.
+     */
+    const visibilityPage = ({ osHides }) => {
+        const page = { os: 'visible', told: false, scripts: [] };
+        page.eval = vi.fn(async (source) => {
+            if (source.includes("document.visibilityState === 'hidden'")) return (page.told ? 'hidden' : page.os) === 'hidden';
+            if (source.includes("document.visibilityState === 'visible'")) return (page.told ? 'hidden' : page.os) === 'visible';
+            if (source.includes('Object.defineProperty(document')) { page.scripts.push('tell'); page.told = true; return 'told'; }
+            if (source.includes('delete document.visibilityState')) { page.scripts.push('undo'); page.told = false; return 'undone'; }
+            throw new Error(`unexpected expression: ${source}`);
+        });
+        page.osHides = osHides;
+        return page;
+    };
+    /** A shell whose `hide` takes the window out of AppKit's visible set, or (`takes: false`) does not. */
+    const shell = (page, { takes = true } = {}) => {
+        const log = [];
+        let visible = true;
+        return {
+            log,
+            window: vi.fn(async () => ({ focused: false, visible, minimized: false })),
+            hide: vi.fn(async () => {
+                log.push('hide');
+                if (takes) visible = false;
+                if (takes && page.osHides) page.os = 'hidden';
+                return { visible: true, minimized: false };
+            }),
+            restore: vi.fn(async () => {
+                log.push('restore');
+                visible = true;
+                page.os = 'visible';
+                return { visible: true, minimized: false };
+            }),
+            focus: vi.fn(async () => {
+                log.push('focus');
+                return false;
+            })
+        };
+    };
+    const quick = { osReportMs: 20, readScreenLocked: () => null };
+
+    it('credits the OS when the page hears the hide on its own, and tells the page nothing', async () => {
+        const page = visibilityPage({ osHides: true });
+        const harness = shell(page);
+        const notes = [];
+        const result = await hideApp(page, harness, { ...quick, note: (message) => notes.push(message) });
+        expect(result).toMatchObject({ hidden: true, via: 'os', before: { visible: true }, after: { visible: false } });
+        expect(page.scripts).toEqual([]);
+        expect(notes).toEqual([]);
+    });
+
+    it('tells the page what AppKit says when macOS sends no occlusion change, and says so', async () => {
+        // The locked-screen case: the window left AppKit's visible set, the page never heard.
+        const page = visibilityPage({ osHides: false });
+        const harness = shell(page);
+        const notes = [];
+        const result = await hideApp(page, harness, { osReportMs: 20, readScreenLocked: () => true, note: (message) => notes.push(message) });
+        expect(result).toMatchObject({ hidden: true, via: 'page-told', screenLocked: true, after: { visible: false } });
+        expect(page.scripts).toEqual(['tell']);
+        expect(notes).toHaveLength(1);
+        expect(notes[0]).toMatch(/AppKit isVisible true -> false.*screen locked: true/);
+    });
+
+    it('tells the page nothing when the hide did not take, so the caller\'s check still fails', async () => {
+        const page = visibilityPage({ osHides: false });
+        const harness = shell(page, { takes: false });
+        const notes = [];
+        const result = await hideApp(page, harness, { ...quick, note: (message) => notes.push(message) });
+        expect(result).toMatchObject({ hidden: false, via: null, before: { visible: true }, after: { visible: true } });
+        expect(page.scripts).toEqual([]);
+        expect(notes[0]).toMatch(/did not leave AppKit's visible set/);
+    });
+
+    it('showApp restores before it focuses, gives the page its own visibility back, and waits for visible', async () => {
+        const page = visibilityPage({ osHides: false });
+        const harness = shell(page);
+        await hideApp(page, harness, quick);
+        expect(await showApp(page, harness, { ceilingMs: 20 })).toBe(true);
+        expect(harness.log).toEqual(['hide', 'restore', 'focus']);
+        expect(page.scripts).toEqual(['tell', 'undo']);
+    });
+
+    it('showApp is safe when hideApp never told the page anything', async () => {
+        const page = visibilityPage({ osHides: true });
+        const harness = shell(page);
+        expect(await showApp(page, harness, { ceilingMs: 20 })).toBe(true);
+        expect(page.scripts).toEqual(['undo']);
+        expect(page.told).toBe(false);
     });
 });

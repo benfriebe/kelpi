@@ -39,6 +39,7 @@
  */
 
 import { ownDesktopResource, assertDesktopActive } from './desktop-lifecycle.mjs';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
@@ -447,6 +448,135 @@ export async function settleDom(page, expression, options = {}) {
     return await settle(async () => (await page.eval(`Boolean(${expression})`)) === true, { intervalMs: 40, ...options });
 }
 
+// ── an inactive app: ⌘H, and the page hearing it (#500) ─────────────────────────────
+
+/**
+ * How long `hideApp` gives macOS to tell the page about the hide before it concludes the OS never
+ * will: the same 8 s the scenarios waited before #500. With the screen locked the page never
+ * reads `hidden` however long the wait (measured on 2026-12-05: still `visible` 8.3 s after it).
+ */
+export const OS_HIDE_REPORT_MS = 8_000;
+
+/** The page-side half of `hideApp`'s fallback, and its undo. Both are idempotent. */
+const PAGE_TOLD_HIDDEN = `(() => {
+    if (document.__kelpiToldHidden === true) return 'already';
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' });
+    Object.defineProperty(document, 'hidden', { configurable: true, get: () => true });
+    document.__kelpiToldHidden = true;
+    document.dispatchEvent(new Event('visibilitychange', { bubbles: true }));
+    return 'told';
+})()`;
+const PAGE_TOLD_HIDDEN_UNDO = `(() => {
+    if (document.__kelpiToldHidden !== true) return 'none';
+    delete document.visibilityState;
+    delete document.hidden;
+    delete document.__kelpiToldHidden;
+    document.dispatchEvent(new Event('visibilitychange', { bubbles: true }));
+    return 'undone';
+})()`;
+
+/**
+ * Whether the console session's screen is locked, read the way loginwindow publishes it
+ * (`ioreg` ▸ `IOConsoleUsers` ▸ `CGSSessionScreenIsLocked`). Diagnostic only: null off macOS or
+ * when the registry cannot be read.
+ */
+export function consoleScreenLocked() {
+    if (process.platform !== 'darwin') return null;
+    try {
+        const plist = execFileSync('ioreg', ['-n', 'Root', '-d1', '-a'], { encoding: 'utf8', timeout: 5_000 });
+        const match = /<key>CGSSessionScreenIsLocked<\/key>\s*<(true|false)\/>/.exec(plist);
+        return match === null ? false : match[1] === 'true';
+    } catch {
+        return null;
+    }
+}
+
+/**
+ * Hide the app as ⌘H does and make sure the PAGE reports it, so the daemon calls the app
+ * inactive (#500). This is the precondition of every scenario that needs an inactive app
+ * (`dock-bounce-stop-only`, `workspace-mute-silences-notifications`), and it used to be one line,
+ * `harness.hide()`, followed by a wait for `document.visibilityState === 'hidden'`.
+ *
+ * ## Why that line was not enough
+ *
+ * The page learns about a hide only from macOS. Electron's window delegate turns an
+ * `NSWindowDidChangeOcclusionStateNotification` into `NotifyWindowHide`, and
+ * `BrowserWindow::OnWindowHide` is where it calls `webContents()->WasOccluded()`. macOS posts that
+ * notification only when the window's occlusion state CHANGES. A lane window is shown with `showInactive()`, which calls `WasShown()` whatever
+ * macOS thinks, so a window macOS never counted as visible starts out `visible` in the page, and
+ * the hide changes nothing macOS reports: it was already not visible. Consistent with that, the
+ * shell's log in such a run never gets its second `harness-window:` line, the one written from
+ * `once('show')`, which that same occlusion path emits. Measured on 2026-12-05,
+ * same tree, same machine, same displays, same `offscreen` placement (2456,509 on the external
+ * display): 22/22 at 16:43 with the screen awake, 20/22 at 16:51 and 16:52 after the display
+ * slept at 16:48:42 and the screen locked. A plain AppKit window ordered front with
+ * `orderFrontRegardless` while the screen was locked reported `occlusionState` 8192 (no
+ * `NSWindowOcclusionStateVisible`) on both displays, before and after `NSApp.hide`, and received
+ * no occlusion notification at all. `harness.minimize()` fares no better. So the old check read
+ * the state of the machine's lock screen, not the product.
+ *
+ * ## What this does
+ *
+ *   1. The gesture itself: `harness.hide()`, which is `app.hide()` on macOS, exactly ⌘H.
+ *   2. The OS route: wait up to `osReportMs` for the page to read `hidden` on its own. With the
+ *      screen awake it does, and the run has tested the whole chain from AppKit to the daemon.
+ *   3. Only if it did not, and only if the shell confirms the hide took (`harness.window()` read
+ *      `visible: true` before the call and `visible: false` after it, which is AppKit's
+ *      `isVisible` on the real window), the page is told what AppKit already says: its
+ *      `visibilityState` reads `hidden` and it hears a real `visibilitychange`, so the client's own
+ *      listener (`App.tsx` ▸ `setDocumentVisible`) reports it to the daemon exactly as it would
+ *      have. Nothing is told hidden while the window is still visible, so a hide that did not take
+ *      still fails the caller's check.
+ *
+ * Everything after the page is real either way: the client's report, the daemon's
+ * `presence().anyVisible`, its notification decision, the shell's bounce gate. `showApp` is the
+ * undo, and a caller must reach it (in a `finally`), because a page left believing it is hidden
+ * is the next scenario's problem.
+ *
+ * Returns `{ hidden, via, before, after, screenLocked, answered }`: `via` is `'os'`, `'page-told'`
+ * or null (the page never read hidden); `before` / `after` are the shell's window snapshots.
+ * `readScreenLocked` is there for the unit tests; the record's lock reading is diagnostic only.
+ */
+export async function hideApp(page, harness, { note = () => {}, osReportMs = OS_HIDE_REPORT_MS, readScreenLocked = consoleScreenLocked } = {}) {
+    const readHidden = async () => (await page.eval(`document.visibilityState === 'hidden'`)) === true;
+    const before = await harness.window();
+    const answered = await harness.hide();
+    const byOS = await settle(readHidden, { ceilingMs: osReportMs, intervalMs: 100 });
+    const after = await harness.window();
+    const screenLocked = readScreenLocked();
+    const snapshot = (win) => (win === null ? null : { visible: win.visible, minimized: win.minimized, focused: win.focused });
+    const result = { before: snapshot(before), after: snapshot(after), screenLocked, answered };
+    if (byOS) return { hidden: true, via: 'os', ...result };
+    const hideTook = before?.visible === true && after?.visible === false;
+    if (!hideTook) {
+        note(`hideApp: the page did not read hidden within ${String(osReportMs)} ms and the window did not leave AppKit's visible set (${JSON.stringify(result)}), so nothing was told hidden`);
+        return { hidden: false, via: null, ...result };
+    }
+    await page.eval(PAGE_TOLD_HIDDEN);
+    const told = await settle(readHidden, { ceilingMs: 2_000, intervalMs: 50 });
+    note(
+        `hideApp: the app is hidden (AppKit isVisible ${String(before.visible)} -> ${String(after.visible)}) but macOS sent the page ` +
+            `no occlusion change within ${String(osReportMs)} ms (screen locked: ${String(screenLocked)}); the page was told what AppKit says ` +
+            '(document.visibilityState "hidden" and a visibilitychange), and everything after it is the product. See driver.mjs ▸ hideApp.'
+    );
+    return { hidden: told, via: told ? 'page-told' : null, ...result };
+}
+
+/**
+ * Undo `hideApp`: `restore` before `focus` (`focus` does not undo `app.hide()`), then the page's
+ * own visibility back if `hideApp` had to tell it, then a wait for `visible`. Safe to call when
+ * `hideApp` was never reached or did nothing. Answers whether the page reads `visible` again.
+ */
+export async function showApp(page, harness, { ceilingMs = 5_000 } = {}) {
+    await harness.restore();
+    await harness.focus();
+    await page.eval(PAGE_TOLD_HIDDEN_UNDO);
+    return await settle(async () => (await page.eval(`document.visibilityState === 'visible'`)) === true, {
+        ceilingMs,
+        intervalMs: 100
+    });
+}
+
 // ── app helpers (lifted from audit.mjs) ─────────────────────────────────────────────
 
 /** Pane ids in DOM order, the way a user points at them. */
@@ -853,8 +983,9 @@ export async function attach({ debugPort, harnessSocket, repoRoot = process.cwd(
  * No placement, `hidden` included, is a way to make the app look INACTIVE: measured for #109,
  * AppKit counts a zero-opacity frame as visible too, so a blurred window reports
  * `visibilityState: 'visible'` everywhere unless something is in front of it. A scenario that
- * needs an inactive app drives it with `harness.hide()` and restores afterwards
- * (`scripts/scenarios/dock-bounce-stop-only.mjs` is the worked example).
+ * needs an inactive app drives it with `hideApp` and undoes it with `showApp` (both above; #500
+ * is why `harness.hide()` alone is not enough while the screen is locked), and
+ * `scripts/scenarios/dock-bounce-stop-only.mjs` is the worked example.
  *
  * And no placement is ever the KEY window (#109). All three are built `focusable: false`, so the
  * machine's keyboard cannot reach a run and a run cannot take the machine's keyboard; the page's
@@ -967,9 +1098,12 @@ export const SHIPPED_WINDOW_PLACEMENT = 'default';
  *     AppKit gives an off-screen window a 1× backing store: half the resolution and every
  *     sub-pixel quantity quantised differently (`packages/shell/src/audit-window.ts` has the
  *     numbers). It is never occluded, so blurring alone never makes the app look inactive there.
+ *     Not out of sight everywhere, though: with a display to the right of the primary, AppKit
+ *     puts it ON that display (#500; `audit-window.ts` ▸ `auditWindowBounds` has the numbers).
  *   - `onscreen`: visible, parked at the work area's origin. The lane's visible member, useful
  *     as a control; same never-occluded caveat as `offscreen`. Neither caveat blocks a scenario
- *     any more: `harness.hide()` reaches the inactive state at every placement (#109).
+ *     any more: `hideApp` reaches the inactive state at every placement (#109), and with the
+ *     screen locked (#500).
  *
  * The placement is verified rather than assumed: the shell logs `harness-window: placement=…` at
  * window creation, and the boot waits for that line, so a lane that silently did not open fails

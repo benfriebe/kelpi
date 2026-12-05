@@ -87,9 +87,18 @@ bindFormFactorAttribute();
 // unaffected: it writes no attribute and never reaches the guard.
 bindKeyboardViewport();
 
+/*
+ * DEV ONLY: `?chat-lab=<scene>` shows the chat lab's invented transcripts behind every agent pane
+ * of the real phone shell (`phone/chat/lab/shell-lab.ts`), for screenshots on a sandbox while the
+ * daemon's transcript verbs are being built. Vite replaces `import.meta.env.DEV` with `false` in a
+ * production build, which drops this branch, the lab and its fixtures from the bundle.
+ */
+const phoneChatLab =
+    import.meta.env.DEV && new URLSearchParams(location.search).has('chat-lab') ? (await import('./phone/chat/lab/shell-lab')).chatLabForShell(location.search) : undefined;
+
 const container = document.getElementById('root');
 if (container !== null) {
-    createRoot(container).render(<App runtime={runtime} target={target} />);
+    createRoot(container).render(<App runtime={runtime} target={target} phoneChatLab={phoneChatLab} />);
 }
 
 // After the render, and only in a browser that is not the Electron shell: `pwa/register.ts`

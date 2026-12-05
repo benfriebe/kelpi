@@ -4,7 +4,7 @@
  * tests rather than by eye.
  */
 
-import type { FileRef, ImageRef } from './model';
+import type { FileRef, ImageRef } from '@kelpi/core/transcript';
 
 /**
  * A duration the way the chat says it: "25s", "1m 52s", "6m", "12m", "1h 5m".

@@ -12,7 +12,7 @@ import type { ReactElement } from 'react';
 
 import { PhoneGlyph, type PhoneGlyphName } from '../glyphs';
 
-type ChatOnlyGlyph = 'bulb' | 'code' | 'copy' | 'arrow-down';
+type ChatOnlyGlyph = 'bulb' | 'code' | 'copy' | 'arrow-down' | 'share';
 
 export type ChatGlyphName = PhoneGlyphName | ChatOnlyGlyph;
 
@@ -20,7 +20,8 @@ const CHAT_PATHS: Readonly<Record<ChatOnlyGlyph, string>> = {
     bulb: 'M9 18h6M10 21h4M12 3a6 6 0 0 0-4 10.5c.7.7 1 1.5 1 2.5h6c0-1 .3-1.8 1-2.5A6 6 0 0 0 12 3z',
     code: 'M8 8l-4 4 4 4M16 8l4 4-4 4',
     copy: 'M9 9h10v11H9zM5 15V4h10',
-    'arrow-down': 'M12 5v14M5 12l7 7 7-7'
+    'arrow-down': 'M12 5v14M5 12l7 7 7-7',
+    share: 'M12 3v12M8 7l4-4 4 4M5 12v8h14v-8'
 };
 
 function isChatOnly(name: ChatGlyphName): name is ChatOnlyGlyph {

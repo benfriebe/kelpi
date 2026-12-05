@@ -29,7 +29,7 @@
  * state) across updates.
  */
 
-import type { AgentTextItem, ChatItem, FileRef, NoticeItem, PeerItem, PromptItem, ThinkingItem, ToolItem, TurnEndItem } from './model';
+import type { AgentTextItem, ChatItem, FileRef, NoticeItem, PeerItem, PromptItem, ThinkingItem, ToolItem, TurnEndItem } from '@kelpi/core/transcript';
 
 /** §2.3: the live turn shows its last three tool rows. */
 export const BRIEF_TOOL_ROWS = 3;

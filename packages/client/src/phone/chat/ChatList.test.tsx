@@ -1,9 +1,9 @@
 import { act, cleanup, fireEvent, render, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { ChatItem } from '@kelpi/core/transcript';
 
 import { ChatList } from './ChatList';
 import { claudeChatScene, codexChatScene, Conversation, fileCardsScene, longConversation, partsScene, permissionScene, type ChatScene } from './fixtures';
-import type { ChatItem } from './model';
 
 afterEach(cleanup);
 

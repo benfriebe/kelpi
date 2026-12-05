@@ -5,8 +5,9 @@
  * a real screenshot.
  */
 
+import type { ImageRef } from '@kelpi/core/transcript';
+
 import { IMAGE_REFS } from '../fixtures';
-import type { ImageRef } from '../model';
 
 const FONT = 'font-family="-apple-system,system-ui,sans-serif"';
 

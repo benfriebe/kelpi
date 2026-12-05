@@ -13,7 +13,7 @@
  * rows) draws three, and the scene is built so that reads naturally.
  */
 
-import type { AgentTextItem, ChatItem, Diff, FileRef, ImageRef, NoticeItem, OutputPreview, PeerItem, PromptItem, ThinkingItem, ToolItem, TurnEndItem } from './model';
+import type { AgentTextItem, ChatItem, Diff, FileRef, ImageRef, NoticeItem, OutputPreview, PeerItem, PromptItem, ThinkingItem, ToolItem, TurnEndItem } from '@kelpi/core/transcript';
 
 /** 2026-12-08 09:00 UTC: the scenes' morning. */
 export const FIXTURE_EPOCH = Date.UTC(2026, 11, 8, 9, 0, 0);

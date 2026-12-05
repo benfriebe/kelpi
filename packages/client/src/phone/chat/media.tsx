@@ -8,12 +8,12 @@
  * address comes from `ChatActions.imageSource`, so the tile never sees a transcript path or bytes.
  */
 
-import type { ReactElement, ReactNode } from 'react';
+import { useState, type ReactElement, type ReactNode } from 'react';
+import type { FileRef, ImageRef } from '@kelpi/core/transcript';
 
 import { useChatActions } from './actions';
 import { baseName, fileKind, folderOf, imageAlt, imageCaption, thumbBox, type ChatFileKind } from './format';
 import { ChatGlyph, type ChatGlyphName } from './glyphs';
-import type { FileRef, ImageRef } from './model';
 import { chatFont, chatStyle } from './style';
 
 /** §5.2: thumbnails are at most 240 by 240 pt. */
@@ -35,6 +35,9 @@ export function ImageTile(props: ImageTileProps): ReactElement {
     const box = thumbBox(image, props.max ?? THUMB_MAX_PX);
     const src = actions.imageSource(image, 'thumb');
     const alt = imageAlt(image);
+    // The route answers anything wrong with a plain 404 (a ref it cannot find, a revoked
+    // device): the tile says the picture is not there rather than drawing the browser's icon.
+    const [broken, setBroken] = useState<string | null>(null);
     return (
         <span className="inline-flex max-w-full flex-col items-start" data-chat-part="image">
             <button
@@ -46,8 +49,22 @@ export function ImageTile(props: ImageTileProps): ReactElement {
             >
                 {src === null ? (
                     <span role="img" aria-label={alt} className="block h-full w-full" />
+                ) : broken === src ? (
+                    <span role="img" aria-label={`${alt}, not available`} data-broken="true" className="flex h-full w-full items-center justify-center" style={{ color: chatStyle.dim }}>
+                        <ChatGlyph name="image" size={22} weight={1.8} />
+                    </span>
                 ) : (
-                    <img src={src} alt={alt} width={box.width} height={box.height} loading="lazy" decoding="async" draggable={false} className="block h-full w-full object-cover" />
+                    <img
+                        src={src}
+                        alt={alt}
+                        width={box.width}
+                        height={box.height}
+                        loading="lazy"
+                        decoding="async"
+                        draggable={false}
+                        className="block h-full w-full object-cover"
+                        onError={() => setBroken(src)}
+                    />
                 )}
             </button>
             {props.caption === false ? null : (

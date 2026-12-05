@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
+import type { Diff } from '@kelpi/core/transcript';
 
 import { DIFF_OPEN_LINES, diffView, hunkHeader, showAllDiffLabel } from './diff';
 import { createdDiff, diffOf, longDiff } from './fixtures';
-import type { Diff } from './model';
 
 describe('diffView', () => {
     it('numbers each line from its hunk: the old side for a removal, the new side otherwise', () => {

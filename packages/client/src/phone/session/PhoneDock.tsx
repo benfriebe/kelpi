@@ -39,7 +39,7 @@ import type { PaneModel } from '../../grid';
 import type { KelpiRuntime } from '../../state';
 import type { PhoneStatusKind } from '../kit';
 import type { PhonePromptEntry } from '../prompt-capture';
-import { PhoneComposer } from './PhoneComposer';
+import { PhoneComposer, type PhoneComposerSending } from './PhoneComposer';
 import { agentName, composerAgent } from './composer-send';
 import { grantPlace } from './prompt-tray';
 import { PhoneTray } from './PhoneTray';
@@ -95,6 +95,15 @@ export interface PhoneDockProps {
      * tray is back when Done returns to the composer while the prompt still waits.
      */
     readonly raw?: boolean | undefined;
+    /** Phase 2 Chat (§5.4): the composer's sends as they start and settle, for the chat's bubbles. */
+    readonly onSendStart?: ((send: PhoneComposerSending) => void) | undefined;
+    readonly onSendSettled?: ((send: PhoneComposerSending, ok: boolean) => void) | undefined;
+    /**
+     * Phase 2 Chat (§5.4): how far the prompt tray rises above the dock's own top edge, in px, as
+     * it changes (0 when no tray is up). The tray is drawn over the content box, so Chat leaves that
+     * much room at its end and the pending card sits just above the tray.
+     */
+    readonly onTrayCover?: ((px: number) => void) | undefined;
 }
 
 export function PhoneDock(props: PhoneDockProps): ReactElement | null {
@@ -162,10 +171,46 @@ export function PhoneDock(props: PhoneDockProps): ReactElement | null {
 
     // The composer's height while it is on screen, held while the tray covers it (see the header).
     const composerBox = useRef<HTMLDivElement | null>(null);
+    const dockBox = useRef<HTMLDivElement | null>(null);
+    const trayBox = useRef<HTMLDivElement | null>(null);
+    const coverReport = useRef(props.onTrayCover);
+    coverReport.current = props.onTrayCover;
+    const lastCover = useRef(0);
     const heldHeight = useRef<number | null>(null);
     useLayoutEffect(() => {
         if (!showTray && composerBox.current !== null) heldHeight.current = composerBox.current.offsetHeight;
     });
+
+    /*
+     * Phase 2 Chat: how far the tray rises over the content box. Measured after every layout and
+     * whenever the tray's own size changes (its answers wrap, "Sent" replaces the buttons), and
+     * told only when it moves, so Chat's room under its pending card follows the tray exactly.
+     */
+    useLayoutEffect(() => {
+        const measure = (): void => {
+            const tray = trayBox.current;
+            const dock = dockBox.current;
+            const cover = tray === null || dock === null ? 0 : Math.max(0, Math.round(tray.getBoundingClientRect().height - dock.getBoundingClientRect().height));
+            if (cover === lastCover.current) return;
+            lastCover.current = cover;
+            coverReport.current?.(cover);
+        };
+        measure();
+        const Observer = (globalThis as { ResizeObserver?: typeof ResizeObserver }).ResizeObserver;
+        const tray = trayBox.current;
+        if (Observer === undefined || tray === null) return;
+        const observer = new Observer(measure);
+        observer.observe(tray);
+        return () => observer.disconnect();
+    });
+    // Gone with the dock: nothing covers the content any more.
+    useEffect(
+        () => () => {
+            if (lastCover.current !== 0) coverReport.current?.(0);
+            lastCover.current = 0;
+        },
+        []
+    );
 
     // A tray rising over a focused composer takes the focus away: say so, since an element made
     // inert loses focus without a blur.
@@ -205,7 +250,7 @@ export function PhoneDock(props: PhoneDockProps): ReactElement | null {
     const place = grantPlace(pane.workingDirectory, props.home, props.workspaceName ?? null);
 
     return (
-        <div data-testid="phone-dock" {...{ [TOAST_FLOOR_ATTR]: '' }} data-dock={showTray ? 'tray' : 'composer'} data-status-kind={props.status} data-view={props.viewMode} className="relative shrink-0">
+        <div ref={dockBox} data-testid="phone-dock" {...{ [TOAST_FLOOR_ATTR]: '' }} data-dock={showTray ? 'tray' : 'composer'} data-status-kind={props.status} data-view={props.viewMode} className="relative shrink-0">
             <div
                 ref={composerBox}
                 data-testid="phone-dock-composer"
@@ -222,10 +267,12 @@ export function PhoneDock(props: PhoneDockProps): ReactElement | null {
                     onFocusChange={setComposerFocus}
                     accessory={props.softKeyboard ?? true}
                     onKeys={props.onKeys}
+                    onSendStart={props.onSendStart}
+                    onSendSettled={props.onSendSettled}
                 />
             </div>
             {showTray && target !== null && entry !== undefined ? (
-                <div className="absolute right-0 bottom-0 left-0 z-20">
+                <div ref={trayBox} className="absolute right-0 bottom-0 left-0 z-20">
                     {/* Keyed by the wait: an armed grant or a chosen answer never carries to another pane. */}
                     <PhoneTray key={target.key} target={target} entry={entry} asker={asker} place={place} onTell={() => setTell(target.key)} onKeys={props.onKeys} />
                 </div>

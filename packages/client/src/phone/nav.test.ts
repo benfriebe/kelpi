@@ -16,6 +16,7 @@ import {
     navFromPush,
     navInLayout,
     navInSession,
+    navLightboxPane,
     navPicker,
     navScreen,
     navSheet,
@@ -27,10 +28,12 @@ import {
     navTextPane,
     navWithSheet,
     navWithText,
+    navWithLightbox,
     navWithoutLayout,
     navWithoutPicker,
     navWithoutSheet,
     navWithoutText,
+    navWithoutLightbox,
     pickerEntry,
     rootNav,
     sheetEntry,
@@ -234,5 +237,29 @@ describe('the history’s back gesture', () => {
         expect(navTruncated(deep, 2).stack).toEqual([SESSION_ENTRY, LAYOUT_ENTRY]);
         expect(navTruncated(deep, 0)).toEqual(inbox);
         expect(navTruncated(deep, 5)).toBe(deep);
+    });
+});
+
+describe("Chat's image viewer (phase 2)", () => {
+    const PANE = 'origin/p1';
+
+    it('is a level over the session, naming the pane whose chat opened it, and Back closes it alone', () => {
+        const box = navWithLightbox(session, PANE);
+        expect(box.stack).toEqual([SESSION_ENTRY, { kind: 'lightbox', pane: PANE }]);
+        expect(navLightboxPane(box)).toBe(PANE);
+        expect(navScreen(box)).toBe('session');
+        expect(navInSession(box)).toBe(true);
+        expect(navBack(box)).toEqual(session);
+        expect(navWithoutLightbox(box)).toEqual(session);
+        expect(navLightboxPane(session)).toBeNull();
+    });
+
+    it('is not pushed twice, needs a session, and goes with the session', () => {
+        const box = navWithLightbox(session, PANE);
+        expect(navWithLightbox(box, PANE)).toBe(box);
+        expect(navWithLightbox(inbox, PANE)).toBe(inbox);
+        expect(navAtRoot(box)).toEqual(inbox);
+        expect(navWithSession(box)).toEqual(session);
+        expect(navTruncated(box, 1)).toEqual(session);
     });
 });

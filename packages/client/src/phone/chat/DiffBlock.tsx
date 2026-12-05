@@ -10,14 +10,14 @@
  * signs only show.
  */
 
+import type { Diff, FileRef, ToolItem } from '@kelpi/core/transcript';
 import { useState, type CSSProperties, type ReactElement } from 'react';
 
-import { useChatActions } from './actions';
+import { useChatActions, useFullPart } from './actions';
 import { DIFF_OPEN_LINES, diffView, showAllDiffLabel, type DiffRow } from './diff';
 import { baseName, folderOf } from './format';
 import { ChatGlyph } from './glyphs';
 import { Delta } from './media';
-import type { Diff, FileRef, ToolItem } from './model';
 import { CHAT_MONO_STYLE, chatFont, chatStyle } from './style';
 
 export interface DiffBlockProps {
@@ -30,9 +30,11 @@ export interface DiffBlockProps {
 
 export function DiffBlock(props: DiffBlockProps): ReactElement {
     const actions = useChatActions();
-    const { diff } = props;
+    const full = useFullPart(props.item.id, 'diff');
+    // The whole diff once "Show all" has fetched it past the window's 400 lines (§3.6).
+    const diff = full?.state === 'diff' ? full.diff : props.diff;
     const [all, setAll] = useState(false);
-    const view = diffView(diff, all ? null : DIFF_OPEN_LINES);
+    const view = diffView(diff, all || full?.state === 'diff' ? null : DIFF_OPEN_LINES);
     const display = props.file?.display ?? diff.path;
     const name = baseName(display);
     const folder = folderOf(display);
@@ -76,12 +78,13 @@ export function DiffBlock(props: DiffBlockProps): ReactElement {
                     type="button"
                     className="flex h-[44px] w-full items-center justify-center border-t font-medium"
                     style={{ borderColor: chatStyle.blockRule, color: chatStyle.accent, fontSize: chatFont(12.5) }}
+                    disabled={full?.state === 'loading'}
                     onClick={() => {
                         if (!diff.more) setAll(true);
                         else actions.onShowAll(props.item, 'diff');
                     }}
                 >
-                    {showAllDiffLabel(diff)}
+                    {full?.state === 'loading' ? 'Loading…' : full?.state === 'error' ? `Couldn't load the rest. Try again` : showAllDiffLabel(diff)}
                 </button>
             ) : null}
         </div>

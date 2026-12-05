@@ -11,10 +11,12 @@
  * since the agent's run began. ⋯ opens the pane's actions, which is where Find…, Copy last output
  * and Select text live.
  *
- * Device round 3: no view toggle. The prototype's `>_` / `Aa` segmented control sat left of ⋯ and
- * offered Terminal and Text, which on a phone-sized pane looked the same but for the colours; the
- * Text view is now a temporary mode the pane's actions open (`session-view.ts` says why, and how a
- * toggle comes back here for Chat in phase 2).
+ * Device round 3 took the old `>_` / `Aa` toggle away: Terminal and Text looked the same on a
+ * phone-sized pane, and Text is now a temporary mode the pane's actions open. Phase 2 brings a
+ * toggle back for Chat (CHAT-VIEW.md §5.1, `session-view.ts`): for an agent pane whose transcript
+ * the daemon found, a segmented control left of ⋯ switches between the two PLACES, a speech bubble
+ * (Chat) and `>_` (Terminal), 32 pt tall in a 44 pt target. It pushes nothing on the history:
+ * places are not levels of the stack.
  *
  * In the layout grid the same row says so, and its Done takes the person back to one pane.
  */
@@ -22,6 +24,7 @@
 import type { ReactElement } from 'react';
 
 import { tokens } from '../../chrome/tokens';
+import type { PhoneSessionPlace } from './session-view';
 import { ageWords, useWaitClock, waitedFor } from '../attention';
 import { PhoneGlyph, type PhoneGlyphName } from '../glyphs';
 import { IconButton, PHONE_STATUS, StatusDot, statusWords, type PhoneStatusKind } from '../kit';
@@ -42,6 +45,45 @@ export interface PhoneSessionHeaderProps {
     readonly startedAt: number | null;
     readonly menuOpen: boolean;
     readonly onMenu: () => void;
+    /** Chat and Terminal, for a pane that offers both: the place on screen and the switch. */
+    readonly places?: { readonly current: PhoneSessionPlace; readonly onChange: (place: PhoneSessionPlace) => void } | undefined;
+}
+
+const PLACE_GLYPH: Readonly<Record<PhoneSessionPlace, { readonly glyph: PhoneGlyphName; readonly label: string }>> = {
+    chat: { glyph: 'bubble', label: 'Chat' },
+    terminal: { glyph: 'terminal', label: 'Terminal' }
+};
+
+/**
+ * The places toggle (CHAT-VIEW.md §5.1, the prototype's `.seg`): two segments in a 32 pt pill, each
+ * a button with a 44 pt target and `aria-pressed`, named in words for a screen reader.
+ */
+export function PhonePlaceToggle(props: { readonly current: PhoneSessionPlace; readonly onChange: (place: PhoneSessionPlace) => void }): ReactElement {
+    return (
+        <div role="group" aria-label="Show the pane as" data-testid="phone-place-toggle" data-place={props.current} className="flex h-[44px] shrink-0 items-center">
+            <div className="flex h-[32px] items-stretch rounded-[9px] border p-[2px]" style={{ borderColor: phoneStyle.barBorder, background: phoneStyle.sunken }}>
+                {(['chat', 'terminal'] as const).map((place) => {
+                    const on = props.current === place;
+                    return (
+                        <button
+                            key={place}
+                            type="button"
+                            data-testid={`phone-place-${place}`}
+                            aria-pressed={on}
+                            aria-label={PLACE_GLYPH[place].label}
+                            className="relative flex w-[38px] items-center justify-center rounded-[7px] before:absolute before:-inset-y-[8px] before:inset-x-0 before:content-['']"
+                            style={{ background: on ? phoneStyle.selected : 'transparent', color: on ? tokens.textPrimary : tokens.textSecondary }}
+                            onClick={() => {
+                                if (!on) props.onChange(place);
+                            }}
+                        >
+                            <PhoneGlyph name={PLACE_GLYPH[place].glyph} size={place === 'chat' ? 15 : 16} weight={2} />
+                        </button>
+                    );
+                })}
+            </div>
+        </div>
+    );
 }
 
 function StatusLine(props: { readonly kind: PhoneStatusKind; readonly waitingKey: string | null; readonly startedAt: number | null }): ReactElement {
@@ -80,6 +122,7 @@ export function PhoneSessionHeader(props: PhoneSessionHeaderProps): ReactElement
                     </span>
                     <StatusLine kind={props.status} waitingKey={props.waitingKey} startedAt={props.startedAt} />
                 </span>
+                {props.places === undefined ? null : <PhonePlaceToggle current={props.places.current} onChange={props.places.onChange} />}
                 <IconButton testID="phone-more" label="Pane actions" expanded={props.menuOpen} haspopup onClick={props.onMenu}>
                     <PhoneGlyph name="ellipsis" size={22} />
                 </IconButton>

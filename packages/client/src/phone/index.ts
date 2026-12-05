@@ -104,6 +104,8 @@ export { ORIGIN_HOST_KEY, type PhoneHostKind, type PhoneHostModel, type PhoneWor
 
 export {
     PhoneShell,
+    type PhoneChatLab,
+    type PhoneChatTransportFactory,
     type PhoneGridProps,
     type PhoneOpenPaneOptions,
     type PhoneShellActions,
@@ -134,7 +136,18 @@ export { PhoneWorkspaces, type PhoneWorkspacesProps } from './workspaces/PhoneWo
 export { PhoneSettings, type PhoneSettingsProps } from './settings/PhoneSettings';
 export { PhoneDock, type PhoneDockProps } from './session/PhoneDock';
 export { PhoneSessionAltView, type PhoneSessionAltViewProps } from './session/PhoneSessionAltView';
-export { sessionOffersText, sessionViewModes, type PhoneSessionViewMode } from './session/session-view';
+export {
+    AGENT_VIEW_KEY,
+    chatAgentOf,
+    sessionOffersText,
+    sessionPlaces,
+    sessionViewModes,
+    type PhoneSessionPlace,
+    type PhoneSessionViewMode
+} from './session/session-view';
+export { PhoneChatView, type PhoneChatViewProps } from './chat/PhoneChatView';
+export { chatTransportFor, createWsChatTransport } from './chat/ws-transport';
+export type { ChatTransport } from './chat/transport';
 export { PhoneSwitcherSheet, type PhoneSwitcherSheetProps } from './switcher/PhoneSwitcherSheet';
 export { PhoneBottomBar, type PhoneBottomBarProps } from './PhoneBottomBar';
 

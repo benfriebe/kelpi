@@ -63,6 +63,13 @@ import {
     WS_WINDOW_TABS_MESSAGE,
     WS_SETTINGS_CHANGED_MESSAGE,
     WS_SETTINGS_COMMANDS,
+    TRANSCRIPT_RESET_MESSAGE,
+    TRANSCRIPT_WIRE_LIMITS,
+    decodeTranscriptFollowRequest,
+    decodeTranscriptItemRequest,
+    decodeTranscriptUnfollowRequest,
+    decodeTranscriptWindowRequest,
+    isTranscriptCommand,
     decodeCsvEditOps,
     decodeCsvFindQuery,
     decodeCsvFindStep,
@@ -76,6 +83,7 @@ import {
     parseWorkspaceColor,
     type CsvCommand,
     type CsvPaneState,
+    type TranscriptCommand,
     type JsonObject,
     type WsClientInfo,
     type WsClientKind,
@@ -92,6 +100,7 @@ import { formatIconString, iconRefusal, newUUID, parseIconString } from '@kelpi/
 import { ratioAtPath } from '@kelpi/core/layout';
 
 import type { ContentMode, ContentPaneState, ContentSubscription } from '../content/index.js';
+import type { TranscriptChannel, TranscriptFollowHandle } from '../transcripts/service.js';
 import type { CsvChannel, CsvSubscription } from '../content/csv/channel.js';
 import { renderReleaseNotes } from '../content/markdown.js';
 import { dualFireMessage } from '../control/server.js';
@@ -229,6 +238,11 @@ export interface SyncHubOptions {
     readonly content?: ContentChannel | undefined;
     /** #324 csv panes (`csv-*` verbs, docs/csv-pane.md); absent = they answer "not available". */
     readonly csv?: CsvChannel | undefined;
+    /**
+     * Phone Chat (`transcript-*` verbs, CHAT-VIEW.md §3.2, socket-handlers.md §15): an agent
+     * pane's transcript as chat items. Absent = they answer "transcripts are not available".
+     */
+    readonly transcripts?: TranscriptChannel | undefined;
     /**
      * M6 web panes. This is where the Electron shell claims the host role and where its RPC
      * replies + console/page events arrive, so it MUST be the same service instance the
@@ -1864,6 +1878,9 @@ export function createSyncHub(options: SyncHubOptions): SyncHub {
         /** #324: paneID → this connection's csv subscription, with the same epoch guard. */
         private readonly csvSubs = new Map<string, CsvSubscription>();
         private readonly csvEpoch = new Map<string, number>();
+        /** Phone Chat: `<paneID>\0<thread>` → this connection's transcript follow, same epoch guard. */
+        private readonly transcriptSubs = new Map<string, TranscriptFollowHandle>();
+        private readonly transcriptEpoch = new Map<string, number>();
         /** Set while THIS connection holds the web-pane host role (M6). */
         private hostRegistration: HostRegistration | null = null;
         /** paneID → unsubscribe for this connection's console streams. */
@@ -2172,6 +2189,17 @@ export function createSyncHub(options: SyncHubOptions): SyncHub {
             }
             this.csvSubs.clear();
             this.csvEpoch.clear();
+            // …and no transcript is read for a connection that is gone (a revoked device's cut
+            // lands here too, so its follows end with it).
+            for (const handle of this.transcriptSubs.values()) {
+                try {
+                    handle.close();
+                } catch (error) {
+                    report(error, 'transcript-unfollow');
+                }
+            }
+            this.transcriptSubs.clear();
+            this.transcriptEpoch.clear();
             // A dropped host must free the slot (a later shell can then take over), a dropped
             // VIEWER must give back the browser views it had placed, and every console follower
             // must stop writing into a socket that is gone.
@@ -2712,6 +2740,8 @@ export function createSyncHub(options: SyncHubOptions): SyncHub {
             const plugins = options.plugins;
             const name = isRecord(payload) ? text(payload['command']) : undefined;
             if (id === undefined || name === undefined || !plugins?.hasOperationHooks?.(name) || !plugins.interceptOperation) { this.commandNow(message); return; }
+            // The `transcript-*` verbs are deliberately absent: an operation hook sees a verb's
+            // reply, and a transcript holds command output and secrets (CHAT-VIEW.md §4 rule 2).
             const supported = isContentCommand(name) || isCsvCommand(name) || isWebCommand(name) || isAgentCommand(name) || isRemoteCommand(name) || isWsSettingsCommand(name) || isWsOnlyCommand(name) || isRepoCommand(name) || isGraftUiCommand(name) || isTerminalSearchCommand(name) || isPaneLifecycleCommand(name) || isDesktopCommand(name) || name === GUI_DELETE_WORKSPACE_COMMAND || name === WORKSPACE_CREATE_CANCEL_COMMAND || decodeWireObject(payload).ok;
             if (!supported) { this.commandNow(message); return; }
             if (this.pendingHookCommands.has(id)) { this.send({ type: 'command-reply', id, reply: failure('command id is already in use') }); return; }
@@ -2764,6 +2794,10 @@ export function createSyncHub(options: SyncHubOptions): SyncHub {
                             ...(this.focusedPaneID ? { paneID: this.focusedPaneID } : {})
                         });
                     } catch (error) { handle.send({ ok: false, error: toError(error).message }); handle.close(); }
+                    return;
+                }
+                if (name !== undefined && isTranscriptCommand(name)) {
+                    this.transcriptCommand(id, name, payload);
                     return;
                 }
                 if (name !== undefined && isContentCommand(name)) {
@@ -3243,6 +3277,113 @@ export function createSyncHub(options: SyncHubOptions): SyncHub {
                   }
                 : failure(result.error ?? 'restart failed');
             this.send({ type: 'command-reply', id, reply });
+        }
+
+        // ── transcripts (phone Chat) ────────────────────────────────────────────────
+
+        /** Release this pane and thread's follow (if any) and return the new epoch. */
+        private dropTranscriptSub(key: string): number {
+            const handle = this.transcriptSubs.get(key);
+            this.transcriptSubs.delete(key);
+            try {
+                handle?.close();
+            } catch (error) {
+                report(error, 'transcript-unfollow');
+            }
+            const epoch = (this.transcriptEpoch.get(key) ?? 0) + 1;
+            this.transcriptEpoch.set(key, epoch);
+            return epoch;
+        }
+
+        /**
+         * The Chat verbs (CHAT-VIEW.md §3.2, socket-handlers.md §15). Asynchronous like the content
+         * verbs, answering through `command-reply`; `transcript-appended` and `transcript-reset`
+         * go only to this connection, and only while it follows that pane and thread.
+         *
+         * Refused to a plugin's session (§4 rule 2): a plugin view's commands run on an internal
+         * session with a lease, and a transcript holds command output and secrets. Everything else
+         * that reaches here authenticated with the owner's token or a live device's; the asset
+         * credential never opens a WebSocket.
+         */
+        private transcriptCommand(id: string, command: TranscriptCommand, payload: Record<string, unknown>): void {
+            const reply = (answer: JsonObject): void => this.send({ type: 'command-reply', id, reply: answer });
+            const channel = options.transcripts;
+            if (channel === undefined) {
+                reply({ ok: false, error: 'transcripts are not available', code: 'failed' });
+                return;
+            }
+            if (this.commandSource === 'plugin') {
+                reply({ ok: false, error: 'transcripts are not available to plugins', code: 'not-allowed' });
+                return;
+            }
+            const failed = (error: unknown): void => reply({ ok: false, error: toError(error).message, code: 'failed' });
+            switch (command) {
+                case 'transcript-window': {
+                    const decoded = decodeTranscriptWindowRequest(payload);
+                    if (!decoded.ok) {
+                        reply({ ok: false, error: decoded.error, code: 'bad-request' });
+                        return;
+                    }
+                    channel.window(decoded.value).then(reply, failed);
+                    return;
+                }
+                case 'transcript-item': {
+                    const decoded = decodeTranscriptItemRequest(payload);
+                    if (!decoded.ok) {
+                        reply({ ok: false, error: decoded.error, code: 'bad-request' });
+                        return;
+                    }
+                    channel.item(decoded.value).then(reply, failed);
+                    return;
+                }
+                case 'transcript-unfollow': {
+                    const decoded = decodeTranscriptUnfollowRequest(payload);
+                    if (!decoded.ok) {
+                        reply({ ok: false, error: decoded.error, code: 'bad-request' });
+                        return;
+                    }
+                    this.dropTranscriptSub(`${decoded.value.paneID}\0${decoded.value.thread}`);
+                    reply({ ok: true, pane_id: decoded.value.paneID, thread: decoded.value.thread });
+                    return;
+                }
+                case 'transcript-follow': {
+                    const decoded = decodeTranscriptFollowRequest(payload);
+                    if (!decoded.ok) {
+                        reply({ ok: false, error: decoded.error, code: 'bad-request' });
+                        return;
+                    }
+                    const key = `${decoded.value.paneID}\0${decoded.value.thread}`;
+                    // Following again replaces the old follow, so one pane never streams twice.
+                    const epoch = this.dropTranscriptSub(key);
+                    if (this.transcriptSubs.size >= TRANSCRIPT_WIRE_LIMITS.followsPerConnection) {
+                        reply({ ok: false, error: `a connection follows at most ${TRANSCRIPT_WIRE_LIMITS.followsPerConnection} transcripts`, code: 'too-many' });
+                        return;
+                    }
+                    const current = (): boolean => !this.disposed && this.transcriptEpoch.get(key) === epoch;
+                    channel
+                        .follow(decoded.value, {
+                            reply: (answer) => {
+                                // Superseded or closed while it started: say so; the handle goes below.
+                                if (answer['ok'] === true && !current()) reply({ ok: false, error: 'the follow was cancelled', code: 'failed' });
+                                else reply(answer);
+                            },
+                            event: (message) => {
+                                if (!current()) return;
+                                this.send(message);
+                                if (message['type'] === TRANSCRIPT_RESET_MESSAGE) this.transcriptSubs.delete(key);
+                            }
+                        })
+                        .then((handle) => {
+                            if (handle === null) return;
+                            if (!current()) {
+                                handle.close();
+                                return;
+                            }
+                            this.transcriptSubs.set(key, handle);
+                        }, failed);
+                    return;
+                }
+            }
         }
 
         // ── content panes (M5) ──────────────────────────────────────────────────────

@@ -2290,6 +2290,188 @@ Fire-and-forget (no reply ever): agent lifecycle events, `pane-move` (directiona
 
 ---
 
+## 15. Transcript verbs (WebSocket only, phone Chat)
+
+The phone's Chat view reads an agent pane's own transcript (Claude Code's session file,
+Codex's rollout) as normalised chat items (`docs/chat-transcripts.md`). Four verbs and two
+events carry it, on the client WebSocket only, like the `content-*` and `csv-*` verbs: the
+control socket's vocabulary (wire-protocol.md) is unchanged, the CLI needs nothing new, and
+they are matched before the wire decode, so `kelpi` could not send them if it tried.
+Implementation: `packages/daemon/src/transcripts/service.ts` (`follower.ts`, `threads.ts`,
+`item-index.ts`) behind `ws/sync.ts` `transcriptCommand`; the shapes, decoders, error codes and
+limits are `packages/protocol/src/transcript.ts`.
+
+They answer through `command-reply` like every WS command:
+
+```json
+{"type":"command","id":"c1","payload":{"command":"transcript-window","pane_id":"1B4E…"}}
+{"type":"command-reply","id":"c1","reply":{"ok":true,"pane_id":"1B4E…","thread":"main","agent":"claude","title":"Label the paddocks","items":[…],"older":"16777220:9182:1733400000000@1048576","newer":"16777220:9182:1733400000000@2104877","pending":null}}
+```
+
+### 15.1 Who may call them
+
+- **A session that authenticated with the owner's token or a live paired device's.** The asset
+  credential (`sha256(token)`, which travels in image URLs) is not a WebSocket token: a hello
+  that presents it is `rejected` `unauthorized` like any wrong token, so transcript text is
+  never reachable with it.
+- **Never a plugin's session.** A plugin view's commands run on an internal session with a
+  lease; there every verb answers `{ok: false, error: "transcripts are not available to
+  plugins", code: "not-allowed"}`. The verbs are also left out of the plugin operation hooks
+  (`supported` in `ws/sync.ts`), because a hook sees a verb's reply.
+- **A revoked device stops at once.** `revalidateSessions` cuts the session (`rejected`
+  `revoked`), and closing a session closes every follow it held.
+- A daemon composed without the service answers `{ok: false, error: "transcripts are not
+  available", code: "failed"}`; a daemon older than the verbs answers `unknown command`, which a
+  phone reads as "Terminal only".
+
+### 15.2 Shared fields and refusals
+
+Every verb names `pane_id` and optionally `thread`. Neither is ever a path:
+
+- `pane_id`: a pane id. Missing, empty, over 128 characters or containing `/`, `\` or NUL is
+  `bad-request` (`"<verb> requires pane_id"`, `"<verb>: pane_id is not a pane id"`).
+- `thread`: `"main"` (the default) or a subagent's id, `^[A-Za-z0-9_-]{1,64}$`; anything else
+  is `bad-request` (`"<verb>: thread must be 'main' or a subagent id"`). The daemon finds a
+  thread's file beside the main transcript (`transcripts/threads.ts`): Claude Code's
+  `<session>/subagents/agent-<id>.jsonl`, checked like a hook's path (inside that folder after
+  symlinks, named for the thread, a regular file opened without following a link, its first
+  record that agent's); a Codex rollout found by its id under the profile's `sessions` folder
+  whose `session_meta` names this pane's session as its root or parent.
+
+The file is always the pane's `agentTranscriptPath`, re-checked by the locator on every call
+(agent-lifecycle.md §1.5) and then opened with `O_NOFOLLOW | O_NONBLOCK` and compared by device
+and inode to what was checked. A pane that is gone, is not running an agent or has no transcript
+(yet) answers `no-transcript`: `"pane not found: <id>"`, `"pane '<id>' is not running an
+agent"`, `"pane '<id>' has no transcript yet"`, `"pane '<id>' has no subagent '<thread>'"`, or
+`"the transcript of pane '<id>' changed while it was opened; try again"`.
+
+Every refusal is `{ok: false, error: <sentence>, code: <code>}`, the codes being
+`TRANSCRIPT_ERROR_CODES`: `bad-request`, `not-allowed`, `no-transcript`, `bad-cursor`,
+`replaced`, `stale`, `unknown-item`, `no-detail`, `too-many`, `failed`. A client acts on the
+code and may show the sentence.
+
+**Cursors** (`before`, `after`, `older`, `newer`) are opaque strings the daemon wrote, at most
+128 characters: `<dev>:<inode>:<birth ms>@<byte offset>`. One that does not parse or is not at
+a line start is `bad-cursor` (`"before is not a cursor of this transcript"`, `"after is not a
+cursor of this transcript"`); one that names another file, or an offset the file no longer has,
+is `replaced` (`"the cursor names another transcript file; take a fresh window"`).
+
+### 15.3 `transcript-window`
+
+Inputs: `pane_id`, `thread?`, `before?` (a window's `older`), `limit?` (turns, a whole number of
+1 or more, default 2, clamped to 20; `"transcript-window: limit must be a whole number of
+turns, 1 or more"` otherwise).
+
+Reply: `{ok, pane_id, thread, agent, title, items, older, newer, pending}`. `items` are the
+newest `limit` turns (or those before `before`), newest last, at most 200 items and at most
+16 MB of file scanned; `older` pages back (null at the file's start); `newer` is where a follow
+starts. `title` is the session's title (Claude's `ai-title`), else null. `pending` is the tool
+item the file shows as the agent's newest unanswered call, at the live edge only; a call is
+written before its permission prompt, so the client shows it as awaiting permission only while
+the pane's `status` is `waitingForInput`. The daemon does not rewrite the item's `status`.
+
+### 15.4 `transcript-follow` and `transcript-unfollow`
+
+`transcript-follow` inputs: `pane_id`, `thread?`, `after` (required: a window's `newer`, or the
+last event's; `"transcript-follow requires after (a window's newer)"`).
+
+Reply: `{ok, pane_id, thread, items, removed, newer, pending}`: every item new or changed since
+`after` (an item whose id the client holds replaces it), the ids removed since (a queued message
+withdrawn or taken), and the cursor the events continue from. Only after this reply does the
+connection receive the events below for that pane and thread, each read exactly once. Refusals
+beyond §15.2: `stale` (`"the cursor is too far behind to catch up from; take a fresh window"`)
+when more than 16 MB of transcript lies between `after` and what the daemon's reader holds;
+`too-many` (`"a connection follows at most 32 transcripts"`); `failed` (`"the follow was
+cancelled"`) when the same connection followed the same pane again, or closed, while this one
+was starting. Following a pane and thread the connection already follows replaces that follow.
+
+`transcript-unfollow` inputs: `pane_id`, `thread?`. Reply: `{ok, pane_id, thread}`, always; the
+events stop. Closing the connection unfollows everything it followed.
+
+Events, to the following connection only:
+
+```json
+{"type":"transcript-appended","paneID":"1B4E…","thread":"main","items":[…],"removed":[],"newer":"16777220:9182:1733400000000@2106001","pending":"toolu_01…"}
+{"type":"transcript-reset","paneID":"1B4E…","thread":"main","reason":"new-session"}
+```
+
+- `transcript-appended`: new and updated items in list order, removed ids, the next cursor, and
+  `pending` as in a window. A read that found nothing sends nothing.
+- `transcript-reset`: the follow is over; take a fresh window. `reason` is `new-session` (the
+  hooks named another file for the pane: a `/clear`, a resume; for a subagent thread, the pane's
+  session changed), `replaced` (the file at the path changed identity, shrank, or became a
+  symlink) or `gone` (deleted, the pane closed, or the pane's agent ended and did not come back
+  within 30 s).
+
+**One reader per transcript.** The daemon keeps one follower per pane and thread, shared by
+every connection following it, from the first follow to the last unfollow: a file watch
+coalesced over 150 ms, a 2 s poll as well, and per read one open, one `fstat` and one read of the
+bytes appended. A line still being written waits for the next read.
+
+### 15.5 `transcript-item`
+
+Inputs: `pane_id`, `thread?`, `item_id` (at most 256 characters), `part`: `output` (a tool's
+whole output), `input` (its whole input: a shell command, a call's arguments), `diff` (an edit's
+whole diff) or `text` (an agent reply, thinking or notice cut in the window). Anything else is
+`bad-request` (`"transcript-item: part must be one of output, diff, input, text"`).
+
+Reply: `{ok, pane_id, thread, item_id, part, text, truncated}` for `output`, `input` and `text`,
+the text at most 256 KB (`truncated: true` when cut) with terminal colour codes removed from
+command output; or `{ok, pane_id, thread, item_id, part: "diff", diff}`, a `Diff` of at most
+5,000 lines (`more: true` when cut). An Edit's `originalFile` (the whole file before the change)
+is never read into a reply. Refusals beyond §15.2: `unknown-item` (`"no item '<id>' in this
+transcript"`) and `no-detail` (`"item '<id>' has no <part>"`).
+
+The daemon remembers where every item it sent came from (the lines that built it, per file
+identity), so an item is answered by reading those lines again; one it has forgotten (after a
+restart) is looked for by paging back from the end within 16 MB.
+
+### 15.6 The image route
+
+`GET` or `HEAD` `/transcript-assets/c/<credential>/<pane_id>/<thread>/<ref>?size=thumb|full`
+(`transcriptAssetPath` builds it). `credential` is the asset credential the image pane uses
+(`sha256(token)`, base64url, `client/src/content/asset-credential.ts`), checked on every request
+against the owner's and the live paired devices' (`createAssetCredentialGate`). `ref` is an
+`ImageRef.ref`. `size` defaults to `full`; `thumb` is a JPEG at most 640 px on its long edge,
+made once with `sips` and cached under the data dir (200 MB, least recently used out), or the
+original where none can be made or it is no larger already.
+
+The ref must name a line start inside the pane's current transcript (or the thread's), the line
+at most 8 MB, and a block path of the ref grammar ending on an image block whose bytes are a PNG,
+JPEG, GIF or WebP by their magic number, at most 20 MB decoded. A picture a record names only by
+a path (a Codex `local_images` entry) is not served. Everything wrong is the same `404 not
+found`. A picture is answered with its own `content-type`, `Cache-Control: private,
+max-age=31536000, immutable`, an ETag of the bytes' sha256 (`"<hash>-thumb"` for a thumbnail;
+`If-None-Match` answers 304), `nosniff`, and the pane assets' sandbox CSP.
+
+### 15.7 `paste-image`'s two fields (phone attachments)
+
+`paste-image` (`ws/desktop.ts`, TERM-043: a pasted image becomes a file in
+`os.tmpdir()/kelpi-clipboard-images/` and its shell-escaped path is typed bare into the pane)
+takes two additive fields:
+
+- `mime`: `image/png` (the default) or `image/jpeg`. The bytes must be that type by their magic
+  number (`"paste-image data is not a PNG"`, `"paste-image data is not a JPEG"`); anything else
+  is `"paste-image supports image/png and image/jpeg, not '<mime>'"`. A JPEG is named `.jpg`.
+- `type`: `false` writes the file and answers `{ok, pane_id, path, bytes}` without typing
+  anything, so the composer decides when the path goes in; the file is named
+  `phone-<uuid>.<ext>`. Omitted or `true` types the path as before (`clipboard-<uuid>.<ext>`). A
+  value that is not a boolean is `"paste-image: type must be true or false"`.
+
+Either way the name is minted by the daemon, the file is written new (`wx`, mode 0600) in the
+daemon's temp folder, never in the workspace, and an image over 24 MB is refused before it is
+decoded.
+
+| Command | Success payload keys (beyond `ok:true`) |
+|---|---|
+| transcript-window | `pane_id`, `thread`, `agent`, `title`, `items`, `older`, `newer`, `pending` |
+| transcript-follow | `pane_id`, `thread`, `items`, `removed`, `newer`, `pending` |
+| transcript-unfollow | `pane_id`, `thread` |
+| transcript-item | `pane_id`, `thread`, `item_id`, `part`, and `text` + `truncated` or `diff` |
+| paste-image | `pane_id`, `path`, `bytes` |
+
+---
+
 ## Compatibility rationale
 
 These items record quirks that Kelpi preserves on purpose so the pre-port `kelpi` CLI, the

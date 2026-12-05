@@ -270,6 +270,11 @@ interface InlineOptions {
     readonly suppressAutolink: boolean;
     /** #286 release notes: no raw HTML, no images, only http(s)/mailto links (`renderReleaseNotes`). */
     readonly safe?: boolean | undefined;
+    /**
+     * Phone Chat (`renderChatMarkdown`): in safe mode, an image becomes a link to its address
+     * (http(s) only) labelled with its alt text, rather than the alt text alone.
+     */
+    readonly imageLinks?: boolean | undefined;
 }
 
 /**
@@ -332,8 +337,17 @@ function renderInline(tokens: readonly Token[] | null, options: InlineOptions): 
                 break;
             case 'image': {
                 if (options.safe === true) {
-                    // No remote image loads from a release note: the alt text stands in.
-                    out += renderInline(token.children, { suppressAutolink: true, safe: true });
+                    // No remote image loads from a release note: the alt text stands in. The
+                    // chat's flavour keeps the address as a link (never an `<img>`), so the
+                    // picture is one tap away and still never fetched (CHAT-VIEW.md §5.2).
+                    const alt = renderInline(token.children, { suppressAutolink: true, safe: true });
+                    const src = attr(token, 'src') ?? '';
+                    const inLink = linkDepth > 0 && droppedLinks[droppedLinks.length - 1] !== linkDepth;
+                    if (options.imageLinks === true && !inLink && SAFE_LINK.test(src)) {
+                        out += `<a href="${escapeHtml(src)}">${alt === '' ? escapeHtml(src) : alt}</a>`;
+                    } else {
+                        out += alt;
+                    }
                     break;
                 }
                 const alt = renderInline(token.children, { suppressAutolink: true });
@@ -427,14 +441,26 @@ export function renderReleaseNotes(source: string): string {
     return renderTokens(releaseNotesParser.parse(source, {}), true);
 }
 
-/** The block walker behind `renderMarkdownBody` and `renderReleaseNotes`. */
-function renderTokens(tokens: readonly Token[], safe: boolean): string {
+/**
+ * Phone Chat (CHAT-VIEW.md §5.2, §4 rule 7): an agent's reply as HTML a phone can rebuild in the
+ * app's own page. The release notes' rules exactly (raw HTML escaped, http(s) links only, no copy
+ * button the page has no script for), except that an image becomes a LINK to its address rather
+ * than its alt text alone: a markdown image is never fetched, but it stays one tap away. The
+ * phone does not trust this either and rebuilds it from an allowlist
+ * (`client/src/phone/chat/markdown.tsx`), so these are two independent defences.
+ */
+export function renderChatMarkdown(source: string): string {
+    return renderTokens(releaseNotesParser.parse(source, {}), true, true);
+}
+
+/** The block walker behind `renderMarkdownBody`, `renderReleaseNotes` and `renderChatMarkdown`. */
+function renderTokens(tokens: readonly Token[], safe: boolean, imageLinks = false): string {
     let out = '';
     for (let index = 0; index < tokens.length; index += 1) {
         const token = tokens[index] as Token;
         switch (token.type) {
             case 'inline':
-                out += renderInline(token.children, { suppressAutolink: false, safe });
+                out += renderInline(token.children, { suppressAutolink: false, safe, imageLinks });
                 break;
             case 'heading_open':
                 out += `<${token.tag}>`;

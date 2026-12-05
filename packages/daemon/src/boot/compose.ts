@@ -26,7 +26,7 @@ import { pluginObject, type JsonValue } from '@kelpi/protocol';
  *   - shutdown: flush the debounced save, then kill PTYs (bounded), then close listeners.
  */
 
-import { homedir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 
 import { newUUID } from '@kelpi/core/codec';
@@ -88,7 +88,8 @@ import {
 import { createGhRunner, createPullRequestGit, createPullRequestPoller } from '../github/index.js';
 import { createAppHandlers, listedWorkspaceIDs, type WorktreeCreator } from '../handlers/app/index.js';
 import { createAgentTurns } from '../handlers/app/agent-turns.js';
-import { createTranscriptLocator } from '../transcripts/index.js';
+import { createThumbnailCache, createTranscriptAssetsRoute, createTranscriptLocator, createTranscriptService } from '../transcripts/index.js';
+import { renderChatMarkdown } from '../content/markdown.js';
 import {
     buildScanContext,
     createContainerStats,
@@ -1296,6 +1297,27 @@ export function createDaemon(options: DaemonOptions = {}): Daemon {
         log: (message) => log(message)
     });
 
+    /*
+     * Phone Chat T4 (CHAT-VIEW.md §3.2 to §3.6): the `transcript-*` WS verbs and the image lookup
+     * behind `/transcript-assets/`. Every read takes its file from the locator above, never from a
+     * client; one shared follower per followed transcript, gone when its last follower is. The
+     * agent's prose is rendered with raw HTML escaped and images as links (`renderChatMarkdown`).
+     */
+    const transcriptReader = createTranscriptService({
+        store,
+        locator: transcripts,
+        home,
+        env,
+        profiles: readProfiles,
+        renderMarkdown: renderChatMarkdown,
+        log: (message) => log(message)
+    });
+    /** Their thumbnails, under the data dir beside the database, capped at 200 MB. */
+    const transcriptThumbnails = createThumbnailCache({
+        directory: join(dbPath === ':memory:' ? tmpdir() : dirname(dbPath), 'transcript-thumbs'),
+        log: (message) => log(message)
+    });
+
     const unsubscribe = store.subscribe((events) => {
         persist();
         if (events.some((event) => event.kind === 'pane-removed' || event.kind === 'workspace-removed')) {
@@ -2497,6 +2519,7 @@ export function createDaemon(options: DaemonOptions = {}): Daemon {
         settleRestore({ spawned: [], resumed: [], skipped: [], settled: false });
         unsubscribe();
         transcripts.dispose();
+        transcriptReader.dispose();
         offOldHosts();
         offData();
         offExit();
@@ -2815,6 +2838,8 @@ export function createDaemon(options: DaemonOptions = {}): Daemon {
                 plugins,
                 content,
                 csv,
+                // Phone Chat: the `transcript-*` verbs (`transcripts/service.ts`).
+                transcripts: transcriptReader,
                 webPanes,
                 settings,
                 // §SET-021: `welcome.transport` — Settings ▸ Network shows what the listener
@@ -2881,6 +2906,14 @@ export function createDaemon(options: DaemonOptions = {}): Daemon {
                     (paneID, relativePath) => content.assetPath(paneID, relativePath),
                     { validateCredential: createAssetCredentialGate(resolveDevicesPath(env), token) }
                 )(app);
+                    // Phone Chat: a transcript's pictures, by pane and ref, behind the same asset
+                    // credential (`transcripts/assets.ts`). Pictures only: text needs the WS.
+                    createTranscriptAssetsRoute({
+                        images: transcriptReader,
+                        validateCredential: createAssetCredentialGate(resolveDevicesPath(env), token),
+                        thumbnails: transcriptThumbnails,
+                        ...(onError !== undefined ? { onError } : {})
+                    })(app);
                 },
                 // Remember what each pane is actually rendered at, so the next spawn of it
                 // (a restart, the next daemon boot) starts there (`pty/geometry.ts`) — and, for

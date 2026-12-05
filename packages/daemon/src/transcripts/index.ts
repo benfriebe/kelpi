@@ -5,6 +5,12 @@
  *   validate.ts  the rules a path meets before it is kept or read
  *   lookup.ts    finding a session's file by its id, cheaply, when no hook said
  *   locator.ts   the owner of `Pane.agentTranscriptPath`: hooks in, lookups, re-checks
+ *   threads.ts   a subagent's transcript, by thread id, beside the main one
+ *   service.ts   the WS `transcript-*` verbs and the image lookup (phone Chat T4)
+ *   follower.ts  one shared reader per followed transcript: watch, poll, catch-up
+ *   item-index.ts  where each item sent came from, for `transcript-item`
+ *   assets.ts    `GET /transcript-assets/…`, the pictures, behind the asset credential
+ *   thumbs.ts    their thumbnails, made with `sips` and cached
  *
  * The transcript readers (the WS `transcript-*` verbs) take the file from
  * `TranscriptLocator.resolve`, never from a client.
@@ -39,3 +45,20 @@ export {
     MAX_TRANSCRIPT_PATH_LENGTH
 } from './validate.js';
 export type { TranscriptCheck, TranscriptCheckInput, TranscriptRefusal } from './validate.js';
+export { createTranscriptAssetsRoute } from './assets.js';
+export type { TranscriptAssetsOptions } from './assets.js';
+export { DEFAULT_FOLLOW_TIMING } from './follower.js';
+export type { FollowTiming, WatchFile } from './follower.js';
+export { ItemIndex } from './item-index.js';
+export { createTranscriptService, transcriptFailure } from './service.js';
+export type {
+    TranscriptChannel,
+    TranscriptFollowHandle,
+    TranscriptFollowSink,
+    TranscriptImage,
+    TranscriptService,
+    TranscriptServiceOptions
+} from './service.js';
+export { resolveThread } from './threads.js';
+export { createThumbnailCache, DEFAULT_THUMBNAIL_CACHE_BYTES } from './thumbs.js';
+export type { ThumbnailCache, ThumbnailCacheOptions } from './thumbs.js';

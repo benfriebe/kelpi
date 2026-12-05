@@ -1160,6 +1160,51 @@ describe('paste-image (TERM-043)', () => {
         expect(reply['ok']).toBe(false);
         expect(String(reply['error'])).toContain('limit');
     });
+
+    // Phone Chat (CHAT-VIEW.md §3.5, C9): a photo from the phone's composer.
+    const JPEG = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01, 0xff, 0xd9]).toString('base64');
+
+    it('takes a JPEG too, named .jpg, beside the other clipboard images', async () => {
+        const f = fixture();
+        const reply = await f.channel.run('paste-image', { pane_id: P0, data: JPEG, mime: 'image/jpeg' });
+        expect(reply['ok']).toBe(true);
+        const written = String(reply['path']);
+        expect(path.dirname(written)).toBe(path.join(os.tmpdir(), CLIPBOARD_IMAGE_DIR));
+        expect(path.basename(written)).toMatch(/^clipboard-[0-9a-f-]+\.jpg$/);
+        expect(fs.readFileSync(written).equals(Buffer.from(JPEG, 'base64'))).toBe(true);
+        expect(f.h.input.texts.at(-1)?.text).toBe(shellEscapePath(written));
+        fs.rmSync(written, { force: true });
+    });
+
+    it('with type: false writes the file and answers its path without typing anything', async () => {
+        const f = fixture();
+        const typedBefore = f.h.input.texts.length;
+        for (const [data, mime, extension] of [
+            [JPEG, 'image/jpeg', 'jpg'],
+            [PNG, 'image/png', 'png']
+        ] as const) {
+            const reply = await f.channel.run('paste-image', { pane_id: P0, data, mime, type: false });
+            expect(reply).toEqual({ ok: true, pane_id: P0, path: expect.any(String), bytes: Buffer.from(data, 'base64').byteLength });
+            const written = String(reply['path']);
+            expect(path.dirname(written)).toBe(path.join(os.tmpdir(), CLIPBOARD_IMAGE_DIR));
+            expect(path.basename(written)).toMatch(new RegExp(`^phone-[0-9a-f-]+\\.${extension}$`));
+            expect(fs.existsSync(written)).toBe(true);
+            fs.rmSync(written, { force: true });
+        }
+        expect(f.h.input.texts).toHaveLength(typedBefore);
+    });
+
+    it('refuses bytes that are not the type named, and a type that is not a boolean', async () => {
+        const f = fixture();
+        const asJpeg = await f.channel.run('paste-image', { pane_id: P0, data: PNG, mime: 'image/jpeg' });
+        expect(asJpeg).toMatchObject({ ok: false });
+        expect(String(asJpeg['error'])).toContain('not a JPEG');
+        const asPng = await f.channel.run('paste-image', { pane_id: P0, data: JPEG });
+        expect(String(asPng['error'])).toContain('not a PNG');
+        const text = await f.channel.run('paste-image', { pane_id: P0, data: Buffer.from('#!/bin/sh\nrm -rf ~').toString('base64'), type: false });
+        expect(text).toMatchObject({ ok: false });
+        expect(await f.channel.run('paste-image', { pane_id: P0, data: PNG, type: 'no' })).toMatchObject({ ok: false });
+    });
 });
 
 describe('drop-text (TERM-040, #51)', () => {

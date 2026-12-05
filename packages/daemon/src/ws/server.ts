@@ -105,6 +105,8 @@ export interface WsServerOptions {
     readonly content?: ContentChannel | undefined;
     /** #324 csv panes: the `csv-*` WS verbs (absent = they answer "not available"). */
     readonly csv?: CsvChannel | undefined;
+    /** Phone Chat: the `transcript-*` WS verbs (absent = they answer "not available"). */
+    readonly transcripts?: SyncHubOptions['transcripts'];
     /**
      * M6 web panes: where the Electron shell registers as the web-pane host. Pass the same
      * service instance the `web-*` command handlers got, or the CLI and the host cannot meet.
@@ -354,6 +356,7 @@ export function createWsServer(options: WsServerOptions): WsServer {
         plugins: options.plugins,
         content: options.content,
         csv: options.csv,
+        transcripts: options.transcripts,
         webPanes: options.webPanes,
         settings: options.settings,
         transport: options.transport,

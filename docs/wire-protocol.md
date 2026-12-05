@@ -55,6 +55,16 @@ the pane's session, else null (agent-lifecycle.md §1.5; `WsPaneTranscript`,
 as null. The transcript's path is never on the wire: the daemon keeps it (`agentTranscriptPath`,
 dropped by `serializePane`) and the transcript verbs find the file from the pane id.
 
+Those verbs are WebSocket only and additive within generation 4, like the `content-*` and `csv-*`
+verbs: `transcript-window`, `transcript-follow`, `transcript-unfollow` and `transcript-item`,
+with the `transcript-appended` and `transcript-reset` events sent only to the connection that
+follows, and the HTTP route `GET /transcript-assets/c/<credential>/<pane>/<thread>/<ref>` for the
+pictures (socket-handlers.md §15; `packages/protocol/src/transcript.ts`). The control socket gains
+nothing: the hooks already carry `transcript_path` (§6.1), and `kelpi` has no transcript verb. A
+client talking to a daemon older than them gets `unknown command` from `transcript-window` and
+offers the terminal alone. The WS-only `paste-image` gains `mime: "image/jpeg"` and `type: false`
+the same way (socket-handlers.md §15.7).
+
 The socket wire (this document) is unversioned: new fields and verbs are additive, and the CLI
 detects a daemon that predates one from its reply (for nesting, the missing `parent_id` echo
 on `workspace-create` and `workspace-list`).

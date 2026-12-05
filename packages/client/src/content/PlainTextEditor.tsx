@@ -146,7 +146,7 @@ export interface PlainTextEditorProps {
     /**
      * Open at a line (1-based): the phone's file viewer passes a Read's first line or an Edit's
      * first change. Once per value, when the text is there and the box has been measured (and its
-     * wrapped heights, when it wraps): the line a few rows below the top, its number marked in the
+     * wrapped heights, when it wraps): three whole lines of context above it, its number marked in the
      * gutter. Absent, as on every desktop pane, the editor opens where it always has.
      */
     readonly revealLine?: number | undefined;
@@ -175,8 +175,8 @@ export interface EditorFindBar {
     readonly onClose: () => void;
 }
 
-/** How many rows show above a revealed line, so it reads in its context. */
-export const REVEAL_CONTEXT_ROWS = 3;
+/** How many whole lines show above a revealed line, so it reads in its context. */
+export const REVEAL_CONTEXT_LINES = 3;
 
 export function PlainTextEditor(props: PlainTextEditorProps): ReactElement {
     const { paneID, value: incoming, ariaLabel } = props;
@@ -716,9 +716,11 @@ export function PlainTextEditor(props: PlainTextEditorProps): ReactElement {
         if (wrapping && measured === null) return;
         const startsNow = cachedLineStarts(value);
         const line = Math.min(Math.max(1, Math.floor(revealLine)), startsNow.length) - 1;
-        const firstRow = measured !== null && measured.rows.length === startsNow.length ? (measured.offsets[line] ?? line) : line;
+        // Whole lines of context above it, however many rows each wraps to.
+        const above = line - REVEAL_CONTEXT_LINES;
+        const firstRow = measured !== null && measured.rows.length === startsNow.length ? (measured.offsets[above] ?? above) : above;
         revealedLine.current = revealLine;
-        area.scrollTop = Math.max(0, EDITOR_PADDING + (firstRow - REVEAL_CONTEXT_ROWS) * EDITOR_LINE_PX);
+        area.scrollTop = above <= 0 ? 0 : EDITOR_PADDING + firstRow * EDITOR_LINE_PX;
         // Answered now rather than by the `scroll` event a frame later, so the gutter moves with it.
         onScroll();
     });

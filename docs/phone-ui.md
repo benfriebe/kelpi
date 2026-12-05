@@ -1538,7 +1538,7 @@ never sees.
   line numbers), a partial Read's first line (`FileRef.lines.from`, from the Read's `offset`), or
   the top (a whole Read, a new file, a Files changed chip, a diff with no line numbers yet). The
   phone passes it on its open call; `transcript-file` is unchanged. The editor shows the line
-  three rows below the top with its number in the accent (`PlainTextEditor`'s `revealLine`), once:
+  under three whole lines of context, its number in the accent (`PlainTextEditor`'s `revealLine`), once:
   a reader who scrolled away keeps their place when the file changes.
 - **Find… and Go to row…** draw a bar under the header: a 16 px field (so iOS does not zoom),
   ▲ ▼ and Done for Find with "3 of 7", Go and Done for a row. The field takes the caret INSIDE

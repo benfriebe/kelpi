@@ -9,7 +9,7 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { flushSync } from 'react-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { EDITOR_LINE_PX, EDITOR_PADDING, PlainTextEditor, REVEAL_CONTEXT_ROWS, type EditorFindBar } from './PlainTextEditor';
+import { EDITOR_LINE_PX, EDITOR_PADDING, PlainTextEditor, REVEAL_CONTEXT_LINES, type EditorFindBar } from './PlainTextEditor';
 
 const PANE = 'DDDDDDDD-0000-4000-8000-0000000000E7';
 const TEXT = Array.from({ length: 120 }, (_unused, index) => `line ${String(index + 1)}${index % 10 === 4 ? ' graze' : ''}`).join('\n');
@@ -34,10 +34,11 @@ function editor(props: Partial<Parameters<typeof PlainTextEditor>[0]> = {}) {
 }
 
 describe('revealLine', () => {
-    it('opens at the line, a few rows below the top, and marks its number', () => {
+    it('opens at the line, three whole lines of context above it, and marks its number', () => {
         render(editor({ revealLine: 40 }));
         const area = screen.getByLabelText('The text of rotation.js') as HTMLTextAreaElement;
-        expect(area.scrollTop).toBe(EDITOR_PADDING + (40 - 1 - REVEAL_CONTEXT_ROWS) * EDITOR_LINE_PX);
+        // Unwrapped, line 37 (three above 40) is the first row on screen.
+        expect(area.scrollTop).toBe(EDITOR_PADDING + (40 - 1 - REVEAL_CONTEXT_LINES) * EDITOR_LINE_PX);
         const marked = screen.getByTestId(`content-gutter-${PANE}`).querySelector('[data-marked="true"]');
         expect(marked?.textContent).toBe('40');
     });

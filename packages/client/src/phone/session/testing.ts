@@ -100,7 +100,13 @@ export function createSessionHost(fields: SessionPaneFields = {}): SessionHost {
 }
 
 /** A `localStorage` stand-in that a test can inspect and make fail. */
-export function createMemoryStorage(): { getItem(key: string): string | null; setItem(key: string, value: string): void; data: Map<string, string>; failWrites: boolean } {
+export function createMemoryStorage(): {
+    getItem(key: string): string | null;
+    setItem(key: string, value: string): void;
+    removeItem(key: string): void;
+    data: Map<string, string>;
+    failWrites: boolean;
+} {
     const data = new Map<string, string>();
     const storage = {
         data,
@@ -109,6 +115,9 @@ export function createMemoryStorage(): { getItem(key: string): string | null; se
         setItem: (key: string, value: string) => {
             if (storage.failWrites) throw new Error('QuotaExceededError');
             data.set(key, value);
+        },
+        removeItem: (key: string) => {
+            data.delete(key);
         }
     };
     return storage;

@@ -1,0 +1,1055 @@
+{
+ "claude": [
+  {
+   "kind": "prompt",
+   "id": "f50c43ef-0000-4000-8000-000000000003",
+   "turn": "f50c43ef-0000-4000-8000-000000000003",
+   "at": 1796029204000,
+   "text": "Add a label to each paddock on the grazing map",
+   "images": [
+    {
+     "ref": "287.c0",
+     "mediaType": "image/png",
+     "bytes": 6234,
+     "width": 64,
+     "height": 40,
+     "source": "Pasted"
+    }
+   ],
+   "origin": "typed"
+  },
+  {
+   "kind": "thinking",
+   "id": "msg_p00000000000000000005:0",
+   "turn": "f50c43ef-0000-4000-8000-000000000003",
+   "at": 1796029216000,
+   "durationMs": 12000,
+   "text": "The labels live in grazing.js; read it and the CSV first."
+  },
+  {
+   "kind": "agent-text",
+   "id": "msg_p00000000000000000005:1",
+   "turn": "f50c43ef-0000-4000-8000-000000000003",
+   "at": 1796029216800,
+   "markdown": "I will look at the grazing code and the paddock list.",
+   "html": "<p>I will look at the grazing code and the paddock list.</p>"
+  },
+  {
+   "kind": "tool",
+   "id": "toolu_p00000000000000000002be",
+   "turn": "f50c43ef-0000-4000-8000-000000000003",
+   "at": 1796029217600,
+   "tool": "read",
+   "name": "Read",
+   "summary": "Read grazing.js",
+   "status": "ok",
+   "durationMs": 2800,
+   "file": {
+    "path": "/Users/drover/paddock-map/src/grazing.js",
+    "display": "/Users/drover/paddock-map/src/grazing.js",
+    "viewer": "text",
+    "lines": {
+     "from": 40,
+     "to": 82
+    }
+   },
+   "images": []
+  },
+  {
+   "kind": "tool",
+   "id": "toolu_p0000000000000000000323",
+   "turn": "f50c43ef-0000-4000-8000-000000000003",
+   "at": 1796029218400,
+   "tool": "read",
+   "name": "Read",
+   "summary": "Read paddocks.csv",
+   "status": "ok",
+   "durationMs": 3200,
+   "file": {
+    "path": "/Users/drover/paddock-map/data/paddocks.csv",
+    "display": "/Users/drover/paddock-map/data/paddocks.csv",
+    "viewer": "csv"
+   },
+   "images": []
+  },
+  {
+   "kind": "tool",
+   "id": "toolu_p0000000000000000000388",
+   "turn": "f50c43ef-0000-4000-8000-000000000003",
+   "at": 1796029219200,
+   "tool": "read",
+   "name": "Read",
+   "summary": "Read map-labels.png",
+   "status": "ok",
+   "durationMs": 3600,
+   "file": {
+    "path": "/Users/drover/paddock-map/assets/map-labels.png",
+    "display": "/Users/drover/paddock-map/assets/map-labels.png",
+    "viewer": "image"
+   },
+   "images": [
+    {
+     "ref": "28737.c0.i0",
+     "mediaType": "image/png",
+     "bytes": 6234,
+     "width": 64,
+     "height": 40,
+     "source": "Read map-labels.png"
+    }
+   ]
+  },
+  {
+   "kind": "agent-text",
+   "id": "msg_p0000000000000000000e:0",
+   "turn": "f50c43ef-0000-4000-8000-000000000003",
+   "at": 1796029223600,
+   "markdown": "Now the edit, then a new rotation note.",
+   "html": "<p>Now the edit, then a new rotation note.</p>"
+  },
+  {
+   "kind": "tool",
+   "id": "toolu_p00000000000000000005dd",
+   "turn": "f50c43ef-0000-4000-8000-000000000003",
+   "at": 1796029224400,
+   "tool": "edit",
+   "name": "Edit",
+   "summary": "Edited grazing.js",
+   "status": "ok",
+   "durationMs": 2000,
+   "file": {
+    "path": "/Users/drover/paddock-map/src/grazing.js",
+    "display": "/Users/drover/paddock-map/src/grazing.js",
+    "viewer": "text"
+   },
+   "diff": {
+    "path": "/Users/drover/paddock-map/src/grazing.js",
+    "change": "edit",
+    "added": 2,
+    "removed": 1,
+    "hunks": [
+     {
+      "oldStart": 40,
+      "newStart": 40,
+      "lines": [
+       " function feedOnOffer(paddock) {",
+       "-  return paddock.feed;",
+       "+  const label = paddock.name;",
+       "+  return { feed: paddock.feed, label };",
+       " }"
+      ]
+     }
+    ],
+    "more": false
+   },
+   "images": []
+  },
+  {
+   "kind": "tool",
+   "id": "toolu_p0000000000000000000642",
+   "turn": "f50c43ef-0000-4000-8000-000000000003",
+   "at": 1796029225200,
+   "tool": "write",
+   "name": "Write",
+   "summary": "Created rotation.md",
+   "status": "ok",
+   "durationMs": 2400,
+   "file": {
+    "path": "/Users/drover/paddock-map/docs/rotation.md",
+    "display": "/Users/drover/paddock-map/docs/rotation.md",
+    "viewer": "markdown"
+   },
+   "diff": {
+    "path": "/Users/drover/paddock-map/docs/rotation.md",
+    "change": "create",
+    "added": 3,
+    "removed": 0,
+    "hunks": [
+     {
+      "oldStart": 0,
+      "newStart": 1,
+      "lines": [
+       "+# Rotation",
+       "+",
+       "+North, then south."
+      ]
+     }
+    ],
+    "more": false
+   },
+   "images": []
+  },
+  {
+   "kind": "tool",
+   "id": "toolu_p00000000000000000007d0",
+   "turn": "f50c43ef-0000-4000-8000-000000000003",
+   "at": 1796029228400,
+   "tool": "shell",
+   "name": "Bash",
+   "summary": "Run the grazing tests",
+   "status": "error",
+   "durationMs": 2000,
+   "command": "cd /Users/drover/paddock-map && npm test",
+   "output": {
+    "head": "Exit code 1\ntest line 1\ntest line 2\ntest line 3\ntest line 4\ntest line 5\ntest line 6\ntest line 7\ntest line 8\ntest line 9\ntest line 10\ntest line 11",
+    "tail": "test line 27\ntest line 28\ntest line 29\ntest line 30",
+    "lines": 31,
+    "exitCode": 1,
+    "more": true
+   },
+   "images": []
+  },
+  {
+   "kind": "tool",
+   "id": "toolu_p0000000000000000000835",
+   "turn": "f50c43ef-0000-4000-8000-000000000003",
+   "at": 1796029229200,
+   "tool": "search",
+   "name": "Grep",
+   "summary": "Searched for \"feedOnOffer\"",
+   "status": "ok",
+   "durationMs": 2400,
+   "output": {
+    "head": "Found 3 files\nsrc/grazing.js\nsrc/map.js\nsrc/labels.js",
+    "tail": null,
+    "lines": 4,
+    "exitCode": null,
+    "more": false
+   },
+   "images": []
+  },
+  {
+   "kind": "agent-text",
+   "id": "msg_p00000000000000000019:0",
+   "turn": "f50c43ef-0000-4000-8000-000000000003",
+   "at": 1796029232400,
+   "markdown": "Added the label to each paddock. **One test fails** on the south paddock.",
+   "html": "<p>Added the label to each paddock. **One test fails** on the south paddock.</p>"
+  },
+  {
+   "kind": "turn-end",
+   "id": "f50c43ef-0000-4000-8000-000000000003:end",
+   "turn": "f50c43ef-0000-4000-8000-000000000003",
+   "at": 1796029232600,
+   "durationMs": 112000,
+   "steps": 7,
+   "filesChanged": [
+    {
+     "path": "/Users/drover/paddock-map/src/grazing.js",
+     "display": "/Users/drover/paddock-map/src/grazing.js",
+     "viewer": "text"
+    },
+    {
+     "path": "/Users/drover/paddock-map/docs/rotation.md",
+     "display": "/Users/drover/paddock-map/docs/rotation.md",
+     "viewer": "markdown"
+    }
+   ],
+   "outcome": "done"
+  },
+  {
+   "kind": "prompt",
+   "id": "f50c43ef-0000-4000-8000-00000000001e",
+   "turn": "f50c43ef-0000-4000-8000-00000000001e",
+   "at": 1796029236600,
+   "text": "Fix the south paddock test",
+   "images": [],
+   "origin": "typed"
+  },
+  {
+   "kind": "tool",
+   "id": "toolu_p0000000000000000000c1c",
+   "turn": "f50c43ef-0000-4000-8000-00000000001e",
+   "at": 1796029237400,
+   "tool": "shell",
+   "name": "Bash",
+   "summary": "Run the south paddock test",
+   "status": "ok",
+   "durationMs": 1900,
+   "command": "node --test test/south.test.js",
+   "output": {
+    "head": "ok 1 - south paddock",
+    "tail": null,
+    "lines": 1,
+    "exitCode": 0,
+    "more": false
+   },
+   "images": []
+  },
+  {
+   "kind": "prompt",
+   "id": "f50c43ef-0000-4000-8000-000000000022",
+   "turn": "f50c43ef-0000-4000-8000-00000000001e",
+   "at": 1796029239600,
+   "text": "Also check the north fence",
+   "images": [],
+   "origin": "queued",
+   "queued": "delivered"
+  },
+  {
+   "kind": "tool",
+   "id": "toolu_p0000000000000000000e10",
+   "turn": "f50c43ef-0000-4000-8000-00000000001e",
+   "at": 1796029240400,
+   "tool": "shell",
+   "name": "Bash",
+   "summary": "Clear the build folder",
+   "status": "denied",
+   "durationMs": 1200,
+   "command": "rm -rf build",
+   "output": {
+    "head": "The user doesn't want to proceed with this tool use. The tool use was rejected (eg. if it was a file edit, the new_string was NOT written to the file). STOP what you are doing and wait for the user to tell you how to proceed.",
+    "tail": null,
+    "lines": 1,
+    "exitCode": null,
+    "more": false
+   },
+   "images": []
+  },
+  {
+   "kind": "notice",
+   "id": "f50c43ef-0000-4000-8000-000000000027",
+   "turn": "f50c43ef-0000-4000-8000-00000000001e",
+   "at": 1796029242100,
+   "notice": "interrupted",
+   "text": "Stopped by you"
+  },
+  {
+   "kind": "turn-end",
+   "id": "f50c43ef-0000-4000-8000-00000000001e:end",
+   "turn": "f50c43ef-0000-4000-8000-00000000001e",
+   "at": 1796029242100,
+   "durationMs": 5500,
+   "steps": 2,
+   "filesChanged": [],
+   "outcome": "interrupted"
+  },
+  {
+   "kind": "notice",
+   "id": "f50c43ef-0000-4000-8000-000000000029",
+   "turn": "f50c43ef-0000-4000-8000-000000000029",
+   "at": 1796029245100,
+   "notice": "slash-command",
+   "text": "/compact",
+   "detail": "Compacted the conversation."
+  },
+  {
+   "kind": "notice",
+   "id": "f50c43ef-0000-4000-8000-00000000002c",
+   "turn": "f50c43ef-0000-4000-8000-000000000029",
+   "at": 1796029247100,
+   "notice": "compacted",
+   "text": "Context compacted · 182k to 31k tokens",
+   "detail": "Summary: labels added to every paddock; the south test was fixed."
+  },
+  {
+   "kind": "notice",
+   "id": "f50c43ef-0000-4000-8000-00000000002e",
+   "turn": "f50c43ef-0000-4000-8000-000000000029",
+   "at": 1796029247100,
+   "notice": "away-summary",
+   "text": "While you were away",
+   "detail": "While you were away: the labels went in and the tests pass."
+  },
+  {
+   "kind": "turn-end",
+   "id": "f50c43ef-0000-4000-8000-000000000029:end",
+   "turn": "f50c43ef-0000-4000-8000-000000000029",
+   "at": 1796029247100,
+   "durationMs": 2000,
+   "steps": 0,
+   "filesChanged": [],
+   "outcome": "done"
+  },
+  {
+   "kind": "prompt",
+   "id": "f50c43ef-0000-4000-8000-000000000032",
+   "turn": "f50c43ef-0000-4000-8000-000000000032",
+   "at": 1796029250100,
+   "text": "ls data",
+   "images": [],
+   "origin": "shell"
+  },
+  {
+   "kind": "tool",
+   "id": "f50c43ef-0000-4000-8000-000000000032:run",
+   "turn": "f50c43ef-0000-4000-8000-000000000032",
+   "at": 1796029250100,
+   "tool": "shell",
+   "name": "!",
+   "summary": "Ran ls data",
+   "status": "ok",
+   "durationMs": 900,
+   "command": "ls data",
+   "output": {
+    "head": "paddocks.csv\nrotation.csv",
+    "tail": null,
+    "lines": 2,
+    "exitCode": null,
+    "more": false
+   },
+   "images": []
+  },
+  {
+   "kind": "turn-end",
+   "id": "f50c43ef-0000-4000-8000-000000000032:end",
+   "turn": "f50c43ef-0000-4000-8000-000000000032",
+   "at": 1796029250100,
+   "durationMs": 0,
+   "steps": 1,
+   "filesChanged": [],
+   "outcome": "done"
+  },
+  {
+   "kind": "notice",
+   "id": "f50c43ef-0000-4000-8000-000000000034",
+   "turn": "f50c43ef-0000-4000-8000-000000000034",
+   "at": 1796029256000,
+   "notice": "background-task",
+   "text": "Background command \"npm run build\" completed (exit code 0)"
+  },
+  {
+   "kind": "notice",
+   "id": "f50c43ef-0000-4000-8000-000000000035",
+   "turn": "f50c43ef-0000-4000-8000-000000000034",
+   "at": 1796029256000,
+   "notice": "edited-by-you",
+   "text": "You edited paddocks.csv"
+  },
+  {
+   "kind": "notice",
+   "id": "f50c43ef-0000-4000-8000-000000000036",
+   "turn": "f50c43ef-0000-4000-8000-000000000034",
+   "at": 1796029256000,
+   "notice": "info",
+   "text": "Model switched to a faster one for this turn."
+  },
+  {
+   "kind": "agent-text",
+   "id": "msg_p00000000000000000037:0",
+   "turn": "f50c43ef-0000-4000-8000-000000000034",
+   "at": 1796029256800,
+   "markdown": "The build finished.",
+   "html": "<p>The build finished.</p>"
+  },
+  {
+   "kind": "turn-end",
+   "id": "f50c43ef-0000-4000-8000-000000000034:end",
+   "turn": "f50c43ef-0000-4000-8000-000000000034",
+   "at": 1796029257000,
+   "durationMs": 8000,
+   "steps": 0,
+   "filesChanged": [],
+   "outcome": "done"
+  },
+  {
+   "kind": "peer",
+   "id": "f50c43ef-0000-4000-8000-00000000003a",
+   "turn": "f50c43ef-0000-4000-8000-00000000003a",
+   "at": 1796029262000,
+   "from": "fence-checker",
+   "text": "The north fence has a gap at post 14."
+  },
+  {
+   "kind": "tool",
+   "id": "toolu_p000000000000000000170c",
+   "turn": "f50c43ef-0000-4000-8000-00000000003a",
+   "at": 1796029262800,
+   "tool": "agent",
+   "name": "Agent",
+   "summary": "Agent: Explore the rotation code",
+   "status": "ok",
+   "durationMs": 120000,
+   "output": {
+    "head": "Rotation is decided in src/rotation.js.",
+    "tail": null,
+    "lines": 1,
+    "exitCode": null,
+    "more": false
+   },
+   "images": [],
+   "subagent": {
+    "thread": "a1b2c3d4e5f60718",
+    "type": "Explore",
+    "steps": 41
+   }
+  },
+  {
+   "kind": "tool",
+   "id": "toolu_p0000000000000000001771",
+   "turn": "f50c43ef-0000-4000-8000-00000000003a",
+   "at": 1796029263600,
+   "tool": "question",
+   "name": "AskUserQuestion",
+   "summary": "Asked you 2 questions",
+   "status": "ok",
+   "durationMs": 4000,
+   "output": {
+    "head": "Fix post 14 now? → Yes\nNotify the drover? → No",
+    "tail": null,
+    "lines": 2,
+    "exitCode": null,
+    "more": false
+   },
+   "images": [],
+   "questions": [
+    {
+     "question": "Fix post 14 now?",
+     "header": "Fence",
+     "options": [
+      {
+       "label": "Yes",
+       "description": "Tighten the wire at post 14 today"
+      },
+      {
+       "label": "Later",
+       "description": "Leave it for the weekly round"
+      }
+     ],
+     "multiSelect": false,
+     "answer": "Yes"
+    },
+    {
+     "question": "Notify the drover?",
+     "header": "Drover",
+     "options": [
+      {
+       "label": "Yes",
+       "description": "Send a message"
+      },
+      {
+       "label": "No",
+       "description": "Say nothing"
+      }
+     ],
+     "multiSelect": false,
+     "answer": "No"
+    }
+   ]
+  },
+  {
+   "kind": "tool",
+   "id": "toolu_p00000000000000000017d6",
+   "turn": "f50c43ef-0000-4000-8000-00000000003a",
+   "at": 1796029264400,
+   "tool": "mcp",
+   "name": "mcp__browser__take_screenshot",
+   "summary": "Used browser: take screenshot",
+   "status": "ok",
+   "durationMs": 4400,
+   "output": {
+    "head": "Screenshot of the map page",
+    "tail": null,
+    "lines": 1,
+    "exitCode": null,
+    "more": false
+   },
+   "images": [
+    {
+     "ref": "73967.c0.i1",
+     "mediaType": "image/png",
+     "bytes": 9908,
+     "width": 80,
+     "height": 50,
+     "source": "Browser screenshot"
+    }
+   ]
+  },
+  {
+   "kind": "tool",
+   "id": "toolu_p000000000000000000183b",
+   "turn": "f50c43ef-0000-4000-8000-00000000003a",
+   "at": 1796029265200,
+   "tool": "fetch",
+   "name": "WebFetch",
+   "summary": "Fetched example.org",
+   "status": "ok",
+   "durationMs": 4800,
+   "output": {
+    "head": "Use a tensioner on the wire.",
+    "tail": null,
+    "lines": 1,
+    "exitCode": null,
+    "more": false
+   },
+   "images": [],
+   "url": "https://www.example.org/fencing-guide"
+  },
+  {
+   "kind": "notice",
+   "id": "f50c43ef-0000-4000-8000-000000000044",
+   "turn": "f50c43ef-0000-4000-8000-00000000003a",
+   "at": 1796029271000,
+   "notice": "api-error",
+   "text": "API Error: 529 Overloaded. Try again shortly."
+  },
+  {
+   "kind": "turn-end",
+   "id": "f50c43ef-0000-4000-8000-00000000003a:end",
+   "turn": "f50c43ef-0000-4000-8000-00000000003a",
+   "at": 1796029271200,
+   "durationMs": 130000,
+   "steps": 4,
+   "filesChanged": [],
+   "outcome": "error"
+  },
+  {
+   "kind": "prompt",
+   "id": "f50c43ef-0000-4000-8000-000000000047",
+   "turn": "f50c43ef-0000-4000-8000-000000000047",
+   "at": 1796029275200,
+   "text": "Show me the fence plan",
+   "images": [],
+   "origin": "typed"
+  },
+  {
+   "kind": "tool",
+   "id": "toolu_p0000000000000000001c20",
+   "turn": "f50c43ef-0000-4000-8000-000000000047",
+   "at": 1796029276000,
+   "tool": "shell",
+   "name": "Bash",
+   "summary": "Show the fence plan",
+   "status": "running",
+   "durationMs": null,
+   "command": "cat docs/fence-plan.md",
+   "images": []
+  },
+  {
+   "kind": "prompt",
+   "id": "@90932",
+   "turn": "f50c43ef-0000-4000-8000-000000000047",
+   "at": 1796029276700,
+   "text": "And the gate plan",
+   "images": [],
+   "origin": "queued",
+   "queued": "waiting"
+  }
+ ],
+ "codex": [
+  {
+   "kind": "prompt",
+   "id": "user_x000000000000000000000002",
+   "turn": "fd0c5087-0001-7000-8000-000000000001",
+   "at": 1796029203500,
+   "text": "Add a label to each paddock on the grazing map",
+   "images": [
+    {
+     "ref": "12790.u1",
+     "mediaType": "image/png",
+     "bytes": 6234,
+     "width": 64,
+     "height": 40,
+     "source": "Pasted"
+    }
+   ],
+   "origin": "typed"
+  },
+  {
+   "kind": "thinking",
+   "id": "rs_x000000000000000000000003",
+   "turn": "fd0c5087-0001-7000-8000-000000000001",
+   "at": 1796029203500,
+   "durationMs": 2500,
+   "text": "Find where paddocks are drawn."
+  },
+  {
+   "kind": "agent-text",
+   "id": "msg_x000000000000000000000004",
+   "turn": "fd0c5087-0001-7000-8000-000000000001",
+   "at": 1796029206000,
+   "markdown": "I will search for the draw code.",
+   "html": "<p>I will search for the draw code.</p>"
+  },
+  {
+   "kind": "tool",
+   "id": "exec_x000000000000000000000007",
+   "turn": "fd0c5087-0001-7000-8000-000000000001",
+   "at": 1796029207800,
+   "tool": "search",
+   "name": "exec",
+   "summary": "Searched for \"feedOnOffer\"",
+   "status": "ok",
+   "durationMs": 1200,
+   "command": "rg -n feedOnOffer src",
+   "output": {
+    "head": "src/grazing.js:40:function feedOnOffer",
+    "tail": null,
+    "lines": 1,
+    "exitCode": 0,
+    "more": false
+   },
+   "images": [],
+   "facts": {
+    "matches": 1
+   }
+  },
+  {
+   "kind": "tool",
+   "id": "exec_x000000000000000000000008",
+   "turn": "fd0c5087-0001-7000-8000-000000000001",
+   "at": 1796029209000,
+   "tool": "read",
+   "name": "exec",
+   "summary": "Read grazing.js",
+   "status": "ok",
+   "durationMs": 1200,
+   "command": "sed -n '40,82p' src/grazing.js",
+   "file": {
+    "path": "/Users/drover/paddock-map/src/grazing.js",
+    "display": "/Users/drover/paddock-map/src/grazing.js",
+    "viewer": "text"
+   },
+   "images": []
+  },
+  {
+   "kind": "tool",
+   "id": "exec_x000000000000000000000009",
+   "turn": "fd0c5087-0001-7000-8000-000000000001",
+   "at": 1796029210200,
+   "tool": "search",
+   "name": "exec",
+   "summary": "Listed src",
+   "status": "ok",
+   "durationMs": 1200,
+   "command": "ls src",
+   "output": {
+    "head": "grazing.js\nmap.js",
+    "tail": null,
+    "lines": 2,
+    "exitCode": 0,
+    "more": false
+   },
+   "images": [],
+   "facts": {
+    "files": 2
+   }
+  },
+  {
+   "kind": "thinking",
+   "id": "rs_x00000000000000000000000a",
+   "turn": "fd0c5087-0001-7000-8000-000000000001",
+   "at": 1796029211600,
+   "durationMs": 2500,
+   "text": null
+  },
+  {
+   "kind": "tool",
+   "id": "fc_x00000000000000000000000b",
+   "turn": "fd0c5087-0001-7000-8000-000000000001",
+   "at": 1796029214100,
+   "tool": "write",
+   "name": "apply_patch",
+   "summary": "Created rotation.md",
+   "status": "ok",
+   "durationMs": 600,
+   "file": {
+    "path": "/Users/drover/paddock-map/docs/rotation.md",
+    "display": "/Users/drover/paddock-map/docs/rotation.md",
+    "viewer": "markdown"
+   },
+   "diff": {
+    "path": "/Users/drover/paddock-map/docs/rotation.md",
+    "change": "create",
+    "added": 3,
+    "removed": 0,
+    "hunks": [
+     {
+      "oldStart": 0,
+      "newStart": 1,
+      "lines": [
+       "+# Rotation",
+       "+",
+       "+North, then south."
+      ]
+     }
+    ],
+    "more": false
+   },
+   "images": []
+  },
+  {
+   "kind": "tool",
+   "id": "fc_x00000000000000000000000b:1",
+   "turn": "fd0c5087-0001-7000-8000-000000000001",
+   "at": 1796029214100,
+   "tool": "edit",
+   "name": "apply_patch",
+   "summary": "Edited grazing.js",
+   "status": "ok",
+   "durationMs": 600,
+   "file": {
+    "path": "/Users/drover/paddock-map/src/grazing.js",
+    "display": "/Users/drover/paddock-map/src/grazing.js",
+    "viewer": "text"
+   },
+   "diff": {
+    "path": "/Users/drover/paddock-map/src/grazing.js",
+    "change": "edit",
+    "added": 2,
+    "removed": 1,
+    "hunks": [
+     {
+      "oldStart": 40,
+      "newStart": 40,
+      "lines": [
+       " function feedOnOffer(paddock) {",
+       "-  return paddock.feed;",
+       "+  const label = paddock.name;",
+       "+  return { feed: paddock.feed, label };",
+       " }"
+      ]
+     }
+    ],
+    "more": false
+   },
+   "images": []
+  },
+  {
+   "kind": "tool",
+   "id": "exec_x00000000000000000000000e",
+   "turn": "fd0c5087-0001-7000-8000-000000000001",
+   "at": 1796029215000,
+   "tool": "shell",
+   "name": "exec",
+   "summary": "Ran npm test",
+   "status": "error",
+   "durationMs": 12000,
+   "command": "npm test",
+   "output": {
+    "head": "test line 1\ntest line 2\ntest line 3\ntest line 4\ntest line 5\ntest line 6\ntest line 7\ntest line 8\ntest line 9\ntest line 10\ntest line 11\ntest line 12",
+    "tail": "test line 18\ntest line 19\ntest line 20\nnot ok 21 - south paddock",
+    "lines": 21,
+    "exitCode": 1,
+    "more": true
+   },
+   "images": []
+  },
+  {
+   "kind": "tool",
+   "id": "iv_x000000000000000000000011",
+   "turn": "fd0c5087-0001-7000-8000-000000000001",
+   "at": 1796029227500,
+   "tool": "image-view",
+   "name": "view_image",
+   "summary": "Read map-labels.png",
+   "status": "ok",
+   "durationMs": 0,
+   "file": {
+    "path": "/Users/drover/paddock-map/assets/map-labels.png",
+    "display": "/Users/drover/paddock-map/assets/map-labels.png",
+    "viewer": "image"
+   },
+   "images": [
+    {
+     "ref": "33814.o1",
+     "mediaType": "image/png",
+     "bytes": 6234,
+     "width": 64,
+     "height": 40,
+     "source": "Read map-labels.png"
+    }
+   ]
+  },
+  {
+   "kind": "agent-text",
+   "id": "msg_x000000000000000000000012",
+   "turn": "fd0c5087-0001-7000-8000-000000000001",
+   "at": 1796029227700,
+   "markdown": "Added the labels. One test fails on the south paddock.",
+   "html": "<p>Added the labels. One test fails on the south paddock.</p>"
+  },
+  {
+   "kind": "turn-end",
+   "id": "fd0c5087-0001-7000-8000-000000000001:end",
+   "turn": "fd0c5087-0001-7000-8000-000000000001",
+   "at": 1796029229600,
+   "durationMs": 26600,
+   "steps": 7,
+   "filesChanged": [
+    {
+     "path": "/Users/drover/paddock-map/docs/rotation.md",
+     "display": "/Users/drover/paddock-map/docs/rotation.md",
+     "viewer": "markdown"
+    },
+    {
+     "path": "/Users/drover/paddock-map/src/grazing.js",
+     "display": "/Users/drover/paddock-map/src/grazing.js",
+     "viewer": "text"
+    }
+   ],
+   "outcome": "done"
+  },
+  {
+   "kind": "prompt",
+   "id": "user_x000000000000000000000014",
+   "turn": "fd0c5087-0013-7000-8000-000000000013",
+   "at": 1796029233100,
+   "text": "Find a fencing guide and ask a helper to check the gate",
+   "images": [],
+   "origin": "typed"
+  },
+  {
+   "kind": "tool",
+   "id": "ws_x000000000000000000000015",
+   "turn": "fd0c5087-0013-7000-8000-000000000013",
+   "at": 1796029233100,
+   "tool": "fetch",
+   "name": "web_search",
+   "summary": "Searched the web for \"electric fence tensioner\"",
+   "status": "ok",
+   "durationMs": 2000,
+   "output": {
+    "head": "Fencing guide https://www.example.org/fencing",
+    "tail": null,
+    "lines": 1,
+    "exitCode": null,
+    "more": false
+   },
+   "images": []
+  },
+  {
+   "kind": "tool",
+   "id": "call_x00000000000000000016",
+   "turn": "fd0c5087-0013-7000-8000-000000000013",
+   "at": 1796029235500,
+   "tool": "agent",
+   "name": "spawn_agent",
+   "summary": "Agent: gate checker",
+   "status": "ok",
+   "durationMs": 800,
+   "images": [],
+   "subagent": {
+    "thread": "df2cef8b-0016-7000-8000-000000000016",
+    "type": "gate-checker",
+    "steps": null
+   }
+  },
+  {
+   "kind": "tool",
+   "id": "call_x00000000000000000018",
+   "turn": "fd0c5087-0013-7000-8000-000000000013",
+   "at": 1796029236700,
+   "tool": "agent",
+   "name": "wait_agent",
+   "summary": "Waited for agents",
+   "status": "ok",
+   "durationMs": 5000,
+   "images": []
+  },
+  {
+   "kind": "tool",
+   "id": "call_x0000000000000000001a",
+   "turn": "fd0c5087-0013-7000-8000-000000000013",
+   "at": 1796029241700,
+   "tool": "other",
+   "name": "sleep",
+   "summary": "Waited 3s",
+   "status": "ok",
+   "durationMs": 3000,
+   "output": {
+    "head": "slept",
+    "tail": null,
+    "lines": 1,
+    "exitCode": null,
+    "more": false
+   },
+   "images": []
+  },
+  {
+   "kind": "peer",
+   "id": "am_x00000000000000000000001c",
+   "turn": "fd0c5087-0013-7000-8000-000000000013",
+   "at": 1796029244700,
+   "from": "gate-checker",
+   "text": "The latch is loose."
+  },
+  {
+   "kind": "notice",
+   "id": "@48800",
+   "turn": "fd0c5087-0013-7000-8000-000000000013",
+   "at": 1796029249700,
+   "notice": "compacted",
+   "text": "Context compacted"
+  },
+  {
+   "kind": "tool",
+   "id": "exec_x000000000000000000000021",
+   "turn": "fd0c5087-0013-7000-8000-000000000013",
+   "at": 1796029250000,
+   "tool": "shell",
+   "name": "exec",
+   "summary": "Ran npm run build",
+   "status": "error",
+   "durationMs": 1200,
+   "command": "npm run build",
+   "output": {
+    "head": "building…",
+    "tail": null,
+    "lines": 1,
+    "exitCode": 130,
+    "more": false
+   },
+   "images": []
+  },
+  {
+   "kind": "notice",
+   "id": "fd0c5087-0013-7000-8000-000000000013:stopped",
+   "turn": "fd0c5087-0013-7000-8000-000000000013",
+   "at": 1796029251800,
+   "notice": "interrupted",
+   "text": "Stopped by you"
+  },
+  {
+   "kind": "turn-end",
+   "id": "fd0c5087-0013-7000-8000-000000000013:end",
+   "turn": "fd0c5087-0013-7000-8000-000000000013",
+   "at": 1796029251800,
+   "durationMs": 19800,
+   "steps": 5,
+   "filesChanged": [],
+   "outcome": "interrupted"
+  },
+  {
+   "kind": "prompt",
+   "id": "user_x000000000000000000000023",
+   "turn": "fd0c5087-0022-7000-8000-000000000022",
+   "at": 1796029255300,
+   "text": "Delete the old map",
+   "images": [],
+   "origin": "typed"
+  },
+  {
+   "kind": "tool",
+   "id": "fc_x000000000000000000000024",
+   "turn": "fd0c5087-0022-7000-8000-000000000022",
+   "at": 1796029255300,
+   "tool": "edit",
+   "name": "apply_patch",
+   "summary": "Deleted old-map.js",
+   "status": "denied",
+   "durationMs": 600,
+   "file": {
+    "path": "/Users/drover/paddock-map/old-map.js",
+    "display": "/Users/drover/paddock-map/old-map.js",
+    "viewer": "text"
+   },
+   "diff": {
+    "path": "/Users/drover/paddock-map/old-map.js",
+    "change": "delete",
+    "added": 0,
+    "removed": 1,
+    "hunks": [
+     {
+      "oldStart": 1,
+      "newStart": 0,
+      "lines": [
+       "-export const map = 1;"
+      ]
+     }
+    ],
+    "more": false
+   },
+   "images": []
+  }
+ ]
+}

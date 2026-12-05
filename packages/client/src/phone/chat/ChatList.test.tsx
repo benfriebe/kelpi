@@ -1,0 +1,279 @@
+import { act, cleanup, fireEvent, render, within } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { ChatItem } from '@kelpi/core/transcript';
+
+import { ChatList } from './ChatList';
+import { claudeChatScene, codexChatScene, Conversation, fileCardsScene, longConversation, partsScene, permissionScene, type ChatScene } from './fixtures';
+
+afterEach(cleanup);
+
+function drawScene(scene: ChatScene, extra: Partial<Parameters<typeof ChatList>[0]> = {}) {
+    return render(
+        <div style={{ height: 852 }}>
+            <ChatList
+                items={scene.items}
+                agent={scene.agent}
+                pending={scene.pending}
+                running={scene.running}
+                workingSince={scene.workingSince}
+                now={scene.now}
+                {...(scene.initialOpen === undefined ? {} : { initialOpen: scene.initialOpen })}
+                {...extra}
+            />
+        </div>
+    );
+}
+
+function rowKinds(container: HTMLElement): string[] {
+    return Array.from(container.querySelectorAll<HTMLElement>('[data-row-key]')).map((row) => row.dataset['rowKind'] ?? '');
+}
+
+describe('ChatList: the parts in place', () => {
+    it('draws a Claude chat: folds, rows, the newest diff open, the reply and the files', () => {
+        const view = drawScene(claudeChatScene());
+        const log = view.getByRole('log', { name: 'Chat with Claude' });
+        expect(log.getAttribute('aria-live')).toBe('off');
+        expect(rowKinds(view.container)).toEqual(['prompt', 'fold', 'text', 'files', 'prompt', 'fold', 'tool', 'thinking', 'tool', 'tool', 'text', 'fold', 'files']);
+        // The newest diff is open, capped, with its lines' signs in words.
+        const diffs = view.container.querySelectorAll('[data-chat-part="diff"]');
+        expect(diffs).toHaveLength(1);
+        expect(within(diffs[0] as HTMLElement).getAllByText('added:', { exact: false }).length).toBe(2);
+        expect(within(diffs[0] as HTMLElement).getAllByText('removed:', { exact: false }).length).toBe(1);
+        // The test run's fact.
+        expect(view.getByRole('button', { name: /^Ran node --test test\/grazing\.test\.js, 4 passed\. Show the output\.$/ })).toBeTruthy();
+    });
+
+    it('opens and closes a Worked fold, keeping the state per fold', () => {
+        const view = drawScene(claudeChatScene());
+        const folds = view.getAllByRole('button', { name: /^Worked/ });
+        const first = folds[0] as HTMLElement;
+        expect(first.getAttribute('aria-expanded')).toBe('false');
+        fireEvent.click(first);
+        const reopened = view.getAllByRole('button', { name: /^Worked 6m/ })[0] as HTMLElement;
+        expect(reopened.getAttribute('aria-expanded')).toBe('true');
+        // Opened, the turn's files are cards.
+        expect(view.getByRole('button', { name: /^map\.js in src\/, read/ })).toBeTruthy();
+        fireEvent.click(reopened);
+        expect(view.queryByRole('button', { name: /^map\.js in src\/, read/ })).toBeNull();
+    });
+
+    it('draws no fold for a turn with nothing in it: "Worked 6s" is a quiet line, not a button, and never "0 steps"', () => {
+        const c = new Conversation();
+        c.prompt('Mark the water troughs');
+        c.text('Marked three troughs.', '<p>Marked three troughs.</p>');
+        c.end(15_000, 0);
+        c.prompt('Round the grazing days down');
+        c.thinking(2_000, 'Floor, not round.');
+        c.text('Rounded down: 3.7 days is now 3.', '<p>Rounded down: 3.7 days is now 3.</p>');
+        c.end(6_000, 0);
+        const view = render(<ChatList items={c.items} agent="claude" now={0} />);
+        expect(view.container.querySelectorAll('[data-chat-part="fold"]')).toHaveLength(0);
+        expect(view.queryByRole('button', { name: /Worked/ })).toBeNull();
+        expect(view.container.textContent).not.toContain('0 steps');
+        const lines = Array.from(view.container.querySelectorAll<HTMLElement>('[data-chat-part="duration"]'));
+        expect(lines.map((line) => line.textContent)).toEqual(['Worked 15s', 'Worked 6s']);
+        expect(lines.every((line) => line.closest('button') === null)).toBe(true);
+        expect(lines.map((line) => line.closest('[data-row-key]')?.getAttribute('data-row-kind'))).toEqual(['duration', 'duration']);
+        // The newest turn's line is at its end, where its Worked fold would be.
+        expect(rowKinds(view.container).slice(-4)).toEqual(['prompt', 'thinking', 'text', 'duration']);
+    });
+
+    it('opens the newest turn\'s Worked fold in place: its hidden steps above it, each drawn once, the fold still last but the files', () => {
+        const view = drawScene(claudeChatScene());
+        const before = rowKinds(view.container);
+        const fold = view.getAllByRole('button', { name: /^Worked 1m 52s/ })[0] as HTMLElement;
+        fireEvent.click(fold);
+        const after = rowKinds(view.container);
+        expect(after.slice(-2)).toEqual(['fold', 'files']);
+        expect(before.slice(-2)).toEqual(['fold', 'files']);
+        expect(view.getAllByRole('button', { name: /^Worked 1m 52s/ })[0]?.getAttribute('aria-expanded')).toBe('true');
+        // No "N earlier steps" while the Worked fold shows them, and no row twice.
+        expect(view.container.querySelectorAll('[data-chat-part="fold"][data-variant="earlier"]')).toHaveLength(0);
+        const keys = Array.from(view.container.querySelectorAll<HTMLElement>('[data-row-key]')).map((row) => row.dataset['rowKey']);
+        expect(new Set(keys).size).toBe(keys.length);
+        for (const summary of ['grazing.js in src/, read', 'Searched for', 'grazing.test.js in test/, edited']) {
+            expect(view.getAllByRole('button', { name: new RegExp(`^${summary}`) })).toHaveLength(1);
+        }
+        fireEvent.click(view.getAllByRole('button', { name: /^Worked 1m 52s/ })[0] as HTMLElement);
+        expect(rowKinds(view.container)).toEqual(before);
+    });
+
+    it('opens a tool row to its output: the command, the head, the gap, the tail and Show all (C3)', () => {
+        const onShowAll = vi.fn();
+        const view = drawScene(partsScene(), { actions: { onShowAll } });
+        const row = view.getByRole('button', { name: /^Ran node --test, 240 passed/ });
+        // The parts scene opens it; its output is there.
+        expect(row.getAttribute('aria-expanded')).toBe('true');
+        const output = row.closest('[data-chat-part="tool"]')?.querySelector('[data-chat-part="output"]') as HTMLElement;
+        expect(within(output).getByLabelText('Command').textContent).toContain('node --test');
+        expect(within(output).getByLabelText('Output, first lines').textContent?.split('\n')).toHaveLength(12);
+        expect(within(output).getByLabelText('Output, last lines').textContent?.split('\n')).toHaveLength(4);
+        expect(within(output).getByText('224 more lines')).toBeTruthy();
+        fireEvent.click(within(output).getByRole('button', { name: 'Show all 240 lines' }));
+        expect(onShowAll).toHaveBeenCalledWith(expect.objectContaining({ summary: 'Ran node --test' }), 'output');
+        fireEvent.click(row);
+        expect(row.closest('[data-chat-part="tool"]')?.querySelector('[data-chat-part="output"]')).toBeNull();
+    });
+
+    it('shows a failure\'s first error line without opening (C3)', () => {
+        const view = drawScene(partsScene());
+        const failed = view.container.querySelector('[data-chat-part="tool"][data-status="error"]') as HTMLElement;
+        expect(failed.textContent).toContain('src/plan.js:44:9: error: Expected ";" but found "rows"');
+        expect(within(failed).getByRole('button').getAttribute('aria-expanded')).toBe('false');
+    });
+
+    it('caps a long diff at 40 lines and shows all of it in place', () => {
+        const view = drawScene(partsScene());
+        const card = view.getByRole('button', { name: /^feed-table\.js in src\/, edited/ });
+        const diff = card.closest('[data-chat-part="tool"]')?.querySelector('[data-chat-part="diff"]') as HTMLElement;
+        expect(diff.querySelectorAll('[data-sign]')).toHaveLength(40);
+        fireEvent.click(within(diff).getByRole('button', { name: 'Show all 212 lines' }));
+        expect(diff.querySelectorAll('[data-sign]')).toHaveLength(212);
+        expect(within(diff).queryByRole('button', { name: /Show all/ })).toBeNull();
+    });
+
+    it('draws the file cards of an opened turn, and opens a file from them', () => {
+        const onOpenFile = vi.fn();
+        const view = drawScene(fileCardsScene(), { actions: { onOpenFile } });
+        const cards = Array.from(view.container.querySelectorAll<HTMLElement>('[data-chat-part="file-card"]'));
+        expect(cards.map((card) => card.dataset['action'])).toEqual(['read', 'edit', 'new']);
+        expect(cards[0]?.textContent).toContain('data/ · Read · 24 rows');
+        expect(cards[2]?.textContent).toContain('docs/ · New · 42 lines');
+        fireEvent.click(cards[2] as HTMLElement);
+        expect(onOpenFile).toHaveBeenCalledWith(expect.objectContaining({ display: 'docs/rotation.md' }));
+        // An edit card opens its diff in place.
+        expect(cards[1]?.getAttribute('aria-expanded')).toBe('false');
+        fireEvent.click(cards[1] as HTMLElement);
+        expect(view.container.querySelectorAll('[data-chat-part="diff"]')).toHaveLength(1);
+        // The Files changed strip is labelled and opens files too.
+        const strip = view.getByRole('list', { name: 'Files changed' });
+        fireEvent.click(within(strip).getByRole('button', { name: /^rotation\.js/ }));
+        expect(onOpenFile).toHaveBeenLastCalledWith(expect.objectContaining({ display: 'src/rotation.js' }));
+    });
+
+    it('draws images lazily at their final size, with alt text, as buttons to the viewer', () => {
+        const onOpenImage = vi.fn();
+        const view = drawScene(codexChatScene(), { actions: { onOpenImage, imageSource: (image) => `https://assets.example/${image.ref}` } });
+        const button = view.getByRole('button', { name: 'Open the image: Viewed by Codex, 1280 by 880' });
+        const image = button.querySelector('img') as HTMLImageElement;
+        expect(image.getAttribute('loading')).toBe('lazy');
+        expect(image.getAttribute('decoding')).toBe('async');
+        expect(image.alt).toBe('Viewed by Codex, 1280 by 880');
+        expect(button.style.width).toBe('240px');
+        expect(button.style.height).toBe('165px');
+        fireEvent.click(button);
+        expect(onOpenImage).toHaveBeenCalledWith(expect.objectContaining({ source: 'Viewed by Codex' }));
+    });
+
+    it('draws the working row with the running tool and Watch in Terminal', () => {
+        const onWatchTerminal = vi.fn();
+        const view = drawScene(codexChatScene(), { actions: { onWatchTerminal } });
+        const working = view.container.querySelector('[data-chat-part="working"]') as HTMLElement;
+        expect(working.dataset['mode']).toBe('tool');
+        expect(working.textContent).toContain('Running npm run lint · 12s');
+        fireEvent.click(within(working).getByRole('button', { name: 'Watch in Terminal' }));
+        expect(onWatchTerminal).toHaveBeenCalledTimes(1);
+    });
+
+    it('draws the pending card last, in amber, with the diff the tray cannot show', () => {
+        const view = drawScene(permissionScene());
+        const kinds = rowKinds(view.container);
+        expect(kinds.at(-1)).toBe('pending');
+        const card = view.getByRole('region', { name: 'Waiting for you · Edit' });
+        expect(card.querySelector('[data-chat-part="diff"]')).toBeTruthy();
+        expect(card.textContent).toContain("Claude's proposed edit. Answer below.");
+    });
+
+    it('draws every kind of notice, bubble and status the parts scene holds', () => {
+        const view = drawScene(partsScene());
+        const notices = Array.from(view.container.querySelectorAll<HTMLElement>('[data-chat-part="notice"]')).map((notice) => notice.dataset['notice']);
+        expect(notices).toEqual(['new-session', 'compacted', 'api-error', 'interrupted', 'away-summary', 'edited-by-you', 'background-task', 'info']);
+        expect(view.container.querySelector('[data-chat-part="command"]')?.textContent).toContain('/compact');
+        expect(view.container.querySelector('[data-queued="waiting"]')?.textContent).toContain('Queued · Claude reads it at its next step');
+        expect(view.container.querySelector('[data-origin="shell"]')?.textContent).toContain('ls data');
+        expect(view.container.querySelector('[data-chat-part="peer"]')?.textContent).toContain('Codex · web: plan export');
+        const statuses = Array.from(view.container.querySelectorAll<HTMLElement>('[data-chat-part="tool"]')).map((tool) => tool.dataset['status']);
+        expect(statuses).toEqual(expect.arrayContaining(['ok', 'error', 'denied', 'interrupted']));
+        expect(view.getByRole('button', { name: /^Ran rm -rf data\/cache, You said no/ })).toBeTruthy();
+        expect(view.getByRole('button', { name: /^Ran npm run seed, Stopped/ })).toBeTruthy();
+        // The compaction summary was opened by the scene.
+        expect(view.getByRole('button', { name: 'Hide summary' }).getAttribute('aria-expanded')).toBe('true');
+        expect(view.container.textContent).toContain('We are building the paddock planner');
+        // Thinking, opened, shows its text.
+        expect(view.getByRole('button', { name: 'Thought for 12s' }).getAttribute('aria-expanded')).toBe('true');
+        // A subagent row pushes its chat rather than opening.
+        expect(view.getByRole('button', { name: /^Agent: Explore the rotation code, Explore · 41 steps · 2m\. Open the subagent's chat\.$/ }).getAttribute('aria-expanded')).toBeNull();
+    });
+
+    it('scales every part with the Chat text size (§5.6)', () => {
+        const view = drawScene(claudeChatScene(), { textSize: 30 });
+        const scroller = view.getByTestId('phone-chat-list');
+        expect(scroller.style.getPropertyValue('--kelpi-chat-text')).toBe('30px');
+    });
+});
+
+describe('ChatList: a long conversation (§5.7)', () => {
+    it('mounts a bounded run of rows over 5,000 items, each a content-visibility row', () => {
+        const items = longConversation(5_000);
+        const start = performance.now();
+        const view = render(<ChatList items={items} agent="claude" now={items.at(-1)?.at ?? 0} />);
+        const took = performance.now() - start;
+        const rows = view.container.querySelectorAll<HTMLElement>('[data-row-key]');
+        expect(rows.length).toBe(200);
+        expect(rows[0]?.style.contentVisibility).toBe('auto');
+        expect(rows[0]?.style.getPropertyValue('contain-intrinsic-size')).toMatch(/^auto \d+px$/);
+        // jsdom is slow; this is a guard against a quadratic, not a benchmark.
+        expect(took).toBeLessThan(3_000);
+        expect(view.getByRole('button', { name: 'Show earlier' })).toBeTruthy();
+    });
+
+    it('pages back a page at a time and never mounts more than the cap', () => {
+        const items = longConversation(5_000);
+        const view = render(<ChatList items={items} agent="claude" now={0} mountLimits={{ initial: 50, page: 50, max: 120 }} />);
+        expect(view.container.querySelectorAll('[data-row-key]')).toHaveLength(50);
+        fireEvent.click(view.getByRole('button', { name: 'Show earlier' }));
+        expect(view.container.querySelectorAll('[data-row-key]')).toHaveLength(100);
+        fireEvent.click(view.getByRole('button', { name: 'Show earlier' }));
+        expect(view.container.querySelectorAll('[data-row-key]')).toHaveLength(120);
+        expect(view.getByRole('button', { name: 'Show newer' })).toBeTruthy();
+    });
+
+    it('keeps each row\'s DOM when items are appended and when a result replaces its call', () => {
+        const c = new Conversation();
+        c.prompt('Go');
+        const call = c.tool({ tool: 'shell', name: 'Bash', summary: 'Running npm test', command: 'npm test', status: 'running', durationMs: null });
+        c.tool({ tool: 'read', name: 'Read', summary: 'Read a.js' });
+        const items: ChatItem[] = [...c.items];
+        const view = render(<ChatList items={items} agent="claude" now={0} running />);
+        const promptNode = view.container.querySelector(`[data-row-key="${items[0]?.id ?? ''}"]`);
+        const callNode = view.container.querySelector(`[data-row-key="${call.id}"]`);
+        expect(callNode).toBeTruthy();
+        const done = { ...call, summary: 'Ran npm test', status: 'ok' as const, output: { head: '# pass 3', tail: null, lines: 1, exitCode: 0, more: false } };
+        const more = new Conversation(0, 'more');
+        more.turn(items[0]?.turn);
+        more.text('All green.', '<p>All green.</p>');
+        view.rerender(<ChatList items={[items[0] as ChatItem, done, items[2] as ChatItem, ...more.items]} agent="claude" now={0} running />);
+        expect(view.container.querySelector(`[data-row-key="${items[0]?.id ?? ''}"]`)).toBe(promptNode);
+        expect(view.container.querySelector(`[data-row-key="${call.id}"]`)).toBe(callNode);
+        expect(callNode?.textContent).toContain('Ran npm test');
+    });
+
+    it('announces a turn ending, quietly, and nothing for the rows before it', () => {
+        const c = new Conversation();
+        c.prompt('Go');
+        c.tool({ tool: 'read', name: 'Read', summary: 'Read a.js' });
+        const view = render(<ChatList items={[...c.items]} agent="claude" now={0} running />);
+        const status = view.getByTestId('phone-chat-announcer');
+        expect(status.getAttribute('role')).toBe('status');
+        expect(status.textContent).toBe('');
+        c.tool({ tool: 'read', name: 'Read', summary: 'Read b.js' });
+        view.rerender(<ChatList items={[...c.items]} agent="claude" now={0} running />);
+        expect(status.textContent).toBe('');
+        c.text('Added the label to each paddock.', '<p>Added the label to each paddock.</p>');
+        c.end(30_000, 2);
+        act(() => {
+            view.rerender(<ChatList items={[...c.items]} agent="claude" now={0} />);
+        });
+        expect(status.textContent).toBe('Claude finished: Added the label to each paddock.');
+    });
+});

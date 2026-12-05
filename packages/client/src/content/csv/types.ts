@@ -53,7 +53,7 @@ function nullableText(value: unknown): string | null {
     return typeof value === 'string' ? value : null;
 }
 
-const READ_ONLY_CODES: readonly CsvReadOnlyCode[] = ['not-utf8', 'utf16', 'oversized-record', 'raw-elsewhere', 'not-regular'];
+const READ_ONLY_CODES: readonly CsvReadOnlyCode[] = ['not-utf8', 'utf16', 'oversized-record', 'raw-elsewhere', 'not-regular', 'viewer'];
 
 function parseReadOnly(value: unknown): CsvReadOnly | null {
     if (!isRecord(value)) return null;

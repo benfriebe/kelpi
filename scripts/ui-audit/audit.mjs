@@ -86,6 +86,7 @@ import {
 import { CANONICAL_ORDER, aggregateShards, describePartition, planShards, windowPlacementOf } from './lib/shards.mjs';
 import { parseArgs, shardArgs, shardPlanOptions } from './lib/audit-options.mjs';
 import { resolveAuditPlacement } from './lib/placement.mjs';
+import { chatFlows } from './lib/chat-steps.mjs';
 import { MULTIBYTE_RESIZE_STORM_SCRIPT, multibyteResizeStormLine } from './lib/resize-storm-fixture.mjs';
 import {
     requireVisiblePage,
@@ -36173,6 +36174,12 @@ function buildFlows(ctx) {
                 );
             }
         },
+        /*
+         * Phone phase 2, Chat from agent transcripts: `phone-chat`, `phone-chat-tray`,
+         * `phone-chat-attach`, `phone-chat-attach-files`, `phone-chat-long`, `phone-chat-threads`, `phone-chat-perf` and
+         * `phone-chat-files` (`lib/chat-steps.mjs` says what each drives and the contract it keeps).
+         */
+        ...chatFlows({ page, runtime, cli, sandbox, repoRoot }, { emulatePhone, clearPhoneEmulation, focusPaneBody, sleep, paneIDsExpr }),
         /**
          * §APP-046 / §APP-018 / §APP-025 / §APP-066 / §APP-067 / §WS-151 — the difference between
          * "a web app in a window" and "a Mac app".

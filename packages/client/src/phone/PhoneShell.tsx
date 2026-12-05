@@ -56,6 +56,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, use
 import { createPortal, flushSync } from 'react-dom';
 import { useStore } from 'zustand';
 
+import type { ToolItem } from '@kelpi/core/transcript';
 import { groupIDForWorkspace, layoutPaneOrder, sidebarWorkspaceOrder, type WorkspaceState } from '@kelpi/daemon/store';
 import type { RunningServiceEntry, RunningStopResult } from '@kelpi/protocol';
 
@@ -87,8 +88,20 @@ import {
     type PhoneKeyBarShow,
     type TerminalRendererFactory
 } from '../terminal';
+import { PhoneShareSheet } from './attach/PhoneShareSheet';
+import { usePhoneShare } from './attach/use-share';
 import { noteWaiting, usePhoneAttention, waitingSince, type PhoneAttentionItem } from './attention';
 import { usePhoneAppBadge } from './badge';
+import { lastReply } from './chat/feed';
+import { PhoneChatThreadScreen } from './chat/PhoneChatThreadScreen';
+import { CHAT_TEXT_PX } from './chat/style';
+import { subagentThread } from './chat/tool-facts';
+import { CHAT_TEXT_MAX, CHAT_TEXT_MIN, stepChatTextSize, useChatTextSize, writeChatTextSize } from './chat/text-size';
+import { beginChatSend, settleChatSend } from './chat/sends';
+import type { ChatTransport } from './chat/transport';
+import { cachedChatFeed } from './chat/use-chat-feed';
+import { chatTransportFor } from './chat/ws-transport';
+import { viewerHostFor, type ViewerHost } from './viewer/viewer-host';
 import { PhoneCreateSheet, defaultAgentKind, type PhoneCreateIntent } from './create';
 import { usePhoneFleet } from './fleet';
 import { originHostName, usePhoneHosts } from './hosts';
@@ -102,6 +115,7 @@ import { paneTypeGlyph } from './parts';
 import { PhoneBottomBar } from './PhoneBottomBar';
 import { PhoneHostSheet } from './PhoneHostSheet';
 import { PhoneMenuSheet, type PhoneMenuItem } from './PhoneMenuSheet';
+import { chatThreadKey } from './nav';
 import { PhonePromptSheet } from './PhonePromptSheet';
 import { useWaitingPrompt } from './PhoneReplies';
 import { PhoneRemoteWorkspace, remoteShownPane } from './PhoneRemoteWorkspace';
@@ -111,7 +125,10 @@ import { forgetPrompts } from './prompt-capture';
 import { PhoneSearchSheet, useRememberRecentPlace, type PhoneSearchAction, type PhoneSearchPlace } from './search';
 import { sendPushTests, turnPushOff, unregisterPushHost, useHostsDocumentVisibility, usePushDeviceState, usePushHosts } from './push-hosts';
 import type { QrCamera } from './qr-camera';
+import type { PhoneComposerSending } from './session/PhoneComposer';
 import { PhoneDock } from './session/PhoneDock';
+import { attachableAgent, composerAgent } from './session/composer-send';
+import { KeyboardProxyField, useKeyboardProxy } from './session/keyboard-proxy';
 import { PhoneKeyboardSpacer } from './session/PhoneKeyboardSpacer';
 import {
     PHONE_TYPING_ATTR,
@@ -127,7 +144,7 @@ import { PhoneSessionToolbar, type PhoneFlipTarget, type PhoneWorkspaceFlip } fr
 import { PhoneMirrorScroll, PhoneSizeBanner, usePaneMirror } from './session/PhoneSizeBanner';
 import { copyPaneOutput, copyToast } from './session/copy-output';
 import type { PhoneTextViewOpening } from './session/PhoneTextView';
-import { sessionOffersText } from './session/session-view';
+import { chatAgentOf, chatMissingTranscript, sessionOffersText, usePhoneAgentPlace, type PhoneSessionPlace } from './session/session-view';
 import { useNoteHostsSeen } from './settings/host-status';
 import { PHONE_SETTINGS_SHEETS, PhoneSettings } from './settings/PhoneSettings';
 import { phoneStyle, phoneThemeVars } from './style';
@@ -164,6 +181,22 @@ export interface PhoneShellActions {
 export interface PhoneOpenPaneOptions {
     readonly fromPush?: boolean;
     readonly autoFocusComposer?: boolean;
+}
+
+/**
+ * How the phone's Chat reaches a host's transcripts (`chat/transport.ts`). Assembly passes none and
+ * the shell uses the host's own runtime (`chat/ws-transport.ts`); a test hands in a fake.
+ */
+export type PhoneChatTransportFactory = (host: PhoneHostModel) => ChatTransport;
+
+/**
+ * DEV ONLY (`chat/lab/shell-lab.ts`, from `main.tsx` behind `import.meta.env.DEV`): the chat lab
+ * inside the real shell, for screenshots on a sandbox whose agent panes have no transcript. Every
+ * Claude Code and Codex pane is treated as having one, read through `transport`.
+ */
+export interface PhoneChatLab {
+    readonly transport: PhoneChatTransportFactory;
+    readonly assumeTranscripts: boolean;
 }
 
 /** The desktop grid's props that are NOT the workspace itself: assembly's bindings pass through. */
@@ -207,6 +240,10 @@ export interface PhoneShellProps {
     readonly qrCamera?: QrCamera | undefined;
     /** This phone's push (`pwa/push.ts`); a test hands in a fake browser behind one. */
     readonly pushDevice?: PushDevice | undefined;
+    /** Phase 2 Chat: how a host's transcripts are read. Left out, over the host's own runtime. */
+    readonly chatTransport?: PhoneChatTransportFactory | undefined;
+    /** DEV ONLY: the chat lab in the real shell (`PhoneChatLab`). */
+    readonly chatLab?: PhoneChatLab | undefined;
 }
 
 /**
@@ -225,6 +262,7 @@ type Sheet =
     | 'rename-tab'
     | 'move-tab'
     | 'services'
+    | 'attach-to'
     | (typeof PHONE_SETTINGS_SHEETS)[number];
 
 const SHEETS: ReadonlySet<string> = new Set<Sheet>([
@@ -239,6 +277,7 @@ const SHEETS: ReadonlySet<string> = new Set<Sheet>([
     'rename-tab',
     'move-tab',
     'services',
+    'attach-to',
     ...PHONE_SETTINGS_SHEETS
 ]);
 
@@ -634,6 +673,42 @@ export function PhoneShell(props: PhoneShellProps): ReactElement {
     );
 
     /*
+     * Phase 2 (CHAT-VIEW.md §5.1, task T5) - where the session's pane is shown: the TERMINAL, or
+     * the agent's CHAT, two places the header's toggle switches between, remembered per agent kind
+     * on this phone (`session/session-view.ts`; C1: Chat by default once a transcript is found).
+     * Two things show the terminal whatever the place says: raw keys (⌨, the tray's Keys, a tap on
+     * the terminal: "raw keys go through Terminal", and Done goes back to the place), and "Watch in
+     * Terminal" (C8), which shows it for this visit to the pane without changing what is
+     * remembered. The Text view is a mode over either place.
+     *
+     * Read here, ahead of the pane's actions (Copy last output copies the chat's last reply) and the
+     * slot (the place decides whether the slot holds a terminal).
+     */
+    const placeHostKey = onScreenHost?.key ?? ORIGIN_HOST_KEY;
+    const placePaneKey = shownPane === null ? null : `${placeHostKey}/${shownPane.id}`;
+    const textShown = view.mode === 'pane' && view.textPane !== null && view.textPane === placePaneKey;
+    const composerOn = inSession && view.mode === 'pane' && shownPane !== null && shownPane.type === 'shell' && onScreenHost !== null;
+    const [typingMode, setTypingMode] = usePhoneTypingMode(composerOn ? placePaneKey : null);
+    const rawOn = composerOn && typingMode === 'raw' && !textShown;
+    // The dev lab treats an agent pane as having a transcript (`PhoneChatLab`); nothing else does.
+    const chatPane =
+        props.chatLab?.assumeTranscripts === true && shownPane !== null && (shownPane.agentKind === 'claude' || shownPane.agentKind === 'codex')
+            ? { ...shownPane, transcript: shownPane.agentKind }
+            : shownPane;
+    const chatAgent = inSession && view.mode === 'pane' && onScreenHost !== null ? chatAgentOf(chatPane) : null;
+    const [rememberedPlace, setRememberedPlace] = usePhoneAgentPlace(chatAgent === null ? null : chatPane);
+    const [placeOverride, setPlaceOverride] = useState<{ readonly pane: string; readonly place: PhoneSessionPlace } | null>(null);
+    const place: PhoneSessionPlace = chatAgent === null ? 'terminal' : placeOverride !== null && placeOverride.pane === placePaneKey ? placeOverride.place : rememberedPlace;
+    /** Chat is the place: NO terminal is mounted for the pane (C6), under Chat or a Text view over it. */
+    const chatPlace = chatAgent !== null && place === 'chat' && !rawOn;
+    /** …and it is on screen: the alt slot draws it. */
+    const chatOn = chatPlace && !textShown;
+    // "Watch in Terminal" holds for this visit to the pane only.
+    useEffect(() => {
+        if (placeOverride !== null && placeOverride.pane !== placePaneKey) setPlaceOverride(null);
+    }, [placeOverride, placePaneKey]);
+
+    /*
      * Device round 3 - reading the pane: Find…, Copy last output and Select text, the pane's first
      * actions. The header's Terminal/Text toggle is gone (`session/session-view.ts` says why), and
      * the Text view is a temporary mode these open: a `text` entry over the session (`nav.ts`), so
@@ -659,7 +734,32 @@ export function PhoneShell(props: PhoneShellProps): ReactElement {
     const copyToastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
     const copyRuntime = onScreenHost?.runtime ?? null;
     const copyPaneID = shownPane?.id ?? null;
+    /*
+     * In Chat, Copy last output copies the agent's last reply (§5.1), from the chat this page holds,
+     * inside the tap; on the terminal it is the Text view's rule, below.
+     */
+    const copyChatKey = chatOn ? placePaneKey : null;
+    const copyAgentName = shownPane?.agentKind === 'codex' ? 'Codex' : 'Claude';
     const copyLastOutput = useCallback((): void => {
+        if (copyChatKey !== null) {
+            const reply = lastReply(cachedChatFeed(copyChatKey)?.items ?? []);
+            const store = props.runtime.store.getState();
+            const toast = (title: string, body: string): void => {
+                store.pushToast({ id: PHONE_COPY_TOAST, kind: 'info', title, body, paneID: null, workspaceID: null, createdAt: Date.now() });
+                if (copyToastTimer.current !== null) clearTimeout(copyToastTimer.current);
+                copyToastTimer.current = setTimeout(() => props.runtime.store.getState().dismissToast(PHONE_COPY_TOAST), PHONE_COPY_TOAST_MS);
+            };
+            if (reply === null) {
+                toast('Nothing to copy', `${copyAgentName} has not replied yet. The clipboard is unchanged.`);
+                return;
+            }
+            const lines = reply.split('\n').length;
+            void (globalThis.navigator?.clipboard?.writeText(reply) ?? Promise.reject(new Error('no clipboard'))).then(
+                () => toast(`Copied ${copyAgentName}'s last reply`, `${String(lines)} ${lines === 1 ? 'line' : 'lines'}`),
+                () => toast("Couldn't copy", 'This browser did not let the page use the clipboard.')
+            );
+            return;
+        }
         if (copyRuntime === null || copyPaneID === null) return;
         // Inside the tap: the clipboard write starts before the pane is read (`copy-output.ts`).
         void copyPaneOutput(copyRuntime, copyPaneID).then((outcome) => {
@@ -669,7 +769,19 @@ export function PhoneShell(props: PhoneShellProps): ReactElement {
             if (copyToastTimer.current !== null) clearTimeout(copyToastTimer.current);
             copyToastTimer.current = setTimeout(() => props.runtime.store.getState().dismissToast(PHONE_COPY_TOAST), PHONE_COPY_TOAST_MS);
         });
-    }, [copyRuntime, copyPaneID, props.runtime]);
+    }, [copyRuntime, copyPaneID, props.runtime, copyChatKey, copyAgentName]);
+
+    /*
+     * T8 - over Chat, the three reading actions act on the chat (§5.1): Find… opens the chat's own
+     * Find bar with its field focused inside the tap (`flushSync`, as the Text view's does), Select
+     * text makes the chat's words selectable, and the chat's text size steps with A− and A+ here
+     * (§5.6) or a pinch on the chat, kept on the phone (`chat/text-size.ts`).
+     */
+    const [chatFindRequest, setChatFindRequest] = useState(0);
+    const [chatSelectRequest, setChatSelectRequest] = useState(0);
+    const openChatFind = useCallback((): void => flushSync(() => setChatFindRequest((count) => count + 1)), []);
+    const openChatSelect = useCallback((): void => setChatSelectRequest((count) => count + 1), []);
+    const chatTextSize = useChatTextSize();
 
     /*
      * The pane's actions: the verbs that make sense with a thumb and one pane on screen. Sync input
@@ -678,10 +790,29 @@ export function PhoneShell(props: PhoneShellProps): ReactElement {
      */
     const menuItems = useMemo<readonly PhoneMenuItem[]>(() => {
         const items: PhoneMenuItem[] = [];
-        if (textPaneKey !== null) {
+        if (chatOn) {
+            items.push({ id: 'find', label: 'Find…', glyph: 'search', detail: 'Search this chat', onSelect: openChatFind });
+            items.push({ id: 'copy-output', label: 'Copy last output', glyph: 'clipboard', detail: `${copyAgentName}'s last reply`, onSelect: copyLastOutput });
+            items.push({ id: 'select-text', label: 'Select text', glyph: 'text-cursor', detail: "Select and copy the chat's words", onSelect: openChatSelect });
+            items.push({
+                id: 'chat-text-size',
+                label: 'Chat text size',
+                glyph: 'sliders',
+                value: chatTextSize === CHAT_TEXT_PX ? `${String(chatTextSize)} px, the default` : `${String(chatTextSize)} px`,
+                onSelect: () => undefined,
+                stepper: {
+                    down: { label: 'Smaller chat text', words: 'A−', disabled: chatTextSize <= CHAT_TEXT_MIN, onPress: () => writeChatTextSize(stepChatTextSize(chatTextSize, -1)) },
+                    up: { label: 'Larger chat text', words: 'A+', disabled: chatTextSize >= CHAT_TEXT_MAX, onPress: () => writeChatTextSize(stepChatTextSize(chatTextSize, 1)) }
+                }
+            });
+        } else if (textPaneKey !== null) {
             items.push({ id: 'find', label: 'Find…', glyph: 'search', detail: "Search this pane's output", onSelect: () => openTextView('find') });
             items.push({ id: 'copy-output', label: 'Copy last output', glyph: 'clipboard', detail: 'What the last command printed, or the screen', onSelect: copyLastOutput });
             items.push({ id: 'select-text', label: 'Select text', glyph: 'text-cursor', detail: 'The pane as plain text, to select and copy', onSelect: () => openTextView('select') });
+        }
+        // §5.1: an agent pane with no transcript offers no Chat, and says why.
+        if (inSession && !chatOn && chatMissingTranscript(chatPane)) {
+            items.push({ id: 'chat-needs-hooks', label: "Chat needs Kelpi's hooks", glyph: 'bubble', detail: 'No transcript was found for this agent', disabled: true, onSelect: () => undefined });
         }
         if (workspace !== null && inSession) {
             if (shownPane !== null) items.push({ id: 'rename-pane', label: 'Rename', glyph: 'pencil', opensSheet: true, onSelect: () => openSheet('rename') });
@@ -727,7 +858,7 @@ export function PhoneShell(props: PhoneShellProps): ReactElement {
         items.push({ id: 'settings', label: 'Settings', glyph: 'gear', detail: 'Hosts, notifications, all settings', onSelect: view.openSettings });
         if (shownPane !== null && inSession) items.push({ id: 'close-pane', label: 'Close pane', danger: true, onSelect: () => verbs.closePane(shownPane.id) });
         return items;
-    }, [workspace, shownPane, verbs, tabActions, inSession, sizeOwnedElsewhere, props.runtime, takeSizeControlLabel, workspaceServices, servicesHere, openSheet, view.openSettings, textPaneKey, openTextView, copyLastOutput]);
+    }, [workspace, shownPane, verbs, tabActions, inSession, sizeOwnedElsewhere, props.runtime, takeSizeControlLabel, workspaceServices, servicesHere, openSheet, view.openSettings, textPaneKey, openTextView, copyLastOutput, chatOn, openChatFind, openChatSelect, chatTextSize, copyAgentName, chatPane]);
 
     // ── the one mounted pane body (B8) ──────────────────────────────────────────────
 
@@ -828,9 +959,26 @@ export function PhoneShell(props: PhoneShellProps): ReactElement {
      * The ref is read and written during render on purpose: this is "which pane does the slot hold
      * now", derived from the props of this very render, and a state update would apply it one
      * commit late. It is idempotent, so a double render (StrictMode) leaves the same answer.
+     *
+     * C6 - while Chat is the place, the pane's terminal is DETACHED: the slot holds no body at
+     * all, so no engine is mounted, nothing subscribes to the pane's PTY stream (no
+     * `attach-pane`), and the phone sends no geometry for it. That matters twice (CHAT-VIEW.md §5.1): an attached working
+     * agent streams a redraw several times a second to a canvas nobody sees (battery and data for
+     * nothing), and a connection's first `attach-pane` claims the daemon's size control
+     * (terminal-surface.md §5.1), which would shrink the Mac's pane while the person only reads.
+     * Terminal, raw keys and "Watch in Terminal" put the body back, which attaches it exactly as
+     * opening a session does.
+     *
+     * Going back to Chat unmounts it again, and the PTY client's last unsubscribe sends
+     * `detach-pane`, so the stream stops. What a detach cannot do is give the Mac its size back:
+     * the daemon applies the size owner's geometry when it is reported and has no "release" on a
+     * detach (`ws/sync.ts` only forgets the cached size), so a pane this phone sized stays at the
+     * phone's grid until the Mac takes size control or this phone disconnects. Only Chat shown
+     * FIRST leaves the Mac's pane untouched. A Text view opened over Chat (Find…, Select text)
+     * reads with `pane-capture` and needs no terminal either, so it mounts none.
      */
     const slotRef = useRef<string | null>(null);
-    const slotEligible = remoteHost === null && inSession && props.workspace !== null;
+    const slotEligible = remoteHost === null && inSession && props.workspace !== null && !chatPlace;
     const heldStillOpen = slotRef.current !== null && panes.some((pane) => pane.id === slotRef.current);
     const slotPaneID = !slotEligible ? null : view.mode === 'layout' && heldStillOpen ? slotRef.current : (shownPane?.id ?? null);
     slotRef.current = slotPaneID;
@@ -917,6 +1065,20 @@ export function PhoneShell(props: PhoneShellProps): ReactElement {
         },
         [hosts, onSelectWorkspace]
     );
+    /*
+     * Photos shared to Kelpi from another app (CHAT-VIEW.md §5.5, Android's share sheet): the
+     * service worker kept them, and "Attach to…" asks which agent pane they go to
+     * (`attach/use-share.ts`). The agent pane on screen is noted as the last one opened.
+     */
+    const share = usePhoneShare({
+        fleet,
+        hosts,
+        ready: props.ready,
+        shownAgentPane: inSession && view.mode === 'pane' && shownPane !== null && shownPane.type === 'shell' && attachableAgent(composerAgent(shownPane.agentKind)) ? placePaneKey : null,
+        openSheet: () => openSheet('attach-to'),
+        closeSheet,
+        openPane
+    });
     /**
      * An Inbox item's pane. `{ autoFocusComposer: true }` (the Finished card's "Reply to Claude", a
      * "No, tell Claude…") opens the session with its composer focused, through `openPane` above.
@@ -1169,9 +1331,9 @@ export function PhoneShell(props: PhoneShellProps): ReactElement {
      * land on a view that is gone. A pane that is missing for a moment (a snapshot on a reconnect)
      * keeps it.
      */
-    const shownPaneKey = shownPane === null ? null : `${sessionHostKey}/${shownPane.id}`;
-    const textOn = view.mode === 'pane' && view.textPane !== null && view.textPane === shownPaneKey;
-    const sessionViewMode = textOn ? 'text' : 'terminal';
+    const shownPaneKey = placePaneKey;
+    const textOn = textShown;
+    const sessionViewMode = chatOn ? 'chat' : textOn ? 'text' : 'terminal';
     const textPane = view.textPane;
     const closeText = view.closeText;
     useEffect(() => {
@@ -1227,7 +1389,7 @@ export function PhoneShell(props: PhoneShellProps): ReactElement {
      * B2 - the wide-pane banner (DESIGN.md 4.3): the shown pane mirroring another client's grid
      * with cells cut off, on its own host's size control. Terminal view only: Text reflows.
      */
-    const terminalView = inSession && view.mode === 'pane' && !textOn && shownPane !== null;
+    const terminalView = inSession && view.mode === 'pane' && !textOn && !chatOn && shownPane !== null;
     const mirror = usePaneMirror(onScreenHost?.runtime ?? props.runtime, shownPane?.id ?? null, terminalView);
 
     /*
@@ -1239,10 +1401,9 @@ export function PhoneShell(props: PhoneShellProps): ReactElement {
      * the tap. Remembered per pane on this phone. The Text view is always compose (it has no
      * terminal to type into); the layout grid has no composer and no mode.
      */
-    const composerOnScreen = inSession && view.mode === 'pane' && shownPane !== null && shownPane.type === 'shell' && onScreenHost !== null;
-    const [typingMode, setTypingMode] = usePhoneTypingMode(composerOnScreen ? shownPaneKey : null);
-    const rawMode = composerOnScreen && typingMode === 'raw' && !textOn;
-    const typingAttr = composerOnScreen ? (rawMode ? 'raw' : 'compose') : undefined;
+    const composerOnScreen = composerOn;
+    const rawMode = rawOn;
+    const typingAttr = composerOnScreen && !chatPlace ? (rawMode ? 'raw' : 'compose') : undefined;
 
     /*
      * When the key bar is drawn (Settings ▸ Terminal on this phone, stored on the phone). With the
@@ -1253,7 +1414,8 @@ export function PhoneShell(props: PhoneShellProps): ReactElement {
      * kept at the middle's end; compose mode's has no toggle, since ⌨ is the way into raw typing.
      */
     const keyBarMode = usePhoneKeyBarMode();
-    const keyBarShow: PhoneKeyBarShow = keyBarMode === 'never' ? 'never' : !composerOnScreen || rawMode || keyBarMode === 'always' ? 'always' : 'never';
+    // Chat has no terminal to type into (C6): no bar, and no room held for one.
+    const keyBarShow: PhoneKeyBarShow = keyBarMode === 'never' || chatPlace ? 'never' : !composerOnScreen || rawMode || keyBarMode === 'always' ? 'always' : 'never';
     /*
      * Into raw mode, from the composer's ⌨ or the tray's Keys: the Terminal view comes back first
      * when the Text view is on (a hidden terminal cannot take the caret), the mode is committed in
@@ -1261,6 +1423,12 @@ export function PhoneShell(props: PhoneShellProps): ReactElement {
      * iOS raises the keyboard inside the gesture.
      */
     const keysPaneID = shownPane?.id ?? null;
+    /*
+     * T8 - from Chat there is no engine to take the caret inside the tap (C6 mounts none), so the
+     * keyboard proxy (`session/keyboard-proxy.tsx`) takes it, which is what lets iOS raise the
+     * keyboard, and hands it to the engine as soon as the pane's renderer is up.
+     */
+    const keyboardProxy = useKeyboardProxy();
     const enterRawMode = useCallback((): void => {
         if (keysPaneID === null) return;
         flushSync(() => {
@@ -1268,13 +1436,132 @@ export function PhoneShell(props: PhoneShellProps): ReactElement {
             setTypingMode('raw');
             setComposerFocused(false);
         });
-        paneHandle(keysPaneID)?.showKeyboard();
-    }, [keysPaneID, textOn, closeText, setTypingMode]);
+        keyboardProxy.raise(keysPaneID);
+    }, [keysPaneID, textOn, closeText, setTypingMode, keyboardProxy]);
     /** Done: the engine lets go (the keyboard goes down with it) and the composer is back. */
     const exitRawMode = useCallback((): void => {
+        keyboardProxy.cancel();
         if (keysPaneID !== null) paneHandle(keysPaneID)?.hideKeyboard();
         setTypingMode('compose');
-    }, [keysPaneID, setTypingMode]);
+    }, [keysPaneID, setTypingMode, keyboardProxy]);
+    /*
+     * Phase 2 - the header's toggle: the place is remembered for the agent kind (C1), raw keys end
+     * (Chat has nothing to type into: the composer is the way to type there), and a Text view over
+     * the old place closes. "Watch in Terminal" (C8) shows the terminal for this visit only.
+     */
+    const choosePlace = useCallback(
+        (next: PhoneSessionPlace): void => {
+            setPlaceOverride(null);
+            setRememberedPlace(next);
+            if (textOn) closeText();
+            if (next === 'chat' && rawMode) exitRawMode();
+        },
+        [setRememberedPlace, textOn, closeText, rawMode, exitRawMode]
+    );
+    const watchInTerminal = useCallback((): void => {
+        if (shownPaneKey !== null) setPlaceOverride({ pane: shownPaneKey, place: 'terminal' });
+    }, [shownPaneKey]);
+    const lightboxPane = view.lightboxPane;
+    const closeLightbox = view.closeLightbox;
+    // The image viewer belongs to the chat that opened it (the pane's, or one of its subagents'):
+    // another pane, or no Chat, lets it go.
+    useEffect(() => {
+        if (lightboxPane === null || shownPaneKey === null) return;
+        if ((lightboxPane !== shownPaneKey && !lightboxPane.startsWith(`${shownPaneKey}#`)) || !chatOn) closeLightbox();
+    }, [lightboxPane, shownPaneKey, chatOn, closeLightbox]);
+    const openLightbox = view.openLightbox;
+    const chatOpenLightbox = useCallback((): void => {
+        if (shownPaneKey !== null) openLightbox(shownPaneKey);
+    }, [openLightbox, shownPaneKey]);
+    /*
+     * T8 - a subagent's chat (§5.2 "Subagents"), pushed over the pane's Chat by its Agent row, one
+     * level of the stack so Back returns to the chat where it was. It belongs to the pane's Chat:
+     * another pane, or leaving Chat, lets every subagent chat go.
+     */
+    const chatThread = view.chatThread;
+    const closeChatThreads = view.closeChatThreads;
+    useEffect(() => {
+        if (chatThread === null || shownPaneKey === null) return;
+        if (chatThread.pane !== shownPaneKey || !chatOn) closeChatThreads();
+    }, [chatThread, shownPaneKey, chatOn, closeChatThreads]);
+    const openChatThread = view.openChatThread;
+    const chatOpenSubagent = useCallback(
+        (item: ToolItem): void => {
+            const thread = subagentThread(item);
+            if (shownPaneKey !== null && thread !== null) openChatThread(shownPaneKey, thread, item.id);
+        },
+        [openChatThread, shownPaneKey]
+    );
+    const chatActions = useMemo(() => ({ onOpenSubagent: chatOpenSubagent }), [chatOpenSubagent]);
+    const threadChatKey = chatThread === null ? null : chatThreadKey(chatThread.pane, chatThread.thread);
+    const threadOpenLightbox = useCallback((): void => {
+        if (threadChatKey !== null) openLightbox(threadChatKey);
+    }, [openLightbox, threadChatKey]);
+    /*
+     * T6 - the file viewer: like the image viewer it belongs to the chat that opened it, the pane's
+     * (`host/pane`) or a subagent's (`host/pane#thread`), and goes with it. Opened over a subagent's
+     * chat it sits above that chat in the stack, so Back lands on the subagent's chat.
+     */
+    const viewerPane = view.viewerPane;
+    const closeViewer = view.closeViewer;
+    useEffect(() => {
+        if (viewerPane === null || shownPaneKey === null) return;
+        if ((viewerPane !== shownPaneKey && !viewerPane.startsWith(`${shownPaneKey}#`)) || !chatOn) closeViewer();
+    }, [viewerPane, shownPaneKey, chatOn, closeViewer]);
+    const openViewer = view.openViewer;
+    const chatOpenViewer = useCallback((): void => {
+        if (shownPaneKey !== null) openViewer(shownPaneKey);
+    }, [openViewer, shownPaneKey]);
+    const threadOpenViewer = useCallback((): void => {
+        if (threadChatKey !== null) openViewer(threadChatKey);
+    }, [openViewer, threadChatKey]);
+    /** How far the prompt tray rises over the content box: Chat keeps that much room at its end (§5.4). */
+    const [trayCover, setTrayCover] = useState(0);
+    /*
+     * §5.4 (C2): a message sent from the dock while Chat shows is a bubble on the chat's end at
+     * once (`chat/sends.ts`), until the transcript's own prompt takes its place.
+     */
+    const chatSendIDs = useRef(new Map<number, { readonly pane: string; readonly bubble: number }>());
+    const onSendStart = useCallback(
+        (send: PhoneComposerSending): void => {
+            if (!chatOn || shownPaneKey === null) return;
+            chatSendIDs.current.set(send.id, { pane: shownPaneKey, bubble: beginChatSend(shownPaneKey, send.text, send.photos, send.files) });
+        },
+        [chatOn, shownPaneKey]
+    );
+    const onSendSettled = useCallback((send: PhoneComposerSending, ok: boolean): void => {
+        const held = chatSendIDs.current.get(send.id);
+        if (held === undefined) return;
+        chatSendIDs.current.delete(send.id);
+        settleChatSend(held.pane, held.bubble, ok);
+    }, []);
+    /*
+     * The transcript's title in the header while Chat shows (the mockups: "Claude · Round grazing
+     * days down"): what the chat says it is, else what this page last read for the pane, else the
+     * pane's own heading. Terminal keeps the pane's heading, whose task is the terminal's own title.
+     */
+    const [chatTitle, setChatTitle] = useState<{ readonly pane: string; readonly title: string | null } | null>(null);
+    const onChatTitle = useCallback(
+        (title: string | null): void => {
+            if (shownPaneKey === null) return;
+            setChatTitle((current) => (current !== null && current.pane === shownPaneKey && current.title === title ? current : { pane: shownPaneKey, title }));
+        },
+        [shownPaneKey]
+    );
+    const transcriptTitle = !chatOn || shownPaneKey === null ? null : chatTitle !== null && chatTitle.pane === shownPaneKey ? chatTitle.title : (cachedChatFeed(shownPaneKey)?.title ?? null);
+    const sessionHeading = shownName !== null && transcriptTitle !== null && transcriptTitle.trim().length > 0 ? `${shownName.name} · ${transcriptTitle.trim()}` : paneHeading;
+    const chatTransportFactory = props.chatLab?.transport ?? props.chatTransport;
+    // T6: the file viewer speaks to the pane's own host too (`viewer/viewer-host.ts`); the chat lab
+    // has no daemon, so no files.
+    const chatFiles = useMemo<ViewerHost | null>(
+        () => (onScreenHost === null || chatAgent === null || props.chatLab !== undefined ? null : viewerHostFor(onScreenHost.runtime)),
+        [onScreenHost, chatAgent, props.chatLab]
+    );
+    const chatTransport = useMemo<ChatTransport | null>(
+        () => (onScreenHost === null || chatAgent === null ? null : (chatTransportFactory?.(onScreenHost) ?? chatTransportFor(onScreenHost.runtime))),
+        [onScreenHost, chatAgent, chatTransportFactory]
+    );
+
     /*
      * The terminal's own way in (the owner, 2026-12-01, asked what a tap should do in the text box
      * mode: "Switch to raw keys"). A plain tap on the terminal raises `PHONE_TYPING_REQUEST_EVENT`
@@ -1391,7 +1678,7 @@ export function PhoneShell(props: PhoneShellProps): ReactElement {
             </div>
         );
     } else if (remoteHost !== null && remoteWorkspaceID !== null) {
-        content = <PhoneRemoteWorkspace hostName={remoteHost.name} runtime={remoteHost.runtime} workspaceID={remoteWorkspaceID} mode={view.mode} createRenderer={props.createRenderer} />;
+        content = <PhoneRemoteWorkspace hostName={remoteHost.name} runtime={remoteHost.runtime} workspaceID={remoteWorkspaceID} mode={view.mode} createRenderer={props.createRenderer} detached={chatPlace} />;
     } else if (props.workspace === null) {
         content = props.ready ? (
             <div className="flex h-full flex-col items-center justify-center gap-3 px-6 text-center" data-testid="phone-no-workspace">
@@ -1455,7 +1742,7 @@ export function PhoneShell(props: PhoneShellProps): ReactElement {
      * so Find… always opens on Find and Select text never does; Done is the stack's way back.
      */
     const altView =
-        !textOn || shownPane === null || onScreenHost === null || workspace === null ? null : (
+        shownPane === null || onScreenHost === null || workspace === null ? null : textOn ? (
             <div className="absolute inset-0 z-20">
                 <PhoneSessionAltView
                     key={textOpening.seq}
@@ -1469,6 +1756,77 @@ export function PhoneShell(props: PhoneShellProps): ReactElement {
                     onDone={closeText}
                 />
             </div>
+        ) : chatOn && chatAgent !== null && chatTransport !== null && shownPaneKey !== null ? (
+            /*
+             * Phase 2 - Chat, in the same slot, with NOTHING under it (C6, at the slot above). A
+             * fresh view per pane: going to another pane unfollows this one, and coming back is
+             * instant from the feed this page keeps (`chat/use-chat-feed.ts`).
+             */
+            <div className="absolute inset-0 z-20">
+                <PhoneSessionAltView
+                    key={`chat:${shownPaneKey}`}
+                    mode="chat"
+                    pane={shownPane}
+                    runtime={onScreenHost.runtime}
+                    hostKey={onScreenHost.key}
+                    workspaceID={workspace.id}
+                    chat={{
+                        transport: chatTransport,
+                        agent: chatAgent,
+                        running: shownPane.status === 'running',
+                        // T4: the file's pending call is a wait only while the pane waits, and a
+                        // finished turn (also `waitingForInput`) asks nothing.
+                        waiting: shownPane.status === 'waitingForInput' && statusKind !== 'finished',
+                        workingSince: shownPane.status === 'running' ? (shownPane.agentStartedAt ?? null) : null,
+                        bottomInset: trayCover,
+                        lightboxOpen: lightboxPane === shownPaneKey,
+                        onOpenLightbox: chatOpenLightbox,
+                        onCloseLightbox: closeLightbox,
+                        files: chatFiles,
+                        viewerOpen: viewerPane === shownPaneKey,
+                        onOpenViewer: chatOpenViewer,
+                        onCloseViewer: closeViewer,
+                        onWatchTerminal: watchInTerminal,
+                        onTitle: onChatTitle,
+                        actions: chatActions,
+                        findRequest: chatFindRequest,
+                        selectRequest: chatSelectRequest,
+                        onInputFocusChange: setViewInputFocused
+                    }}
+                />
+            </div>
+        ) : null;
+
+    /*
+     * T8 - the subagent's chat on top, over the whole session (its header, the chat, the dock and the
+     * toolbar): read only, so no dock of its own, and its own ‹ is the stack's back. The pane's chat
+     * stays mounted and following under it.
+     */
+    const threadScreen =
+        chatThread === null || !chatOn || chatAgent === null || chatTransport === null || onScreenHost === null || shownPane === null || chatThread.pane !== shownPaneKey ? null : (
+            <div className="fixed inset-0 z-30 flex flex-col" style={{ paddingLeft: PHONE_SAFE_AREA.left, paddingRight: PHONE_SAFE_AREA.right }}>
+                <PhoneChatThreadScreen
+                    key={`${chatThread.pane}#${chatThread.thread}`}
+                    transport={chatTransport}
+                    hostKey={onScreenHost.key}
+                    paneID={shownPane.id}
+                    thread={chatThread.thread}
+                    item={chatThread.item}
+                    agent={chatAgent}
+                    paneRunning={shownPane.status === 'running'}
+                    backLabel={shownName?.name ?? 'Chat'}
+                    onBack={view.back}
+                    lightboxOpen={lightboxPane === threadChatKey}
+                    onOpenLightbox={threadOpenLightbox}
+                    onCloseLightbox={closeLightbox}
+                    files={chatFiles}
+                    viewerOpen={viewerPane === threadChatKey}
+                    onOpenViewer={threadOpenViewer}
+                    onCloseViewer={closeViewer}
+                    onWatchTerminal={watchInTerminal}
+                    actions={chatActions}
+                />
+            </div>
         );
 
     const backTo = view.root === 'inbox' ? 'Inbox' : 'Workspaces';
@@ -1479,12 +1837,13 @@ export function PhoneShell(props: PhoneShellProps): ReactElement {
             ) : (
                 <PhoneSessionHeader
                     glyph={shownPane === null ? 'layout' : paneTypeGlyph(shownPane)}
-                    title={paneHeading ?? workspaceLabel}
+                    title={sessionHeading ?? workspaceLabel}
                     status={statusKind}
                     waitingKey={shownKey}
                     startedAt={shownPane?.status === 'running' ? shownPane.agentStartedAt : null}
                     menuOpen={sheet === 'menu'}
                     onMenu={() => openSheet('menu')}
+                    places={chatAgent === null ? undefined : { current: rawMode ? 'terminal' : place, onChange: choosePlace }}
                 />
             )}
             <div ref={contentRef} data-testid="phone-content" {...{ [PHONE_TYPING_ATTR]: typingAttr }} className="relative flex min-h-0 flex-1 flex-col">
@@ -1555,6 +1914,10 @@ export function PhoneShell(props: PhoneShellProps): ReactElement {
                     onComposerFocusChange={setComposerFocused}
                     onKeys={enterRawMode}
                     raw={rawMode}
+                    onSendStart={onSendStart}
+                    onSendSettled={onSendSettled}
+                    onTrayCover={setTrayCover}
+                    hostName={onScreenHost?.name}
                 />
             ) : null}
             {/* Under a keyboard that shrinks the window (the terminal's in raw mode included), or
@@ -1564,7 +1927,7 @@ export function PhoneShell(props: PhoneShellProps): ReactElement {
             {keyboardUp || chromeKeyboard ? null : (
                 <PhoneSessionToolbar
                     // ‹ goes back one step, as the gesture does: from the Text view, to the terminal.
-                    backTo={textOn ? 'the terminal' : backTo}
+                    backTo={textOn ? (chatPlace ? 'the chat' : 'the terminal') : backTo}
                     onBack={view.back}
                     workspaceLabel={workspaceLabel}
                     group={pillGroup}
@@ -1580,6 +1943,7 @@ export function PhoneShell(props: PhoneShellProps): ReactElement {
                     onNext={goNext}
                 />
             )}
+            <KeyboardProxyField proxy={keyboardProxy} />
             {/* The home indicator's inset, in the toolbar's own colour; the keyboard's height while
                 a field in the chrome has it (B2). */}
             {chromeKeyboard ? (
@@ -1597,6 +1961,7 @@ export function PhoneShell(props: PhoneShellProps): ReactElement {
                     fleet={fleet}
                     attention={attention}
                     bucket={props.bucket}
+                    chatTransport={chatTransportFactory}
                     onOpenItem={openItem}
                     onOpenWorkspace={(hostKey, workspaceID) => onSelectWorkspace({ host: hostKey, workspaceID })}
                     onRetryHost={retryHost}
@@ -1643,6 +2008,7 @@ export function PhoneShell(props: PhoneShellProps): ReactElement {
             style={{ ...phoneThemeVars(props.bucket), paddingLeft: PHONE_SAFE_AREA.left, paddingRight: PHONE_SAFE_AREA.right }}
         >
             {session}
+            {threadScreen}
             {root}
             {props.ready ? null : <ConnectionSplash runtime={props.runtime} state={props.state} target={props.target} />}
 
@@ -1732,6 +2098,16 @@ export function PhoneShell(props: PhoneShellProps): ReactElement {
                     onClose={closeSheet}
                 />
             )}
+            <PhoneShareSheet
+                open={sheet === 'attach-to'}
+                files={share.files}
+                targets={share.targets}
+                looking={share.looking}
+                failed={share.failed}
+                hostCount={share.hostCount}
+                onPick={share.onPick}
+                onClose={share.onClose}
+            />
             {sheet === 'search' ? (
                 <PhoneSearchSheet
                     fleet={fleet}

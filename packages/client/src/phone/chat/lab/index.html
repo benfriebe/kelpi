@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <!-- The chat lab: the Chat view's parts (phase 2, task T3) rendering invented conversations at
+         phone size, before task T5 wires them to a daemon. DEV ONLY. Vite's dev server serves any
+         HTML file under the client's root, so `scripts/dev-hmr.mjs` serves this one at
+         `/src/phone/chat/lab/index.html`; the production build lists its entries by name
+         (vite.config.ts `rollupOptions.input`: the app, the overlay and the service worker) and
+         this is not one of them, so it never ships. `./main.tsx` also refuses a desktop window. -->
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=1, interactive-widget=resizes-content" />
+    <meta name="color-scheme" content="dark light" />
+    <title>Kelpi chat lab</title>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="./main.tsx"></script>
+  </body>
+</html>

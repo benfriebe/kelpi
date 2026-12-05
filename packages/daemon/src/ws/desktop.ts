@@ -233,6 +233,16 @@ export const CLIPBOARD_IMAGE_DIR = 'kelpi-clipboard-images';
 export const MAX_PASTE_IMAGE_BYTES = 24 * 1024 * 1024;
 
 /**
+ * The image types `paste-image` writes, each with its magic number and the extension the file is
+ * named with. JPEG is the phone's attachment (CHAT-VIEW.md §3.5): a photo re-encoded on the phone,
+ * which also drops its EXIF and so its location.
+ */
+const PASTE_IMAGE_TYPES: Readonly<Record<string, { readonly extension: string; readonly magic: readonly number[] }>> = {
+    'image/png': { extension: 'png', magic: [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a] },
+    'image/jpeg': { extension: 'jpg', magic: [0xff, 0xd8, 0xff] }
+};
+
+/**
  * The shell-escape set `SurfaceView.swift:29-33` applies before typing a path — the same one the
  * client uses for a dropped path, restated here because this side types the path too.
  */
@@ -1093,16 +1103,27 @@ export function createDesktopChannel(options: DesktopChannelOptions): DesktopCha
      * to land on the daemon's filesystem, not the browser's. That is also why the image travels
      * as base64 over the WS command channel rather than being written client-side.
      *
-     * PNG only. The Swift helper accepted TIFF and re-encoded it through `NSBitmapImageRep`; a
-     * browser clipboard hands over PNG already (`image/png` is the only type Chromium exposes for
-     * a copied screenshot), so there is nothing to re-encode and an unknown type is refused
-     * rather than written with a lying extension.
+     * PNG, and (phone Chat, CHAT-VIEW.md §3.5) JPEG. The Swift helper accepted TIFF and
+     * re-encoded it through `NSBitmapImageRep`; a browser clipboard hands over PNG already
+     * (`image/png` is the only type Chromium exposes for a copied screenshot), and a phone
+     * re-encodes a photo to PNG or JPEG before it uploads, so there is nothing to re-encode here.
+     * The bytes must BE the type named, by their magic number, so an unknown or mislabelled
+     * upload is refused rather than written with a lying extension.
+     *
+     * `type: false` (the phone composer's attachments, C9): write the file and answer
+     * `{ok, pane_id, path, bytes}` without typing anything, so the composer decides when the
+     * path goes in. Such a file is named `phone-<uuid>.<ext>`. Either way it lands in the
+     * daemon's temp folder beside the desktop's pastes, never in the workspace, so nothing
+     * appears in `git status`; the name is minted here, never taken from the request.
      */
     const pasteImage = async (payload: Record<string, unknown>): Promise<JsonObject> => {
         const paneID = text(payload['pane_id']);
         if (paneID === undefined) return failure('paste-image requires pane_id');
         const mime = text(payload['mime']) ?? 'image/png';
-        if (mime !== 'image/png') return failure(`paste-image supports image/png, not '${mime}'`);
+        const kind = PASTE_IMAGE_TYPES[mime];
+        if (kind === undefined) return failure(`paste-image supports image/png and image/jpeg, not '${mime}'`);
+        const typed = payload['type'];
+        if (typed !== undefined && typeof typed !== 'boolean') return failure('paste-image: type must be true or false');
         const encoded = text(payload['data']);
         if (encoded === undefined) return failure('paste-image requires base64 data');
 
@@ -1112,6 +1133,10 @@ export function createDesktopChannel(options: DesktopChannelOptions): DesktopCha
         if (pane === null) return failure(`pane not found: ${paneID}`);
         if (pane.type !== 'shell') return failure(`pane '${paneID}' is not a terminal pane`);
 
+        // Refused on the encoded length first, so an oversized upload is never decoded.
+        if (Math.floor((encoded.length * 3) / 4) > MAX_PASTE_IMAGE_BYTES + 2) {
+            return failure(`pasted image is over the ${String(MAX_PASTE_IMAGE_BYTES)} byte limit`);
+        }
         let bytes: Buffer;
         try {
             bytes = Buffer.from(encoded, 'base64');
@@ -1124,12 +1149,17 @@ export function createDesktopChannel(options: DesktopChannelOptions): DesktopCha
                 `pasted image is ${String(bytes.byteLength)} bytes, over the ${String(MAX_PASTE_IMAGE_BYTES)} byte limit`
             );
         }
+        if (bytes.byteLength < kind.magic.length || kind.magic.some((byte, index) => bytes[index] !== byte)) {
+            return failure(`paste-image data is not ${mime === 'image/png' ? 'a PNG' : 'a JPEG'}`);
+        }
 
         const directory = path.join(os.tmpdir(), CLIPBOARD_IMAGE_DIR);
-        const target = path.join(directory, `clipboard-${mint().toLowerCase()}.png`);
+        const prefix = typed === false ? 'phone' : 'clipboard';
+        const target = path.join(directory, `${prefix}-${mint().toLowerCase()}.${kind.extension}`);
         try {
             fs.mkdirSync(directory, { recursive: true });
-            fs.writeFileSync(target, bytes);
+            // `wx`: a minted name that somehow exists is never overwritten.
+            fs.writeFileSync(target, bytes, { flag: 'wx', mode: 0o600 });
         } catch (error) {
             const message = error instanceof Error ? error.message : String(error);
             options.onError?.(error instanceof Error ? error : new Error(message), 'paste-image');
@@ -1137,7 +1167,7 @@ export function createDesktopChannel(options: DesktopChannelOptions): DesktopCha
         }
 
         // Bare: the path is typed, not submitted — the user is composing a prompt around it.
-        ctx.input.sendText(paneID, shellEscapePath(target), { bare: true });
+        if (typed !== false) ctx.input.sendText(paneID, shellEscapePath(target), { bare: true });
         return { ok: true, pane_id: paneID, path: target, bytes: bytes.byteLength };
     };
 

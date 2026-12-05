@@ -269,6 +269,9 @@ function restorePane(record: PersistedPane): Pane {
         terminalFontSize: record.terminalFontSize ?? null,
         scratchpadWrap: record.scratchpadWrap ?? false,
         agentSessionID: record.agentSessionID,
+        // Transient: a restored pane knows no transcript until a hook names it or the lookup by
+        // session id finds it (`transcripts/locator.ts`).
+        agentTranscriptPath: null,
         agentKind: record.agentKind,
         agentProfileName: record.agentProfileName ?? null,
         markdownFontSize: DEFAULT_MARKDOWN_FONT_SIZE,

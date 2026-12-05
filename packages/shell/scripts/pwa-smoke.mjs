@@ -555,6 +555,58 @@ async function main() {
             'clean'
         );
 
+        // 4b. a share from another app (phase 2, CHAT-VIEW.md §5.5; T9 any file) ────────────
+        // Android's share sheet POSTs the files to the manifest's `share_target`, which takes any
+        // type. The worker takes it: the files and a record of them in `kelpi-share`, and a 303
+        // to the app at `#kelpi-share=<id>`. A fetch from the controlled page goes through the
+        // same handler. Synthetic files only: two tiny JPEG heads, a text file and a PDF.
+        const shared = await phone.eval(
+            `(async () => {
+                const manifest = await (await fetch('/manifest.webmanifest', { cache: 'no-store' })).json();
+                const target = manifest.share_target;
+                const form = new FormData();
+                const jpeg = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0, 0x10]);
+                const pdf = '%PDF-1.4\\n% synthetic, made by pwa-smoke\\n%%EOF\\n';
+                form.append(target.params.files[0].name, new File([jpeg], 'gate.jpg', { type: 'image/jpeg' }));
+                form.append(target.params.files[0].name, new File([jpeg], 'sketch.jpg', { type: 'image/jpeg' }));
+                form.append(target.params.files[0].name, new File(['not a photo'], 'notes.txt', { type: 'text/plain' }));
+                form.append(target.params.files[0].name, new File([pdf], 'Gate survey.pdf', { type: 'application/pdf' }));
+                const answer = await fetch(target.action, { method: target.method, body: form, redirect: 'manual' });
+                const cache = await caches.open('kelpi-share');
+                const paths = (await cache.keys()).map((request) => new URL(request.url).pathname).sort();
+                const record = paths.find((path) => /^\\/__kelpi\\/share\\/[^/]+$/.test(path));
+                const body = record === undefined ? null : await (await cache.match(record)).json();
+                const kept = body?.files?.find((file) => file.name === 'Gate survey.pdf') ?? null;
+                const pdfBack = kept === null ? null : await (await cache.match(kept.path)).text();
+                await caches.delete('kelpi-share');
+                return {
+                    enctype: target.enctype,
+                    accept: target.params.files[0].accept,
+                    type: answer.type,
+                    paths,
+                    files: body?.files?.map((file) => [file.name, file.type]) ?? null,
+                    pdfIntact: pdfBack === pdf
+                };
+            })()`,
+            { timeoutMs: 30_000 }
+        );
+        check('the manifest asks for shared files by multipart POST', shared.enctype === 'multipart/form-data', String(shared.enctype));
+        check('and takes a file of any type', JSON.stringify(shared.accept) === JSON.stringify(['*/*']), JSON.stringify(shared.accept));
+        check('the worker answers a share with a redirect into the app', shared.type === 'opaqueredirect', String(shared.type));
+        check(
+            'and keeps the two photos, the text file and the PDF, with a record naming each and its type',
+            shared.paths.length === 5 &&
+                JSON.stringify(shared.files) ===
+                    JSON.stringify([
+                        ['gate.jpg', 'image/jpeg'],
+                        ['sketch.jpg', 'image/jpeg'],
+                        ['notes.txt', 'text/plain'],
+                        ['Gate survey.pdf', 'application/pdf']
+                    ]),
+            JSON.stringify(shared)
+        );
+        check('the PDF comes back from the cache byte for byte', shared.pdfIntact === true, String(shared.pdfIntact));
+
         // 6. the Electron shell registers nothing ─────────────────────────────────────
         // Read before the daemon dies, since this window has nothing cached to fall back on.
         const shell = await attach(sandbox, (url) => url.includes('shellWindow'), 'the shell window');

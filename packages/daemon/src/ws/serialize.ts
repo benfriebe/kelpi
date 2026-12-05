@@ -13,11 +13,14 @@
  *     server-side; clients only need to know whether the stack is non-empty, which rides
  *     as `recentlyClosedCount`.
  *
+ *   - `Pane.agentTranscriptPath`: where the pane's agent session writes its transcript. Clients
+ *     get `transcript` (which agent, or null) instead, never the path (`serializePane`).
+ *
  * Everything else is forwarded verbatim, including transient fields (focus, zoom, sync,
  * agent status) — that is what the client renders.
  */
 
-import type { JsonObject, JsonValue } from '@kelpi/protocol';
+import type { JsonObject, JsonValue, WsPaneTranscript } from '@kelpi/protocol';
 
 import { canonicalizeForClient } from './paths.js';
 import type {
@@ -35,6 +38,13 @@ import type {
 export const SERVER_ONLY_APP_FIELDS = ['homeDirectory'] as const;
 /** Fields dropped from every workspace (envelope included) before it leaves the daemon. */
 export const SERVER_ONLY_WORKSPACE_FIELDS = ['recentlyClosedPanes'] as const;
+/**
+ * Fields dropped from every pane before it leaves the daemon: the transcript's path. A paired
+ * phone, a window and a plugin all learn only WHICH agent's transcript exists (`transcript`,
+ * below); the transcript verbs resolve the file from the daemon's own state (CHAT-VIEW.md §4
+ * rule 1), so a path is never something a client holds, echoes back or leaks into a log.
+ */
+export const SERVER_ONLY_PANE_FIELDS = ['agentTranscriptPath'] as const;
 
 /**
  * Domain records are plain JSON by construction (primitives, nulls, arrays and plain
@@ -57,8 +67,24 @@ function asJson<T>(value: T): JsonObject {
  * `''` = no canonical form was obtainable; consumers fall back to the literal path.
  */
 export function serializePane(pane: Pane): JsonObject {
-    // Panes carry no server-only fields: every column is something a client renders.
-    return asJson({ ...pane, workingDirectoryReal: canonicalizeForClient(pane.workingDirectory) });
+    // One server-only field (`SERVER_ONLY_PANE_FIELDS`); every other column is something a
+    // client renders.
+    const { agentTranscriptPath: _path, ...rest } = pane;
+    return asJson({
+        ...rest,
+        workingDirectoryReal: canonicalizeForClient(pane.workingDirectory),
+        transcript: paneTranscript(pane)
+    });
+}
+
+/**
+ * Phase 2 Chat (agent-lifecycle.md §1.5): the pane's `transcript` as clients see it, the agent
+ * whose transcript the daemon holds a checked path for, or null. Null covers an agent with no
+ * hooks, a session whose file does not exist yet, and every pane that is not an agent's; the phone
+ * offers Chat only when it is not null. It changes with the path, which rides `pane-upserted`.
+ */
+export function paneTranscript(pane: Pick<Pane, 'agentTranscriptPath' | 'agentKind'>): WsPaneTranscript {
+    return pane.agentTranscriptPath !== null ? pane.agentKind : null;
 }
 
 export function serializeGroup(group: WorkspaceGroup): JsonObject {

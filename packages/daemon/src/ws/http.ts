@@ -198,6 +198,17 @@ async function fileResponse(
     return new Response(body, { headers });
 }
 
+/**
+ * Where the phone's web app manifest sends photos shared to Kelpi from another app (CHAT-VIEW.md
+ * §5.5, `client/src/pwa/share-target.ts`). The client's service worker answers that POST and the
+ * daemon never sees it; one that reaches here came with no worker in control (an install whose
+ * worker was cleared), so the photos are gone. The app is opened at `#kelpi-share=failed`, where
+ * it says so, rather than leaving a browser error page in the share sheet's place. The body is
+ * never read.
+ */
+export const SHARE_TARGET_PATH = '/share-target';
+export const SHARE_FAILED_LANDING = '/#kelpi-share=failed';
+
 /** Hashed bundle output lives under /assets/ — safe to cache forever. */
 function isImmutableAsset(requestPath: string): boolean {
     return requestPath.startsWith('/assets/');
@@ -351,6 +362,8 @@ export function createHttpApp(options: HttpAppOptions): Hono {
     // The WS endpoint never reaches hono (the upgrade is handled on the raw server); a
     // plain GET of it is a client that forgot to upgrade.
     app.get(WS_PATH, (c) => c.text('expected a websocket upgrade\n', 426));
+
+    app.post(SHARE_TARGET_PATH, (c) => c.redirect(SHARE_FAILED_LANDING, 303));
 
     app.on(['GET', 'HEAD'], '*', async (c) => {
         if (distDir === undefined) return notBuiltResponse();

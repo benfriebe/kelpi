@@ -94,7 +94,9 @@ export type CsvReadOnlyCode =
     /** Another pane has this file open as raw text (⌘E). */
     | 'raw-elsewhere'
     /** Not a regular file, or it could not be opened for reading only. */
-    | 'not-regular';
+    | 'not-regular'
+    /** A phone's file viewer (CHAT-VIEW.md C5): a viewer pane only ever reads. */
+    | 'viewer';
 
 export interface CsvReadOnly {
     readonly code: CsvReadOnlyCode;

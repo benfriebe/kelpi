@@ -132,6 +132,7 @@ const ROUTES = {
 
     'pane-agent-event': 'agent',
     'pane-agent-state-restored': 'agent',
+    'pane-agent-transcript': 'agent',
     'pane-title-changed': 'agent',
     'pane-directory-changed': 'agent',
     'pane-branch-changed': 'agent',

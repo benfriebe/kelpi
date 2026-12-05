@@ -22,6 +22,15 @@ mode (§4), but none of the whole-string pipeline: its daemon indexes the file a
 range, and its client is a virtualised grid. External-editor bodies can
 also use a [terminal replacement](plugin-terminals.md) while retaining their native PTY.
 
+**Viewer panes** (phone Chat T6, socket-handlers.md §15.10): a phone's file viewer shows a
+markdown, image or csv pane the daemon keeps outside the store and every layout, owned by the
+connection that opened it. The content and csv services find such a pane through
+`content/viewer-source.ts` when the store has no pane by its id, so the bodies below show it
+unchanged. It is read only: every edit verb is refused (`"a viewer pane is read only"`), its file
+is read again by device and inode (`readViewerFile`), a text viewer (code, plain text) is a
+markdown pane whose source is never rendered, and the asset route serves a markdown viewer only
+its sibling pictures and an image viewer only its own file.
+
 The `image` pane (§12) shows one image file, read-only. It shares the pane model, placement
 path (§2.1) and closing rules (§2.4), and nothing else: it has no content entry, no edit
 buffer and no rendered document. The client draws the file with an `<img>` loaded from the

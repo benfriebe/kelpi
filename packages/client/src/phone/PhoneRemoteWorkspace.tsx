@@ -33,6 +33,12 @@ export interface PhoneRemoteWorkspaceProps {
     readonly workspaceID: string;
     readonly mode: PhoneViewMode;
     readonly createRenderer?: TerminalRendererFactory | undefined;
+    /**
+     * Phase 2 Chat (CHAT-VIEW.md C6): the session shows the pane's Chat over this box, so its
+     * terminal is not mounted at all: no `attach-pane` on the paired host, no PTY stream, and no
+     * claim on the pane's size until the person picks Terminal or raw keys.
+     */
+    readonly detached?: boolean | undefined;
 }
 
 /** The pane a remote workspace shows in `pane` mode: its focus, echo first. */
@@ -117,6 +123,8 @@ export function PhoneRemoteWorkspace(props: PhoneRemoteWorkspaceProps): ReactEle
                     >
                         {pane.type} panes are not supported on remote daemons yet - open them on the daemon's own machine.
                     </div>
+                ) : props.detached === true ? (
+                    <div className="h-full" data-testid={`remote-pane-detached-${pane.id}`} />
                 ) : (
                     <TerminalFeaturePane
                         runtime={runtime}

@@ -63,6 +63,17 @@ import {
     WS_WINDOW_TABS_MESSAGE,
     WS_SETTINGS_CHANGED_MESSAGE,
     WS_SETTINGS_COMMANDS,
+    TRANSCRIPT_RESET_MESSAGE,
+    TRANSCRIPT_WIRE_LIMITS,
+    decodeTranscriptFileRequest,
+    decodeTranscriptFollowRequest,
+    decodeTranscriptItemRequest,
+    decodeTranscriptUnfollowRequest,
+    decodeTranscriptWindowRequest,
+    isTranscriptCommand,
+    isUploadCommand,
+    isViewerCommand,
+    decodeViewerRequest,
     decodeCsvEditOps,
     decodeCsvFindQuery,
     decodeCsvFindStep,
@@ -76,6 +87,9 @@ import {
     parseWorkspaceColor,
     type CsvCommand,
     type CsvPaneState,
+    type TranscriptCommand,
+    type UploadCommand,
+    type ViewerCommand,
     type JsonObject,
     type WsClientInfo,
     type WsClientKind,
@@ -92,6 +106,10 @@ import { formatIconString, iconRefusal, newUUID, parseIconString } from '@kelpi/
 import { ratioAtPath } from '@kelpi/core/layout';
 
 import type { ContentMode, ContentPaneState, ContentSubscription } from '../content/index.js';
+import type { TranscriptChannel, TranscriptFollowHandle } from '../transcripts/service.js';
+import type { ViewerPanes } from '../transcripts/viewers.js';
+import type { UploadChannel } from './upload.js';
+import { VIEWER_READ_ONLY } from '../content/viewer-source.js';
 import type { CsvChannel, CsvSubscription } from '../content/csv/channel.js';
 import { renderReleaseNotes } from '../content/markdown.js';
 import { dualFireMessage } from '../control/server.js';
@@ -229,6 +247,22 @@ export interface SyncHubOptions {
     readonly content?: ContentChannel | undefined;
     /** #324 csv panes (`csv-*` verbs, docs/csv-pane.md); absent = they answer "not available". */
     readonly csv?: CsvChannel | undefined;
+    /**
+     * Phone Chat (`transcript-*` verbs, CHAT-VIEW.md §3.2, socket-handlers.md §15): an agent
+     * pane's transcript as chat items. Absent = they answer "transcripts are not available".
+     */
+    readonly transcripts?: TranscriptChannel | undefined;
+    /**
+     * Phone Chat T6 (CHAT-VIEW.md C5): the viewer panes `transcript-file` opens. Each belongs to
+     * the connection that opened it: only it may subscribe to it, say it is seen, or close it, and
+     * they close with it. Absent = `viewer-*` answer "file viewers are not available".
+     */
+    readonly viewers?: Pick<ViewerPanes, 'ownerOf' | 'seen' | 'close' | 'closeOwnedBy' | 'touch'> | undefined;
+    /**
+     * Phone T9 (`upload-file`, socket-handlers.md §15.7a): a file the phone's composer attaches,
+     * written to the temp folder. Absent = it answers "uploads are not available".
+     */
+    readonly uploads?: UploadChannel | undefined;
     /**
      * M6 web panes. This is where the Electron shell claims the host role and where its RPC
      * replies + console/page events arrive, so it MUST be the same service instance the
@@ -547,6 +581,24 @@ const PUSH_WATCH_SILENCE_MS = 45_000;
  * repeats its presence every 20 s, so it speaks well inside this window.
  */
 const PUSH_RECHECK_MS = 30_000;
+
+/**
+ * How long the size owner must render no pane at all before size control moves on
+ * (terminal-surface.md §5.1, "an owner that renders nothing lets go"). Only the LABEL waits: the
+ * panes themselves go back to their other renderers' grids at once (`paneSizer`), so all this
+ * delays is the `size-control` broadcast and the chip it clears.
+ *
+ * Why 2 s. Below the window sit the machine-speed gaps that are not "rendering nothing": a
+ * workspace switch detaches the old panes and attaches the new ones in one commit, a pane can
+ * attach before its first measurement lands (the client's 100 ms resize debounce plus layout),
+ * and a phone remounts its terminal engine on the way back to Terminal. Inside it sits a person's
+ * quick look: Terminal → Chat → Terminal is two taps on the place toggle with a glance between
+ * them, under a second when it is a peek, and that must cost no broadcast either way (the owner
+ * renders again before the deadline, so it never let go). Above it, the Mac's chip is gone before
+ * anyone has turned from the phone to the Mac. And it bounds the churn: an owner lets go at most
+ * once per window, and every claim after that is a person opening a terminal.
+ */
+export const SIZE_RELEASE_GRACE_MS = 2000;
 
 const HEX_COLOR = /^#[0-9a-fA-F]{6}$/;
 
@@ -1668,12 +1720,123 @@ export function createSyncHub(options: SyncHubOptions): SyncHub {
      * behaviour users already know), taken explicitly with `take-size-control`, and handed to
      * the most recent remaining UI when the owner disconnects. Non-owner geometry reports are
      * CACHED, never applied — a takeover applies the taker's cache in one step.
+     *
+     * The owner sizes the panes it RENDERS (has a cached geometry for). A pane the owner does not
+     * render follows the most recent other ready client that does (`paneSizer`), so a pane is
+     * never held at the grid of a window that is not showing it. Phone Chat (C6) is the case that
+     * made this a rule: a phone that took the pane for Terminal and went back to Chat detaches it,
+     * and the pane goes back to the Mac's grid at once instead of keeping the phone's.
+     *
+     * An owner that renders NO pane lets go (`reviewSizeOwner`): after `SIZE_RELEASE_GRACE_MS` of
+     * rendering nothing, ownership passes to the most recent other ready client that renders any
+     * pane (null when none does), and the released client's next attach claims again as a first
+     * one does. So a phone back in Chat stops showing the Mac a "Take size control" chip.
      */
     let sizeOwnerID: string | null = null;
     const broadcastSizeControl = (): void => {
         for (const session of sessions) {
             if (session.ready) session.send({ type: 'size-control', ownerClientID: sizeOwnerID });
         }
+    };
+    /** The session whose geometry a pane follows: the owner while it renders the pane, else the most recent other ready session that does. */
+    const paneSizer = (paneID: string): SessionImpl | null => {
+        let latest: SessionImpl | null = null;
+        for (const session of sessions) {
+            if (!session.ready || !session.rendersPane(paneID)) continue;
+            if (session.clientID === sizeOwnerID) return session;
+            latest = session;
+        }
+        return latest;
+    };
+    /** Every pane some ready session renders, with the session it follows. */
+    const paneSizers = (): Map<string, SessionImpl> => {
+        const sizers = new Map<string, SessionImpl>();
+        for (const session of sessions) {
+            if (!session.ready) continue;
+            for (const paneID of session.renderedPanes()) {
+                if (sizers.has(paneID)) continue;
+                const sizer = paneSizer(paneID);
+                if (sizer !== null) sizers.set(paneID, sizer);
+            }
+        }
+        return sizers;
+    };
+    /**
+     * Run a change to who owns sizing or who renders what, then put every pane whose sizer
+     * changed at its new sizer's cached geometry. `applied` names a session the change already
+     * applied in full (a takeover's `applyCachedSizes`, an attach that carries its own size).
+     */
+    const handOffSizes = (change: () => SessionImpl | null | void): void => {
+        const before = paneSizers();
+        applyChangedSizers(before, change() ?? null);
+    };
+    const applyChangedSizers = (before: ReadonlyMap<string, SessionImpl>, applied: SessionImpl | null): void => {
+        for (const [paneID, sizer] of paneSizers()) {
+            if (sizer === before.get(paneID) || sizer === applied) continue;
+            sizer.applyCachedSize(paneID);
+        }
+    };
+    /**
+     * The pending release of an owner that renders nothing: whose, and its deadline. At most one,
+     * because there is one owner.
+     */
+    let sizeRelease: { readonly ownerID: string; readonly timer: ReturnType<typeof setTimeout> } | null = null;
+    const cancelSizeRelease = (): void => {
+        if (sizeRelease === null) return;
+        clearTimeout(sizeRelease.timer);
+        sizeRelease = null;
+    };
+    const sizeOwnerSession = (): SessionImpl | null => {
+        if (sizeOwnerID === null) return null;
+        for (const session of sessions) {
+            if (session.clientID === sizeOwnerID) return session;
+        }
+        return null;
+    };
+    /**
+     * Arm or disarm the owner's release, after anything that changes who owns sizing or what the
+     * owner renders (an attach, a detach, a geometry report, a take, a departure). The release is
+     * a debounce on the owner's "renders nothing" state: it starts when the owner STOPS rendering
+     * (a later detach or geometry-less attach does not push it back), and any rendered pane, or
+     * ownership moving any other way, cancels it. That is the no-flapping rule: a phone that goes
+     * Terminal → Chat → Terminal inside `SIZE_RELEASE_GRACE_MS` never lets go, so nothing is
+     * broadcast; only one that stays away for the whole window hands the chip back.
+     */
+    const reviewSizeOwner = (): void => {
+        const owner = closed ? null : sizeOwnerSession();
+        if (owner === null || owner.rendersAnyPane()) {
+            cancelSizeRelease();
+            return;
+        }
+        if (sizeRelease?.ownerID === owner.clientID) return;
+        cancelSizeRelease();
+        const timer = setTimeout(() => {
+            sizeRelease = null;
+            releaseSizeControl(owner);
+        }, SIZE_RELEASE_GRACE_MS);
+        // Never hold the daemon's event loop open for a label.
+        timer.unref?.();
+        sizeRelease = { ownerID: owner.clientID, timer };
+    };
+    /**
+     * The owner rendered nothing for the whole grace: size control returns to the most recent
+     * other ready client that renders any pane, the same "most recent renderer" `paneSizer` already
+     * gave every pane, so no PTY changes size here (the hand-off below finds nothing to apply).
+     * With no such client the owner is null: no chip anywhere, and the next claim takes it. The
+     * released client's next attach claims again, by the first-attach rule.
+     */
+    const releaseSizeControl = (owner: SessionImpl): void => {
+        // Every change cancels the timer, so this is the deadline re-asking, not a second rule.
+        if (closed || sizeOwnerID !== owner.clientID || owner.rendersAnyPane()) return;
+        handOffSizes(() => {
+            let successor: SessionImpl | null = null;
+            for (const session of sessions) {
+                if (session !== owner && session.ready && session.rendersAnyPane()) successor = session;
+            }
+            sizeOwnerID = successor === null ? null : successor.clientID;
+            owner.rearmSizeClaim();
+            broadcastSizeControl();
+        });
     };
     /**
      * Issue #34: ask every client to re-state its web-pane placements, because the host that
@@ -1864,6 +2027,9 @@ export function createSyncHub(options: SyncHubOptions): SyncHub {
         /** #324: paneID → this connection's csv subscription, with the same epoch guard. */
         private readonly csvSubs = new Map<string, CsvSubscription>();
         private readonly csvEpoch = new Map<string, number>();
+        /** Phone Chat: `<paneID>\0<thread>` → this connection's transcript follow, same epoch guard. */
+        private readonly transcriptSubs = new Map<string, TranscriptFollowHandle>();
+        private readonly transcriptEpoch = new Map<string, number>();
         /** Set while THIS connection holds the web-pane host role (M6). */
         private hostRegistration: HostRegistration | null = null;
         /** paneID → unsubscribe for this connection's console streams. */
@@ -1896,7 +2062,10 @@ export function createSyncHub(options: SyncHubOptions): SyncHub {
          * and applied without a round trip to re-measure.
          */
         private readonly paneSizes = new Map<string, { cols: number; rows: number }>();
-        /** Set by the first `attach-pane` — the once-per-connection implicit ownership claim. */
+        /**
+         * Set by the first `attach-pane`: the once-per-connection implicit ownership claim, armed
+         * again when this client lets go of size control for rendering nothing (`rearmSizeClaim`).
+         */
         private claimedSizeOnAttach = false;
 
         /** Does PTY geometry currently follow this connection? */
@@ -1904,12 +2073,19 @@ export function createSyncHub(options: SyncHubOptions): SyncHub {
             return sizeOwnerID === this.clientID;
         }
 
-        /** Become the size owner and re-apply this client's cached geometry everywhere. */
+        /**
+         * Become the size owner and re-apply this client's cached geometry everywhere. A pane the
+         * old owner rendered and this client does not passes to its most recent other renderer.
+         */
         private takeSizeControl(): void {
-            const already = this.ownsSize();
-            sizeOwnerID = this.clientID;
-            if (!already) broadcastSizeControl();
-            this.applyCachedSizes();
+            handOffSizes(() => {
+                const already = this.ownsSize();
+                sizeOwnerID = this.clientID;
+                if (!already) broadcastSizeControl();
+                this.applyCachedSizes();
+                return this;
+            });
+            reviewSizeOwner();
         }
 
         applyCachedSizes(): void {
@@ -1917,6 +2093,36 @@ export function createSyncHub(options: SyncHubOptions): SyncHub {
             for (const [paneID, size] of this.paneSizes) {
                 this.panes.resize(paneID, size.cols, size.rows);
             }
+        }
+
+        /** Put one pane at this client's cached geometry for it (it became the pane's sizer). */
+        applyCachedSize(paneID: string): void {
+            const size = this.paneSizes.get(paneID);
+            if (size !== undefined) this.panes?.resize(paneID, size.cols, size.rows);
+        }
+
+        /** Does this client render the pane (it reported a geometry for it and has not detached)? */
+        rendersPane(paneID: string): boolean {
+            return this.paneSizes.has(paneID);
+        }
+
+        renderedPanes(): Iterable<string> {
+            return this.paneSizes.keys();
+        }
+
+        /** Does this client render any pane at all? An owner that renders none lets go (`reviewSizeOwner`). */
+        rendersAnyPane(): boolean {
+            return this.paneSizes.size > 0;
+        }
+
+        /** This client let go of size control while rendering nothing: its next attach claims, as a first one does. */
+        rearmSizeClaim(): void {
+            this.claimedSizeOnAttach = false;
+        }
+
+        /** Does this pane's PTY follow this client's geometry (`paneSizer`)? */
+        private sizesPane(paneID: string): boolean {
+            return paneSizer(paneID) === this;
         }
 
         constructor(
@@ -1994,9 +2200,19 @@ export function createSyncHub(options: SyncHubOptions): SyncHub {
                     const paneID = text(parsed['paneID']);
                     if (paneID !== undefined) {
                         this.panes?.detach(paneID);
-                        // The size cache mirrors what this client RENDERS: a takeover must
-                        // apply its live layout, not a measurement from a workspace it left.
-                        this.paneSizes.delete(paneID);
+                        /*
+                         * The size cache mirrors what this client RENDERS: a takeover must
+                         * apply its live layout, not a measurement from a workspace it left.
+                         * And a pane this client was sizing goes to the next client that
+                         * renders it, at that client's cached grid (C6: a phone back in Chat
+                         * gives the Mac its pane's size back), rather than staying at the grid
+                         * of a view nobody is looking at.
+                         */
+                        handOffSizes(() => {
+                            this.paneSizes.delete(paneID);
+                        });
+                        // …and an owner that now renders nothing starts its grace to let go.
+                        reviewSizeOwner();
                     }
                     return;
                 }
@@ -2012,13 +2228,14 @@ export function createSyncHub(options: SyncHubOptions): SyncHub {
                     const previous = this.paneSizes.get(paneID);
                     this.paneSizes.set(paneID, { cols, rows });
                     // No owner (the previous one left without a successor): the first client
-                    // to breathe geometry claims. Otherwise only the owner's reports land —
-                    // a non-owner's are cached above for its eventual takeover.
+                    // to breathe geometry claims. Otherwise only the pane's sizer's reports land
+                    // (the owner's, or for a pane the owner does not render, its most recent
+                    // renderer's); anyone else's are cached above for an eventual takeover.
                     if (sizeOwnerID === null) {
                         sizeOwnerID = this.clientID;
                         broadcastSizeControl();
                     }
-                    if (this.ownsSize()) this.panes?.resize(paneID, cols, rows);
+                    if (this.sizesPane(paneID)) this.panes?.resize(paneID, cols, rows);
                     else if (forced || previous?.cols !== cols || previous?.rows !== rows) {
                         /*
                          * Its own renderer still resized. A fresh snapshot clears any local
@@ -2036,6 +2253,9 @@ export function createSyncHub(options: SyncHubOptions): SyncHub {
                          */
                         this.panes?.requestReplay?.(paneID);
                     }
+                    // A geometry report means this client renders the pane: an owner counting
+                    // down to let go renders again.
+                    reviewSizeOwner();
                     return;
                 }
                 case 'take-size-control':
@@ -2146,6 +2366,8 @@ export function createSyncHub(options: SyncHubOptions): SyncHub {
         close(): void {
             options.plugins?.releaseClient?.(this.clientID);
             if (this.disposed) return;
+            // Who sized which pane while this connection still counted (see the hand-off below).
+            const sizersBefore = paneSizers();
             this.disposed = true;
             this.ready = false;
             this.clearHelloTimer();
@@ -2172,6 +2394,23 @@ export function createSyncHub(options: SyncHubOptions): SyncHub {
             }
             this.csvSubs.clear();
             this.csvEpoch.clear();
+            // …and no transcript is read for a connection that is gone (a revoked device's cut
+            // lands here too, so its follows end with it).
+            for (const handle of this.transcriptSubs.values()) {
+                try {
+                    handle.close();
+                } catch (error) {
+                    report(error, 'transcript-unfollow');
+                }
+            }
+            this.transcriptSubs.clear();
+            this.transcriptEpoch.clear();
+            // …and its file viewers close with it (C5: reaped on disconnect).
+            try {
+                options.viewers?.closeOwnedBy(this.clientID);
+            } catch (error) {
+                report(error, 'viewer-close');
+            }
             // A dropped host must free the slot (a later shell can then take over), a dropped
             // VIEWER must give back the browser views it had placed, and every console follower
             // must stop writing into a socket that is gone.
@@ -2212,8 +2451,8 @@ export function createSyncHub(options: SyncHubOptions): SyncHub {
             // reported any geometry, and that UI's cached layout applies at once — panes must
             // not stay frozen at a window that no longer exists. No candidate = no owner; the
             // next geometry report claims (see `resize-pane`).
+            let successor: SessionImpl | null = null;
             if (sizeOwnerID === this.clientID) {
-                let successor: SessionImpl | null = null;
                 for (const session of sessions) {
                     if (session.ready && session.paneSizes.size > 0) successor = session;
                 }
@@ -2221,6 +2460,11 @@ export function createSyncHub(options: SyncHubOptions): SyncHub {
                 broadcastSizeControl();
                 successor?.applyCachedSizes();
             }
+            // …and every other pane this connection was sizing goes to its next renderer.
+            applyChangedSizers(sizersBefore, successor);
+            // A successor renders something by construction; no successor, no owner. Either way
+            // a release this connection was counting down to is over.
+            reviewSizeOwner();
         }
 
         // ── web-pane host (M6) ──────────────────────────────────────────────
@@ -2664,22 +2908,32 @@ export function createSyncHub(options: SyncHubOptions): SyncHub {
             const cols = count(message['cols']);
             const rows = count(message['rows']);
             const size = cols !== undefined && rows !== undefined ? { cols, rows } : undefined;
-            if (size !== undefined) this.paneSizes.set(paneID, size);
-            // The once-per-connection implicit claim (terminal-surface.md §5.1): a UI's FIRST attach takes size
-            // control — a freshly opened window sizes the panes, exactly the last-connected
-            // behaviour that always held. LATER attaches (workspace switches remounting
-            // panes) respect whoever owns; ownership only moves again explicitly
-            // (`take-size-control`) or on the owner's disconnect.
-            if (!this.claimedSizeOnAttach) {
-                this.claimedSizeOnAttach = true;
-                const already = this.ownsSize();
-                sizeOwnerID = this.clientID;
-                if (!already) broadcastSizeControl();
-            }
+            handOffSizes(() => {
+                if (size !== undefined) this.paneSizes.set(paneID, size);
+                // The once-per-connection implicit claim (terminal-surface.md §5.1): a UI's FIRST attach takes size
+                // control: a freshly opened window sizes the panes, exactly the last-connected
+                // behaviour that always held. LATER attaches (workspace switches remounting
+                // panes) respect whoever owns; ownership only moves again explicitly
+                // (`take-size-control`), on the owner's disconnect, or when an owner that
+                // rendered nothing let go (`reviewSizeOwner`), which re-arms ITS claim: a phone
+                // back from Chat claims again on its next attach.
+                if (!this.claimedSizeOnAttach) {
+                    this.claimedSizeOnAttach = true;
+                    const already = this.ownsSize();
+                    sizeOwnerID = this.clientID;
+                    if (!already) broadcastSizeControl();
+                }
+                // What this client now sizes, the attach below applies.
+                return this;
+            });
+            // An attach with a size cancels an owner's pending release; a claim with none (a
+            // hidden pane, measured later) starts one, which its first measurement cancels.
+            reviewSizeOwner();
             try {
-                // A non-owner attaches at the pane's CURRENT geometry: its measured size is
-                // cached above, never applied — the replay it gets matches what the owner set.
-                const result = this.panes.attach(paneID, this.ownsSize() ? size : undefined);
+                // A client that does not size the pane (the owner renders it, or a more recent
+                // client does) attaches at the pane's CURRENT geometry: its measured size is
+                // cached above, never applied, so the replay it gets matches what the sizer set.
+                const result = this.panes.attach(paneID, this.sizesPane(paneID) ? size : undefined);
                 if (result instanceof Promise) result.catch((error: unknown) => report(error, `attach-pane ${paneID}`));
             } catch (error) {
                 report(error, `attach-pane ${paneID}`);
@@ -2712,6 +2966,11 @@ export function createSyncHub(options: SyncHubOptions): SyncHub {
             const plugins = options.plugins;
             const name = isRecord(payload) ? text(payload['command']) : undefined;
             if (id === undefined || name === undefined || !plugins?.hasOperationHooks?.(name) || !plugins.interceptOperation) { this.commandNow(message); return; }
+            // Nor a content or csv verb on a viewer pane (C5): its replies carry a file a phone opened.
+            if (isRecord(payload) && (isContentCommand(name) || isCsvCommand(name)) && options.viewers?.ownerOf(text(payload['pane_id']) ?? '') != null) { this.commandNow(message); return; }
+            // The `transcript-*` verbs are deliberately absent: an operation hook sees a verb's
+            // reply, and a transcript holds command output and secrets (CHAT-VIEW.md §4 rule 2).
+            // So is `upload-file`, whose payload is the person's own file.
             const supported = isContentCommand(name) || isCsvCommand(name) || isWebCommand(name) || isAgentCommand(name) || isRemoteCommand(name) || isWsSettingsCommand(name) || isWsOnlyCommand(name) || isRepoCommand(name) || isGraftUiCommand(name) || isTerminalSearchCommand(name) || isPaneLifecycleCommand(name) || isDesktopCommand(name) || name === GUI_DELETE_WORKSPACE_COMMAND || name === WORKSPACE_CREATE_CANCEL_COMMAND || decodeWireObject(payload).ok;
             if (!supported) { this.commandNow(message); return; }
             if (this.pendingHookCommands.has(id)) { this.send({ type: 'command-reply', id, reply: failure('command id is already in use') }); return; }
@@ -2764,6 +3023,18 @@ export function createSyncHub(options: SyncHubOptions): SyncHub {
                             ...(this.focusedPaneID ? { paneID: this.focusedPaneID } : {})
                         });
                     } catch (error) { handle.send({ ok: false, error: toError(error).message }); handle.close(); }
+                    return;
+                }
+                if (name !== undefined && isTranscriptCommand(name)) {
+                    this.transcriptCommand(id, name, payload);
+                    return;
+                }
+                if (name !== undefined && isViewerCommand(name)) {
+                    this.viewerCommand(id, name, payload);
+                    return;
+                }
+                if (name !== undefined && isUploadCommand(name)) {
+                    this.uploadCommand(id, name, payload);
                     return;
                 }
                 if (name !== undefined && isContentCommand(name)) {
@@ -3245,6 +3516,204 @@ export function createSyncHub(options: SyncHubOptions): SyncHub {
             this.send({ type: 'command-reply', id, reply });
         }
 
+        // ── transcripts (phone Chat) ────────────────────────────────────────────────
+
+        /** Release this pane and thread's follow (if any) and return the new epoch. */
+        private dropTranscriptSub(key: string): number {
+            const handle = this.transcriptSubs.get(key);
+            this.transcriptSubs.delete(key);
+            try {
+                handle?.close();
+            } catch (error) {
+                report(error, 'transcript-unfollow');
+            }
+            const epoch = (this.transcriptEpoch.get(key) ?? 0) + 1;
+            this.transcriptEpoch.set(key, epoch);
+            return epoch;
+        }
+
+        /**
+         * The Chat verbs (CHAT-VIEW.md §3.2, socket-handlers.md §15). Asynchronous like the content
+         * verbs, answering through `command-reply`; `transcript-appended` and `transcript-reset`
+         * go only to this connection, and only while it follows that pane and thread.
+         *
+         * Refused to a plugin's session (§4 rule 2): a plugin view's commands run on an internal
+         * session with a lease, and a transcript holds command output and secrets. Everything else
+         * that reaches here authenticated with the owner's token or a live device's; the asset
+         * credential never opens a WebSocket.
+         */
+        private transcriptCommand(id: string, command: TranscriptCommand, payload: Record<string, unknown>): void {
+            const reply = (answer: JsonObject): void => this.send({ type: 'command-reply', id, reply: answer });
+            const channel = options.transcripts;
+            if (channel === undefined) {
+                reply({ ok: false, error: 'transcripts are not available', code: 'failed' });
+                return;
+            }
+            if (this.commandSource === 'plugin') {
+                reply({ ok: false, error: 'transcripts are not available to plugins', code: 'not-allowed' });
+                return;
+            }
+            const failed = (error: unknown): void => reply({ ok: false, error: toError(error).message, code: 'failed' });
+            switch (command) {
+                case 'transcript-window': {
+                    const decoded = decodeTranscriptWindowRequest(payload);
+                    if (!decoded.ok) {
+                        reply({ ok: false, error: decoded.error, code: 'bad-request' });
+                        return;
+                    }
+                    channel.window(decoded.value).then(reply, failed);
+                    return;
+                }
+                case 'transcript-item': {
+                    const decoded = decodeTranscriptItemRequest(payload);
+                    if (!decoded.ok) {
+                        reply({ ok: false, error: decoded.error, code: 'bad-request' });
+                        return;
+                    }
+                    channel.item(decoded.value).then(reply, failed);
+                    return;
+                }
+                case 'transcript-file': {
+                    // Phone Chat T6: the viewer pane it opens is this connection's alone.
+                    const decoded = decodeTranscriptFileRequest(payload);
+                    if (!decoded.ok) {
+                        reply({ ok: false, error: decoded.error, code: 'bad-request' });
+                        return;
+                    }
+                    const owner = this.clientID;
+                    channel.file(decoded.value, owner).then((answer) => {
+                        // Gone while the file was checked: its viewer goes with it.
+                        const opened = answer['viewer_pane'];
+                        if (this.disposed && isRecord(opened) && typeof opened['pane_id'] === 'string') options.viewers?.close(opened['pane_id'], owner);
+                        reply(answer);
+                    }, failed);
+                    return;
+                }
+                case 'transcript-unfollow': {
+                    const decoded = decodeTranscriptUnfollowRequest(payload);
+                    if (!decoded.ok) {
+                        reply({ ok: false, error: decoded.error, code: 'bad-request' });
+                        return;
+                    }
+                    this.dropTranscriptSub(`${decoded.value.paneID}\0${decoded.value.thread}`);
+                    reply({ ok: true, pane_id: decoded.value.paneID, thread: decoded.value.thread });
+                    return;
+                }
+                case 'transcript-follow': {
+                    const decoded = decodeTranscriptFollowRequest(payload);
+                    if (!decoded.ok) {
+                        reply({ ok: false, error: decoded.error, code: 'bad-request' });
+                        return;
+                    }
+                    const key = `${decoded.value.paneID}\0${decoded.value.thread}`;
+                    // Following again replaces the old follow, so one pane never streams twice.
+                    const epoch = this.dropTranscriptSub(key);
+                    if (this.transcriptSubs.size >= TRANSCRIPT_WIRE_LIMITS.followsPerConnection) {
+                        reply({ ok: false, error: `a connection follows at most ${TRANSCRIPT_WIRE_LIMITS.followsPerConnection} transcripts`, code: 'too-many' });
+                        return;
+                    }
+                    const current = (): boolean => !this.disposed && this.transcriptEpoch.get(key) === epoch;
+                    channel
+                        .follow(decoded.value, {
+                            reply: (answer) => {
+                                // Superseded or closed while it started: say so; the handle goes below.
+                                if (answer['ok'] === true && !current()) reply({ ok: false, error: 'the follow was cancelled', code: 'failed' });
+                                else reply(answer);
+                            },
+                            event: (message) => {
+                                if (!current()) return;
+                                this.send(message);
+                                if (message['type'] === TRANSCRIPT_RESET_MESSAGE) this.transcriptSubs.delete(key);
+                            }
+                        })
+                        .then((handle) => {
+                            if (handle === null) return;
+                            if (!current()) {
+                                handle.close();
+                                return;
+                            }
+                            this.transcriptSubs.set(key, handle);
+                        }, failed);
+                    return;
+                }
+            }
+        }
+
+        // ── uploads (phone T9, socket-handlers.md §15.7a) ──────────────────────────
+
+        /**
+         * `upload-file`: a file from the phone's composer, written new in the temp folder
+         * (`ws/upload.ts`). Never a plugin's session: a plugin view's commands run on an internal
+         * session with a lease, and writing the person's files is not a view's to do. Matched
+         * before the plugin operation hooks (`command` leaves it out of `supported`), so no hook
+         * sees the bytes.
+         */
+        private uploadCommand(id: string, command: UploadCommand, payload: Record<string, unknown>): void {
+            const reply = (answer: JsonObject): void => this.send({ type: 'command-reply', id, reply: answer });
+            const channel = options.uploads;
+            if (channel === undefined) {
+                reply({ ok: false, error: 'uploads are not available', code: 'failed' });
+                return;
+            }
+            if (this.commandSource === 'plugin') {
+                reply({ ok: false, error: 'uploads are not available to plugins', code: 'not-allowed' });
+                return;
+            }
+            channel.run(command, payload).then(reply, (error: unknown) => {
+                report(error, `ws-command ${command}`);
+                reply({ ok: false, error: toError(error).message, code: 'failed' });
+            });
+        }
+
+        // ── viewer panes (phone Chat T6, CHAT-VIEW.md C5) ───────────────────────────
+
+        /**
+         * `viewer-seen` and `viewer-close`: a viewer pane this connection opened with
+         * `transcript-file`. Any other id is a pane that does not exist, as it is to the content
+         * and csv verbs (`viewerGuard`). Never a plugin's session.
+         */
+        private viewerCommand(id: string, command: ViewerCommand, payload: Record<string, unknown>): void {
+            const reply = (answer: JsonObject): void => this.send({ type: 'command-reply', id, reply: answer });
+            const viewers = options.viewers;
+            if (viewers === undefined) {
+                reply({ ok: false, error: 'file viewers are not available', code: 'failed' });
+                return;
+            }
+            if (this.commandSource === 'plugin') {
+                reply({ ok: false, error: 'file viewers are not available to plugins', code: 'not-allowed' });
+                return;
+            }
+            const decoded = decodeViewerRequest(command, payload);
+            if (!decoded.ok) {
+                reply({ ok: false, error: decoded.error, code: 'bad-request' });
+                return;
+            }
+            const { paneID } = decoded.value;
+            if (command === 'viewer-close') {
+                // Release this connection's subscriptions first, so nothing reads it after it went.
+                if (viewers.ownerOf(paneID) === this.clientID) {
+                    this.dropContentSub(paneID);
+                    this.dropCsvSub(paneID);
+                }
+                reply({ ok: true, pane_id: paneID, closed: viewers.close(paneID, this.clientID) });
+                return;
+            }
+            if (viewers.seen(paneID, this.clientID)) reply({ ok: true, pane_id: paneID });
+            else reply({ ok: false, error: `viewer pane '${paneID}' is closed; open the file again`, code: 'closed' });
+        }
+
+        /**
+         * A content or csv verb naming a viewer pane (C5): only its owner reaches it, and only to
+         * read. Answers the refusal, or null to go on; a use by the owner counts as seen.
+         */
+        private viewerGuard(paneID: string, write: boolean): string | null {
+            const owner = options.viewers?.ownerOf(paneID) ?? null;
+            if (owner === null) return null;
+            if (owner !== this.clientID || this.commandSource === 'plugin') return `no pane matches '${paneID}'`;
+            options.viewers?.touch(paneID);
+            return write ? VIEWER_READ_ONLY : null;
+        }
+
         // ── content panes (M5) ──────────────────────────────────────────────────────
 
         private contentReply(id: string, reply: JsonObject): void {
@@ -3427,6 +3896,11 @@ export function createSyncHub(options: SyncHubOptions): SyncHub {
                 this.contentReply(id, { ok: true, pane_id: paneID });
                 return;
             }
+            const refused = this.viewerGuard(paneID, command !== 'content-subscribe' && command !== 'diff-refresh');
+            if (refused !== null) {
+                this.contentReply(id, failure(refused));
+                return;
+            }
 
             const settle = (promise: Promise<ContentPaneState>): void => {
                 promise.then(
@@ -3564,6 +4038,13 @@ export function createSyncHub(options: SyncHubOptions): SyncHub {
             const reject = (error: string): void => {
                 this.contentReply(id, failure(error));
             };
+            if (command !== 'csv-unsubscribe') {
+                const refused = this.viewerGuard(paneID, command === 'csv-edit' || command === 'csv-discard');
+                if (refused !== null) {
+                    reject(refused === VIEWER_READ_ONLY ? `CSV_READ_ONLY: ${refused}` : refused);
+                    return;
+                }
+            }
 
             switch (command) {
                 case 'csv-unsubscribe':
@@ -4239,6 +4720,7 @@ export function createSyncHub(options: SyncHubOptions): SyncHub {
             unsubscribe();
             for (const session of [...sessions]) session.shutdown();
             sessions.clear();
+            cancelSizeRelease();
         }
     };
 }

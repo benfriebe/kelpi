@@ -1537,14 +1537,35 @@ export class CommandClient {
      * filesystem to write to at all).
      */
     pasteImage(
-        input: { paneID: string; data: string; mime?: string },
+        input: { paneID: string; data: string; mime?: string; type?: boolean },
         options?: SendOptions
     ): Promise<CommandReply> {
         return this.raw(
             wirePayload('paste-image', {
                 pane_id: input.paneID,
                 data: input.data,
-                mime: input.mime ?? 'image/png'
+                mime: input.mime ?? 'image/png',
+                // Phase 2 (CHAT-VIEW.md §3.5): `false` writes the file and answers its path without
+                // typing it, so the phone's composer decides when the path goes in.
+                ...(input.type === undefined ? {} : { type: input.type })
+            }),
+            options ?? {}
+        );
+    }
+
+    /**
+     * Phone T9 (socket-handlers.md §15.7a): a file the phone's composer attaches, written unchanged
+     * on the DAEMON's machine as `<tmp>/kelpi-phone-files/<uuid>/<safe name>`. Answers `{ok, path,
+     * name, bytes}` and types nothing: the composer pastes the path when the message is sent. A
+     * WS-only verb, so a daemon from before it answers `unknown command`.
+     */
+    uploadFile(input: { paneID: string; name: string; mime: string; data: string }, options?: SendOptions): Promise<CommandReply> {
+        return this.raw(
+            wirePayload('upload-file', {
+                pane_id: input.paneID,
+                name: input.name,
+                ...(input.mime === '' ? {} : { mime: input.mime }),
+                data: input.data
             }),
             options ?? {}
         );

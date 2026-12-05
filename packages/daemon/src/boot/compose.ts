@@ -26,7 +26,7 @@ import { pluginObject, type JsonValue } from '@kelpi/protocol';
  *   - shutdown: flush the debounced save, then kill PTYs (bounded), then close listeners.
  */
 
-import { homedir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 
 import { newUUID } from '@kelpi/core/codec';
@@ -88,6 +88,8 @@ import {
 import { createGhRunner, createPullRequestGit, createPullRequestPoller } from '../github/index.js';
 import { createAppHandlers, listedWorkspaceIDs, type WorktreeCreator } from '../handlers/app/index.js';
 import { createAgentTurns } from '../handlers/app/agent-turns.js';
+import { createThumbnailCache, createTranscriptAssetsRoute, createTranscriptLocator, createTranscriptService, createViewerPanes } from '../transcripts/index.js';
+import { renderChatMarkdown } from '../content/markdown.js';
 import {
     buildScanContext,
     createContainerStats,
@@ -191,6 +193,7 @@ import {
     createPaneAssetsRoute,
     createPaneLifecycleChannel,
     createDesktopChannel,
+    createUploadChannel,
     createWsServer,
     resolveClientDistDir,
     WEB_BATCH_MESSAGE,
@@ -538,6 +541,11 @@ export function createDaemon(options: DaemonOptions = {}): Daemon {
         ...(tcpDefault !== undefined ? { tcpPort: tcpDefault } : {})
     });
     const dbPath = options.dbPath ?? resolveDatabasePath({ env, home });
+    /**
+     * Phone Chat T6: Kelpi's own folders (the run folder with the owner token, the data folder
+     * with the database and `devices.json`), which a phone's file viewer never shows.
+     */
+    const viewerSecretDirs = [paths.dir, dirname(resolveDevicesPath(env)), ...(dbPath === ':memory:' ? [] : [dirname(dbPath)])];
     const httpHost = options.httpHost ?? env[HTTP_HOST_ENV]?.trim() ?? '127.0.0.1';
     const distDir = options.clientDistDir ?? resolveClientDistDir(env);
     const readProfiles = createProfileReader({
@@ -862,8 +870,20 @@ export function createDaemon(options: DaemonOptions = {}): Daemon {
      * #324: csv panes. Composed before content, whose raw-text (⌘E) hand-off calls
      * `prepareRaw`/`afterRaw`. Sweeps orphaned external-sort spill directories at boot.
      */
+    /*
+     * Phone Chat T6 (CHAT-VIEW.md C5): viewer panes, the panes a phone's file viewer shows,
+     * outside the store and every layout, each owned by the connection that opened it. The csv
+     * and content services find them when the store has no pane by an id. A transcript picture
+     * opened as an image pane is copied beside the database (`transcript-images`).
+     */
+    const viewers = createViewerPanes({
+        rules: () => ({ home, agentConfigDirs: [], kelpiDirs: viewerSecretDirs }),
+        imageCacheDir: join(dbPath === ':memory:' ? tmpdir() : dirname(dbPath), 'transcript-images'),
+        log: (message) => log(message)
+    });
     const csv = createCsvService({
         store,
+        viewers,
         // External-sort spill files live under the user cache dir of THIS daemon's home.
         sortCacheRoot: defaultSortCacheRoot(env, process.platform, home),
         /*
@@ -887,6 +907,7 @@ export function createDaemon(options: DaemonOptions = {}): Daemon {
     const content = createContentService({
         store,
         csv,
+        viewers,
         git,
         services: () => pluginHost,
         appearance: contentAppearanceOf(settings.snapshot),
@@ -1280,12 +1301,51 @@ export function createDaemon(options: DaemonOptions = {}): Daemon {
      */
     const agentTurns = createAgentTurns();
 
+    /*
+     * Phase 2 Chat (CHAT-VIEW.md §3.1): which file is each agent pane's transcript. The hook
+     * handlers hand it each line's `transcript_path`; this subscription nudges it for every pane
+     * whose agent state changed (a session bound, a terminal adopted from the host after a restart
+     * with its session put back), and it looks the transcript up by session id under the pane's
+     * profile when no hook has named it. Only the checked path reaches the pane, and only
+     * `transcript` (the agent) reaches a client.
+     */
+    const transcripts = createTranscriptLocator({
+        home,
+        env,
+        profiles: readProfiles,
+        log: (message) => log(message)
+    });
+
+    /*
+     * Phone Chat T4 (CHAT-VIEW.md §3.2 to §3.6): the `transcript-*` WS verbs and the image lookup
+     * behind `/transcript-assets/`. Every read takes its file from the locator above, never from a
+     * client; one shared follower per followed transcript, gone when its last follower is. The
+     * agent's prose is rendered with raw HTML escaped and images as links (`renderChatMarkdown`).
+     */
+    const transcriptReader = createTranscriptService({
+        store,
+        locator: transcripts,
+        home,
+        env,
+        profiles: readProfiles,
+        viewers,
+        kelpiDirs: viewerSecretDirs,
+        renderMarkdown: renderChatMarkdown,
+        log: (message) => log(message)
+    });
+    /** Their thumbnails, under the data dir beside the database, capped at 200 MB. */
+    const transcriptThumbnails = createThumbnailCache({
+        directory: join(dbPath === ':memory:' ? tmpdir() : dirname(dbPath), 'transcript-thumbs'),
+        log: (message) => log(message)
+    });
+
     const unsubscribe = store.subscribe((events) => {
         persist();
         if (events.some((event) => event.kind === 'pane-removed' || event.kind === 'workspace-removed')) {
             const state = store.getState();
             agentTurns.prune((paneID) => findPaneAnywhere(state, paneID) !== null);
         }
+        transcripts.observe(store, events);
         /*
          * workspace-feature.md §12.6: the PTY layer's broadcast group follows the derived one on
          * EVERY dispatch that moves it. Handlers still refresh it themselves, but with tabs a lot of
@@ -1735,6 +1795,7 @@ export function createDaemon(options: DaemonOptions = {}): Daemon {
         // A restart of old terminals (#372): the dying agent's hooks must not touch the pane.
         agentEventsMuted: (paneID) => mutedAgentPanes.has(paneID),
         agentTurns,
+        transcripts,
         // #387: one `agent.event` per hook line, onto the plugin event bus (plugins only).
         emitAgentEvent: (event) => {
             pluginHost?.emitDaemonEvent('agent.event', event as unknown as JsonValue);
@@ -2478,6 +2539,9 @@ export function createDaemon(options: DaemonOptions = {}): Daemon {
         // already-settled promise is a no-op, so a completed restore keeps its outcome).
         settleRestore({ spawned: [], resumed: [], skipped: [], settled: false });
         unsubscribe();
+        transcripts.dispose();
+        transcriptReader.dispose();
+        viewers.dispose();
         offOldHosts();
         offData();
         offExit();
@@ -2796,6 +2860,9 @@ export function createDaemon(options: DaemonOptions = {}): Daemon {
                 plugins,
                 content,
                 csv,
+                // Phone Chat: the `transcript-*` verbs (`transcripts/service.ts`).
+                transcripts: transcriptReader,
+                viewers,
                 webPanes,
                 settings,
                 // §SET-021: `welcome.transport` — Settings ▸ Network shows what the listener
@@ -2845,6 +2912,12 @@ export function createDaemon(options: DaemonOptions = {}): Daemon {
                     restartControl: restartControlServers,
                     ...(onError !== undefined ? { onError } : {})
                 }),
+                // Phone T9: a file the phone's composer attaches, written to the temp folder
+                // (`ws/upload.ts`, socket-handlers.md §15.7a).
+                uploads: createUploadChannel({
+                    store: ctx.store,
+                    ...(onError !== undefined ? { onError } : {})
+                }),
                 // …and its graft toggle / swap prompt / orphan banner verbs.
                 graftUi: graftCommands,
                 // #372: a draining terminal host is a standing condition, replayed on attach.
@@ -2862,6 +2935,14 @@ export function createDaemon(options: DaemonOptions = {}): Daemon {
                     (paneID, relativePath) => content.assetPath(paneID, relativePath),
                     { validateCredential: createAssetCredentialGate(resolveDevicesPath(env), token) }
                 )(app);
+                    // Phone Chat: a transcript's pictures, by pane and ref, behind the same asset
+                    // credential (`transcripts/assets.ts`). Pictures only: text needs the WS.
+                    createTranscriptAssetsRoute({
+                        images: transcriptReader,
+                        validateCredential: createAssetCredentialGate(resolveDevicesPath(env), token),
+                        thumbnails: transcriptThumbnails,
+                        ...(onError !== undefined ? { onError } : {})
+                    })(app);
                 },
                 // Remember what each pane is actually rendered at, so the next spawn of it
                 // (a restart, the next daemon boot) starts there (`pty/geometry.ts`) — and, for
@@ -2957,6 +3038,9 @@ export function createDaemon(options: DaemonOptions = {}): Daemon {
         }
 
         const spawned = spawnRestoredPanes(store.getState(), restoreDeps(), resumableTuples());
+        // Every pane still bound to a session after the restore (an adopted terminal's agent runs
+        // on) looks its transcript up: the path itself never survives a restart.
+        transcripts.sweep(store);
 
         if (!runOwnsCompatPath) {
             compatControl = createControlServer({

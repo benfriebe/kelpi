@@ -5,25 +5,31 @@
  *
  * The message is the daemon's `lastAssistantMessage` from the Stop event (`agent-signals.ts`),
  * so nothing is scraped off a screen. When this page did not hear that Stop (the turn ended before
- * the phone connected), the card falls back to the last lines of the pane's screen, as read for
- * the wait (`prompt-capture.ts`), with the prompt line and the box's edges left out.
+ * the phone connected), it comes from the agent's transcript (C10, `transcript-reply.ts`): the last
+ * agent text of the newest turn, one `transcript-window` read. Only a pane with no transcript (no
+ * hooks, a host from before Chat) or a transcript with no reply in reach falls back to the last
+ * lines of the pane's screen, as read for the wait (`prompt-capture.ts`), with the prompt line and
+ * the box's edges left out. `data-excerpt-source` says which: `agent`, `transcript` or `screen`.
  *
  * Swiping the card to the left marks it seen (`seen.ts`): it slides away and the Inbox offers
  * Undo. The check button beside the reply field does the same, so the gesture has a visible
  * control. A swipe never answers an agent.
  */
 
-import { useRef, useState, type PointerEvent as ReactPointerEvent, type ReactElement, type ReactNode } from 'react';
+import { useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactElement, type ReactNode } from 'react';
 
 import { tokens } from '../../chrome/tokens';
 import type { KelpiRuntime } from '../../state';
 import { ageWords, type PhoneAttentionItem } from '../attention';
+import type { ChatTransport } from '../chat/transport';
+import { chatTransportFor } from '../chat/ws-transport';
 import { PhoneGlyph } from '../glyphs';
 import { Card, StatusGlyph } from '../kit';
 import { agentName } from '../naming';
 import { WaitedFor, useWaitingPrompt } from '../PhoneReplies';
 import { phoneStyle } from '../style';
 import { withHost, type PhoneOpenOptions } from './cards';
+import { useTranscriptReply } from './transcript-reply';
 
 /** How far a card must travel, as a share of its width, before letting go marks it seen. */
 const SWIPE_SHARE = 0.35;
@@ -168,10 +174,17 @@ function MicGlyph(): ReactElement {
     );
 }
 
+/** The daemon found a transcript for the pane, so its words can be read from it (C10). */
+function hasTranscript(item: PhoneAttentionItem): boolean {
+    return item.transcript === 'claude' || item.transcript === 'codex';
+}
+
 export interface FinishedCardProps {
     readonly item: PhoneAttentionItem;
     readonly hosts: number;
     readonly runtime: KelpiRuntime;
+    /** How the transcript is read (C10); the host's own WS transport when left out. Tests pass a fake. */
+    readonly transport?: ChatTransport | undefined;
     readonly onOpen: (options?: PhoneOpenOptions) => void;
     readonly onSeen: () => void;
 }
@@ -180,13 +193,19 @@ export function FinishedCard(props: FinishedCardProps): ReactElement {
     const { item } = props;
     const agent = item.agentKind === null ? 'it' : agentName(item.agentKind);
     const reply = item.signal?.lastAssistantMessage ?? null;
-    // Read off the screen only when the agent's own words were not heard (`usePhoneAttention`
-    // asks for the same reading, so this is never a second capture).
+    // C10: the Stop was not heard, so the transcript says what the agent said last.
+    const transport = useMemo(() => props.transport ?? (reply === null && hasTranscript(item) ? chatTransportFor(props.runtime) : null), [props.transport, props.runtime, reply, item]);
+    const fromTranscript = useTranscriptReply(reply === null && transport !== null && hasTranscript(item) ? { key: item.key, paneID: item.paneID, run: item.agentStartedAt, transport } : null);
+    const transcriptText = fromTranscript?.state === 'done' ? fromTranscript.text : null;
+    // Read off the screen only when neither the agent's own words nor its transcript said anything
+    // (`usePhoneAttention` asks for the same reading, so this is never a second capture).
     const entry = useWaitingPrompt(reply === null ? { key: item.key, runtime: props.runtime, paneID: item.paneID } : null);
-    const excerpt = reply ?? screenExcerpt(entry?.prompt?.question);
+    const transcriptReading = fromTranscript?.state === 'reading';
+    const excerpt = reply ?? transcriptText ?? (transcriptReading ? null : screenExcerpt(entry?.prompt?.question));
+    const source = reply !== null ? 'agent' : transcriptText !== null ? 'transcript' : 'screen';
     return (
         <SwipeToSeen testID={`phone-finished-swipe-${item.paneID}`} onSeen={props.onSeen}>
-            <Card testID={`phone-finished-card-${item.paneID}`} dataAttributes={{ 'data-host': item.hostKey, 'data-status-kind': 'finished', 'data-excerpt-source': reply !== null ? 'agent' : 'screen' }}>
+            <Card testID={`phone-finished-card-${item.paneID}`} dataAttributes={{ 'data-host': item.hostKey, 'data-status-kind': 'finished', 'data-excerpt-source': source }}>
                 <button type="button" data-testid={`phone-finished-open-${item.paneID}`} className="flex min-w-0 items-center gap-[11px] text-left" onClick={() => props.onOpen()}>
                     <StatusGlyph kind="finished" size={36} />
                     <span className="flex min-w-0 flex-1 flex-col">
@@ -204,7 +223,7 @@ export function FinishedCard(props: FinishedCardProps): ReactElement {
                     className="text-[14.5px] leading-[1.45] break-words whitespace-pre-line"
                     style={{ color: tokens.textPrimary, opacity: excerpt === null ? 0.6 : 0.9, display: '-webkit-box', WebkitBoxOrient: 'vertical', WebkitLineClamp: 3, overflow: 'hidden' }}
                 >
-                    {excerpt ?? (entry === undefined || entry.state === 'reading' ? 'Reading its last words…' : `${agentName(item.agentKind ?? 'agent')} finished its turn.`)}
+                    {excerpt ?? (transcriptReading || entry === undefined || entry.state === 'reading' ? 'Reading its last words…' : `${agentName(item.agentKind ?? 'agent')} finished its turn.`)}
                 </div>
                 <div className="flex items-center gap-2">
                     <button

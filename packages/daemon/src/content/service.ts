@@ -45,6 +45,7 @@ import {
     fileLoadErrorMarkdown
 } from './markdown.js';
 import { CONTENT_RENDER_SERVICE, CONTENT_RENDER_VERSION, contentRenderHTML, renderContentDocument, type ContentRenderArgs } from './render-service.js';
+import { VIEWER_READ_ONLY, type ViewerPaneSource } from './viewer-source.js';
 import { watchFile, type FileWatcher } from './watcher.js';
 
 /**
@@ -127,6 +128,12 @@ export interface ContentServiceOptions {
      * Absent = raw mode works on the file alone (tests, headless use).
      */
     readonly csv?: CsvChannel | undefined;
+    /**
+     * Phone Chat T6 (CHAT-VIEW.md C5): viewer panes, found here when the store has no pane by an
+     * id (`./viewer-source.ts`). Read only: every edit to one is refused, and a markdown or text
+     * viewer's file is read through `read`, which re-checks it. A `text` viewer is never rendered.
+     */
+    readonly viewers?: ViewerPaneSource | undefined;
 }
 
 export interface ContentService {
@@ -266,6 +273,15 @@ export function createContentService(options: ContentServiceOptions): ContentSer
 
     const backgroundColor = (): string => appearance.backgroundColor ?? DEFAULT_CONTENT_BACKGROUND;
 
+    /** A pane in the store (either lane), else a viewer pane (C5). */
+    const findPane = (paneID: string): { readonly pane: Pane; readonly workspaceID: string } | null =>
+        findPaneAnywhere(store.getState(), paneID) ?? options.viewers?.find(paneID) ?? null;
+    const isViewer = (paneID: string): boolean => findPaneAnywhere(store.getState(), paneID) === null && options.viewers?.find(paneID) != null;
+    /** Every edit to a viewer pane is refused (§4 rule 5: read only). */
+    const refuseViewer = (paneID: string): void => {
+        if (isViewer(paneID)) throw new Error(VIEWER_READ_ONLY);
+    };
+
     // ── snapshots + fan-out ─────────────────────────────────────────────────
 
     const assetBaseFor = (entry: Entry): string | null =>
@@ -291,7 +307,7 @@ export function createContentService(options: ContentServiceOptions): ContentSer
         if (!guard) return;
         if (guard.signal?.aborted) throw new Error('Document operation cancelled.');
         if (guard.revision !== documentRevision(entry)) throw new Error('DOCUMENT_CONFLICT: The document changed. Read the latest revision before applying edits.');
-        if (findPaneAnywhere(store.getState(), entry.paneID)?.pane.externalEditorCommand != null) throw new Error('Document is owned by an external editor.');
+        if (findPane(entry.paneID)?.pane.externalEditorCommand != null) throw new Error('Document is owned by an external editor.');
     };
 
     const snapshot = (entry: Entry): ContentPaneState => ({
@@ -336,7 +352,8 @@ export function createContentService(options: ContentServiceOptions): ContentSer
     const render = (entry: Entry): boolean | Promise<boolean> => {
         cancelRender(entry);
         if (disposed || entries.get(entry.paneID) !== entry) return false;
-        if (entry.type === 'scratchpad' || entry.type === 'csv') {
+        // A text viewer (C5) shows its source as text, in the editor's read-only view.
+        if (entry.type === 'scratchpad' || entry.type === 'csv' || options.viewers?.find(entry.paneID)?.viewer === 'text') {
             entry.html = null;
             return true;
         }
@@ -406,7 +423,7 @@ export function createContentService(options: ContentServiceOptions): ContentSer
              */
             const workspaceID =
                 entries.get(paneID)?.workspaceID ??
-                findPaneAnywhere(store.getState(), paneID)?.workspaceID;
+                findPane(paneID)?.workspaceID;
             if (workspaceID === undefined) return false;
             store.dispatch({
                 type: 'scratchpad-content-changed',
@@ -455,12 +472,12 @@ export function createContentService(options: ContentServiceOptions): ContentSer
         const generation = entry.markdownGeneration;
         const filePath = entry.filePath;
         const mode = entry.mode;
-        const editing = findPaneAnywhere(store.getState(), entry.paneID)?.pane.isEditing;
+        const editing = findPane(entry.paneID)?.pane.isEditing;
         const current = (): boolean => {
             if (disposed || entries.get(entry.paneID) !== entry ||
                 entry.markdownGeneration !== generation || entry.filePath !== filePath ||
                 entry.mode !== mode || editor.isDirty(entry.paneID)) return false;
-            const found = findPaneAnywhere(store.getState(), entry.paneID);
+            const found = findPane(entry.paneID);
             return found?.pane.type === 'markdown' && found.pane.filePath === filePath &&
                 found.pane.isEditing === editing;
         };
@@ -470,7 +487,9 @@ export function createContentService(options: ContentServiceOptions): ContentSer
         let error: string | null = 'markdown pane has no file path';
         if (filePath !== null) {
             try {
-                content = await fs.promises.readFile(filePath, 'utf8');
+                // A viewer pane's file is read again by device and inode, never by its path alone.
+                const viewers = options.viewers;
+                content = viewers !== undefined && isViewer(entry.paneID) ? await viewers.read(entry.paneID) : await fs.promises.readFile(filePath, 'utf8');
                 loaded = true;
                 error = null;
             } catch (cause) {
@@ -644,7 +663,7 @@ export function createContentService(options: ContentServiceOptions): ContentSer
     // ── entry lifecycle ─────────────────────────────────────────────────────
 
     const locate = (paneID: string): { pane: Pane; workspaceID: string } => {
-        const found = findPaneAnywhere(store.getState(), paneID);
+        const found = findPane(paneID);
         if (found === null) throw new Error(`no pane matches '${paneID}'`);
         if (!CONTENT_PANE_TYPES.has(found.pane.type)) {
             throw new Error(`pane '${paneID}' is a ${found.pane.type} pane, not a content pane`);
@@ -769,7 +788,7 @@ export function createContentService(options: ContentServiceOptions): ContentSer
         // scope to load immediately without waiting for the retired file read.
         if (entry.type !== 'markdown' && entry.type !== 'csv' && entry.loading !== null) await entry.loading;
         if (disposed || entries.get(paneID) !== entry) return;
-        const found = findPaneAnywhere(store.getState(), paneID);
+        const found = findPane(paneID);
         if (found === null || !CONTENT_PANE_TYPES.has(found.pane.type)) return;
         if (!sync(entry, found.pane, found.workspaceID)) return;
         stopWatch(entry);
@@ -852,6 +871,11 @@ export function createContentService(options: ContentServiceOptions): ContentSer
     };
 
     // A closed pane must not keep a watcher (or an unsaved buffer) alive.
+    // A viewer pane that closes (C5) is a pane removed: nothing of it may outlive it.
+    const unsubscribeViewers = options.viewers?.onClosed((paneID) => {
+        if (!disposed) forget(paneID);
+    });
+
     const unsubscribeStore = store.subscribe((events) => {
         if (disposed) return;
         for (const event of events) {
@@ -988,6 +1012,8 @@ export function createContentService(options: ContentServiceOptions): ContentSer
             }
         },
         async document(paneID) {
+            // The plugin documents API: a viewer pane is the phone's alone.
+            refuseViewer(paneID);
             const entry = await ensure(paneID);
             assertLive(entry);
             if (entry.type === 'csv') return csvDocument(entry);
@@ -1021,6 +1047,7 @@ export function createContentService(options: ContentServiceOptions): ContentSer
         },
 
         async setMode(paneID, mode, guard) {
+            refuseViewer(paneID);
             const entry = await ensure(paneID);
             checkDocument(entry, guard);
             if (entry.type !== 'markdown' && entry.type !== 'csv') {
@@ -1061,6 +1088,7 @@ export function createContentService(options: ContentServiceOptions): ContentSer
             // #106: pinned, so an unsubscribe arriving in the same chunk cannot delete the entry
             // out from under this edit while it is parked in `ensure`.
             return pin(paneID, async () => {
+                refuseViewer(paneID);
                 const entry = await ensure(paneID);
                 checkDocument(entry, guard);
                 if (guard && !entry.loaded) throw new Error('Document has not loaded successfully.');
@@ -1084,6 +1112,7 @@ export function createContentService(options: ContentServiceOptions): ContentSer
 
         async save(paneID, guard) {
             return pin(paneID, async () => {
+                refuseViewer(paneID);
                 const entry = await ensure(paneID);
                 checkDocument(entry, guard);
                 if (entry.type === 'csv' && entry.mode !== 'edit') throw new Error(`pane '${paneID}' is not in edit mode`);
@@ -1124,6 +1153,7 @@ export function createContentService(options: ContentServiceOptions): ContentSer
         },
 
         async setFontSize(paneID, size) {
+            refuseViewer(paneID);
             const entry = await ensure(paneID);
             if (!Number.isFinite(size)) throw new Error('font size must be a number');
             store.dispatch({
@@ -1139,6 +1169,7 @@ export function createContentService(options: ContentServiceOptions): ContentSer
         },
 
         async setWrap(paneID, on) {
+            refuseViewer(paneID);
             const entry = await ensure(paneID);
             if (entry.type !== 'scratchpad') throw new Error(`pane '${paneID}' is not a scratchpad`);
             store.dispatch({ type: 'set-scratchpad-wrap', workspaceID: entry.workspaceID, paneID, on });
@@ -1147,9 +1178,11 @@ export function createContentService(options: ContentServiceOptions): ContentSer
 
         assetPath(paneID, relativePath) {
             if (relativePath.includes('\0') || relativePath === '') return null;
+            // A viewer pane (C5) serves its own picture, or a markdown viewer's sibling pictures.
+            if (isViewer(paneID)) return options.viewers?.assetPath(paneID, relativePath) ?? null;
             // An image pane is not a content pane (`locate` refuses it): it serves its own file
             // and nothing beside it (§12, `./image.ts`).
-            const found = findPaneAnywhere(store.getState(), paneID);
+            const found = findPane(paneID);
             if (found?.pane.type === 'image') return imageAssetPath(found.pane, relativePath);
             let pane: Pane;
             try {
@@ -1192,7 +1225,7 @@ export function createContentService(options: ContentServiceOptions): ContentSer
         invalidateGit() {
             for (const entry of entries.values()) {
                 if (entry.type !== 'diff') continue;
-                const found = findPaneAnywhere(store.getState(), entry.paneID);
+                const found = findPane(entry.paneID);
                 if (!found || found.pane.type !== 'diff') continue;
                 cancelDiff(entry);
                 cancelRender(entry);
@@ -1211,6 +1244,7 @@ export function createContentService(options: ContentServiceOptions): ContentSer
             if (disposed) return;
             disposed = true;
             unsubscribeStore();
+            unsubscribeViewers?.();
             for (const entry of entries.values()) {
                 stopWatch(entry);
                 // §CONT-107: shutdown is a teardown too — no child outlives the service.

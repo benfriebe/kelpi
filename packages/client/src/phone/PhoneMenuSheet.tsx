@@ -32,6 +32,16 @@ export interface PhoneMenuItem {
     readonly value?: string | undefined;
     /** The row opens a sheet of its own, which takes this one's place rather than following a close. */
     readonly opensSheet?: boolean | undefined;
+    /**
+     * A row of two steps instead of one verb (Chat's text size, T8: A− and A+). Each press acts and
+     * the sheet STAYS, so the size can be stepped and watched; `value` says where it is.
+     */
+    readonly stepper?: PhoneMenuStepper | undefined;
+}
+
+export interface PhoneMenuStepper {
+    readonly down: { readonly label: string; readonly words: string; readonly disabled: boolean; readonly onPress: () => void };
+    readonly up: { readonly label: string; readonly words: string; readonly disabled: boolean; readonly onPress: () => void };
 }
 
 export interface PhoneMenuSheetProps {
@@ -82,7 +92,10 @@ export function PhoneMenuSheet(props: PhoneMenuSheetProps): ReactElement | null 
             <div className="flex flex-col px-3 pt-1 pb-3" data-testid={`${testID}-items`}>
                 {rows.length === 0 ? null : (
                     <div className="flex flex-col overflow-hidden rounded-[16px] border" style={{ background: phoneStyle.card, borderColor: phoneStyle.cardBorder }}>
-                        {rows.map((item, index) => (
+                        {rows.map((item, index) =>
+                            item.stepper !== undefined ? (
+                                <StepperRow key={item.id} item={item} stepper={item.stepper} testID={testID} first={index === 0} />
+                            ) : (
                             <button
                                 key={item.id}
                                 type="button"
@@ -113,7 +126,8 @@ export function PhoneMenuSheet(props: PhoneMenuSheetProps): ReactElement | null 
                                     </span>
                                 )}
                             </button>
-                        ))}
+                            )
+                        )}
                     </div>
                 )}
                 {props.note === undefined ? null : (
@@ -142,5 +156,49 @@ export function PhoneMenuSheet(props: PhoneMenuSheetProps): ReactElement | null 
                 ))}
             </div>
         </Sheet>
+    );
+}
+
+/** A row of two steps: the label and value, then − and + buttons that leave the sheet open. */
+function StepperRow(props: { readonly item: PhoneMenuItem; readonly stepper: PhoneMenuStepper; readonly testID: string; readonly first: boolean }): ReactElement {
+    const { item, stepper } = props;
+    const step = (side: 'down' | 'up'): ReactElement => {
+        const button = stepper[side];
+        return (
+            <button
+                type="button"
+                data-testid={`${props.testID}-${item.id}-${side}`}
+                aria-label={button.label}
+                disabled={button.disabled}
+                className="flex h-[44px] w-[52px] shrink-0 items-center justify-center rounded-[12px] border text-[15px] font-semibold"
+                style={{ background: phoneStyle.well, borderColor: phoneStyle.cardBorder, color: tokens.textPrimary, opacity: button.disabled ? 0.4 : 1 }}
+                onClick={button.onPress}
+            >
+                {button.words}
+            </button>
+        );
+    };
+    return (
+        <div
+            role="group"
+            aria-label={item.label}
+            data-testid={`${props.testID}-${item.id}`}
+            className="flex min-h-[56px] items-center gap-3 px-[14px] py-2"
+            style={{ color: tokens.textPrimary, borderTop: props.first ? 'none' : `1px solid ${phoneStyle.cardBorder}` }}
+        >
+            <span className="flex shrink-0" style={{ color: tokens.textSecondary }}>
+                <PhoneGlyph name={item.glyph ?? 'chevron-right'} size={19} />
+            </span>
+            <span className="flex min-w-0 flex-1 flex-col gap-[1px]">
+                <span className="truncate text-[15.5px]">{item.label}</span>
+                {item.value === undefined ? null : (
+                    <span data-testid={`${props.testID}-${item.id}-value`} className="truncate text-[12.5px]" style={{ color: tokens.textSecondary }}>
+                        {item.value}
+                    </span>
+                )}
+            </span>
+            {step('down')}
+            {step('up')}
+        </div>
     );
 }

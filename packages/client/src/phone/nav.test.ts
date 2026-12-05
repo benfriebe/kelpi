@@ -16,6 +16,7 @@ import {
     navFromPush,
     navInLayout,
     navInSession,
+    navLightboxPane,
     navPicker,
     navScreen,
     navSheet,
@@ -27,10 +28,19 @@ import {
     navTextPane,
     navWithSheet,
     navWithText,
+    navWithLightbox,
     navWithoutLayout,
     navWithoutPicker,
     navWithoutSheet,
     navWithoutText,
+    navWithoutLightbox,
+    chatThreadKey,
+    navChatThread,
+    navWithChatThread,
+    navWithoutChatThreads,
+    navViewerPane,
+    navWithViewer,
+    navWithoutViewer,
     pickerEntry,
     rootNav,
     sheetEntry,
@@ -234,5 +244,121 @@ describe('the history’s back gesture', () => {
         expect(navTruncated(deep, 2).stack).toEqual([SESSION_ENTRY, LAYOUT_ENTRY]);
         expect(navTruncated(deep, 0)).toEqual(inbox);
         expect(navTruncated(deep, 5)).toBe(deep);
+    });
+});
+
+describe("Chat's image viewer (phase 2)", () => {
+    const PANE = 'origin/p1';
+
+    it('is a level over the session, naming the pane whose chat opened it, and Back closes it alone', () => {
+        const box = navWithLightbox(session, PANE);
+        expect(box.stack).toEqual([SESSION_ENTRY, { kind: 'lightbox', pane: PANE }]);
+        expect(navLightboxPane(box)).toBe(PANE);
+        expect(navScreen(box)).toBe('session');
+        expect(navInSession(box)).toBe(true);
+        expect(navBack(box)).toEqual(session);
+        expect(navWithoutLightbox(box)).toEqual(session);
+        expect(navLightboxPane(session)).toBeNull();
+    });
+
+    it('is not pushed twice, needs a session, and goes with the session', () => {
+        const box = navWithLightbox(session, PANE);
+        expect(navWithLightbox(box, PANE)).toBe(box);
+        expect(navWithLightbox(inbox, PANE)).toBe(inbox);
+        expect(navAtRoot(box)).toEqual(inbox);
+        expect(navWithSession(box)).toEqual(session);
+        expect(navTruncated(box, 1)).toEqual(session);
+    });
+});
+
+describe("a subagent's chat (phase 2, T8)", () => {
+    const PANE = 'origin/p1';
+    const entry = (thread: string, item = `call-${thread}`) => ({ kind: 'chat-thread' as const, pane: PANE, thread, item });
+
+    it('is a level over the session, Back takes it away, and it is the session underneath', () => {
+        const thread = navWithChatThread(session, PANE, 'a1b2', 'call-a1b2');
+        expect(thread.stack).toEqual([SESSION_ENTRY, entry('a1b2')]);
+        expect(navChatThread(thread)).toEqual(entry('a1b2'));
+        expect(navScreen(thread)).toBe('session');
+        expect(navInSession(thread)).toBe(true);
+        expect(navBack(thread)).toEqual(session);
+        expect(navChatThread(session)).toBeNull();
+    });
+
+    it("a subagent's own subagent pushes another, and each Back takes one away", () => {
+        const one = navWithChatThread(session, PANE, 'a1', 'call-a1');
+        const two = navWithChatThread(one, PANE, 'b2', 'call-b2');
+        expect(two.stack).toEqual([SESSION_ENTRY, entry('a1', 'call-a1'), entry('b2', 'call-b2')]);
+        expect(navChatThread(two)?.thread).toBe('b2');
+        expect(navBack(two)).toEqual(one);
+        // Opening the one on top again is no new level.
+        expect(navWithChatThread(two, PANE, 'b2', 'call-b2')).toBe(two);
+        // Every one goes at once when the chat they belong to goes.
+        expect(navWithoutChatThreads(two)).toEqual(session);
+    });
+
+    it('needs a session, lets an image viewer or a sheet over the chat go first, and goes with the session', () => {
+        expect(navWithChatThread(inbox, PANE, 'a1', 'x')).toBe(inbox);
+        const viewer = navWithLightbox(session, PANE);
+        expect(navWithChatThread(viewer, PANE, 'a1', 'x').stack).toEqual([SESSION_ENTRY, { kind: 'chat-thread', pane: PANE, thread: 'a1', item: 'x' }]);
+        const sheet = navWithSheet(session, 'menu');
+        expect(navWithChatThread(sheet, PANE, 'a1', 'x').stack).toEqual([SESSION_ENTRY, { kind: 'chat-thread', pane: PANE, thread: 'a1', item: 'x' }]);
+        const thread = navWithChatThread(session, PANE, 'a1', 'x');
+        expect(navWithSession(thread)).toEqual(session);
+        expect(navAtRoot(thread)).toEqual(inbox);
+    });
+
+    it("keys the thread's chat and its image viewer apart from the pane's", () => {
+        expect(chatThreadKey(PANE, 'a1')).toBe('origin/p1#a1');
+        const thread = navWithChatThread(session, PANE, 'a1', 'x');
+        const viewer = navWithLightbox(thread, chatThreadKey(PANE, 'a1'));
+        expect(navLightboxPane(viewer)).toBe('origin/p1#a1');
+        // Back closes the picture and leaves the subagent's chat.
+        expect(navBack(viewer)).toEqual(thread);
+    });
+});
+
+describe("Chat's file viewer (phase 2, T6), over the pane's chat or a subagent's", () => {
+    const PANE = 'origin/p1';
+    const SUB = chatThreadKey(PANE, 'a1');
+
+    it('is a level over the chat that opened it, and Back closes it alone', () => {
+        const viewer = navWithViewer(session, PANE);
+        expect(viewer.stack).toEqual([SESSION_ENTRY, { kind: 'viewer', pane: PANE }]);
+        expect(navViewerPane(viewer)).toBe(PANE);
+        expect(navScreen(viewer)).toBe('session');
+        expect(navBack(viewer)).toEqual(session);
+        expect(navWithoutViewer(viewer)).toEqual(session);
+        expect(navWithViewer(viewer, PANE)).toBe(viewer);
+        expect(navWithViewer(inbox, PANE)).toBe(inbox);
+    });
+
+    it("takes the image viewer's place from Image pane, so Back lands on the chat", () => {
+        const picture = navWithLightbox(session, PANE);
+        const viewer = navWithViewer(picture, PANE);
+        expect(viewer.stack).toEqual([SESSION_ENTRY, { kind: 'viewer', pane: PANE }]);
+        expect(navBack(viewer)).toEqual(session);
+    });
+
+    it("opened over a subagent's chat, Back returns to that subagent's chat", () => {
+        const thread = navWithChatThread(session, PANE, 'a1', 'call-a1');
+        const viewer = navWithViewer(thread, SUB);
+        expect(viewer.stack).toEqual([SESSION_ENTRY, { kind: 'chat-thread', pane: PANE, thread: 'a1', item: 'call-a1' }, { kind: 'viewer', pane: SUB }]);
+        expect(navViewerPane(viewer)).toBe(SUB);
+        expect(navChatThread(viewer)?.thread).toBe('a1');
+        expect(navBack(viewer)).toEqual(thread);
+        // From the subagent's image viewer, Image pane replaces it and keeps the subagent under it.
+        const picture = navWithLightbox(thread, SUB);
+        expect(navWithViewer(picture, SUB)).toEqual(viewer);
+        // The subagent's chat going takes its viewer with it.
+        expect(navWithoutChatThreads(viewer)).toEqual(session);
+    });
+
+    it('lets go when a subagent chat is pushed, as the image viewer does, and goes with the session', () => {
+        const viewer = navWithViewer(session, PANE);
+        expect(navWithChatThread(viewer, PANE, 'a1', 'x').stack).toEqual([SESSION_ENTRY, { kind: 'chat-thread', pane: PANE, thread: 'a1', item: 'x' }]);
+        expect(navWithSession(viewer)).toEqual(session);
+        expect(navAtRoot(viewer)).toEqual(inbox);
+        expect(navTruncated(viewer, 1)).toEqual(session);
     });
 });

@@ -68,6 +68,7 @@ export {
     hydrateSettings,
     hydrateSnapshotState,
     kelpiStateCreator,
+    paneTranscript,
     recentlyClosedCount,
     useKelpiStore,
     type DaemonInfo,

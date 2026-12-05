@@ -229,7 +229,7 @@ import { focusPaneSurface, handCaretToPaneWhenReady, mayClaimPaneCaret, releaseF
 import { navigationTrustedRuntimes, useRemoteDaemons, type RemoteRuntimeFactory } from './app/remote-daemons';
 import { RemoteWorkspaceView } from './app/RemoteWorkspaceView';
 import { currentFormFactor, defaultFormFactorWindow, useFormFactor, type FormFactorWindow } from './chrome/form-factor';
-import { PhoneShell, phoneVisiblePaneIDs, usePhoneView, type QrCamera } from './phone';
+import { PhoneShell, phoneVisiblePaneIDs, usePhoneView, type PhoneChatLab, type PhoneChatTransportFactory, type QrCamera } from './phone';
 import { createSearchNeedleScheduler, type SearchNeedleScheduler } from './app/search-needle';
 import { SEED_TEST_GROUP_COMMAND, seedTestGroup } from './app/seed-test-group';
 import { createNewWorkspaceCue, useNewWorkspaceArrivals } from './app/new-workspace-cue';
@@ -373,6 +373,10 @@ export interface AppProps {
     readonly remoteRuntimeFactory?: RemoteRuntimeFactory | undefined;
     /** The camera the phone's Add host scans a pairing code with; a test hands in a fake. */
     readonly phoneQrCamera?: QrCamera | undefined;
+    /** How the phone's Chat reaches a host's transcripts (`phone/chat/transport.ts`); a test hands in a fake. */
+    readonly phoneChatTransport?: PhoneChatTransportFactory | undefined;
+    /** DEV ONLY: the chat lab in the real phone shell (`main.tsx`, `phone/chat/lab/shell-lab.ts`). */
+    readonly phoneChatLab?: PhoneChatLab | undefined;
 }
 
 /**
@@ -5492,6 +5496,8 @@ function Shell(props: AppProps): ReactElement {
                     hostStorage={props.phoneHostStorage}
                     remoteRuntimeFactory={props.phoneRuntimeFactory}
                     qrCamera={props.phoneQrCamera}
+                    chatTransport={props.phoneChatTransport}
+                    chatLab={props.phoneChatLab}
                 />
             ) : (
             <>

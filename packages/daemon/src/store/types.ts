@@ -964,6 +964,20 @@ export type DomainAction =
           readonly agent: RestoredAgentState;
       }
     | {
+          /**
+           * Phase 2 Chat (agent-lifecycle.md §1.5, §7.7): where the pane's agent session writes
+           * its transcript, or null to forget it. The caller has already checked `path`
+           * (`transcripts/validate.ts`): the reducer does no IO. It applies only while the pane
+           * is still bound to `sessionID` and `agent`, so a lookup that finishes after a
+           * `/clear` or a different agent took the pane changes nothing.
+           */
+          readonly type: 'pane-agent-transcript';
+          readonly paneID: string;
+          readonly sessionID: string;
+          readonly agent: AgentKind;
+          readonly path: string | null;
+      }
+    | {
           readonly type: 'pane-title-changed';
           readonly paneID: string;
           readonly title: string | null;

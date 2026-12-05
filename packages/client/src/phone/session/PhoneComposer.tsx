@@ -13,23 +13,35 @@
  *     Enter as its own key; Steer is Esc, a wait of up to 1.5 s, then the send);
  *   - `composer-memory.ts`: the draft per pane across reloads and app kills, a send in flight
  *     written down before it leaves the field, and the last twenty messages sent;
- *   - `composer-history.ts`: ↑ and ↓ through those messages, never over text the person typed.
+ *   - `composer-history.ts`: ↑ and ↓ through those messages, never over text the person typed;
+ *   - `../attach/`: attachments for an agent pane (CHAT-VIEW.md §5.5, task T9): the `+` (Photos or
+ *     Files, a small sheet of the app's own), a pasted image, the chips over the field, each photo
+ *     prepared on the phone and each file read as it is, uploaded at once, and the paths going in
+ *     ahead of the text when the message is sent.
  *
  * Never lose text: a send the host refused, or one that got no answer, puts the text back in the
  * field (in front of anything typed meanwhile) with the reason under it.
  */
 
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactElement } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ClipboardEvent, type CSSProperties, type FocusEvent, type KeyboardEvent, type ReactElement } from 'react';
+import { createPortal } from 'react-dom';
 import { useStore } from 'zustand';
 
 import { tokens } from '../../chrome/tokens';
-import { isOkReply, replyError } from '../../connection';
+import { isOkReply, replyError, replyText } from '../../connection';
 import { selectPane, type KelpiRuntime } from '../../state';
+import { AttachChips } from '../attach/AttachChips';
+import { attachmentSet, runtimeUploader, useAttachments, type Attachment, type AttachRoute } from '../attach/attachments';
+import { PhoneGlyph } from '../glyphs';
+import { PickerSheet, usePickerState } from '../kit';
 import { phoneStyle } from '../style';
 import { canRecall, recallStep, type RecallCursor } from './composer-history';
-import { composerKey, restoreInto, sharedComposerMemory, type ComposerMemory } from './composer-memory';
+import { composerKey, restoreInto, sharedComposerMemory, type ComposerMemory, type StoredAttachment } from './composer-memory';
 import {
+    ATTACH_SETTLE_MAX_MS,
     agentName,
+    attachableAgent,
+    countImagePlaceholders,
     composerAgent,
     composerLayout,
     deliver,
@@ -75,6 +87,44 @@ export interface PhoneComposerSent {
     readonly mode: SendMode;
 }
 
+/** A photo that went with a message: its thumbnail (a data URL, maybe empty) and size. */
+export interface PhoneComposerPhoto {
+    readonly thumb: string;
+    readonly width: number;
+    readonly height: number;
+    /** Where the host wrote it. */
+    readonly path: string;
+}
+
+/** A file that went with a message (task T9): its name, size and type, and where the host wrote it. */
+export interface PhoneComposerFile {
+    readonly name: string;
+    readonly bytes: number;
+    readonly mime: string;
+    readonly path: string;
+}
+
+/** One send, from its start to its settling: `id` is this page's, unique per send. */
+export interface PhoneComposerSending extends PhoneComposerSent {
+    readonly id: number;
+    /** The photos that went ahead of the text (§5.5), for the chat's bubble. */
+    readonly photos: readonly PhoneComposerPhoto[];
+    /** The files that went ahead of the text (T9), for the chat's bubble. */
+    readonly files: readonly PhoneComposerFile[];
+}
+
+/** The `+`'s two choices (T9): what each opens, in the sheet's words. */
+export const ATTACH_CHOICES = [
+    { value: 'photos', label: 'Photos', detail: 'From the gallery or the camera. Sent upright and smaller, with no location.' },
+    { value: 'files', label: 'Files', detail: 'Any file, as it is: a PDF, a text file, a zip.' }
+] as const;
+
+/** How often the send looks for the agent to show a message's photos, and the wait with no screen to look at. */
+const ATTACH_POLL_MS = 120;
+const ATTACH_BLIND_MS = 800;
+
+let sendSeq = 0;
+
 export interface PhoneComposerProps {
     /** The runtime of the host the pane lives on: the origin's, or a paired host's. */
     readonly runtime: KelpiRuntime;
@@ -92,6 +142,14 @@ export interface PhoneComposerProps {
     readonly autoFocus?: boolean | undefined;
     /** Told once the host has taken a message (its paste and its Enter). */
     readonly onSent?: ((sent: PhoneComposerSent) => void) | undefined;
+    /**
+     * Phase 2 Chat (CHAT-VIEW.md §5.4, C2): told as a send starts, the moment the field empties, and
+     * again as it settles (`ok` when the host took the paste and its Enter), so the Chat view can
+     * draw the message at once as "Sending…", then "Sent", and drop it when the send failed (the
+     * text is then back in the field, by the rules below).
+     */
+    readonly onSendStart?: ((send: PhoneComposerSending) => void) | undefined;
+    readonly onSendSettled?: ((send: PhoneComposerSending, ok: boolean) => void) | undefined;
     /** Told when the field gains or loses focus, so the shell can step its toolbar aside. */
     readonly onFocusChange?: ((focused: boolean) => void) | undefined;
     /**
@@ -125,6 +183,8 @@ export interface PhoneComposerProps {
     readonly memory?: ComposerMemory | undefined;
     /** Seam: how the send waits (the Enter gap and Steer's timeout). */
     readonly sleep?: ((ms: number) => Promise<void>) | undefined;
+    /** The host's name, for the line under the photos ("Sent to Studio · Claude gets the paths"). */
+    readonly hostName?: string | undefined;
 }
 
 type Busy = { readonly mode: SendMode; readonly phase: DeliveryPhase } | { readonly mode: 'stop'; readonly phase: 'stopping' } | null;
@@ -179,6 +239,22 @@ function ComposerBody(props: PhoneComposerProps): ReactElement {
     const status: ComposerPaneStatus = props.status ?? pane?.status ?? 'idle';
     const name = agentName(agent);
 
+    /*
+     * Photos and files (§5.5, T9), for an agent pane only: a shell gets no `+`. The set outlives
+     * this body (an upload keeps going while the person is elsewhere) and is bound to this pane's
+     * own host, which starts anything waiting, a reload's unfinished uploads included.
+     */
+    const attachable = attachableAgent(agent);
+    const photos = attachable ? attachmentSet(key, memory) : null;
+    const chips = useAttachments(photos);
+    useEffect(() => {
+        photos?.bind(runtimeUploader(runtime, paneID));
+    }, [photos, runtime, paneID]);
+    const photoInput = useRef<HTMLInputElement | null>(null);
+    const fileInput = useRef<HTMLInputElement | null>(null);
+    // The `+`'s sheet: a level of the phone's stack, so Back closes it.
+    const attachMenu = usePickerState();
+
     // The field, seeded from this pane's draft. A `sending` record is one of two things: a send
     // this page still has in flight (the shell remounted the composer mid-send), which this body
     // waits on; or one left by a page that died, which goes back in front of the draft with a
@@ -218,9 +294,10 @@ function ComposerBody(props: PhoneComposerProps): ReactElement {
     const noticeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
     const stopping = useRef(false);
 
-    const layout = composerLayout(status, value);
+    const layout = composerLayout(status, value, chips.length);
     const sending = busy !== null && busy.mode !== 'stop';
     const held = props.holdSend !== undefined && props.holdSend !== null;
+    const photosReady = chips.every((chip) => chip.state === 'uploaded');
 
     const showNotice = useCallback((next: Notice | null, fade = false) => {
         if (noticeTimer.current !== null) clearTimeout(noticeTimer.current);
@@ -259,8 +336,12 @@ function ComposerBody(props: PhoneComposerProps): ReactElement {
     // shown as such until it settles. If it settled between the render and this effect, there is
     // nothing to wait on and the memory already says how it ended.
     useEffect(() => {
-        if (initial.recovered) memory.sendFailed(key, initial.text);
-        else if (!initial.waiting && initial.notice !== null) memory.takeNotice(key);
+        if (initial.recovered) {
+            // The photos that went with it come back with it.
+            const lost = memory.get(key).sendingAttachments;
+            memory.sendFailed(key, initial.text);
+            photos?.restore(lost);
+        } else if (!initial.waiting && initial.notice !== null) memory.takeNotice(key);
         if (!initial.waiting) return;
         const pending = inFlight.get(key);
         if (pending === undefined) {
@@ -329,7 +410,30 @@ function ComposerBody(props: PhoneComposerProps): ReactElement {
                     });
                     void sleep(ms).then(() => finish(false));
                 }),
-            onPhase
+            onPhase,
+            countAttachments: async () => {
+                try {
+                    const reply = await runtime.commands.capturePane({ target: paneID });
+                    return isOkReply(reply) ? countImagePlaceholders(replyText(reply, 'text') ?? '') : null;
+                } catch {
+                    return null;
+                }
+            },
+            settleAttachments: async (baseline, count) => {
+                if (baseline === null) {
+                    await sleep(ATTACH_BLIND_MS);
+                    return;
+                }
+                for (let waited = 0; waited < ATTACH_SETTLE_MAX_MS; waited += ATTACH_POLL_MS) {
+                    await sleep(ATTACH_POLL_MS);
+                    try {
+                        const reply = await runtime.commands.capturePane({ target: paneID });
+                        if (isOkReply(reply) && countImagePlaceholders(replyText(reply, 'text') ?? '') >= baseline + count) return;
+                    } catch {
+                        // Looked at again next time round, until the wait is up.
+                    }
+                }
+            }
         }),
         [paneID, runtime, sleep]
     );
@@ -337,9 +441,19 @@ function ComposerBody(props: PhoneComposerProps): ReactElement {
     const submit = useCallback(
         async (mode: SendMode) => {
             const text = outgoingText(valueRef.current);
+            const attached = photos?.list() ?? [];
             // `inFlight` and the refs are set before anything awaits, so a second tap that lands
             // before React re-renders finds the send already under way and an empty field.
-            if (text === '' || inFlight.has(key) || stopping.current || heldRef.current) return;
+            if ((text === '' && attached.length === 0) || inFlight.has(key) || stopping.current || heldRef.current) return;
+            // An upload still on its way, or one that failed, holds the send: it would go without it.
+            if (!attached.every((chip) => chip.state === 'uploaded')) {
+                const failed = attached.find((chip) => chip.state === 'failed');
+                showNotice({
+                    tone: 'error',
+                    text: failed !== undefined ? `A ${failed.kind === 'file' ? 'file' : 'photo'} did not upload. Retry it or remove it first.` : `Wait for the ${attachedWords(attached)} to upload.`
+                });
+                return;
+            }
             // Not while the link is down. A command sent now is queued by the connection and
             // flushed when the link returns, even after this send has timed out and handed the
             // text back, so a second Send would type it twice. Nothing has left the field yet.
@@ -348,8 +462,20 @@ function ComposerBody(props: PhoneComposerProps): ReactElement {
                 return;
             }
             // Written down before the field empties: a page that dies from here on comes back
-            // with this text in the field.
-            memory.beginSend(key, text);
+            // with this text in the field, and these attachments over it.
+            const sent: readonly StoredAttachment[] = attached.length === 0 ? [] : (photos?.take() ?? []);
+            // In the chips' order, photos and files alike (`composer-send.ts` says why).
+            const paths = sent.map((entry) => entry.path ?? '').filter((path) => path !== '');
+            memory.beginSend(key, text, sent);
+            sendSeq += 1;
+            const sending: PhoneComposerSending = {
+                id: sendSeq,
+                text,
+                mode,
+                photos: sent.filter((entry) => entry.kind === 'photo').map((photo) => ({ thumb: photo.thumb, width: photo.width, height: photo.height, path: photo.path ?? '' })),
+                files: sent.filter((entry) => entry.kind === 'file').map((file) => ({ name: file.name, bytes: file.bytes, mime: file.mime, path: file.path ?? '' }))
+            };
+            props.onSendStart?.(sending);
             cursor.current = null;
             valueRef.current = '';
             setValue('');
@@ -359,11 +485,14 @@ function ComposerBody(props: PhoneComposerProps): ReactElement {
             // settled, so a body that mounted for this pane meanwhile reads the outcome from it.
             // A failed send is put back in front of the memory's draft, which every keystroke in
             // any body has written.
-            const run: Promise<DeliveryOutcome> = deliver(mode, text, agent, ports((phase) => setBusy({ mode, phase })))
+            const run: Promise<DeliveryOutcome> = deliver(mode, text, agent, ports((phase) => setBusy({ mode, phase })), paths)
                 .then((outcome) => {
                     if (outcome.ok) memory.sendSucceeded(key, text);
                     else if (outcome.reach === 'typed') memory.sendSucceeded(key, text, { text: outcome.message, pressEnter: true });
-                    else memory.sendFailed(key, restoreInto(memory.get(key).draft, text), { text: outcome.message, pressEnter: false });
+                    else {
+                        memory.sendFailed(key, restoreInto(memory.get(key).draft, text), { text: outcome.message, pressEnter: false });
+                        photos?.restore(sent);
+                    }
                     return outcome;
                 })
                 .finally(() => {
@@ -371,10 +500,13 @@ function ComposerBody(props: PhoneComposerProps): ReactElement {
                 });
             inFlight.set(key, run);
             let outcome: DeliveryOutcome;
+            let ok = false;
             try {
                 outcome = await run;
+                ok = outcome.ok;
             } finally {
                 if (mounted.current) setBusy(null);
+                props.onSendSettled?.(sending, ok);
             }
             // Gone from the screen: the notice waits in the memory for this pane's next composer.
             if (!mounted.current) {
@@ -389,8 +521,38 @@ function ComposerBody(props: PhoneComposerProps): ReactElement {
                 props.onSent?.({ text, mode });
             }
         },
-        [agent, key, memory, name, ports, props, runtime, settleFromMemory, showNotice]
+        [agent, key, memory, name, photos, ports, props, runtime, settleFromMemory, showNotice]
     );
+
+    /**
+     * Photos or files picked, or an image pasted: each a chip, uploading at once. Photos (the `+`'s
+     * Photos, a paste) are images only, each prepared as a photo; Files takes anything, an image
+     * prepared as a photo when it decodes and sent as it is when it does not (`attachments.ts`).
+     */
+    const attach = useCallback(
+        (files: readonly Blob[], route: AttachRoute = 'photo') => {
+            if (photos === null) return;
+            const taken = route === 'photo' ? files.filter((file) => file.type === '' || file.type.startsWith('image/')) : files;
+            if (taken.length === 0) return;
+            const over = photos.add(taken, route);
+            if (over !== null) showNotice({ tone: 'info', text: over }, true);
+        },
+        [photos, showNotice]
+    );
+
+    /*
+     * A system Paste of an image into the field arrives as a `paste` event with files (§5.5). Only
+     * when the clipboard holds no text: copying from a web page carries a picture beside the words,
+     * and the words are what the person meant to paste.
+     */
+    const onPaste = (event: ClipboardEvent<HTMLTextAreaElement>): void => {
+        if (photos === null) return;
+        const data = event.clipboardData;
+        const files = Array.from(data.files).filter((file) => file.type.startsWith('image/'));
+        if (files.length === 0 || data.getData('text/plain') !== '') return;
+        event.preventDefault();
+        attach(files);
+    };
 
     const stop = useCallback(async () => {
         if (stopping.current || inFlight.has(key)) return;
@@ -509,7 +671,9 @@ function ComposerBody(props: PhoneComposerProps): ReactElement {
         else if (event.key === 'ArrowDown' && onLastLine && cursor.current !== null && recall('newer')) event.preventDefault();
     };
 
-    const hasText = outgoingText(value) !== '';
+    // Something to send: words, or photos on their own.
+    const hasText = outgoingText(value) !== '' || chips.length > 0;
+    const inset = 8 + (props.onKeys === undefined ? 0 : 48) + 48;
     const recallable = canRecall(value, history, cursor.current);
     const fieldStyle: CSSProperties = {
         fontSize: 16,
@@ -587,6 +751,7 @@ function ComposerBody(props: PhoneComposerProps): ReactElement {
                     ) : null}
                 </div>
             ) : null}
+            {photos === null ? null : <AttachChips chips={chips} inset={inset} onRemove={(id) => photos.remove(id)} onRetry={(id) => photos.retry(id)} />}
             <div className={`flex items-end gap-2 ${layout === 'send' ? 'px-2 pt-[6px] pb-2' : 'px-2 pt-2'} ${layout === 'stop' ? 'pb-[6px]' : ''}`}>
                 {props.onKeys === undefined ? null : (
                     <button
@@ -604,6 +769,79 @@ function ComposerBody(props: PhoneComposerProps): ReactElement {
                     >
                         <SessionGlyph name="keyboard" size={22} />
                     </button>
+                )}
+                {photos === null ? null : (
+                    <>
+                        <button
+                            type="button"
+                            data-testid="phone-composer-attach"
+                            aria-label="Attach photos or files"
+                            aria-haspopup="dialog"
+                            aria-expanded={attachMenu.open}
+                            title="Attach photos or files: they go to the host now, and the agent gets their paths"
+                            className="mb-[2px] flex h-[44px] w-[40px] shrink-0 items-center justify-center"
+                            // Never takes the focus: the sheet takes it, and gives nothing back to a field.
+                            onPointerDown={(event) => event.preventDefault()}
+                            onMouseDown={(event) => event.preventDefault()}
+                            onClick={attachMenu.show}
+                        >
+                            <span
+                                aria-hidden
+                                className="flex h-[36px] w-[36px] items-center justify-center rounded-full"
+                                style={{
+                                    background: chips.length > 0 ? mix(tokens.accent, 22, tokens.windowBackground) : phoneStyle.well,
+                                    border: `1px solid ${chips.length > 0 ? mix(tokens.accent, 40, tokens.windowBackground) : phoneStyle.raisedBorder}`,
+                                    color: chips.length > 0 ? mix(tokens.accent, 45, tokens.textPrimary) : tokens.textSecondary
+                                }}
+                            >
+                                <SessionGlyph name="plus" size={18} weight={2.2} />
+                            </span>
+                        </button>
+                        {/* The system's own pickers, opened from the +'s sheet (§5.5, T9). Photos: on an
+                            iPhone the system's menu offers Photo Library, Take Photo and Choose File; on
+                            Android, the photo picker. Files: no `accept`, so Android's file picker can
+                            choose anything. */}
+                        <input
+                            ref={photoInput}
+                            type="file"
+                            accept="image/*"
+                            multiple
+                            tabIndex={-1}
+                            aria-hidden
+                            data-testid="phone-composer-file"
+                            style={{ position: 'absolute', width: 1, height: 1, opacity: 0, pointerEvents: 'none', overflow: 'hidden' }}
+                            onChange={(event) => {
+                                const picked = Array.from(event.currentTarget.files ?? []);
+                                // Cleared, so picking the same photo again is a change too.
+                                event.currentTarget.value = '';
+                                attach(picked, 'photo');
+                            }}
+                        />
+                        <input
+                            ref={fileInput}
+                            type="file"
+                            multiple
+                            tabIndex={-1}
+                            aria-hidden
+                            data-testid="phone-composer-any-file"
+                            style={{ position: 'absolute', width: 1, height: 1, opacity: 0, pointerEvents: 'none', overflow: 'hidden' }}
+                            onChange={(event) => {
+                                const picked = Array.from(event.currentTarget.files ?? []);
+                                event.currentTarget.value = '';
+                                attach(picked, 'any');
+                            }}
+                        />
+                        {attachMenu.open ? (
+                            <AttachMenu
+                                onPick={(value) => {
+                                    // Inside the tap: a file picker opens only on a person's gesture.
+                                    (value === 'photos' ? photoInput : fileInput).current?.click();
+                                    attachMenu.hide();
+                                }}
+                                onClose={attachMenu.hide}
+                            />
+                        ) : null}
+                    </>
                 )}
                 <textarea
                     ref={field}
@@ -624,15 +862,16 @@ function ComposerBody(props: PhoneComposerProps): ReactElement {
                     style={fieldStyle}
                     onChange={(event) => change(event.target.value)}
                     onKeyDown={onKeyDown}
+                    onPaste={onPaste}
                 />
                 {layout === 'send' ? (
                     <button
                         type="button"
                         data-testid="phone-composer-send"
                         aria-label={`Send to ${name}`}
-                        disabled={!hasText || sending || held}
+                        disabled={!hasText || sending || held || !photosReady}
                         className="mb-[2px] flex h-[40px] w-[40px] shrink-0 items-center justify-center rounded-full"
-                        style={{ background: phoneStyle.accentFill, color: phoneStyle.onAccent, opacity: !hasText || sending || held ? 0.4 : 1 }}
+                        style={{ background: phoneStyle.accentFill, color: phoneStyle.onAccent, opacity: !hasText || sending || held || !photosReady ? 0.4 : 1 }}
                         onPointerDown={(event) => event.preventDefault()}
                         onClick={() => void submit('send')}
                     >
@@ -659,12 +898,13 @@ function ComposerBody(props: PhoneComposerProps): ReactElement {
                     </button>
                 )}
             </div>
+            {chips.length === 0 ? null : <AttachHint chips={chips} hostName={props.hostName} agent={name} inset={inset} />}
             {layout === 'steer-or-queue' ? (
                 <div className="grid grid-cols-2 gap-x-2 px-2 pt-2 pb-[6px]">
                     <button
                         type="button"
                         data-testid="phone-composer-steer"
-                        disabled={sending || held}
+                        disabled={sending || held || !photosReady}
                         className="flex h-[42px] items-center justify-center rounded-[12px] text-[14px] font-semibold"
                         style={{ background: phoneStyle.well, border: `1px solid ${mix(tokens.textPrimary, 19, tokens.windowBackground)}`, color: tokens.textPrimary, opacity: sending || held ? 0.5 : 1 }}
                         onPointerDown={(event) => event.preventDefault()}
@@ -676,7 +916,7 @@ function ComposerBody(props: PhoneComposerProps): ReactElement {
                         type="button"
                         data-testid="phone-composer-queue"
                         aria-describedby={`phone-composer-queue-help-${paneID}`}
-                        disabled={sending || held}
+                        disabled={sending || held || !photosReady}
                         className="flex h-[42px] items-center justify-center rounded-[12px] text-[14px] font-semibold"
                         style={{ background: phoneStyle.accentFill, color: phoneStyle.onAccent, opacity: sending || held ? 0.5 : 1 }}
                         onPointerDown={(event) => event.preventDefault()}
@@ -694,6 +934,70 @@ function ComposerBody(props: PhoneComposerProps): ReactElement {
                     </span>
                 </div>
             ) : null}
+        </div>
+    );
+}
+
+/**
+ * The `+`'s sheet (T9): Photos or Files, as the kit's picker. Drawn in `document.body`, so it sits
+ * over the whole screen whatever the dock is doing, and so focus moving into it is a real blur of
+ * the field: the composer is not focused while the sheet is up, and the shell brings its toolbar
+ * back. React passes a portal's focus events up its own tree all the same, so they stop here
+ * rather than tell the composer it gained the focus.
+ */
+function AttachMenu(props: { readonly onPick: (value: string) => void; readonly onClose: () => void }): ReactElement {
+    const stop = (event: FocusEvent): void => event.stopPropagation();
+    const sheet = (
+        <div className="contents" onFocus={stop} onBlur={stop}>
+            <PickerSheet
+                open
+                title="Attach"
+                testID="phone-attach-menu"
+                value=""
+                options={ATTACH_CHOICES.map((choice) => ({
+                    value: choice.value,
+                    label: choice.label,
+                    detail: choice.detail,
+                    mark: <PhoneGlyph name={choice.value === 'photos' ? 'image' : 'doc'} size={22} weight={1.9} />
+                }))}
+                onPick={props.onPick}
+                onClose={props.onClose}
+            />
+        </div>
+    );
+    return typeof document === 'undefined' ? sheet : createPortal(sheet, document.body);
+}
+
+/** "photos", "files" or "photos and files": what a message carries, in a sentence. */
+function attachedWords(chips: readonly Pick<Attachment, 'kind'>[]): string {
+    const files = chips.filter((chip) => chip.kind === 'file').length;
+    return files === 0 ? 'photos' : files === chips.length ? 'files' : 'photos and files';
+}
+
+/**
+ * The line under a message's photos and files (mockup 07): where they went and what the agent
+ * gets, or what is holding the send.
+ */
+function AttachHint(props: { readonly chips: readonly Attachment[]; readonly hostName: string | undefined; readonly agent: string; readonly inset: number }): ReactElement {
+    const failed = props.chips.find((chip) => chip.state === 'failed');
+    const where = props.hostName === undefined || props.hostName === '' ? 'the host' : props.hostName;
+    const words =
+        failed !== undefined
+            ? `A ${failed.kind === 'file' ? 'file' : 'photo'} didn't upload: ${failed.error ?? 'no reason given'}`
+            : props.chips.some((chip) => chip.state !== 'uploaded')
+              ? `Uploading to ${where}…`
+              : `Sent to ${where} · ${props.agent} gets the paths`;
+    return (
+        <div
+            role="status"
+            aria-live="polite"
+            data-testid="phone-attach-hint"
+            data-tone={failed !== undefined ? 'error' : 'info'}
+            // A reason wraps (it is what the person has to act on); the routine line stays one line.
+            className={`pr-3 pb-[6px] text-[12.5px] leading-[16px] ${failed !== undefined ? 'break-words' : 'truncate'}`}
+            style={{ paddingLeft: props.inset, color: failed !== undefined ? mix(STOP_RED, 72, tokens.textPrimary) : tokens.textSecondary }}
+        >
+            {words}
         </div>
     );
 }

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { COMPOSER_STORAGE_KEY, MAX_PANES, composerKey, createComposerMemory, restoreInto } from './composer-memory';
+import { COMPOSER_STORAGE_KEY, MAX_ATTACHMENTS, MAX_PANES, composerKey, createComposerMemory, restoreInto, type StoredAttachment } from './composer-memory';
 import { createMemoryStorage } from './testing';
 
 describe('the composer memory', () => {
@@ -107,5 +107,86 @@ describe('putting text back', () => {
         expect(restoreInto('', 'returned')).toBe('returned');
         expect(restoreInto('typed since', 'returned')).toBe('returned\n\ntyped since');
         expect(restoreInto('typed since', '')).toBe('typed since');
+    });
+});
+
+describe("a draft's photos (CHAT-VIEW.md §5.5)", () => {
+    const photo = (id: string, path: string | null = `/tmp/${id}.jpg`): StoredAttachment => ({ id, kind: 'photo', name: `${id}.jpg`, mime: 'image/jpeg', path, width: 1568, height: 1176, bytes: 420_000, thumb: 'data:image/jpeg;base64,AAAA' });
+
+    it('keeps each photo with its path and thumbnail across a reload', () => {
+        const storage = createMemoryStorage();
+        const key = composerKey('origin', 'pane-1');
+        createComposerMemory({ storage }).setAttachments(key, [photo('a'), photo('b', null)]);
+        expect(createComposerMemory({ storage }).get(key).attachments).toEqual([photo('a'), photo('b', null)]);
+    });
+
+    it('keeps a file beside the photos, by its name, type and size, and reads a record from before files as photos (T9)', () => {
+        const storage = createMemoryStorage();
+        const key = composerKey('origin', 'pane-1');
+        const pdf: StoredAttachment = { id: 'f', kind: 'file', name: 'Gate survey.pdf', mime: 'application/pdf', path: '/tmp/kelpi-phone-files/u/Gate survey.pdf', width: 0, height: 0, bytes: 48_213, thumb: '' };
+        createComposerMemory({ storage }).setAttachments(key, [photo('a'), pdf]);
+        expect(createComposerMemory({ storage }).get(key).attachments).toEqual([photo('a'), pdf]);
+
+        // Written by a Kelpi from before files: no kind and no type.
+        storage.setItem(COMPOSER_STORAGE_KEY, JSON.stringify({ [key]: { draft: '', attachments: [{ id: 'old', name: 'gate.jpg', path: '/tmp/gate.jpg', width: 4, height: 3, bytes: 9, thumb: '' }], at: 1 } }));
+        expect(createComposerMemory({ storage }).get(key).attachments).toEqual([{ id: 'old', kind: 'photo', name: 'gate.jpg', mime: 'image/jpeg', path: '/tmp/gate.jpg', width: 4, height: 3, bytes: 9, thumb: '' }]);
+    });
+
+    it('writes the photos down with a send, clears them on success, and puts them back on failure', () => {
+        const storage = createMemoryStorage();
+        const memory = createComposerMemory({ storage });
+        const key = composerKey('origin', 'pane-1');
+        memory.setAttachments(key, [photo('a')]);
+        memory.beginSend(key, 'which way?', [photo('a')]);
+        expect(memory.get(key)).toMatchObject({ draft: '', attachments: [], sending: 'which way?', sendingAttachments: [photo('a')] });
+        // A page that dies here comes back with both.
+        expect(createComposerMemory({ storage }).get(key).sendingAttachments).toEqual([photo('a')]);
+
+        memory.setAttachments(key, [photo('later')]);
+        memory.sendFailed(key, 'which way?');
+        expect(memory.get(key)).toMatchObject({ draft: 'which way?', sending: null, sendingAttachments: [], attachments: [photo('a'), photo('later')] });
+
+        memory.beginSend(key, 'which way?', [photo('a'), photo('later')]);
+        memory.sendSucceeded(key, 'which way?');
+        expect(memory.get(key)).toMatchObject({ attachments: [], sendingAttachments: [], sent: ['which way?'] });
+    });
+
+    it('sends photos with no words without a blank history entry', () => {
+        const memory = createComposerMemory({ storage: createMemoryStorage() });
+        const key = composerKey('origin', 'pane-1');
+        memory.beginSend(key, '', [photo('a')]);
+        expect(memory.get(key).sending).toBe('');
+        memory.sendSucceeded(key, '');
+        expect(memory.get(key).sent).toEqual([]);
+    });
+
+    it('reads a damaged record defensively: no oversized or foreign thumbnails, at most ten photos', () => {
+        const storage = createMemoryStorage();
+        const key = composerKey('origin', 'pane-1');
+        const many = Array.from({ length: 14 }, (_, index) => photo(`p${String(index)}`));
+        storage.data.set(
+            COMPOSER_STORAGE_KEY,
+            JSON.stringify({
+                [key]: {
+                    draft: '',
+                    attachments: [{ ...photo('big'), thumb: `data:image/jpeg;base64,${'A'.repeat(30_000)}` }, { ...photo('js'), thumb: 'javascript:alert(1)' }, { id: 7 }, ...many],
+                    at: 1
+                }
+            })
+        );
+        const read = createComposerMemory({ storage }).get(key).attachments;
+        expect(read).toHaveLength(MAX_ATTACHMENTS);
+        expect(read[0]).toMatchObject({ id: 'big', thumb: '' });
+        expect(read[1]).toMatchObject({ id: 'js', thumb: '' });
+    });
+
+    it('drops a pane whose draft, photos and history are all empty', () => {
+        const storage = createMemoryStorage();
+        const memory = createComposerMemory({ storage });
+        const key = composerKey('origin', 'pane-1');
+        memory.setAttachments(key, [photo('a')]);
+        expect(JSON.parse(storage.data.get(COMPOSER_STORAGE_KEY) ?? '{}')).toHaveProperty([key]);
+        memory.setAttachments(key, []);
+        expect(JSON.parse(storage.data.get(COMPOSER_STORAGE_KEY) ?? '{}')).toEqual({});
     });
 });

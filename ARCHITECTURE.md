@@ -194,7 +194,10 @@ kelpi/
 The layout/resolution/agent modules in `packages/core` are pure and unit-tested against
 conformance cases extracted from the Swift tests. The separate Node-only
 `@kelpi/core/plugin-package` subpath performs bounded filesystem/archive IO shared by the
-CLI and daemon; browser code does not import that subpath.
+CLI and daemon; browser code does not import that subpath. `@kelpi/core/transcript` reads
+Claude Code and Codex session files into the normalised model the phone's Chat view renders;
+it is browser-safe, while its file reader (`/transcript/file`) and synthetic fixtures
+(`/transcript/fixtures`) are Node-only ([chat transcripts](docs/chat-transcripts.md)).
 
 ## What is explicitly deferred
 

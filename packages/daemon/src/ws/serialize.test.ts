@@ -169,3 +169,36 @@ describe('protocol conformance', () => {
         expect([...EMITTED_KINDS].sort()).toEqual([...WS_DELTA_KINDS].sort());
     });
 });
+
+describe('the pane transcript (phase 2 Chat)', () => {
+    const PATH = '/Users/test/.claude/projects/-work-app/s1.jsonl';
+    function withTranscript(): DaemonState {
+        const state = seededState();
+        const workspace = state.workspaces[0] as (typeof state.workspaces)[number];
+        const pane = {
+            ...(workspace.panes[0] as (typeof workspace.panes)[number]),
+            agentSessionID: 's1',
+            agentKind: 'codex' as const,
+            agentTranscriptPath: PATH
+        };
+        return { ...state, workspaces: [{ ...workspace, panes: [pane] }] };
+    }
+
+    it('sends which agent has one and never the path, in a snapshot and on pane-upserted', () => {
+        const state = withTranscript();
+        const snapshot = serializeState(state);
+        const panes = (snapshot['workspaces'] as Record<string, unknown>[])[0]?.['panes'] as Record<string, unknown>[];
+        expect(panes[0]?.['transcript']).toBe('codex');
+        expect(panes[0]).not.toHaveProperty('agentTranscriptPath');
+        expect(JSON.stringify(snapshot)).not.toContain(PATH);
+        const pane = state.workspaces[0]?.panes[0] as NonNullable<DaemonState['workspaces'][number]['panes'][number]>;
+        const event = serializeDomainEvent({ kind: 'pane-upserted', workspaceID: W1, paneID: pane.id, lane: 'visible', index: 0, pane });
+        expect(event['pane']).toMatchObject({ transcript: 'codex' });
+        expect(JSON.stringify(event)).not.toContain(PATH);
+    });
+
+    it('is null for a pane with no checked path', () => {
+        const panes = (serializeState(seededState())['workspaces'] as Record<string, unknown>[])[0]?.['panes'] as Record<string, unknown>[];
+        expect(panes[0]?.['transcript']).toBeNull();
+    });
+});

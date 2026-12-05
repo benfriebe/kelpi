@@ -9,6 +9,7 @@ import {
     markdownStylesheet,
     renderFrontMatter,
     renderMarkdownBody,
+    renderChatMarkdown,
     renderMarkdownDocument,
     renderReleaseNotes
 } from './markdown.js';
@@ -532,5 +533,29 @@ describe('renderReleaseNotes (#286: release notes drawn in the app page)', () =>
     it('leaves the markdown panes\' own rendering alone', () => {
         expect(renderMarkdownBody('Inline <b>bold</b>')).toContain('<b>bold</b>');
         expect(renderMarkdownBody('```\nx\n```')).toContain('code-copy-btn');
+    });
+});
+
+describe('renderChatMarkdown (phone Chat: an agent reply in the app page, CHAT-VIEW.md §5.2)', () => {
+    it("is the release notes' rendering: raw HTML escaped, http(s) links only, no copy button", () => {
+        const html = renderChatMarkdown('## Done\n\n<img src=x onerror=alert(1)> and <script>x()</script>\n\n```ts\nconst a = 1;\n```\n\n[js](javascript:alert(1)) [site](https://example.org)');
+        expect(html).toContain('<h2>Done</h2>');
+        expect(html).not.toMatch(/<(img|script)[\s>]/);
+        expect(html).toContain('&lt;script&gt;');
+        expect(html).not.toContain('href="javascript:');
+        expect(html).toContain('<a href="https://example.org">site</a>');
+        expect(html).toContain('<pre><code class="language-ts">');
+        expect(html).not.toContain('code-copy-btn');
+    });
+
+    it('turns a markdown image into a link to it, never an <img>, and never inside another link', () => {
+        expect(renderChatMarkdown('![the map](https://example.org/map.png)')).toContain('<a href="https://example.org/map.png">the map</a>');
+        expect(renderChatMarkdown('![](https://example.org/map.png)')).toContain('<a href="https://example.org/map.png">https://example.org/map.png</a>');
+        const local = renderChatMarkdown('![secret](file:///etc/passwd) ![rel](docs/a.png)');
+        expect(local).not.toContain('<a');
+        expect(local).toContain('secret');
+        const nested = renderChatMarkdown('[![badge](https://example.org/b.png)](https://example.org)');
+        expect(nested.match(/<a /g)).toHaveLength(1);
+        for (const html of [local, nested]) expect(html).not.toContain('<img');
     });
 });

@@ -107,6 +107,25 @@ function hookFields(message: AgentHookMessage): Partial<AgentHookEvent> {
     }
 }
 
+/**
+ * The `transcript_path` a hook line carried (#387: `stop`, `notification`, `session-start`), or
+ * undefined. Phase 2 Chat keeps it on the pane once it is checked against the session id the same
+ * line reported (`handlers/app/events.ts`, `transcripts/locator.ts`); for a `stop` or
+ * `notification` that id arrives on the line's §4.2 dual-fire, which reads the path back from its
+ * primary through here. The plugin event above still carries the path exactly as the hook sent it.
+ */
+export function hookTranscriptPath(message: WireMessage | undefined): string | undefined {
+    if (message === undefined) return undefined;
+    switch (message.command) {
+        case 'stop':
+        case 'notification':
+        case 'session-start':
+            return message.transcript_path;
+        default:
+            return undefined;
+    }
+}
+
 /** The event for `message` against `state`; null once the pane or its workspace is gone. */
 export function agentHookEvent(message: AgentHookMessage, state: DaemonState): AgentHookEvent | null {
     const location = findPaneAnywhere(state, message.pane_id);

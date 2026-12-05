@@ -28,6 +28,8 @@ import {
     SYSTEM_STATS_INTERVAL_MS,
     WS_DELTA_KINDS,
     ZERO_SYSTEM_STATS,
+    paneTranscriptFromWire,
+    type WsPaneTranscript,
     type WsChromeSettings,
     type WsNotificationKind,
     type WsOldTerminalHost,
@@ -64,12 +66,29 @@ function array(value: unknown): unknown[] {
 }
 
 /**
+ * Phase 2 Chat (agent-lifecycle.md §1.5): a wire pane carries `transcript`, which agent's
+ * transcript the daemon found for it, and never the transcript's path, which stays in the daemon
+ * (`ws/serialize.ts` `SERVER_ONLY_PANE_FIELDS`). The mirror's `Pane` is the daemon's type, so the
+ * path is filled in as null, as `homeDirectory` is below, and `transcript` is normalized so a
+ * mirror of a daemon that predates it reads null (`paneTranscript`).
+ */
+function hydratePane(raw: unknown): unknown {
+    if (!isRecord(raw)) return raw;
+    return { ...raw, agentTranscriptPath: null, transcript: paneTranscriptFromWire(raw) };
+}
+
+/**
  * The undo stack never crosses the wire; only its size does (`recentlyClosedCount`). `muted` and
  * `status` are normalized so a mirror of an older daemon, which never sends them, still holds a
- * boolean and a status.
+ * boolean and a status. A snapshot's workspace carries its panes (`hydratePane`); the
+ * `workspace-upserted` envelope carries none, and must not gain empty lanes here.
  */
 function hydrateWorkspace(raw: unknown): unknown {
     if (!isRecord(raw)) return raw;
+    const lanes = {
+        ...(Array.isArray(raw['panes']) ? { panes: raw['panes'].map(hydratePane) } : {}),
+        ...(Array.isArray(raw['parkedPanes']) ? { parkedPanes: raw['parkedPanes'].map(hydratePane) } : {})
+    };
     // A daemon older than nesting (app-state-core.md §2.9) sends neither field: no children.
     const childOrder = Array.isArray(raw['childOrder'])
         ? raw['childOrder'].filter((id): id is string => typeof id === 'string')
@@ -77,6 +96,7 @@ function hydrateWorkspace(raw: unknown): unknown {
     const status = raw['status'];
     return {
         ...raw,
+        ...lanes,
         muted: raw['muted'] === true,
         status: status === 'running' || status === 'waitingForInput' ? status : 'idle',
         childOrder,
@@ -129,9 +149,22 @@ export function hydrateDomainEvents(raw: unknown): DomainEvent[] {
             events.push({ ...entry, workspace: hydrateWorkspace(entry['workspace']) } as unknown as DomainEvent);
             continue;
         }
+        if (kind === 'pane-upserted') {
+            events.push({ ...entry, pane: hydratePane(entry['pane']) } as unknown as DomainEvent);
+            continue;
+        }
         events.push(entry as unknown as DomainEvent);
     }
     return events;
+}
+
+/**
+ * Phase 2 Chat: which agent's transcript the daemon found for a mirror pane (`transcript`, a wire
+ * projection the daemon's `Pane` type does not declare), or null. Chat is offered only when it
+ * is not null. `PaneModel.transcript` is the same value for code holding the grid's pane subset.
+ */
+export function paneTranscript(pane: unknown): WsPaneTranscript {
+    return paneTranscriptFromWire(pane);
 }
 
 /** The workspace field `serializeWorkspace` adds in place of the undo stack. */

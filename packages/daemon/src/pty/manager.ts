@@ -146,9 +146,29 @@ function isDirectoryOnDisk(path: string): boolean {
  * The test lanes' markers are the same kind of thing (#313): `KELPI_HARNESS_SOCKET` names a
  * dev instance's or a sandbox's control channel for its SHELL, and it reached every program in
  * every pane. A packaged Kelpi.app launched from such a pane opened that socket as its own.
+ *
+ * The terminal that launched the daemon is the same kind of thing. A daemon started from
+ * Terminal.app (`open` passes the caller's env) gave every pane it spawned
+ * `TERM_PROGRAM=Apple_Terminal`, for the life of that pane. Claude Code believed it and polled
+ * for an external screen clear with a 5-byte cursor query every 200 ms, which filled each such
+ * pane's host retention with tiny chunks and slowed every pane (#505). A pane's terminal is the
+ * client renderer, as with `TERM`, so no other terminal's name, version, session or multiplexer
+ * describes it.
  */
+const TERMINAL_IDENTITY_KEYS = new Set([
+    'TERM_PROGRAM',
+    'TERM_PROGRAM_VERSION',
+    'TERM_SESSION_ID',
+    'ITERM_SESSION_ID',
+    'LC_TERMINAL',
+    'LC_TERMINAL_VERSION',
+    'TMUX',
+    'TMUX_PANE'
+]);
+
 export function inheritableEnvKey(key: string): boolean {
     return !(
+        TERMINAL_IDENTITY_KEYS.has(key) ||
         key.startsWith('CLAUDE_') ||
         key === 'CLAUDECODE' ||
         key === 'AI_AGENT' ||

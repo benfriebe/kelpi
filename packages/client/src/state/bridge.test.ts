@@ -268,6 +268,32 @@ describe('store bridge', () => {
         expect(storage.data.has(TOKEN_STORAGE_KEY)).toBe(false);
     });
 
+    it("leaves the origin's token and handoff cookie alone when a storage-less runtime is refused (#507)", () => {
+        // A second Mac's runtime (`app/remote-daemons.ts`) has `tokenStorage: null`. The page holds
+        // the origin's handoff cookie (plain here: jsdom's page is http, which refuses `Secure`).
+        document.cookie = 'kelpi-token=origin-token; Path=/';
+        const writes = vi.spyOn(document, 'cookie', 'set');
+        try {
+            const h = harness(createKelpiStore(), null);
+            h.connection.connect();
+            h.sockets.last().open();
+            h.sockets.last().emit({
+                type: 'rejected',
+                code: 'unauthorized',
+                reason: 'revoked',
+                message: 'this device was revoked',
+                protocolVersion: 4
+            });
+            h.sockets.last().serverClose(4003, 'revoked');
+            expect(h.store.getState().ui.connection).toBe('rejected');
+            expect(writes).not.toHaveBeenCalled();
+            expect(document.cookie).toContain('kelpi-token=origin-token');
+        } finally {
+            writes.mockRestore();
+            document.cookie = 'kelpi-token=; Path=/; Max-Age=0';
+        }
+    });
+
     it('keeps the rejection code beside the sentence, so a version mismatch can be named', () => {
         const h = harness(createKelpiStore(), memoryStorage({}));
         h.connection.connect();

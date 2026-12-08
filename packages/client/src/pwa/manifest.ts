@@ -119,12 +119,15 @@ export function buildWebManifest(): WebAppManifest {
         name: 'Kelpi',
         short_name: 'Kelpi',
         // Guardrail 3 of the phone program: THE TOKEN STAYS OUT OF URLS AND CACHES. `start_url`
-        // is bare `/` with no token and no query string, ever. A Home Screen app shares the
-        // origin's `localStorage`, where `app/config.ts` already put the token on first sight,
-        // so it reconnects without one in the URL; a `?token=` here would instead write the
+        // is bare `/` with no token and no query string, ever; a `?token=` here would write the
         // secret into the installed app's own metadata, the browser's manifest cache and every
-        // screenshot of the Home Screen. `scope` is `/` for the same shape: the whole origin,
-        // no query.
+        // screenshot of the Home Screen. So the installed app finds its token elsewhere. On
+        // Android it shares the browser's `localStorage`, where `app/config.ts` put the token on
+        // first sight. On iOS it does NOT (#507): a Home Screen app gets storage of its own, and
+        // only Safari's cookies are copied into it as it is added (iOS 17.2+). `app/config.ts`
+        // keeps the token in a handoff cookie for exactly that, and the refusal screen can pair
+        // the phone again (`phone/PhoneOriginPairing.tsx`) when there was no cookie to copy.
+        // `scope` is `/` for the same shape: the whole origin, no query.
         start_url: '/',
         scope: '/',
         display: 'standalone',

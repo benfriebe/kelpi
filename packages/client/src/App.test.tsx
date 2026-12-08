@@ -194,6 +194,8 @@ describe('connection states', () => {
         // And the splash names the one command that produces a working link.
         expect(splash.textContent).toContain('kelpid url');
         expect(screen.getByTestId('connection-retry')).toBeTruthy();
+        // Pairing from the splash is the phone's (#507); the desktop keeps its command.
+        expect(screen.queryByTestId('phone-origin-pairing')).toBeNull();
     });
 
     it('keeps the mirror on screen behind a banner when the socket drops', () => {

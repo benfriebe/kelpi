@@ -83,10 +83,52 @@ describe('ConnectionSplash', () => {
 
     it('answers a refusal with the one command that mints a working link', () => {
         splash('rejected');
-        // The hint A4 will rewrite for a phone: on a desktop the fix is a command, so name it.
+        // On a desktop the fix is a command, so name it (a phone gets pairing instead, below).
         expect(screen.getByTestId('connection-splash').textContent).toContain(
             'open this page from `kelpid url`, which includes the daemon token'
         );
+    });
+
+    it('offers a phone its pairing in place of the `kelpid url` hint when its token is refused (#507)', () => {
+        const pairing = <div data-testid="pairing-here" />;
+        render(
+            <ConnectionSplash
+                runtime={fakeRuntime()}
+                state={{ ui: { connection: 'rejected', connectionError: 'invalid or missing daemon token', connectionRejection: 'unauthorized' } }}
+                target={ORIGIN_TARGET}
+                pairing={pairing}
+            />
+        );
+        const node = screen.getByTestId('connection-splash');
+        expect(screen.getByTestId('pairing-here')).toBeTruthy();
+        expect(node.textContent).toContain('pair this phone again');
+        expect(node.textContent).not.toContain('kelpid url`, which includes');
+        // Retry stays: a daemon that was only restarting answers it.
+        expect(screen.getByTestId('connection-retry')).toBeTruthy();
+    });
+
+    it('keeps pairing out of every other state, and off the desktop', () => {
+        const pairing = <div data-testid="pairing-here" />;
+        const cases = [
+            { connection: 'rejected', connectionRejection: 'protocol-mismatch', pairing },
+            { connection: 'closed', connectionRejection: null, pairing },
+            { connection: 'connecting', connectionRejection: null, pairing },
+            // The desktop passes no pairing, and keeps its command.
+            { connection: 'rejected', connectionRejection: 'unauthorized', pairing: undefined }
+        ];
+        for (const { connection, connectionRejection, pairing: shown } of cases) {
+            render(<ConnectionSplash runtime={fakeRuntime()} state={{ ui: { connection, connectionError: null, connectionRejection } }} target={ORIGIN_TARGET} pairing={shown} />);
+            expect(screen.queryByTestId('pairing-here')).toBeNull();
+            cleanup();
+        }
+        render(
+            <ConnectionSplash
+                runtime={fakeRuntime()}
+                state={{ ui: { connection: 'rejected', connectionError: null, connectionRejection: 'unauthorized' } }}
+                target={ORIGIN_TARGET}
+            />
+        );
+        expect(screen.getByTestId('connection-splash').textContent).toContain('open this page from `kelpid url`');
     });
 
     it("gives the daemon's own sentence body size when it refused, footnote size otherwise", () => {

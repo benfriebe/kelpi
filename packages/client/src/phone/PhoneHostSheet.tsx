@@ -6,6 +6,10 @@
  * this sheet straight onto the camera, and "Paste a link" onto the field.
  *
  * Drawn with the kit (`kit/Sheet.tsx`) at Settings' sizes, so it reads as part of the same screen.
+ *
+ * The same form pairs the app's OWN Mac when that Mac refused it (`purpose: 'origin'`, #507, from
+ * `PhoneOriginPairing.tsx`): the link alone, no name (the origin is never in the host list), and a
+ * scanned code goes straight through rather than waiting for a second tap.
  */
 
 import { useEffect, useRef, useState, type FormEvent, type ReactElement } from 'react';
@@ -18,10 +22,15 @@ import { PhoneQrScanSheet } from './PhoneQrScanSheet';
 import type { QrCamera } from './qr-camera';
 import { phoneStyle } from './style';
 
+/** `add`: Settings' Add a Mac. `origin`: pair this app's own Mac again, from the refusal screen. */
+export type PhoneHostSheetPurpose = 'add' | 'origin';
+
 export interface PhoneHostSheetProps {
     readonly open: boolean;
+    readonly purpose?: PhoneHostSheetPurpose | undefined;
     readonly existingNames: readonly string[];
-    readonly onAdd: (name: string, url: string) => void;
+    /** Returns words to show instead of closing when the link will not do. */
+    readonly onAdd: (name: string, url: string) => string | void;
     readonly onClose: () => void;
     /** Injected for tests; the app reads `navigator.clipboard`. */
     readonly readClipboard?: (() => Promise<string>) | undefined;
@@ -65,17 +74,29 @@ export function PhoneHostSheet(props: PhoneHostSheetProps): ReactElement | null 
     const fieldStyle = { background: phoneStyle.card, borderColor: phoneStyle.raisedBorder, color: tokens.textPrimary } as const;
     const sideStyle = { background: phoneStyle.card, borderColor: phoneStyle.raisedBorder, color: tokens.textPrimary } as const;
 
-    const submit = (event: FormEvent): void => {
-        event.preventDefault();
-        const parsed = parsePairingURL(url);
+    const origin = props.purpose === 'origin';
+
+    const submitURL = (text: string): void => {
+        const parsed = parsePairingURL(text);
         if (!parsed.ok) {
             setError(parsed.error);
             return;
         }
-        const label = name.trim().length > 0 ? name.trim() : suggestedHostName(parsed.hostname, props.existingNames);
-        props.onAdd(label, parsed.url);
+        const label = origin ? '' : name.trim().length > 0 ? name.trim() : suggestedHostName(parsed.hostname, props.existingNames);
+        const refusal = props.onAdd(label, parsed.url);
+        if (typeof refusal === 'string') {
+            setError(refusal);
+            return;
+        }
         props.onClose();
     };
+
+    const submit = (event: FormEvent): void => {
+        event.preventDefault();
+        submitURL(url);
+    };
+
+    const title = origin ? 'Pair this phone' : 'Add a Mac';
 
     const paste = (): void => {
         const read = props.readClipboard ?? defaultReadClipboard;
@@ -93,11 +114,11 @@ export function PhoneHostSheet(props: PhoneHostSheetProps): ReactElement | null 
     return (
         <Sheet
             open={props.open}
-            label="Add a Mac"
-            testID="phone-host-sheet"
+            label={title}
+            testID={origin ? 'phone-pair-sheet' : 'phone-host-sheet'}
             detent="fit"
             onClose={props.onClose}
-            header={<span className="text-[18px] font-bold tracking-[-0.01em]">Add a Mac</span>}
+            header={<span className="text-[18px] font-bold tracking-[-0.01em]">{title}</span>}
         >
             <form className="flex flex-col gap-[14px] px-4 pt-1 pb-4" onSubmit={submit} data-testid="phone-host-form">
                 <label className="flex flex-col gap-[6px]">
@@ -131,24 +152,28 @@ export function PhoneHostSheet(props: PhoneHostSheetProps): ReactElement | null 
                         Scan
                     </button>
                 </div>
-                <label className="flex flex-col gap-[6px]">
-                    <span className="text-[12.5px] font-bold tracking-[0.06em] uppercase" style={{ color: tokens.textSecondary }}>
-                        Name (optional)
-                    </span>
-                    <input
-                        data-testid="phone-host-name"
-                        className={FIELD_CLASS}
-                        style={fieldStyle}
-                        value={name}
-                        placeholder="the machine's name"
-                        autoCapitalize="off"
-                        autoCorrect="off"
-                        spellCheck={false}
-                        onChange={(event) => setName(event.target.value)}
-                    />
-                </label>
+                {origin ? null : (
+                    <label className="flex flex-col gap-[6px]">
+                        <span className="text-[12.5px] font-bold tracking-[0.06em] uppercase" style={{ color: tokens.textSecondary }}>
+                            Name (optional)
+                        </span>
+                        <input
+                            data-testid="phone-host-name"
+                            className={FIELD_CLASS}
+                            style={fieldStyle}
+                            value={name}
+                            placeholder="the machine's name"
+                            autoCapitalize="off"
+                            autoCorrect="off"
+                            spellCheck={false}
+                            onChange={(event) => setName(event.target.value)}
+                        />
+                    </label>
+                )}
                 <span className="text-[12.5px] leading-[1.45]" style={{ color: tokens.textTertiary }}>
-                    On that Mac: Settings ▸ Remote ▸ Pair a device, then scan its code or copy the link here. The token stays on this phone.
+                    {origin
+                        ? 'On the Mac: run kelpid pair --tailnet --qr, or Settings ▸ Remote ▸ Pair a device, then scan its code or paste its link here. The token stays on this phone.'
+                        : 'On that Mac: Settings ▸ Remote ▸ Pair a device, then scan its code or copy the link here. The token stays on this phone.'}
                 </span>
                 {error === null ? null : (
                     <span data-testid="phone-host-error" role="alert" className="text-[13px]" style={{ color: DANGER }}>
@@ -161,7 +186,7 @@ export function PhoneHostSheet(props: PhoneHostSheetProps): ReactElement | null 
                     className="flex h-[48px] items-center justify-center rounded-[14px] text-[15px] font-semibold"
                     style={{ background: phoneStyle.accentFill, color: phoneStyle.onAccent }}
                 >
-                    Add this Mac
+                    {origin ? 'Pair and connect' : 'Add this Mac'}
                 </button>
             </form>
             <PhoneQrScanSheet
@@ -171,6 +196,8 @@ export function PhoneHostSheet(props: PhoneHostSheetProps): ReactElement | null 
                     setUrl(scanned);
                     setError(null);
                     setScanning(false);
+                    // Nothing else to fill in: the code is the whole answer.
+                    if (origin) submitURL(scanned);
                 }}
                 onClose={() => setScanning(false)}
             />

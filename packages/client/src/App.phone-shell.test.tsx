@@ -585,6 +585,33 @@ describe('the root split', () => {
         expect(screen.getByTestId('connection-splash')).toBeTruthy();
         expect(screen.getByTestId('phone-switcher-pill-title').textContent).toBe('Kelpi');
     });
+
+    it('offers to pair the phone again when its own Mac refuses the token (#507)', () => {
+        const h = setup({ snapshot: false });
+        act(() => {
+            h.socket().open();
+            h.socket().emit({
+                type: 'rejected',
+                code: 'unauthorized',
+                reason: 'bad-token',
+                message: "invalid or missing daemon token - open the client via 'kelpid url'",
+                protocolVersion: 4
+            });
+            h.socket().serverClose(4003, 'bad-token');
+        });
+
+        const splash = screen.getByTestId('connection-splash');
+        expect(splash.dataset['status']).toBe('rejected');
+        expect(within(splash).getByTestId('phone-origin-pairing')).toBeTruthy();
+        // A Home Screen app cannot open a link, so the splash does not send it to one.
+        expect(splash.textContent).not.toContain('open this page from `kelpid url`');
+
+        tap('phone-origin-pair-paste');
+        expect(screen.getByTestId('phone-pair-sheet')).toBeTruthy();
+        fireEvent.change(screen.getByTestId('phone-host-url'), { target: { value: 'https://elsewhere.example/?token=kd_x' } });
+        fireEvent.submit(screen.getByTestId('phone-host-form'));
+        expect(screen.getByTestId('phone-host-error').textContent).toContain('that link is for elsewhere.example');
+    });
 });
 
 describe('the session: one pane at a time', () => {

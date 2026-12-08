@@ -71,22 +71,28 @@ export function pushAvailability(facts: PushFacts): PushAvailability {
     return 'available';
 }
 
+/** Launched from the Home Screen: `display-mode: standalone`, or iOS's own `navigator.standalone`. */
+export function launchedStandalone(): boolean {
+    const nav = (globalThis as { navigator?: { standalone?: boolean } }).navigator;
+    if (nav?.standalone === true) return true;
+    try {
+        return typeof matchMedia === 'function' && matchMedia('(display-mode: standalone)').matches;
+    } catch {
+        // No media queries: not standalone.
+        return false;
+    }
+}
+
 export function readPushFacts(): PushFacts {
     const nav = (globalThis as { navigator?: Navigator & { standalone?: boolean } }).navigator;
     const userAgent = nav?.userAgent ?? '';
     // iPadOS reports itself as a Mac; a Mac has no touch points.
     const ios = /iPad|iPhone|iPod/.test(userAgent) || (nav?.platform === 'MacIntel' && (nav.maxTouchPoints ?? 0) > 1);
-    let standalone = nav?.standalone === true;
-    try {
-        standalone ||= typeof matchMedia === 'function' && matchMedia('(display-mode: standalone)').matches;
-    } catch {
-        // No media queries: not standalone.
-    }
     return {
         shell: readShellWindowID() !== null,
         secureContext: (globalThis as { isSecureContext?: boolean }).isSecureContext === true,
         ios,
-        standalone,
+        standalone: launchedStandalone(),
         serviceWorker: nav !== undefined && 'serviceWorker' in nav,
         pushManager: 'PushManager' in globalThis,
         notification: 'Notification' in globalThis

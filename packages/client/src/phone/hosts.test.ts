@@ -5,6 +5,7 @@ import type { StorageLike } from '../app/config';
 import {
     PHONE_HOSTS_KEY,
     originHostName,
+    parseOriginPairing,
     parsePairingURL,
     readStoredHosts,
     suggestedHostName,
@@ -129,5 +130,28 @@ describe('usePhoneHosts', () => {
         const storage = memoryStorage({ [PHONE_HOSTS_KEY]: JSON.stringify([MAC]) });
         const { result } = renderHook(() => usePhoneHosts(storage));
         expect(result.current.hosts).toEqual([MAC]);
+    });
+});
+
+describe('parseOriginPairing (#507)', () => {
+    const ORIGIN = 'https://studio.tail1234.ts.net';
+
+    it("takes the token from this Mac's own pairing link", () => {
+        expect(parseOriginPairing(' https://studio.tail1234.ts.net/?token=kd_abc ', ORIGIN)).toEqual({ ok: true, token: 'kd_abc' });
+        // The default port spelled out is the same origin.
+        expect(parseOriginPairing('https://studio.tail1234.ts.net:443/?token=kd_abc', ORIGIN)).toEqual({ ok: true, token: 'kd_abc' });
+    });
+
+    it("refuses another Mac's link, naming both", () => {
+        const parsed = parseOriginPairing('https://laptop.tail1234.ts.net/?token=kd_abc', ORIGIN);
+        expect(parsed).toEqual({ ok: false, error: 'that link is for laptop.tail1234.ts.net, and this app talks to studio.tail1234.ts.net' });
+        // A port is part of which daemon it is.
+        expect(parseOriginPairing('https://studio.tail1234.ts.net:8443/?token=kd_abc', ORIGIN).ok).toBe(false);
+    });
+
+    it('refuses a link with no token, and anything that is not a link', () => {
+        expect(parseOriginPairing('https://studio.tail1234.ts.net/', ORIGIN)).toEqual({ ok: false, error: 'that link has no token in it: use the link `kelpid pair` prints' });
+        expect(parseOriginPairing('studio', ORIGIN)).toEqual({ ok: false, error: 'that is not a URL' });
+        expect(parseOriginPairing('', ORIGIN).ok).toBe(false);
     });
 });

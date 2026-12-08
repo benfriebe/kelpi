@@ -98,6 +98,33 @@ export function parsePairingURL(text: string): PairingURLParse {
     };
 }
 
+/** A pairing link read for THIS app's own Mac (`PhoneOriginPairing.tsx`). */
+export type OriginPairingParse = { readonly ok: true; readonly token: string } | { readonly ok: false; readonly error: string };
+
+/**
+ * The token a pasted or scanned pairing link holds for the Mac this app talks to: the origin, or
+ * the `?daemon=` override when there is one. A link for another Mac is refused rather than taken,
+ * because its token would be presented to a daemon that never minted it; that Mac is added from
+ * Settings once this one is connected.
+ */
+export function parseOriginPairing(text: string, origin: string): OriginPairingParse {
+    const parsed = parsePairingURL(text);
+    if (!parsed.ok) return parsed;
+    const link = new URL(parsed.url);
+    const token = tokenFromLocation(link.search);
+    if (token === undefined) return { ok: false, error: 'that link has no token in it: use the link `kelpid pair` prints' };
+    let here: URL;
+    try {
+        here = new URL(origin);
+    } catch {
+        return { ok: false, error: 'this app does not know its own address' };
+    }
+    if (link.origin !== here.origin) {
+        return { ok: false, error: `that link is for ${link.host}, and this app talks to ${here.host}` };
+    }
+    return { ok: true, token };
+}
+
 /**
  * The name a host gets when the person typed none: the tailnet machine name
  * (`<machine>.<tailnet>.ts.net` → `machine`), or the hostname as typed, made unique against

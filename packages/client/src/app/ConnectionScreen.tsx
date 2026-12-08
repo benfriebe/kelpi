@@ -13,7 +13,7 @@
  * ids, same copy, same props.
  */
 
-import { useRef, type ReactElement } from 'react';
+import { useRef, type ReactElement, type ReactNode } from 'react';
 
 import { useOverlayPresence } from '../chrome/modal-presence';
 import { tokens as chromeTokens } from '../chrome/tokens';
@@ -42,15 +42,28 @@ const SPLASH_HINT: Readonly<Record<string, string>> = {
 
 export interface ConnectionSplashProps {
     readonly runtime: KelpiRuntime;
-    readonly state: { readonly ui: { readonly connection: string; readonly connectionError: string | null } };
+    readonly state: {
+        readonly ui: { readonly connection: string; readonly connectionError: string | null; readonly connectionRejection?: string | null };
+    };
     readonly target: DaemonTarget;
+    /**
+     * The phone's way forward from a refused token (`phone/PhoneOriginPairing.tsx`, #507), shown
+     * in place of the `kelpid url` hint: a Home Screen app cannot be opened from a link. The
+     * desktop passes none and reads exactly as before.
+     */
+    readonly pairing?: ReactNode;
 }
 
+/** Hint for a phone whose token was refused: what it can do from here, which is pair again. */
+const PAIRING_HINT = 'pair this phone again: scan the code `kelpid pair --qr` shows on the Mac, or paste its link';
+
 /** Full-cover state for a client that has never had a snapshot: there is nothing to show yet. */
-export function ConnectionSplash({ runtime, state, target }: ConnectionSplashProps): ReactElement {
+export function ConnectionSplash({ runtime, state, target, pairing }: ConnectionSplashProps): ReactElement {
     const status = state.ui.connection;
     const rejected = status === 'rejected';
     const retryable = status === 'closed' || rejected;
+    // Both token refusals, a missing or wrong token and a revoked device, carry `unauthorized`.
+    const pairable = rejected && state.ui.connectionRejection === 'unauthorized' && pairing !== undefined && pairing !== null;
     return (
         <div
             data-testid="connection-splash"
@@ -81,8 +94,9 @@ export function ConnectionSplash({ runtime, state, target }: ConnectionSplashPro
                     </span>
                 )}
                 <span className="text-[11px]" style={{ color: chromeTokens.textSecondary }}>
-                    {SPLASH_HINT[status] ?? ''}
+                    {pairable ? PAIRING_HINT : (SPLASH_HINT[status] ?? '')}
                 </span>
+                {pairable ? pairing : null}
                 {retryable ? (
                     <button
                         type="button"

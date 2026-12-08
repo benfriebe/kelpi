@@ -676,9 +676,13 @@ describe('a host that keeps missing the deadline', () => {
  * `App.window-chrome.test.tsx` pins the assembly end of the same rule.
  */
 describe('the verb is exempt from the assembly’s error toasts', () => {
-    it('names `web-poster` and nothing else', () => {
-        expect([...SILENT_WEB_COMMANDS]).toEqual(['web-poster']);
+    it('names `web-poster` and the favourites seed read, and nothing else', () => {
+        expect([...SILENT_WEB_COMMANDS]).toEqual(['web-poster', 'web-favourites-list']);
         expect(webCommandIsSilent({ command: 'web-poster', pane_id: 'p', tab_id: 't' })).toBe(true);
+        // Sent on every connect, never by a gesture: a refused socket is the splash's news (#507).
+        expect(webCommandIsSilent({ command: 'web-favourites-list' })).toBe(true);
+        // The favourite verbs a person taps stay loud.
+        expect(webCommandIsSilent({ command: 'web-favourite-toggle', url: 'u', title: 't' })).toBe(false);
     });
 
     it('leaves every gesture verb loud — a refused gesture is news', () => {

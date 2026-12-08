@@ -115,6 +115,7 @@ import { phonePaneName } from './naming';
 import { paneTypeGlyph } from './parts';
 import { PhoneBottomBar } from './PhoneBottomBar';
 import { PhoneHostSheet } from './PhoneHostSheet';
+import { PhoneOriginPairing, pairingOrigin } from './PhoneOriginPairing';
 import { PhoneMenuSheet, type PhoneMenuItem } from './PhoneMenuSheet';
 import { chatThreadKey } from './nav';
 import { PhonePromptSheet } from './PhonePromptSheet';
@@ -2011,7 +2012,14 @@ export function PhoneShell(props: PhoneShellProps): ReactElement {
             {session}
             {threadScreen}
             {root}
-            {props.ready ? null : <ConnectionSplash runtime={props.runtime} state={props.state} target={props.target} />}
+            {props.ready ? null : (
+                <ConnectionSplash
+                    runtime={props.runtime}
+                    state={props.state}
+                    target={props.target}
+                    pairing={<PhoneOriginPairing origin={pairingOrigin(props.target.url)} camera={props.qrCamera} />}
+                />
+            )}
 
             {view.screen === 'settings' ? (
                 <div className="fixed inset-0 z-30 flex flex-col" style={{ paddingLeft: PHONE_SAFE_AREA.left, paddingRight: PHONE_SAFE_AREA.right }}>

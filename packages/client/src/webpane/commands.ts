@@ -43,11 +43,17 @@ export interface WebCommandSender {
  * "Poster" about a mechanism the person has never heard of. And it would park the pane a second
  * time, since a toast is itself a modal surface (§H1).
  *
+ * The favourites seed read is the other one (#507). Nobody asks for it either: `hooks.ts` sends it
+ * on every connect, and its own catch already says a read that never lands is not worth showing,
+ * because the usual cause is the very disconnect the connection screen is reporting. Loud, it put
+ * "Favourites list: connection lost" over the phone's refusal splash and the Pair this phone
+ * sheet, covering the words that say what to do.
+ *
  * The set is deliberately a set of COMMANDS rather than a flag on the call: whether a refusal is
  * news is a property of the verb, and keeping it beside the vocabulary is what stops the next
  * silent verb from having to rediscover this.
  */
-export const SILENT_WEB_COMMANDS: ReadonlySet<string> = new Set(['web-poster']);
+export const SILENT_WEB_COMMANDS: ReadonlySet<string> = new Set(['web-poster', 'web-favourites-list']);
 
 /** Whether this payload's refusal should be swallowed rather than shown. */
 export function webCommandIsSilent(payload: JsonObject): boolean {

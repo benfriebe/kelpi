@@ -314,7 +314,10 @@ export function connectStore(options: StoreBridgeOptions): () => void {
             const state = store.getState();
             const terminal = message.code !== 'server-error';
             state.setConnectionStatus(terminal ? 'rejected' : state.ui.connection, message.message, terminal ? message.code : undefined);
-            if (isTokenRejection(message)) forgetStoredToken(options.tokenStorage);
+            // A runtime with no token storage (a second Mac's, whose token rides its own pairing
+            // URL) has nothing to forget, and must not reach for the defaults: they are the
+            // ORIGIN's token and its handoff cookie (#507).
+            if (isTokenRejection(message) && options.tokenStorage !== null) forgetStoredToken(options.tokenStorage);
         })
     );
 

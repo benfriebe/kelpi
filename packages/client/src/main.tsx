@@ -18,10 +18,11 @@
 import { createRoot } from 'react-dom/client';
 
 import { App } from './App';
-import { resolveDaemonTarget, sanitizedSearch } from './app/config';
+import { resolveDaemonTarget, sanitizedSearch, syncTokenHandoff, tokenHandoffContext } from './app/config';
 import { bindFormFactorAttribute, bindKeyboardViewport } from './chrome';
 import { createAttentionSignal } from './chrome/attention';
 import { setAssetCredentialToken } from './content/asset-credential';
+import { launchedStandalone } from './pwa/push';
 import { registerServiceWorker } from './pwa/register';
 import { createKelpiRuntime } from './state';
 import { configuredTerminalEngine, loadTerminalFonts } from './terminal';
@@ -35,6 +36,20 @@ import './styles.css';
 void loadTerminalFonts();
 
 const target = resolveDaemonTarget();
+
+const insideShell = readShellWindowID() !== null;
+
+// #507: a Safari tab keeps the token in a cookie too, because that is the only thing iOS copies
+// into a Home Screen app as it is added; the app, once it has adopted it, deletes it
+// (`app/config.ts`). Before the address-bar strip below, so the first visit writes it.
+syncTokenHandoff(
+    target.token,
+    tokenHandoffContext({
+        shell: insideShell,
+        standalone: launchedStandalone(),
+        https: typeof location !== 'undefined' && location.protocol === 'https:'
+    })
+);
 
 // Derive the pane-assets credential from the token BEFORE anything renders: content panes
 // rewrite their `<base href>` through it (`content/asset-credential.ts`), and it must be in
@@ -50,8 +65,6 @@ if (target.fromQuery && typeof history !== 'undefined' && typeof location !== 'u
 if (configuredTerminalEngine() === 'xterm') {
     await import('@xterm/xterm/css/xterm.css');
 }
-
-const insideShell = readShellWindowID() !== null;
 
 // agent-lifecycle.md §7.1 (issue #57 agl-m2): the daemon's `attention-request` is the dock
 // bounce's trigger, and a plain browser tab has no dock. Its equivalent is a one-shot title

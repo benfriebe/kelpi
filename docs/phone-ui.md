@@ -28,6 +28,7 @@ UI rebuild's `DESIGN.md` (kelpi-docs, `mobile-ui-rebuild/`); this page says what
 | Search (full screen) | The field at the bottom, above the keyboard, the results stacked above it. Empty: Waiting, Recent, Hosts. A query: workspaces, panes, tabs and the phone's actions on every host that answers, the top result with a Go chip (below, Search) | `search/` |
 | New (sheet) | "What do you want to do?": Agent (a prompt, then where and with what; #454), Terminal, Workspace (below, New) | `create/` |
 | Add a Mac, Scan a Mac's code | The pairing flows, drawn with the kit: a pasted or scanned pairing link and an optional name; the camera over it | `PhoneHostSheet.tsx`, `PhoneQrScanSheet.tsx` |
+| Pair this phone (sheet) | The same sheet for the app's own Mac, from the connection splash when that Mac refuses the token: the link alone, no name, and a scanned code goes straight through ([below](#the-home-screen-apps-token)) | `PhoneOriginPairing.tsx`, `PhoneHostSheet.tsx` |
 | Services, Rename | Today's sheets, unchanged, opened from the switcher and the pane's actions | `PhoneServicesSheet.tsx`, `PhonePromptSheet.tsx` |
 
 A pane is named in words, never by a path (`naming.ts`, over `parts.tsx` `phonePaneTitle`):
@@ -111,6 +112,28 @@ gesture, and a gesture that races the OS for it loses.
 - The place decides the screen, never the daemon: for the origin it only says "the origin", and
   the session shows whatever the daemon's active workspace is then, without activating anything
   (`place.ts` has both rules).
+
+### The Home Screen app's token
+
+The page keeps the origin's token in `localStorage` and strips `?token=` from the address
+(`app/config.ts`), and the manifest's `start_url` is a bare `/`. That is enough on Android, where an
+installed app shares the browser's storage, and not on iOS, where a Home Screen app has storage of
+its own and opened with no token at all (#507). Two things cover it:
+
+- **The handoff cookie.** A browser tab on https also keeps the token in a cookie
+  (`kelpi-token`: `Secure`, `SameSite=Strict`, `Path=/`), written again on every load. iOS 17.2 and
+  later copy Safari's cookies (and nothing else) into a Home Screen app as it is added, so the app's
+  first launch finds the cookie, moves the token into its own `localStorage` and deletes the cookie
+  (`syncTokenHandoff`). The token is still never in a URL, the manifest or a cache. A refused token
+  takes the cookie with it (`forgetStoredToken`), so a stale one cannot come back on the next load.
+- **Pair this phone.** When the origin refuses the token (missing, wrong or revoked: the
+  `unauthorized` refusal), the phone's connection splash says to pair again instead of pointing at
+  `kelpid url`, which an installed app cannot open, and offers Scan code and Paste link
+  (`PhoneOriginPairing.tsx`). Only a link for this app's own Mac is taken (the `?daemon=` override's
+  when there is one); its token goes to `localStorage` and the page reloads. This covers an iPhone
+  before iOS 17.2, a phone revoked and paired again (the cookie is copied once, at install, so a new
+  pairing in Safari never reaches an installed app), and an app added before Safari had the token.
+  The desktop's splash is unchanged.
 
 ### The shown pane, and nothing streaming on a root
 

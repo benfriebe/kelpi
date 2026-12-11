@@ -36,6 +36,7 @@ function Harness(props: {
     readonly onOpenWorkspace: (hostKey: string, workspaceID: string) => void;
     readonly onRetryHost: (hostKey: string) => void;
     readonly onNewAgent?: (hostKey: string, workspaceID: string) => void;
+    readonly onDeleteWorkspace?: (hostKey: string, workspaceID: string) => void;
 }): ReactElement {
     const fleet = usePhoneFleet(props.hosts);
     return (
@@ -49,16 +50,27 @@ function Harness(props: {
             onRetryHost={props.onRetryHost}
             onNewWorkspace={() => undefined}
             onNewAgent={props.onNewAgent}
+            onDeleteWorkspace={props.onDeleteWorkspace}
         />
     );
 }
 
-function setup(hosts: readonly PhoneHostModel[], storage = memoryStorage()) {
+function setup(hosts: readonly PhoneHostModel[], storage = memoryStorage(), options: { readonly deletable?: boolean } = {}) {
     const onOpenWorkspace = vi.fn();
     const onRetryHost = vi.fn();
     const onNewAgent = vi.fn();
-    render(<Harness hosts={hosts} storage={storage} onOpenWorkspace={onOpenWorkspace} onRetryHost={onRetryHost} onNewAgent={onNewAgent} />);
-    return { storage, onOpenWorkspace, onRetryHost, onNewAgent };
+    const onDeleteWorkspace = vi.fn();
+    render(
+        <Harness
+            hosts={hosts}
+            storage={storage}
+            onOpenWorkspace={onOpenWorkspace}
+            onRetryHost={onRetryHost}
+            onNewAgent={onNewAgent}
+            {...(options.deletable === false ? {} : { onDeleteWorkspace })}
+        />
+    );
+    return { storage, onOpenWorkspace, onRetryHost, onNewAgent, onDeleteWorkspace };
 }
 
 afterEach(() => {
@@ -157,6 +169,68 @@ describe('the Workspaces root', () => {
         fireEvent.change(screen.getByTestId('phone-prompt-field'), { target: { value: 'field notes' } });
         fireEvent.click(screen.getByTestId('phone-prompt-submit'));
         expect(renameWorkspace).toHaveBeenCalledWith({ workspaceID: 'w-notes', name: 'field notes' });
+    });
+
+    it('offers Delete workspace in red at the foot of the long press, over that host, only when its runtime can delete', () => {
+        const origin = fakeHost('origin', PADDOCK, true, GROUPS);
+        const deleteWorkspace = vi.fn(() => Promise.resolve({ ok: true }));
+        (origin.runtime as unknown as Record<string, unknown>)['commands'] = { deleteWorkspace };
+        const { onDeleteWorkspace } = setup([origin]);
+        fireEvent.contextMenu(screen.getByTestId('phone-workspace-row-w-notes'));
+        const sheet = screen.getByTestId('phone-workspace-actions');
+        const ids = within(sheet)
+            .getAllByRole('button')
+            .map((button) => button.getAttribute('data-testid'))
+            .filter((id) => id !== null && id.startsWith('phone-workspace-actions-') && !id.endsWith('-close'));
+        // The destructive row comes last, apart from the card of verbs.
+        expect(ids.at(-1)).toBe('phone-workspace-actions-delete');
+        const remove = within(sheet).getByTestId('phone-workspace-actions-delete') as HTMLButtonElement;
+        expect(remove.textContent).toBe('Delete workspace');
+        expect(remove.style.color).toBe('rgb(229, 72, 77)');
+        expect(remove.querySelector('[data-glyph="trash"]')).not.toBeNull();
+        expect(remove.disabled).toBe(false);
+        fireEvent.click(remove);
+        expect(onDeleteWorkspace).toHaveBeenCalledWith('origin', 'w-notes');
+        // The confirmation is the shell's, and takes this sheet's place: nothing is sent from here.
+        expect(deleteWorkspace).not.toHaveBeenCalled();
+    });
+
+    it('draws no Delete for a host whose runtime has no delete verb, or with no confirmation to open', () => {
+        const origin = fakeHost('origin', PADDOCK, true, GROUPS);
+        (origin.runtime as unknown as Record<string, unknown>)['commands'] = { renameWorkspace: vi.fn() };
+        setup([origin]);
+        fireEvent.contextMenu(screen.getByTestId('phone-workspace-row-w-notes'));
+        expect(screen.queryByTestId('phone-workspace-actions-delete')).toBeNull();
+        cleanup();
+
+        const other = fakeHost('origin', PADDOCK, true, GROUPS);
+        (other.runtime as unknown as Record<string, unknown>)['commands'] = { deleteWorkspace: vi.fn() };
+        setup([other], memoryStorage(), { deletable: false });
+        fireEvent.contextMenu(screen.getByTestId('phone-workspace-row-w-notes'));
+        expect(screen.getByTestId('phone-workspace-actions')).toBeTruthy();
+        expect(screen.queryByTestId('phone-workspace-actions-delete')).toBeNull();
+    });
+
+    it('greys Delete out on a host’s last workspace and says why: the daemon never deletes it', () => {
+        const origin = fakeHost('origin', [{ id: 'w-only', name: 'only', panes: [{ id: 'p-only' }] }]);
+        const air = fakeHost('phone:air', [
+            { id: 'w-a', name: 'a', panes: [{ id: 'p-a' }] },
+            { id: 'w-b', name: 'b', panes: [{ id: 'p-b' }] }
+        ]);
+        for (const host of [origin, air]) (host.runtime as unknown as Record<string, unknown>)['commands'] = { deleteWorkspace: vi.fn() };
+        const { onDeleteWorkspace } = setup([origin, air]);
+        fireEvent.contextMenu(screen.getByTestId('phone-workspace-row-w-only'));
+        const remove = screen.getByTestId('phone-workspace-actions-delete') as HTMLButtonElement;
+        expect(remove.disabled).toBe(true);
+        expect(screen.getByTestId('phone-workspace-actions-delete-detail').textContent).toBe('The last workspace on origin can’t be deleted');
+        fireEvent.click(remove);
+        expect(onDeleteWorkspace).not.toHaveBeenCalled();
+        fireEvent.click(screen.getByTestId('phone-workspace-actions-close'));
+
+        // Another host with two is that host's business: its Delete is live.
+        fireEvent.contextMenu(screen.getByTestId('phone-workspace-row-w-a'));
+        expect((screen.getByTestId('phone-workspace-actions-delete') as HTMLButtonElement).disabled).toBe(false);
+        expect(screen.queryByTestId('phone-workspace-actions-delete-detail')).toBeNull();
     });
 
     it('offers New agent here, which starts New on Agent in that workspace on that host', () => {

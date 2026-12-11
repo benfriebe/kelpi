@@ -630,7 +630,7 @@ describe('the session: one pane at a time', () => {
         const pill = screen.getByTestId('phone-switcher-pill');
         expect(pill.getAttribute('data-pane-id')).toBe(PANE_A);
         expect(screen.getByTestId('phone-switcher-pill-title').textContent).toBe('dev');
-        expect(pill.getAttribute('aria-label')).toBe('dev. Switch workspace; swipe sideways for the previous or next');
+        expect(pill.getAttribute('aria-label')).toBe('dev. Switch workspace; swipe sideways for the previous or next; long press for its actions');
         // No group: the name alone, and no pane dots (panes are the Panes button's now).
         expect(screen.queryByTestId('phone-switcher-pill-group')).toBeNull();
         expect(screen.queryByTestId('phone-switcher-dots')).toBeNull();
@@ -1623,8 +1623,12 @@ describe('the pane’s actions', () => {
             'phone-menu-new-tab',
             'phone-menu-services',
             'phone-menu-settings',
-            'phone-menu-close-pane'
+            'phone-menu-close-pane',
+            'phone-menu-delete-workspace'
         ]);
+        // The fixture's one workspace is the host's last: Delete is there, greyed, and says why.
+        expect((screen.getByTestId('phone-menu-delete-workspace') as HTMLButtonElement).disabled).toBe(true);
+        expect(screen.getByTestId('phone-menu-delete-workspace-detail').textContent).toBe('The last workspace on this Mac can’t be deleted');
         tap('phone-menu-new-pane');
         expect(screen.queryByTestId('phone-menu')).toBeNull();
         expect(h.commands().some((command) => command['command'] === 'pane-create')).toBe(true);
@@ -3503,5 +3507,195 @@ describe('the session dock, views and banner (B2)', () => {
                 release();
             });
         }
+    });
+});
+
+describe('deleting a workspace (2026-12-11)', () => {
+    const pill = (): HTMLElement => screen.getByTestId('phone-switcher-pill');
+    const deleteCommand = (h: Harness): Record<string, unknown> | undefined => h.commands().find((command) => command['command'] === 'workspace-delete');
+
+    it('opens the workspace’s actions on a long press of the pill: a card over the toolbar that is one history entry', async () => {
+        setup({ state: groupedState() });
+        await settleHistory();
+        const open = (): HTMLElement => {
+            fireEvent.contextMenu(pill());
+            const card = screen.getByTestId('phone-workspace-card');
+            expect(navHistoryDepth(window.history.state)).toBe(2);
+            expect(screen.getByTestId('phone-shell').getAttribute('data-phone-sheet')).toBe('workspace-card');
+            return card;
+        };
+        const closedToSession = async (): Promise<void> => {
+            await settleHistory();
+            expect(screen.queryByTestId('phone-workspace-card')).toBeNull();
+            expect(screenOf()).toBe('session');
+            expect(navHistoryDepth(window.history.state)).toBe(1);
+        };
+        const card = open();
+        expect(within(card).getByTestId('phone-workspace-card-head').textContent).toContain('dev');
+        // The list's rows less Open, Delete in red at the foot.
+        const ids = within(card)
+            .getAllByRole('button')
+            .map((button) => button.getAttribute('data-testid'))
+            .filter((id) => id !== null && id !== 'phone-workspace-card-close');
+        expect(ids).toEqual(['phone-workspace-card-new-agent', 'phone-workspace-card-rename', 'phone-workspace-card-mute', 'phone-workspace-card-delete']);
+        expect((screen.getByTestId('phone-workspace-card-delete') as HTMLButtonElement).disabled).toBe(false);
+
+        // The back gesture, the scrim, Escape, its close and the toolbar's Back each close it alone.
+        act(() => {
+            window.history.back();
+        });
+        await closedToSession();
+        open();
+        fireEvent.click(screen.getByTestId('phone-workspace-card-scrim'));
+        await closedToSession();
+        open();
+        fireEvent.keyDown(screen.getByTestId('phone-workspace-card'), { key: 'Escape' });
+        await closedToSession();
+        open();
+        tap('phone-workspace-card-close');
+        await closedToSession();
+        open();
+        tap('phone-back');
+        await closedToSession();
+    });
+
+    it('renames the workspace on screen from the card, in the card’s place', async () => {
+        const h = setup({ state: groupedState() });
+        await settleHistory();
+        fireEvent.contextMenu(pill());
+        tap('phone-workspace-card-rename');
+        expect(screen.queryByTestId('phone-workspace-card')).toBeNull();
+        expect(navHistoryDepth(window.history.state)).toBe(2);
+        fireEvent.change(screen.getByTestId('phone-prompt-field'), { target: { value: 'dev two' } });
+        tap('phone-prompt-submit');
+        expect(h.commands().some((command) => command['command'] === 'rename-workspace' || command['command'] === 'workspace-rename')).toBe(true);
+    });
+
+    it('deletes the workspace on screen from the pill’s card and lands on Workspaces, nothing stacked, then says what went', async () => {
+        const h = setup({ state: groupedState() });
+        await settleHistory();
+        fireEvent.contextMenu(pill());
+        tap('phone-workspace-card-delete');
+        // The confirmation takes the card's place, in its history entry.
+        expect(screen.queryByTestId('phone-workspace-card')).toBeNull();
+        expect(screen.getByTestId('phone-workspace-delete-title').textContent).toBe('Delete “dev”?');
+        expect(navHistoryDepth(window.history.state)).toBe(2);
+        tap('phone-workspace-delete-confirm');
+        await settleHistory();
+        expect(screenOf()).toBe('workspaces');
+        expect(screen.getByTestId('phone-shell').getAttribute('data-phone-sheet')).toBe('');
+        expect(navHistoryDepth(window.history.state)).toBe(0);
+        expect(h.hostStorage.map.has(PHONE_PLACE_KEY)).toBe(false);
+        expect(deleteCommand(h)).toMatchObject({ command: 'workspace-delete', name: W1, force: true });
+        expect(screen.queryByTestId('phone-snackbar')).toBeNull();
+        h.answer('workspace-delete', { ok: true, worktrees: [{ worktree_path: '/Users/test/app/.worktrees/dev', removed: true }] });
+        await waitFor(() => expect(screen.getByTestId('phone-snackbar-text').textContent).toBe('Deleted “dev” and removed its worktree'));
+        // No Undo: a delete cannot be taken back.
+        await waitFor(() => expect(screen.queryByTestId('phone-snackbar-action')).toBeNull());
+    });
+
+    it('offers Delete workspace in the ⋯ menu beside Close pane, and Cancel goes back to the session', async () => {
+        const h = setup({ state: groupedState() });
+        await settleHistory();
+        tap('phone-more');
+        const remove = screen.getByTestId('phone-menu-delete-workspace') as HTMLButtonElement;
+        expect(remove.textContent).toBe('Delete workspace');
+        expect(remove.disabled).toBe(false);
+        expect(remove.querySelector('[data-glyph="trash"]')).not.toBeNull();
+        tap('phone-menu-delete-workspace');
+        expect(screen.queryByTestId('phone-menu')).toBeNull();
+        expect(screen.getByTestId('phone-workspace-delete-title').textContent).toBe('Delete “dev”?');
+        expect(navHistoryDepth(window.history.state)).toBe(2);
+        tap('phone-workspace-delete-cancel');
+        await settleHistory();
+        expect(screenOf()).toBe('session');
+        expect(navHistoryDepth(window.history.state)).toBe(1);
+        expect(deleteCommand(h)).toBeUndefined();
+    });
+
+    it('deletes from the list’s long press: the sheet goes, the list stays, and the snackbar names it', async () => {
+        const h = setup({ landing: true, state: groupedState() });
+        tap('phone-root-workspaces');
+        fireEvent.contextMenu(screen.getByTestId(`phone-workspace-row-${W2}`));
+        tap('phone-workspace-actions-delete');
+        expect(screen.queryByTestId('phone-workspace-actions')).toBeNull();
+        expect(screen.getByTestId('phone-workspace-delete-title').textContent).toBe('Delete “docs”?');
+        expect(navHistoryDepth(window.history.state)).toBe(1);
+        tap('phone-workspace-delete-confirm');
+        await settleHistory();
+        expect(screen.queryByTestId('phone-workspace-delete')).toBeNull();
+        expect(screenOf()).toBe('workspaces');
+        expect(navHistoryDepth(window.history.state)).toBe(0);
+        expect(deleteCommand(h)).toMatchObject({ name: W2, force: true });
+        h.answer('workspace-delete', { ok: true });
+        await waitFor(() => expect(screen.getByTestId('phone-snackbar-text').textContent).toBe('Deleted “docs”'));
+    });
+
+    it('raises the desktop’s sticky toast for a worktree git kept', async () => {
+        const h = setup({ landing: true, state: groupedState() });
+        tap('phone-root-workspaces');
+        fireEvent.contextMenu(screen.getByTestId(`phone-workspace-row-${W2}`));
+        tap('phone-workspace-actions-delete');
+        tap('phone-workspace-delete-confirm');
+        await settleHistory();
+        h.answer('workspace-delete', { ok: true, worktrees: [{ worktree_path: '/Users/test/app/.worktrees/docs', removed: false, error: 'has uncommitted changes' }] });
+        await waitFor(() => expect(screen.getByTestId('phone-snackbar-text').textContent).toBe('Deleted “docs”'));
+        await waitFor(() => expect(h.runtime.store.getState().ui.toasts.some((toast) => toast.title === 'Kept on disk' && toast.body === '/Users/test/app/.worktrees/docs: has uncommitted changes')).toBe(true));
+    });
+
+    it('reports a refused delete the way the phone reports any failed command, and says nothing went', async () => {
+        const h = setup({ landing: true, state: groupedState() });
+        tap('phone-root-workspaces');
+        fireEvent.contextMenu(screen.getByTestId(`phone-workspace-row-${W2}`));
+        tap('phone-workspace-actions-delete');
+        tap('phone-workspace-delete-confirm');
+        await settleHistory();
+        h.answer('workspace-delete', { ok: false, error: 'refusing to delete the last workspace' });
+        await waitFor(() => expect(h.runtime.store.getState().ui.toasts.some((toast) => toast.title === 'Could not delete the workspace' && toast.body === 'refusing to delete the last workspace')).toBe(true));
+        expect(screen.queryByTestId('phone-snackbar')).toBeNull();
+    });
+
+    it('leaves the session for the root beneath when the desktop deletes the workspace on screen, and says so', async () => {
+        const h = setup({ state: groupedState() });
+        await settleHistory();
+        expect(screenOf()).toBe('session');
+        expect(screen.getByTestId('phone-switcher-pill-title').textContent).toBe('dev');
+        act(() => {
+            const seq = h.runtime.store.getState().daemon.seq + 1;
+            expect(h.runtime.store.getState().applyDelta(seq, [{ kind: 'workspace-removed', id: W1 }])).toBe(true);
+        });
+        await settleHistory();
+        // Not the workspace the client falls back to, quietly in its place: the root, and why.
+        expect(screen.getByTestId('phone-shell').getAttribute('data-phone-screen')).toBe(screen.getByTestId('phone-shell').getAttribute('data-phone-root'));
+        expect(navHistoryDepth(window.history.state)).toBe(0);
+        expect(screen.getByTestId('phone-snackbar-text').textContent).toBe('“dev” was deleted');
+        expect(h.hostStorage.map.has(PHONE_PLACE_KEY)).toBe(false);
+    });
+
+    it('does the same for a paired host’s workspace, and offers no Delete where that host’s runtime has no verb', async () => {
+        const h = setup({
+            storage: {
+                [PHONE_HOSTS_KEY]: JSON.stringify([{ id: 'h1', name: 'studio', url: PAIRING_URL }]),
+                [PHONE_PLACE_KEY]: JSON.stringify({ host: 'phone:h1', workspaceID: REMOTE_WS })
+            }
+        });
+        await settleHistory();
+        expect(screen.getByTestId('phone-switcher-pill-title').textContent).toBe('remote-ws');
+        fireEvent.contextMenu(pill());
+        expect(screen.getByTestId('phone-workspace-card')).toBeTruthy();
+        expect(screen.queryByTestId('phone-workspace-card-delete')).toBeNull();
+        tap('phone-workspace-card-close');
+        await settleHistory();
+
+        const remote = h.remotes.get(PAIRING_URL);
+        act(() => {
+            remote?.runtime.store.getState().applySnapshot(1, { workspaces: [], groups: [], topLevelOrder: [], lastActiveWorkspaceID: null, repos: [], labelPresets: [] } as never);
+        });
+        await settleHistory();
+        expect(screen.queryByTestId('remote-workspace-missing')).toBeNull();
+        expect(screen.getByTestId('phone-shell').getAttribute('data-phone-screen')).toBe(screen.getByTestId('phone-shell').getAttribute('data-phone-root'));
+        expect(screen.getByTestId('phone-shell').getAttribute('data-phone-host')).toBe('origin');
+        expect(navHistoryDepth(window.history.state)).toBe(0);
+        expect(screen.getByTestId('phone-snackbar-text').textContent).toBe('“remote-ws” was deleted');
     });
 });

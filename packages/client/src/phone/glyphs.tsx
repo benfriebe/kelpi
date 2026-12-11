@@ -60,7 +60,12 @@ export type PhoneGlyphName =
     | 'grip'
     | 'minus'
     /** The session toolbar's Panes button: four tiles, the workspace's panes. */
-    | 'panes';
+    | 'panes'
+    // Deleting a workspace (`workspaces/PhoneWorkspaceDeleteSheet.tsx`): the bin, a nested
+    // workspace's hook arrow, and a git branch.
+    | 'trash'
+    | 'nested'
+    | 'branch';
 
 const PATHS: Readonly<Record<PhoneGlyphName, string>> = {
     agent: 'M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z',
@@ -107,7 +112,10 @@ const PATHS: Readonly<Record<PhoneGlyphName, string>> = {
     sliders: 'M4 7h10M18 7h2M4 17h2M10 17h10M16 5a2 2 0 1 0 0 4a2 2 0 1 0 0-4M8 15a2 2 0 1 0 0 4a2 2 0 1 0 0-4',
     grip: 'M9 6h.01M15 6h.01M9 12h.01M15 12h.01M9 18h.01M15 18h.01',
     minus: 'M5 12h14',
-    panes: 'M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z'
+    panes: 'M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z',
+    trash: 'M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3',
+    nested: 'M5 4v10a3 3 0 0 0 3 3h11M15 13l4 4-4 4',
+    branch: 'M6 3v12M6 15a3 3 0 1 0 0 6a3 3 0 1 0 0-6M18 3a3 3 0 1 0 0 6a3 3 0 1 0 0-6M18 9c0 4-3 5-9.5 7.2'
 };
 
 export interface PhoneGlyphProps {

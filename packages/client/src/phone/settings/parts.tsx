@@ -22,9 +22,11 @@ export interface SwitchProps {
     readonly disabled?: boolean;
     /** A change is on its way (asking permission, subscribing): drawn pending, not tappable. */
     readonly busy?: boolean;
+    /** The track's colour when on: the green of "running" unless the switch arms something destructive (red). */
+    readonly onColor?: string | undefined;
 }
 
-/** An on/off switch: the green of "running" when on, a grey track when off. */
+/** An on/off switch: the green of "running" when on (or `onColor`), a grey track when off. */
 export function Switch(props: SwitchProps): ReactElement {
     const inert = props.disabled === true || props.busy === true;
     return (
@@ -46,7 +48,7 @@ export function Switch(props: SwitchProps): ReactElement {
             <span
                 aria-hidden
                 className="relative block h-[28px] w-[46px] rounded-full"
-                style={{ background: props.on ? tokens.statusRunning : `color-mix(in srgb, ${tokens.textPrimary} 24%, ${tokens.windowBackground})`, transition: 'background 150ms ease-out' }}
+                style={{ background: props.on ? (props.onColor ?? tokens.statusRunning) : `color-mix(in srgb, ${tokens.textPrimary} 24%, ${tokens.windowBackground})`, transition: 'background 150ms ease-out' }}
             >
                 <span
                     className="absolute top-[3px] block h-[22px] w-[22px] rounded-full"

@@ -34,6 +34,7 @@ export {
 export type { AgentEventContext } from './machine.js';
 export {
     summarizeAgentPanes,
+    sumAgentSummaries,
     describeAgentSummary,
     workspaceAgentDeleteWarning,
     agentKindFromWire,

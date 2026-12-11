@@ -113,6 +113,26 @@ export function summarizeAgentPanes(
     return { running, waiting, inactive, total: running + waiting + inactive };
 }
 
+/**
+ * app-state-core.md §2.9: several workspaces' delete-gate summaries added up (a missing one counts
+ * as none), for a delete that takes a workspace's nested workspaces with it. The sidebar's delete
+ * dialog and the phone's delete sheet both count a cascade this way.
+ */
+export function sumAgentSummaries(summaries: readonly (WorkspaceAgentSummary | undefined)[]): WorkspaceAgentSummary {
+    let running = 0;
+    let waiting = 0;
+    let inactive = 0;
+    let total = 0;
+    for (const summary of summaries) {
+        if (summary === undefined) continue;
+        running += summary.running;
+        waiting += summary.waiting;
+        inactive += summary.inactive;
+        total += summary.total;
+    }
+    return { running, waiting, inactive, total };
+}
+
 /** The same breakdown is used by the GUI and the headless delete refusal. */
 export function describeAgentSummary(summary: WorkspaceAgentSummary): string {
     const parts = [

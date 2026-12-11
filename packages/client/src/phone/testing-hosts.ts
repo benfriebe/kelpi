@@ -18,6 +18,10 @@ export interface FakePane {
     readonly lastActivityAt?: number;
     /** Whose transcript the daemon found (phase 2); absent, none. */
     readonly transcript?: 'claude' | 'codex' | null;
+    /** An agent session to resume: the delete gate counts an idle pane with one as an agent. */
+    readonly agentSessionID?: string | null;
+    /** `shell` unless said (a markdown preview, a web pane). */
+    readonly type?: string;
 }
 
 export interface FakeWorkspace {
@@ -25,6 +29,10 @@ export interface FakeWorkspace {
     readonly name: string;
     readonly muted?: boolean;
     readonly panes: readonly FakePane[];
+    /** Its nested workspaces (app-state-core.md §2.9), by id. */
+    readonly childOrder?: readonly string[];
+    /** The repositories its panes work in, with the worktree each uses (graft-git.md §8.7). */
+    readonly repoAssociations?: readonly { readonly repoID: string; readonly worktreePath: string }[];
 }
 
 /** A sidebar group over some of the host's workspaces, in the order given. */
@@ -45,7 +53,8 @@ function workspaceRecord(workspace: FakeWorkspace): Record<string, unknown> {
         labels: [],
         muted: workspace.muted ?? false,
         profileName: null,
-        repoAssociations: [],
+        repoAssociations: workspace.repoAssociations ?? [],
+        childOrder: workspace.childOrder ?? [],
         recentlyClosedCount: 0,
         webPanes: {},
         focusedPaneID: workspace.panes[0]?.id ?? null,
@@ -53,15 +62,16 @@ function workspaceRecord(workspace: FakeWorkspace): Record<string, unknown> {
         isSyncInputActive: false,
         syncInputExcluded: [],
         parkedPaneIDs: [],
+        parkedPanes: [],
         panes: workspace.panes.map((pane) => ({
             id: pane.id,
-            type: 'shell',
+            type: pane.type ?? 'shell',
             label: pane.label ?? null,
             title: pane.title ?? 'zsh',
             workingDirectory: '/home/me',
             gitBranch: pane.gitBranch ?? null,
             status: pane.status ?? 'idle',
-            agentSessionID: null,
+            agentSessionID: pane.agentSessionID ?? null,
             agentKind: pane.agentKind ?? null,
             agentProfileName: null,
             agentStartedAt: pane.agentStartedAt ?? null,

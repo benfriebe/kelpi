@@ -15,8 +15,11 @@
  * A workspace is one row: its avatar, its name, then "branch · 3 tabs · Claude", and on the right
  * what it is doing as a dot and a word ("needs you", "your turn", "working"), or, idle, how long
  * ago anything in it moved. Tapping a row opens the session on the workspace's focused pane. A long
- * press (or a right-click) opens the workspace's actions: Open, New agent here, Rename, and Mute or Unmute when the
- * host's runtime has those verbs. The header's button opens Settings.
+ * press (or a right-click) opens the workspace's actions (`workspace-actions.ts`, shared with the
+ * session pill's card): Open, New agent here, Rename, Mute or Unmute, and Delete workspace in red
+ * at the foot, each when the host's runtime has that verb. Delete opens the confirmation in the
+ * sheet's place (`PhoneWorkspaceDeleteSheet.tsx`, which the shell draws). The header's button
+ * opens Settings.
  */
 
 import { useMemo, useState, type ReactElement } from 'react';
@@ -27,12 +30,13 @@ import { useWaitClock, type PhoneAttention } from '../attention';
 import type { PhoneHostReading } from '../fleet';
 import { PhoneGlyph } from '../glyphs';
 import { IconButton } from '../kit';
-import { PhoneMenuSheet, type PhoneMenuItem } from '../PhoneMenuSheet';
+import { PhoneMenuSheet } from '../PhoneMenuSheet';
 import { PhonePromptSheet } from '../PhonePromptSheet';
 import { PhoneRootScreen } from '../PhoneRootScreen';
 import { workspaceDetail } from './describe';
 import { useGroupFolds } from './folds';
 import { PhoneWorkspaceList, type PhoneWorkspaceTarget } from './PhoneWorkspaceList';
+import { workspaceActionItems } from './workspace-actions';
 
 /** The sheets this root opens, by the names they have in the shell's stack (`nav.ts`). */
 export const WORKSPACE_ACTIONS_SHEET = 'workspace-actions';
@@ -53,6 +57,11 @@ export interface PhoneWorkspacesProps {
      * `openCreate`, as the switcher's + Agent does). Offered for a host the phone can reach.
      */
     readonly onNewAgent?: ((hostKey: string, workspaceID: string) => void) | undefined;
+    /**
+     * The long press's "Delete workspace": the shell's confirmation, opened in the actions sheet's
+     * place. Left out (a test rendering the root alone), no Delete row is drawn.
+     */
+    readonly onDeleteWorkspace?: ((hostKey: string, workspaceID: string) => void) | undefined;
     /**
      * The sheet on top of the shell's stack, and the verbs that open and close one, so this root's
      * sheets are history entries like every other (Back closes them). Without them (a test rendering
@@ -80,33 +89,21 @@ export function PhoneWorkspaces(props: PhoneWorkspacesProps): ReactElement {
     const reading = target === null ? undefined : props.fleet.find((entry) => entry.host.key === target.hostKey);
     const workspace = target === null ? undefined : reading?.workspaces.find((entry) => entry.id === target.workspaceID);
     const commands = reading?.host.runtime.commands;
-    const items = useMemo<readonly PhoneMenuItem[]>(() => {
-        if (target === null || workspace === undefined) return [];
-        const list: PhoneMenuItem[] = [{ id: 'open', label: 'Open', glyph: 'chevron-right', onSelect: () => props.onOpenWorkspace(target.hostKey, target.workspaceID) }];
+    const items = useMemo(() => {
+        if (target === null || workspace === undefined || reading === undefined) return [];
         const newAgent = props.onNewAgent;
-        if (newAgent !== undefined && reading?.connection === 'connected') {
-            // New takes this sheet's place, so Back from it goes to the list, not to these actions.
-            list.push({ id: 'new-agent', label: 'New agent here', glyph: 'agent', opensSheet: true, onSelect: () => newAgent(target.hostKey, target.workspaceID) });
-        }
-        if (typeof commands?.renameWorkspace === 'function') {
-            list.push({ id: 'rename', label: 'Rename', glyph: 'pencil', opensSheet: true, onSelect: () => openSheet(WORKSPACE_RENAME_SHEET) });
-        }
-        if (typeof commands?.setWorkspaceMuted === 'function') {
-            const muted = workspace.muted;
-            list.push({
-                id: 'mute',
-                label: muted ? 'Unmute' : 'Mute',
-                glyph: muted ? 'bell' : 'bell-off',
-                detail: muted ? 'Its agents can ask for you again' : 'Its agents stop asking for you, everywhere',
-                onSelect: () => {
-                    void commands.setWorkspaceMuted({ workspace: workspace.id, muted: !muted }).catch(() => undefined);
-                }
-            });
-        }
-        return list;
-        // `openSheet` and the open callback are the shell's stable verbs.
+        const remove = props.onDeleteWorkspace;
+        return workspaceActionItems({
+            reading,
+            workspace,
+            onOpen: () => props.onOpenWorkspace(target.hostKey, target.workspaceID),
+            onNewAgent: newAgent === undefined ? undefined : () => newAgent(target.hostKey, target.workspaceID),
+            onRename: () => openSheet(WORKSPACE_RENAME_SHEET),
+            onDelete: remove === undefined ? undefined : () => remove(target.hostKey, target.workspaceID)
+        });
+        // `openSheet` and the callbacks are the shell's stable verbs.
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [target, workspace, commands, reading?.connection]);
+    }, [target, workspace, reading]);
 
     return (
         <PhoneRootScreen

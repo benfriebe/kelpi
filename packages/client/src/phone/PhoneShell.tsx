@@ -108,6 +108,7 @@ import { PhoneCreateSheet, defaultAgentKind, type PhoneCreateIntent } from './cr
 import { usePhoneFleet } from './fleet';
 import { originHostName, usePhoneHosts } from './hosts';
 import { PhoneInbox } from './inbox/PhoneInbox';
+import { Snackbar } from './inbox/parts';
 import { useSoftKeyboardUp, useWindowKeyboard } from './keyboard';
 import { PhonePickerHostContext, paneStatusKind, type PhonePickerHost } from './kit';
 import { ORIGIN_HOST_KEY, type PhoneHostModel, type PhoneWorkspaceSelection } from './model';
@@ -143,6 +144,7 @@ import {
 } from './session/typing-mode';
 import { PhoneSessionAltView } from './session/PhoneSessionAltView';
 import { PhonePanesPopover } from './session/PhonePanesPopover';
+import { PhoneWorkspaceCard } from './session/PhoneWorkspaceCard';
 import { PhoneLayoutHeader, PhoneSessionHeader, type PhonePaneStep, type PhonePaneStepTarget } from './session/PhoneSessionHeader';
 import { PhoneSessionToolbar, type PhoneFlipTarget, type PhoneWorkspaceFlip } from './session/PhoneSessionToolbar';
 import { needsYouElsewhere, workspacePaneKind, workspacePanesInOrder, workspacePaneWord } from './session/workspace-panes';
@@ -153,12 +155,16 @@ import { chatAgentOf, chatMissingTranscript, sessionOffersText, usePhoneAgentPla
 import { useNoteHostsSeen } from './settings/host-status';
 import { PHONE_SETTINGS_SHEETS, PhoneSettings } from './settings/PhoneSettings';
 import { phoneStyle, phoneThemeVars } from './style';
+import { PhoneGlyph } from './glyphs';
 import { PhoneSwitcherSheet } from './switcher/PhoneSwitcherSheet';
 import { PHONE_BOTTOM_GUTTER, PHONE_SAFE_AREA, PhoneButton } from './ui';
 import type { PhoneView } from './view';
-import { kindWord, sinceWords, workspaceLastActive } from './workspaces/describe';
+import { WORKSPACE_DELETE_SHEET, deletedWords, keptWorktreeToasts, workspaceDeleteAvailability } from './workspaces/delete-workspace';
+import { kindWord, sinceWords, workspaceDetail, workspaceLastActive } from './workspaces/describe';
 import { groupColor, workspaceRowKind } from './workspaces/PhoneWorkspaceList';
-import { PhoneWorkspaces } from './workspaces/PhoneWorkspaces';
+import { PhoneWorkspaceDeleteSheet, type PhoneWorkspaceDeleteRequest } from './workspaces/PhoneWorkspaceDeleteSheet';
+import { PhoneWorkspaces, WORKSPACE_RENAME_SHEET } from './workspaces/PhoneWorkspaces';
+import { workspaceActionItems } from './workspaces/workspace-actions';
 
 /** The origin's verbs the shell needs, bound by assembly to its `act`. */
 export interface PhoneShellActions {
@@ -271,6 +277,14 @@ type Sheet =
     | 'move-tab'
     | 'services'
     | 'attach-to'
+    // A long press on the toolbar's pill: the workspace's actions in a card over the toolbar
+    // (`session/PhoneWorkspaceCard.tsx`), a level of the stack like the Panes popover.
+    | 'workspace-card'
+    // The workspace's rename prompt, from that card. On the Workspaces root the root draws its own.
+    | 'workspace-rename'
+    // Delete workspace's confirmation (`workspaces/PhoneWorkspaceDeleteSheet.tsx`), from the list's
+    // long press, the pill's card or the ⋯ menu, in the place of whichever opened it.
+    | 'workspace-delete'
     | (typeof PHONE_SETTINGS_SHEETS)[number];
 
 const SHEETS: ReadonlySet<string> = new Set<Sheet>([
@@ -287,6 +301,9 @@ const SHEETS: ReadonlySet<string> = new Set<Sheet>([
     'move-tab',
     'services',
     'attach-to',
+    'workspace-card',
+    'workspace-rename',
+    'workspace-delete',
     ...PHONE_SETTINGS_SHEETS
 ]);
 
@@ -654,6 +671,100 @@ export function PhoneShell(props: PhoneShellProps): ReactElement {
         [props.runtime]
     );
 
+    // ── deleting a workspace ────────────────────────────────────────────────────────
+
+    /*
+     * Delete workspace (2026-12-11): from a row's long press on Workspaces, the pill's card and the
+     * ⋯ menu, one confirmation (`workspaces/PhoneWorkspaceDeleteSheet.tsx`) in the place of
+     * whichever opened it. The shell owns it because two of the three are inside the workspace,
+     * and what happens next depends on where the person is:
+     *
+     *   - from the list, the sheet closes and the row goes when the daemon deletes it;
+     *   - from inside, the phone lands on the Workspaces root at once (`selectRoot`, which takes
+     *     every history entry above the root back), rather than show a workspace on its way out.
+     *
+     * Either way a snackbar says what went once the reply is in ("Deleted “flaky tests” and removed
+     * its worktree"), with no Undo: there is none. A refusal is reported as every other failed
+     * phone command is (`reportProblem`), and a worktree git kept raises the desktop's own sticky
+     * "Kept on disk" toast.
+     */
+    const [deleteTarget, setDeleteTarget] = useState<{ readonly hostKey: string; readonly workspaceID: string } | null>(null);
+    const deleteHost = deleteTarget === null ? null : (hosts.find((host) => host.key === deleteTarget.hostKey) ?? null);
+    const [snack, setSnack] = useState<{ readonly text: string; readonly seq: number } | null>(null);
+    const say = useCallback((text: string): void => setSnack((current) => ({ text, seq: (current?.seq ?? 0) + 1 })), []);
+    const clearSnack = useCallback((): void => setSnack(null), []);
+    const openDeleteWorkspace = useCallback(
+        (hostKey: string, workspaceID: string): void => {
+            setDeleteTarget({ hostKey, workspaceID });
+            openSheet(WORKSPACE_DELETE_SHEET as Sheet);
+        },
+        [openSheet]
+    );
+    /** The workspace a session shows, as it was last seen: what "was deleted" names when it goes. */
+    const shownWorkspace = useRef<{ readonly hostKey: string; readonly workspaceID: string; readonly name: string } | null>(null);
+    const onScreenKey = inSession && onScreenHost !== null && workspace !== null ? `${onScreenHost.key}/${workspace.id}` : null;
+    const confirmDelete = useCallback(
+        (request: PhoneWorkspaceDeleteRequest): void => {
+            const host = hosts.find((candidate) => candidate.key === request.hostKey);
+            if (host === undefined) return;
+            if (onScreenKey === `${request.hostKey}/${request.workspaceID}`) {
+                // Out of the workspace before it goes: the Workspaces root, nothing stacked above it.
+                shownWorkspace.current = null;
+                if (view.remote !== null) view.selectRemote(null);
+                view.selectRoot('workspaces');
+            } else {
+                closeSheet();
+            }
+            const failed = (message: string): void => reportProblem('Could not delete the workspace', message);
+            void host.runtime.commands.deleteWorkspace(request.input).then(
+                (reply) => {
+                    if (!isOkReply(reply)) {
+                        failed(replyError(reply));
+                        return;
+                    }
+                    say(deletedWords(request.name, reply));
+                    const home = host.runtime.store.getState().daemon.info?.home ?? '';
+                    const store = props.runtime.store.getState();
+                    for (const toast of keptWorktreeToasts(reply, home)) {
+                        store.pushToast({ id: `phone-kept-${String(Date.now())}`, kind: 'info', title: toast.title, body: toast.body, paneID: null, workspaceID: null, createdAt: Date.now() });
+                    }
+                },
+                (error: unknown) => failed(error instanceof Error ? error.message : String(error))
+            );
+        },
+        [hosts, onScreenKey, view, closeSheet, reportProblem, say, props.runtime]
+    );
+
+    /*
+     * The workspace on screen deleted from somewhere else (the desktop's sidebar, the CLI, another
+     * phone). Left alone, the origin's session would quietly show whichever workspace the client
+     * falls back to (`reconcileActiveWorkspace`), and a paired host's would say "This workspace is
+     * gone", each with the session's history entries still stacked above the root. Instead the
+     * phone goes back to the root beneath and says so, the same way its own delete ends.
+     *
+     * Only on a host that answers with a snapshot: a host that dropped has a mirror as of that
+     * moment, which says nothing about what has gone since.
+     */
+    useEffect(() => {
+        if (!inSession || onScreenHost === null) {
+            shownWorkspace.current = null;
+            return;
+        }
+        const reading = fleet.find((entry) => entry.host.key === onScreenHost.key);
+        if (reading === undefined || !reading.known || reading.connection !== 'connected') return;
+        const last = shownWorkspace.current;
+        if (last !== null && last.hostKey === onScreenHost.key && !reading.workspaces.some((entry) => entry.id === last.workspaceID)) {
+            shownWorkspace.current = null;
+            if (view.remote !== null) view.selectRemote(null);
+            view.selectRoot(view.root);
+            say(`“${last.name}” was deleted`);
+            return;
+        }
+        if (workspace !== null && reading.workspaces.some((entry) => entry.id === workspace.id)) {
+            shownWorkspace.current = { hostKey: onScreenHost.key, workspaceID: workspace.id, name: workspace.name };
+        }
+    }, [inSession, onScreenHost, fleet, workspace, view, say]);
+
     /** A new pane in the session's workspace; from a root, the session it lands in is pushed. */
     const newPane = useCallback(
         (kind: PhoneNewPaneKind): void => {
@@ -866,8 +977,26 @@ export function PhoneShell(props: PhoneShellProps): ReactElement {
         }
         items.push({ id: 'settings', label: 'Settings', glyph: 'gear', detail: 'Hosts, notifications, all settings', onSelect: view.openSettings });
         if (shownPane !== null && inSession) items.push({ id: 'close-pane', label: 'Close pane', danger: true, onSelect: () => verbs.closePane(shownPane.id) });
+        /*
+         * The workspace's own delete, beside the pane's close: the desktop's name for it, and the
+         * same confirmation the list's long press and the pill's card open, in this sheet's place.
+         */
+        const deleteReading = workspace === null || onScreenHost === null || !inSession ? undefined : fleet.find((entry) => entry.host.key === onScreenHost.key);
+        const deletable = deleteReading === undefined ? null : workspaceDeleteAvailability(deleteReading);
+        if (workspace !== null && onScreenHost !== null && deletable !== null) {
+            items.push({
+                id: 'delete-workspace',
+                label: 'Delete workspace',
+                glyph: 'trash',
+                danger: true,
+                disabled: deletable.disabledReason !== null,
+                detail: deletable.disabledReason ?? undefined,
+                opensSheet: true,
+                onSelect: () => openDeleteWorkspace(onScreenHost.key, workspace.id)
+            });
+        }
         return items;
-    }, [workspace, shownPane, verbs, tabActions, inSession, sizeOwnedElsewhere, props.runtime, takeSizeControlLabel, workspaceServices, servicesHere, openSheet, view.openSettings, textPaneKey, openTextView, copyLastOutput, chatOn, openChatFind, openChatSelect, chatTextSize, copyAgentName, chatPane]);
+    }, [workspace, shownPane, verbs, tabActions, inSession, sizeOwnedElsewhere, props.runtime, takeSizeControlLabel, workspaceServices, servicesHere, openSheet, view.openSettings, textPaneKey, openTextView, copyLastOutput, chatOn, openChatFind, openChatSelect, chatTextSize, copyAgentName, chatPane, fleet, onScreenHost, openDeleteWorkspace]);
 
     // ── the one mounted pane body (B8) ──────────────────────────────────────────────
 
@@ -1723,6 +1852,26 @@ export function PhoneShell(props: PhoneShellProps): ReactElement {
         return group === undefined ? null : { name: group.name, color: groupColor(group, props.bucket) };
     }, [workspace, hostState, props.bucket]);
 
+    /*
+     * The pill's long press: the workspace's actions in a card over the toolbar, the same rows the
+     * list's long press offers less Open (`workspaces/workspace-actions.ts`), over this host.
+     */
+    const onScreenReading = onScreenHost === null ? undefined : fleet.find((entry) => entry.host.key === onScreenHost.key);
+    const cardItems = useMemo(() => {
+        if (workspace === null || onScreenHost === null || onScreenReading === undefined) return [];
+        const hostKey = onScreenHost.key;
+        const workspaceID = workspace.id;
+        return workspaceActionItems({
+            reading: onScreenReading,
+            workspace,
+            onNewAgent: () => openCreate({ kind: 'agent', workspace: { hostKey, workspaceID } }),
+            onRename: () => openSheet(WORKSPACE_RENAME_SHEET as Sheet),
+            onDelete: () => openDeleteWorkspace(hostKey, workspaceID)
+        });
+    }, [workspace, onScreenHost, onScreenReading, openCreate, openSheet, openDeleteWorkspace]);
+    const cardSubtitle =
+        workspace === null ? '' : [workspaceDetail(workspace), fleet.length > 1 ? (onScreenHost?.name ?? null) : null].filter((part): part is string => part !== null && part.length > 0).join(' · ');
+
     // ── render ──────────────────────────────────────────────────────────────────────
 
     let content: ReactNode = null;
@@ -1999,6 +2148,12 @@ export function PhoneShell(props: PhoneShellProps): ReactElement {
                     }}
                     flip={flip}
                     onFlip={flipTo}
+                    onWorkspaceActions={workspace === null || onScreenHost === null ? undefined : () => openSheet('workspace-card')}
+                    workspaceCard={
+                        sheet !== 'workspace-card' || workspace === null
+                            ? null
+                            : (caretX) => <PhoneWorkspaceCard workspace={workspace} subtitle={cardSubtitle} bucket={props.bucket} items={cardItems} caretX={caretX} onClose={closeSheet} />
+                    }
                     panes={
                         workspace === null
                             ? null
@@ -2081,6 +2236,7 @@ export function PhoneShell(props: PhoneShellProps): ReactElement {
                     onRetryHost={retryHost}
                     onNewWorkspace={(hostKey) => openNewWorkspace(hostKey)}
                     onNewAgent={(hostKey, workspaceID) => openCreate({ kind: 'agent', workspace: { hostKey, workspaceID } })}
+                    onDeleteWorkspace={openDeleteWorkspace}
                     sheet={view.sheet}
                     onOpenSheet={view.openSheet}
                     onCloseSheet={closeSheet}
@@ -2312,6 +2468,40 @@ export function PhoneShell(props: PhoneShellProps): ReactElement {
                 }}
                 onClose={closeSheet}
             />
+            {/* The pill card's Rename; on the Workspaces root, the root draws its own. */}
+            <PhonePromptSheet
+                open={sheet === 'workspace-rename' && inSession && workspace !== null}
+                title="Rename workspace"
+                initial={workspace?.name ?? ''}
+                placeholder="workspace name"
+                onSubmit={(name) => {
+                    const commands = onScreenHost?.runtime.commands;
+                    if (workspace === null || typeof commands?.renameWorkspace !== 'function') return;
+                    void commands.renameWorkspace({ workspaceID: workspace.id, name }).catch(() => undefined);
+                }}
+                onClose={closeSheet}
+            />
+            <PhoneWorkspaceDeleteSheet
+                host={sheet === 'workspace-delete' ? deleteHost : null}
+                workspaceID={sheet === 'workspace-delete' ? (deleteTarget?.workspaceID ?? null) : null}
+                attention={attention}
+                bucket={props.bucket}
+                onClose={closeSheet}
+                onConfirm={confirmDelete}
+            />
+            {snack === null ? null : (
+                <Snackbar
+                    key={snack.seq}
+                    testID="phone-snackbar"
+                    text={snack.text}
+                    leading={
+                        <span aria-hidden className="flex h-[26px] w-[26px] shrink-0 items-center justify-center rounded-full" style={{ background: phoneStyle.workingFill, color: tokens.statusRunning }}>
+                            <PhoneGlyph name="check" size={16} weight={2.4} />
+                        </span>
+                    }
+                    onDone={clearSnack}
+                />
+            )}
         </div>
     );
 

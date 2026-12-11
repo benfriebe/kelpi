@@ -14,7 +14,10 @@
  *            next workspace on this host, in sidebar order, with "paddock › web: map page, 3 of 7,
  *            working" over the toolbar while the finger moves and for a second after
  *            (`side-swipe.tsx` holds the rules). Never on the canvas (a terminal's touch is its
- *            own) and never at the screen's edges (the system's back gesture)
+ *            own) and never at the screen's edges (the system's back gesture). A long press (or a
+ *            right-click) opens the workspace's actions in a card right above the toolbar, its
+ *            caret on the pill (`PhoneWorkspaceCard.tsx`): see {@link usePillHold} for how it
+ *            keeps out of the tap's and the swipe's way
  *   Panes    the workspace's panes (the owner's "G with the swipe header", 2026-12-11): a 52 by
  *            44 pt button with a 2x2 grid and the pane count, and the needs-you dot when a pane
  *            here OTHER than the one on screen needs the person (`workspace-panes.ts`). A tap
@@ -33,13 +36,33 @@
  * 197 at 430; measured 2026-12-11), which still holds "paddock" over "web: map page".
  */
 
-import { useLayoutEffect, useRef, useState, type ReactElement, type ReactNode, type RefObject } from 'react';
+import {
+    useEffect,
+    useLayoutEffect,
+    useRef,
+    useState,
+    type MouseEvent as ReactMouseEvent,
+    type ReactElement,
+    type ReactNode,
+    type RefObject,
+    type TouchEvent as ReactTouchEvent
+} from 'react';
 
 import { TOAST_FLOOR_ATTR } from '../../chrome/toast-floor';
 import { tokens } from '../../chrome/tokens';
+import { LONG_PRESS_MS } from '../../terminal/touch-scroll';
 import { PhoneGlyph } from '../glyphs';
 import { phoneStyle } from '../style';
-import { SIDE_SWIPE_BUMP_CSS, SideSwipeOverlayCard, sideSwipeContentStyle, useSideSwipe, type PhoneSwipeTarget, type SideSwipeNeighbours } from './side-swipe';
+import {
+    SIDE_SWIPE_BUMP_CSS,
+    SIDE_SWIPE_START_PX,
+    SideSwipeOverlayCard,
+    defaultVibrate,
+    sideSwipeContentStyle,
+    useSideSwipe,
+    type PhoneSwipeTarget,
+    type SideSwipeNeighbours
+} from './side-swipe';
 
 /** The toolbar's height (DESIGN.md §3.4). */
 export const PHONE_SESSION_TOOLBAR_PX = 52;
@@ -97,6 +120,14 @@ export interface PhoneSessionToolbarProps {
     /** The neighbours a swipe flips to; null with no workspace to flip from. */
     readonly flip: PhoneWorkspaceFlip | null;
     readonly onFlip: (workspaceID: string) => void;
+    /** A long press (or a right-click) on the pill: the workspace's actions. Left out, the pill has none. */
+    readonly onWorkspaceActions?: (() => void) | undefined;
+    /**
+     * The workspace's actions card while it is open, drawn INSIDE the toolbar like the Panes
+     * popover, and handed the caret's x: the pill's centre from the toolbar's left edge, or null
+     * until it has been measured.
+     */
+    readonly workspaceCard?: ((caretX: number | null) => ReactNode) | null | undefined;
     /** The Panes button; null (or left out) with no workspace on screen. */
     readonly panes?: PhonePanesButtonProps | null | undefined;
     /**
@@ -159,6 +190,97 @@ function PanesButton(props: { readonly panes: PhonePanesButtonProps; readonly bu
     );
 }
 
+/**
+ * The pill's long press, beside its tap and its swipe on the same button:
+ *
+ *   - it fires after {@link LONG_PRESS_MS} of one finger held still: a move past the swipe's own
+ *     slop ({@link SIDE_SWIPE_START_PX}, either way) cancels it, so a swipe is never also a long
+ *     press, and a finger that has started a swipe has already cancelled it
+ *   - when it fires it abandons the swipe that touch might have become, and the click its touchend
+ *     may still produce is swallowed ({@link PillHold.consumed}), so it is never also a tap
+ *   - a `contextmenu` (a right-click, or Android's own long press) opens the same thing once;
+ *     the browser's menu never shows
+ *
+ * Touch events, as the swipe's are: the pill's `touch-action: pan-y` lets a vertical move scroll
+ * nothing here, and both gestures read the same contact.
+ */
+interface PillHold {
+    readonly onTouchStart: (event: ReactTouchEvent<HTMLButtonElement>) => void;
+    readonly onTouchMove: (event: ReactTouchEvent<HTMLButtonElement>) => void;
+    readonly onTouchEnd: () => void;
+    readonly onContextMenu: (event: ReactMouseEvent<HTMLButtonElement>) => void;
+    /** A new pointer or a key: whatever came before is over. */
+    readonly reset: () => void;
+    /** True once, right after a long press fired: the click that ends that press is not a tap. */
+    consumed(): boolean;
+}
+
+function usePillHold(onHold: (() => void) | undefined, abandonSwipe: () => void, vibrate: ((ms: number) => void) | null | undefined): PillHold {
+    const press = useRef<{ readonly x: number; readonly y: number; readonly timer: ReturnType<typeof setTimeout> } | null>(null);
+    const touching = useRef(false);
+    const fired = useRef(false);
+    const latest = useRef({ onHold, abandonSwipe, vibrate });
+    latest.current = { onHold, abandonSwipe, vibrate };
+    const cancel = (): void => {
+        if (press.current !== null) clearTimeout(press.current.timer);
+        press.current = null;
+    };
+    useEffect(() => cancel, []);
+    const fire = (): void => {
+        const { onHold: hold, abandonSwipe: abandon } = latest.current;
+        if (hold === undefined) return;
+        abandon();
+        const tick = latest.current.vibrate === undefined ? defaultVibrate() : latest.current.vibrate;
+        tick?.(10);
+        hold();
+    };
+    return {
+        onTouchStart: (event) => {
+            cancel();
+            fired.current = false;
+            touching.current = true;
+            const touch = event.touches[0];
+            // A second finger is a pinch or a mistake, never a hold.
+            if (latest.current.onHold === undefined || touch === undefined || event.touches.length > 1) return;
+            const timer = setTimeout(() => {
+                press.current = null;
+                fired.current = true;
+                fire();
+            }, LONG_PRESS_MS);
+            press.current = { x: touch.clientX, y: touch.clientY, timer };
+        },
+        onTouchMove: (event) => {
+            const pending = press.current;
+            const touch = event.touches[0];
+            if (pending === null || touch === undefined) return;
+            if (Math.abs(touch.clientX - pending.x) > SIDE_SWIPE_START_PX || Math.abs(touch.clientY - pending.y) > SIDE_SWIPE_START_PX) cancel();
+        },
+        onTouchEnd: () => {
+            cancel();
+            touching.current = false;
+        },
+        onContextMenu: (event) => {
+            if (latest.current.onHold === undefined) return;
+            event.preventDefault();
+            const pending = press.current !== null;
+            cancel();
+            // The timer got there first: this is the same press, already answered.
+            if (fired.current) return;
+            // Under a finger the release may still click; a mouse's right-click never does.
+            if (touching.current || pending) fired.current = true;
+            fire();
+        },
+        reset: () => {
+            fired.current = false;
+        },
+        consumed: () => {
+            const was = fired.current;
+            fired.current = false;
+            return was;
+        }
+    };
+}
+
 export function PhoneSessionToolbar(props: PhoneSessionToolbarProps): ReactElement {
     const swipe = useSideSwipe<PhoneFlipTarget, HTMLButtonElement>({
         neighbours: props.flip,
@@ -191,6 +313,24 @@ export function PhoneSessionToolbar(props: PhoneSessionToolbarProps): ReactEleme
         return () => win?.removeEventListener('resize', measure);
     }, [popoverOpen]);
 
+    // The workspace card's caret points at the pill's centre, measured the same way.
+    const pillRef = useRef<HTMLButtonElement | null>(null);
+    const [pillCaretX, setPillCaretX] = useState<number | null>(null);
+    const cardOpen = props.workspaceCard !== null && props.workspaceCard !== undefined;
+    useLayoutEffect(() => {
+        if (!cardOpen) return;
+        const measure = (): void => {
+            const pill = pillRef.current;
+            if (pill === null) return;
+            setPillCaretX(Math.round(pill.offsetLeft + pill.offsetWidth / 2));
+        };
+        measure();
+        const win = (globalThis as { window?: Window }).window;
+        win?.addEventListener('resize', measure);
+        return () => win?.removeEventListener('resize', measure);
+    }, [cardOpen]);
+    const hold = usePillHold(props.onWorkspaceActions, swipe.handlers.onTouchCancel, props.vibrate);
+
     const nothingElse = props.nextCount === 0;
     const path = `${props.group === null ? '' : `${props.group.name} › `}${props.workspaceLabel}`;
     const where = swipe.overlay?.kind === 'target' ? swipe.overlay.target.group : null;
@@ -209,6 +349,7 @@ export function PhoneSessionToolbar(props: PhoneSessionToolbarProps): ReactEleme
             </div>
             {swipe.overlay === null ? null : <SideSwipeOverlayCard overlay={swipe.overlay} noun="workspace" where={where} testID="phone-pill" placement="above" />}
             {popoverOpen ? props.panesPopover?.(caretX) : null}
+            {cardOpen ? props.workspaceCard?.(pillCaretX) : null}
             <button
                 type="button"
                 data-testid="phone-back"
@@ -220,17 +361,50 @@ export function PhoneSessionToolbar(props: PhoneSessionToolbarProps): ReactEleme
                 <PhoneGlyph name="chevron-left" size={24} weight={2.2} />
             </button>
             <button
+                ref={pillRef}
                 type="button"
                 data-testid="phone-switcher-pill"
-                aria-label={`${path}. Switch workspace; swipe sideways for the previous or next`}
+                aria-label={`${path}. Switch workspace; swipe sideways for the previous or next${props.onWorkspaceActions === undefined ? '' : '; long press for its actions'}`}
                 aria-haspopup="dialog"
                 aria-expanded={props.switcherOpen}
                 data-pane-id={props.paneID ?? ''}
                 data-swiping={swipe.slide !== 0 ? 'true' : undefined}
                 className="flex h-[44px] min-w-0 flex-1 items-center overflow-hidden rounded-full border pr-3 pl-[12px]"
-                style={{ background: phoneStyle.bar, borderColor: phoneStyle.barBorder, color: tokens.textPrimary, touchAction: 'pan-y' }}
-                {...swipe.handlers}
+                style={{
+                    background: phoneStyle.bar,
+                    borderColor: phoneStyle.barBorder,
+                    color: tokens.textPrimary,
+                    touchAction: 'pan-y',
+                    // A long press is the workspace's actions, never iOS's callout or a text selection.
+                    WebkitTouchCallout: 'none',
+                    WebkitUserSelect: 'none',
+                    userSelect: 'none'
+                }}
+                onTouchStart={(event) => {
+                    hold.onTouchStart(event);
+                    swipe.handlers.onTouchStart(event);
+                }}
+                onTouchMove={(event) => {
+                    hold.onTouchMove(event);
+                    swipe.handlers.onTouchMove(event);
+                }}
+                onTouchEnd={(event) => {
+                    hold.onTouchEnd();
+                    swipe.handlers.onTouchEnd(event);
+                }}
+                onTouchCancel={() => {
+                    hold.onTouchEnd();
+                    swipe.handlers.onTouchCancel();
+                }}
+                onPointerDown={(event) => {
+                    // A mouse's press starts afresh; a finger's resets in its touchstart.
+                    if (event.pointerType !== 'touch') hold.reset();
+                }}
+                onKeyDown={hold.reset}
+                onContextMenu={hold.onContextMenu}
                 onClick={() => {
+                    // A long press, or a swipe, is never also a tap.
+                    if (hold.consumed()) return;
                     if (swipe.consumeSwipe()) return;
                     props.onSwitcher();
                 }}

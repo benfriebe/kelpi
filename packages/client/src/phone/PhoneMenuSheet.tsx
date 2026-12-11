@@ -9,6 +9,10 @@
  * that cannot be taken back. Each row calls the SAME daemon command the desktop verb calls. A row
  * that opens another sheet (Rename) hands the sheet over rather than closing first, so the one
  * history entry the sheets share stays with the sheet on screen (`nav-history.ts`).
+ *
+ * The rows themselves are `PhoneMenuList`, which the session's workspace card (a long press on
+ * the toolbar's pill, `session/PhoneWorkspaceCard.tsx`) draws too, so a workspace's actions read
+ * alike on the list's sheet and over the toolbar.
  */
 
 import type { ReactElement } from 'react';
@@ -19,14 +23,21 @@ import { Sheet } from './kit';
 import { GlyphTile } from './parts';
 import { phoneStyle } from './style';
 
+/** The red of the phone's destructive actions (Close pane, Delete workspace). */
+export const PHONE_DANGER = '#E5484D';
+
 export interface PhoneMenuItem {
     readonly id: string;
     readonly label: string;
     readonly onSelect: () => void;
     readonly danger?: boolean | undefined;
     readonly disabled?: boolean | undefined;
+    /** The row's glyph; a destructive row draws an x unless it names its own (Delete's bin). */
     readonly glyph?: PhoneGlyphName | undefined;
-    /** One line under the label: what the row does, when the label alone does not say. */
+    /**
+     * One line under the label: what the row does, when the label alone does not say. Under a
+     * destructive row it is said beneath the button, which is where a disabled one says why.
+     */
     readonly detail?: string | undefined;
     /** The row's current value, on the right ("Off", "Desktop"). */
     readonly value?: string | undefined;
@@ -60,12 +71,6 @@ export interface PhoneMenuSheetProps {
 
 export function PhoneMenuSheet(props: PhoneMenuSheetProps): ReactElement | null {
     const testID = props.testID ?? 'phone-menu';
-    const select = (item: PhoneMenuItem): void => {
-        if (item.opensSheet !== true) props.onClose();
-        item.onSelect();
-    };
-    const rows = props.items.filter((item) => item.danger !== true);
-    const danger = props.items.filter((item) => item.danger === true);
     return (
         <Sheet
             open={props.open}
@@ -89,13 +94,43 @@ export function PhoneMenuSheet(props: PhoneMenuSheetProps): ReactElement | null 
                 </div>
             }
         >
-            <div className="flex flex-col px-3 pt-1 pb-3" data-testid={`${testID}-items`}>
-                {rows.length === 0 ? null : (
-                    <div className="flex flex-col overflow-hidden rounded-[16px] border" style={{ background: phoneStyle.card, borderColor: phoneStyle.cardBorder }}>
-                        {rows.map((item, index) =>
-                            item.stepper !== undefined ? (
-                                <StepperRow key={item.id} item={item} stepper={item.stepper} testID={testID} first={index === 0} />
-                            ) : (
+            <PhoneMenuList items={props.items} note={props.note} testID={testID} onClose={props.onClose} className="px-3 pt-1 pb-3" />
+        </Sheet>
+    );
+}
+
+export interface PhoneMenuListProps {
+    readonly items: readonly PhoneMenuItem[];
+    /** A note at the foot, above the destructive row. */
+    readonly note?: string | undefined;
+    /** Each row is `<testID>-<item id>`. */
+    readonly testID: string;
+    /** What a row that does not open a sheet of its own does first: close what holds the list. */
+    readonly onClose: () => void;
+    readonly className?: string | undefined;
+}
+
+/**
+ * The rows of an actions sheet, without the sheet: a card of verbs, then the destructive rows at
+ * the foot in red. `PhoneMenuSheet` draws it in a bottom sheet; the session's workspace card draws
+ * it over the toolbar.
+ */
+export function PhoneMenuList(props: PhoneMenuListProps): ReactElement {
+    const { testID } = props;
+    const select = (item: PhoneMenuItem): void => {
+        if (item.opensSheet !== true) props.onClose();
+        item.onSelect();
+    };
+    const rows = props.items.filter((item) => item.danger !== true);
+    const danger = props.items.filter((item) => item.danger === true);
+    return (
+        <div className={`flex flex-col ${props.className ?? ''}`} data-testid={`${testID}-items`}>
+            {rows.length === 0 ? null : (
+                <div className="flex flex-col overflow-hidden rounded-[16px] border" style={{ background: phoneStyle.card, borderColor: phoneStyle.cardBorder }}>
+                    {rows.map((item, index) =>
+                        item.stepper !== undefined ? (
+                            <StepperRow key={item.id} item={item} stepper={item.stepper} testID={testID} first={index === 0} />
+                        ) : (
                             <button
                                 key={item.id}
                                 type="button"
@@ -126,36 +161,41 @@ export function PhoneMenuSheet(props: PhoneMenuSheetProps): ReactElement | null 
                                     </span>
                                 )}
                             </button>
-                            )
-                        )}
-                    </div>
-                )}
-                {props.note === undefined ? null : (
-                    <p className="m-0 flex gap-2 px-2 pt-3 text-[12.5px] leading-[17px]" style={{ color: tokens.textSecondary }} data-testid={`${testID}-note`}>
-                        {props.note}
-                    </p>
-                )}
-                {danger.map((item) => (
+                        )
+                    )}
+                </div>
+            )}
+            {props.note === undefined ? null : (
+                <p className="m-0 flex gap-2 px-2 pt-3 text-[12.5px] leading-[17px]" style={{ color: tokens.textSecondary }} data-testid={`${testID}-note`}>
+                    {props.note}
+                </p>
+            )}
+            {danger.map((item) => (
+                <div key={item.id} className="flex flex-col">
                     <button
-                        key={item.id}
                         type="button"
                         data-testid={`${testID}-${item.id}`}
                         disabled={item.disabled ?? false}
                         className="mt-3 flex min-h-[48px] items-center justify-center gap-2 rounded-[14px] border text-[15px] font-semibold"
                         style={{
-                            color: '#E5484D',
-                            borderColor: 'color-mix(in srgb, #E5484D 35%, transparent)',
-                            background: 'color-mix(in srgb, #E5484D 8%, transparent)',
+                            color: PHONE_DANGER,
+                            borderColor: `color-mix(in srgb, ${PHONE_DANGER} 35%, transparent)`,
+                            background: `color-mix(in srgb, ${PHONE_DANGER} 8%, transparent)`,
                             opacity: item.disabled === true ? 0.45 : 1
                         }}
                         onClick={() => select(item)}
                     >
-                        <PhoneGlyph name="x" size={16} weight={2.2} />
+                        <PhoneGlyph name={item.glyph ?? 'x'} size={16} weight={2.2} />
                         {item.label}
                     </button>
-                ))}
-            </div>
-        </Sheet>
+                    {item.detail === undefined ? null : (
+                        <span data-testid={`${testID}-${item.id}-detail`} className="px-2 pt-[6px] text-center text-[12.5px] leading-[17px]" style={{ color: tokens.textSecondary }}>
+                            {item.detail}
+                        </span>
+                    )}
+                </div>
+            ))}
+        </div>
     );
 }
 

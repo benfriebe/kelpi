@@ -296,6 +296,33 @@ describe('PtyManager registry (§1.2)', () => {
         }
     });
 
+    it('never tells a pane it runs in the terminal that launched the daemon, unless asked', () => {
+        // A daemon started from Terminal.app gave its panes TERM_PROGRAM=Apple_Terminal, and
+        // Claude Code in them polled a cursor query every 200 ms that slowed every pane (#505).
+        const { spawner, spawned } = stubSpawner();
+        const manager = createPtyManager({ spawner });
+        const keys = ['TERM_PROGRAM', 'TERM_PROGRAM_VERSION', 'TERM_SESSION_ID', 'TMUX'] as const;
+        const saved = new Map(keys.map((key) => [key, process.env[key]] as const));
+        process.env['TERM_PROGRAM'] = 'Apple_Terminal';
+        process.env['TERM_PROGRAM_VERSION'] = '470.2';
+        process.env['TERM_SESSION_ID'] = 'w0t0p0:2B9C';
+        process.env['TMUX'] = '/private/tmp/tmux-501/default,123,0';
+        try {
+            // A profile that sets one on purpose still lands: overlay beats filter.
+            manager.spawn({ paneID: 'pane-a', cwd: '/tmp', env: [['TERM_PROGRAM', 'chosen']], cols: 80, rows: 24, shell: FALLBACK_SHELL });
+            const env = spawned[0]?.request.env ?? {};
+            expect(env['TERM_PROGRAM_VERSION']).toBeUndefined();
+            expect(env['TERM_SESSION_ID']).toBeUndefined();
+            expect(env['TMUX']).toBeUndefined();
+            expect(env['TERM_PROGRAM']).toBe('chosen');
+        } finally {
+            for (const [key, value] of saved) {
+                if (value === undefined) delete process.env[key];
+                else process.env[key] = value;
+            }
+        }
+    });
+
     it('lets a caller-supplied TERM win over the default', () => {
         const { spawner, spawned } = stubSpawner();
         const manager = createPtyManager({ spawner });

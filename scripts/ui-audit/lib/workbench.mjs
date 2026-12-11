@@ -262,3 +262,38 @@ export async function phoneRevealWorkspace(page, d, workspaceID, { ceilingMs = 8
     await page.eval(`document.querySelector(${JSON.stringify(row)})?.scrollIntoView({ block: 'center' })`);
     return true;
 }
+
+/**
+ * Show a pane of the workspace on screen the way a person does (the Panes design, 2026-12-11):
+ * the toolbar's Panes button, then the pane's tile in its popover. The popover opens on the tab
+ * on screen; a pane in another tab is behind that tab's pill, so the pills are tried in turn (a
+ * pill only filters the grid, it never switches tabs) until the tile is there. The tile's tap
+ * selects its tab when that is not the one on screen.
+ *
+ * `tap` is the caller's own tap (`page.click` by default; a scenario that taps "as a finger" passes
+ * its own). Says whether the tile was found and tapped; a popover left open by a miss is closed
+ * with the button again, so the caller is never left under a scrim.
+ */
+export async function phoneShowPane(page, d, paneID, { tap = null, ceilingMs = 8_000 } = {}) {
+    const press = tap ?? ((selector) => page.click(selector));
+    const tile = `[data-testid="phone-panes"] [data-testid="phone-pane-show-${paneID}"]`;
+    const has = (selector) => `document.querySelector(${JSON.stringify(selector)}) !== null`;
+    const tapTile = async () => {
+        await page.eval(`document.querySelector(${JSON.stringify(tile)})?.scrollIntoView({ block: 'nearest' })`);
+        await press(tile, `the pane's tile in Panes`);
+        return true;
+    };
+    if (!await page.eval(has('[data-testid="phone-panes"]'))) {
+        if (!await d.settleDom(page, has('[data-testid="phone-panes-button"]'), { ceilingMs })) return false;
+        await press('[data-testid="phone-panes-button"]', 'the toolbar’s Panes');
+        if (!await d.settleDom(page, has('[data-testid="phone-panes"]'), { ceilingMs })) return false;
+    }
+    if (await d.settleDom(page, has(tile), { ceilingMs: 1_500 })) return await tapTile();
+    const pills = JSON.parse(String(await page.eval(`JSON.stringify(Array.from(document.querySelectorAll('[data-testid="phone-panes"] [data-testid^="phone-panes-tab-"]')).map((el) => el.getAttribute('data-testid')))`)));
+    for (const pill of pills) {
+        await press(`[data-testid="${pill}"]`, 'a tab’s pill in Panes');
+        if (await d.settleDom(page, has(tile), { ceilingMs: 1_500 })) return await tapTile();
+    }
+    await press('[data-testid="phone-panes-button"]', 'the toolbar’s Panes, to close it');
+    return false;
+}

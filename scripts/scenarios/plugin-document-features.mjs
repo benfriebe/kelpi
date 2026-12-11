@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { spawnDesktopHelper } from '../ui-audit/lib/desktop-lifecycle.mjs';
 import { fileURLToPath } from 'node:url';
 import { makeSandbox, startDaemon, waitForHealthz, makeCli, PROTOCOL_VERSION } from '../ui-audit/lib/stack.mjs';
-import { daemonIDFromSandbox, phoneRevealWorkspace, phoneToRoot, restoreBundledSlots } from '../ui-audit/lib/workbench.mjs';
+import { daemonIDFromSandbox, phoneRevealWorkspace, phoneShowPane, phoneToRoot, restoreBundledSlots } from '../ui-audit/lib/workbench.mjs';
 
 export const covers = ['examples/plugins/document-lab/', 'packages/plugin-sdk/', 'packages/client/src/features/',
     'packages/client/src/plugins/', 'packages/client/src/content/', 'packages/client/src/app/RemoteWorkspaceView.tsx',
@@ -188,9 +188,8 @@ export default async function ({ page, cli, sandbox, rec, d }) {
         // The Workspaces root lists every host's workspaces: bring this one's row on screen.
         await phoneRevealWorkspace(page, d, remoteWorkspace.workspace_id);
         if (await d.settleDom(page, `document.querySelector(${JSON.stringify(phoneRow)})`)) await page.click(phoneRow);
-        await page.click('[data-testid="phone-switcher-pill"]');
-        await d.settleDom(page, `document.querySelector('[data-testid="phone-pane-show-${remotePane.id}"]')`);
-        await page.click(`[data-testid="phone-pane-show-${remotePane.id}"]`);
+        // The pane: the toolbar's Panes, then its tile.
+        await phoneShowPane(page, d, remotePane.id);
         rec.check('phone single-pane view mounts the same remote document renderer', await ready(remotePane.id) && await check(remotePane.id, `document.getElementById('editor').value === ${JSON.stringify('# Changed on the remote\n')}`));
         rec.check('document controls fit the phone viewport', await check(remotePane.id, `document.documentElement.scrollWidth <= document.documentElement.clientWidth`));
         await rec.shot(page, 'document-phone-ready');

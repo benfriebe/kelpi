@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { phoneToRoot } from './workbench.mjs';
+import { phoneShowPane, phoneToRoot } from './workbench.mjs';
 
 /**
  * `phoneToRoot`'s arithmetic, without a window (#205, #235 follow-up).
@@ -132,5 +132,85 @@ describe('phoneToRoot', () => {
         // 4 s waiting for the button and 5 s for a root that never comes, then 2 + 2, and
         // the last round's wait cut to the 1 s left rather than its own 2 s ceiling.
         expect(phone.elapsed()).toBe(12_000);
+    });
+});
+
+/**
+ * `phoneShowPane` against a double of the Panes popover: a button, a card that opens on the tab on
+ * screen, pills that FILTER the grid (never switch tabs), and tiles. Pinned: a pane in the tab on
+ * screen is two taps; one in another tab is found behind its pill; a pane that is not there at all
+ * closes the popover again rather than leaving the caller under its scrim.
+ */
+function fakePanes({ tabs = { t1: ['p1', 'p2'] }, button = true } = {}) {
+    const order = Object.keys(tabs);
+    let open = false;
+    let chosen = order[0];
+    const taps = [];
+    const present = (selector) => {
+        if (selector === '[data-testid="phone-panes-button"]') return button;
+        if (selector === '[data-testid="phone-panes"]') return open;
+        const tile = /phone-pane-show-([\w-]+)"]$/.exec(selector);
+        if (tile !== null) return open && (tabs[chosen] ?? []).includes(tile[1]);
+        throw new Error(`the helper looked for something this double does not model: ${selector}`);
+    };
+    const page = {
+        eval: async (expression) => {
+            if (expression.includes('scrollIntoView')) return undefined;
+            if (expression.includes('phone-panes-tab-')) return JSON.stringify(open && order.length > 1 ? order.map((id) => `phone-panes-tab-${id}`) : []);
+            const quoted = /document\.querySelector\((".*")\) !== null/.exec(expression);
+            if (quoted === null) throw new Error(`unexpected eval: ${expression}`);
+            return present(JSON.parse(quoted[1]));
+        },
+        click: async (selector) => {
+            taps.push(selector);
+            if (selector === '[data-testid="phone-panes-button"]') open = !open;
+            const pill = /phone-panes-tab-([\w-]+)"]$/.exec(selector);
+            if (pill !== null) chosen = pill[1];
+            if (/phone-pane-show-/.test(selector)) open = false;
+        }
+    };
+    const d = {
+        settleDom: async (_page, expression) => page.eval(expression)
+    };
+    return { page, d, taps, isOpen: () => open };
+}
+
+describe('phoneShowPane', () => {
+    it('shows a pane in the tab on screen with two taps: Panes, then its tile', async () => {
+        const phone = fakePanes();
+        expect(await phoneShowPane(phone.page, phone.d, 'p2')).toBe(true);
+        expect(phone.taps).toEqual(['[data-testid="phone-panes-button"]', '[data-testid="phone-panes"] [data-testid="phone-pane-show-p2"]']);
+    });
+
+    it('finds a pane in another tab behind its pill', async () => {
+        const phone = fakePanes({ tabs: { t1: ['p1'], t2: ['p2'], t3: ['p3'] } });
+        expect(await phoneShowPane(phone.page, phone.d, 'p3')).toBe(true);
+        expect(phone.taps).toEqual([
+            '[data-testid="phone-panes-button"]',
+            '[data-testid="phone-panes-tab-t1"]',
+            '[data-testid="phone-panes-tab-t2"]',
+            '[data-testid="phone-panes-tab-t3"]',
+            '[data-testid="phone-panes"] [data-testid="phone-pane-show-p3"]'
+        ]);
+    });
+
+    it('closes the popover again when the pane is nowhere in it, and says so', async () => {
+        const phone = fakePanes({ tabs: { t1: ['p1'], t2: ['p2'] } });
+        expect(await phoneShowPane(phone.page, phone.d, 'gone')).toBe(false);
+        expect(phone.isOpen()).toBe(false);
+        expect(phone.taps.at(-1)).toBe('[data-testid="phone-panes-button"]');
+    });
+
+    it('says no, tapping nothing, when there is no Panes button (no session on screen)', async () => {
+        const phone = fakePanes({ button: false });
+        expect(await phoneShowPane(phone.page, phone.d, 'p1', { ceilingMs: 10 })).toBe(false);
+        expect(phone.taps).toEqual([]);
+    });
+
+    it('taps with the caller’s own tap when one is given', async () => {
+        const phone = fakePanes();
+        const tap = vi.fn((selector) => phone.page.click(selector));
+        expect(await phoneShowPane(phone.page, phone.d, 'p1', { tap })).toBe(true);
+        expect(tap).toHaveBeenCalledTimes(2);
     });
 });

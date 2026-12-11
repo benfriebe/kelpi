@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { buildTerminalLab } from '../build-terminal-lab.mjs';
 import { makeSandbox, startDaemon, waitForHealthz, makeCli, PROTOCOL_VERSION, WS_PROTOCOL_VERSION } from '../ui-audit/lib/stack.mjs';
-import { daemonIDFromSandbox, phoneRevealWorkspace, phoneToRoot, restoreBundledSlots } from '../ui-audit/lib/workbench.mjs';
+import { daemonIDFromSandbox, phoneRevealWorkspace, phoneShowPane, phoneToRoot, restoreBundledSlots } from '../ui-audit/lib/workbench.mjs';
 
 export const covers = ['examples/plugins/terminal-lab/', 'packages/plugin-sdk/', 'packages/client/src/features/',
     'packages/client/src/plugins/', 'packages/client/src/connection/pty.ts', 'packages/client/src/terminal/',
@@ -490,17 +490,14 @@ export default async function ({ page, cli, sandbox, rec, d, harness, shell, sle
         const phoneRow = `[data-testid="phone-shell"] [data-workspace-id="${remote.workspaceID}"]`;
         // The Workspaces root lists every host's workspaces: bring this one's row on screen.
         await phoneRevealWorkspace(page, d, remote.workspaceID);
-        const pill = '[data-testid="phone-switcher-pill"]';
-        const showLayout = '[data-testid="phone-switcher-show-layout"]';
+        const panes = '[data-testid="phone-panes-button"]';
+        const showLayout = '[data-testid="phone-panes-layout"]';
         const layoutDone = '[data-testid="phone-layout-done"]';
         await tapPhone(phoneRow, 'the remote workspace row');
         rec.check('phone remote workspace mounts the same replacement contract', await ready(remote.paneID) && alive(remote));
-        await tapPhone(pill, 'its switcher pill');
-        // Device round 1: the switcher's actions sit behind its + chip.
-        await d.settleDom(page, `document.querySelector('[data-testid="phone-switcher-more"]')`);
-        await tapPhone('[data-testid="phone-switcher-more"]', 'the switcher’s +');
-        await d.settleDom(page, `document.querySelector(${JSON.stringify(showLayout)})`);
-        await tapPhone(showLayout, 'the switcher’s Show layout'); if (!await ready(remote.paneID)) throw new Error('Phone layout renderer did not attach');
+        // The Panes design (2026-12-11): Show layout is the toolbar's Panes popover's Layout.
+        await tapPhone(panes, 'the toolbar’s Panes');
+        await tapPhone(showLayout, 'the Panes popover’s Layout'); if (!await ready(remote.paneID)) throw new Error('Phone layout renderer did not attach');
         await tapPhone(layoutDone, 'the layout’s Done');
         rec.check('phone remote pane/layout toggles preserve the process and screen', await ready(remote.paneID) && alive(remote) && await sameScreen(remote, 'HIDDEN-QUERY-COMPLETE'));
         const key = `[data-testid="terminal-key-left-${remote.paneID}"]`;

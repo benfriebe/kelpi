@@ -3,7 +3,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { makeSandbox, startDaemon, waitForHealthz, makeCli, PROTOCOL_VERSION, WS_PROTOCOL_VERSION } from '../ui-audit/lib/stack.mjs';
-import { daemonIDFromSandbox, openPlacementSettings, phoneRevealWorkspace, phoneToRoot, restoreBundledSlots } from '../ui-audit/lib/workbench.mjs';
+import { daemonIDFromSandbox, openPlacementSettings, phoneRevealWorkspace, phoneShowPane, phoneToRoot, restoreBundledSlots } from '../ui-audit/lib/workbench.mjs';
 
 export const covers = ['examples/plugins/chrome-lab/', 'packages/plugin-sdk/', 'packages/client/src/features/',
     'packages/client/src/plugins/', 'packages/client/src/interaction/', 'packages/client/src/App.tsx', 'packages/client/src/chrome/', 'examples/plugins/agent-board/', 'examples/plugins/ui-lab/'];
@@ -179,9 +179,9 @@ export default async function ({ page, cli, sandbox, rec, d }) {
         // The Workspaces root lists every host's workspaces: bring this one's row on screen.
         await phoneRevealWorkspace(page, d, remoteWorkspace.workspace_id);
         if (!await d.settleDom(page, `document.querySelector(${JSON.stringify(phoneRow)})`)) throw new Error('Phone workspace picker did not appear');
-        await page.click(phoneRow); await page.click('[data-testid="phone-switcher-pill"]');
-        await d.settleDom(page, `document.querySelector('[data-testid="phone-pane-show-${remotePane.paneID}"]')`);
-        await page.click(`[data-testid="phone-pane-show-${remotePane.paneID}"]`);
+        await page.click(phoneRow);
+        // The pane: the toolbar's Panes, then its tile.
+        await phoneShowPane(page, d, remotePane.paneID);
         rec.check('phone panes report desktop chrome unavailable instead of exposing hidden sidebar controls', await check(remoteFrame, `kelpi.ui.getChrome().then(() => false, error => error.message.includes('unavailable'))`));
         // Back to a root BEFORE the window widens again, while the shell is still
         // mounted: it is the one tap that forgets where this scenario took the phone.

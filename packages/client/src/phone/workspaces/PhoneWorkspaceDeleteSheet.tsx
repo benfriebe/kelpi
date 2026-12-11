@@ -167,6 +167,8 @@ function DeleteSheet(props: PhoneWorkspaceDeleteSheetProps & { readonly host: Ph
     if (workspace === undefined) return null;
 
     const doomed: readonly WorkspaceState[] = cascade ? [workspace, ...nested] : [workspace];
+    // Every pane that closes: the nested workspaces' too once they go with it.
+    const paneCount = doomed.reduce((count, entry) => count + entry.panes.length, 0);
     const agents = deleteAgentSummary(workspace, nested, cascade);
     const pills = deleteAgentPills(doomed, props.attention, host.key);
     const selectedCount = cleanup.status.kind === 'ready' ? cleanup.status.candidates.filter((candidate) => isSelectable(candidate) && cleanup.selected.has(candidate.worktreePath)).length : 0;
@@ -257,7 +259,7 @@ function DeleteSheet(props: PhoneWorkspaceDeleteSheetProps & { readonly host: Ph
                             {`Delete “${workspace.name}”?`}
                         </h2>
                         <p data-testid={`${TEST_ID}-message`} className="m-0 mt-[6px] text-[14.5px] leading-[20px]" style={{ color: tokens.textSecondary }}>
-                            {deleteMessage(workspace.panes.length)}
+                            {deleteMessage(paneCount)}
                         </p>
                     </span>
                 </div>

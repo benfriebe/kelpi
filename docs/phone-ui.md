@@ -347,7 +347,8 @@ always asks (a phone has no "Don't ask again"), and it is the desktop's dialog i
 its rules and words shared rather than copied:
 
 - **The title** `Delete “flaky tests”?` beside the avatar, and "Its 4 panes close. This can’t be
-  undone." (`deleteMessage`).
+  undone." (`deleteMessage`). The count takes in the nested workspaces' panes once the nested
+  switch is on, since they close too.
 - **The agents that stop**, in an amber box: the desktop's `workspaceAgentDeleteWarning` words
   ("This workspace has 2 running agents and 1 agent waiting for input. Deleting it will close all
   3."), a pill per

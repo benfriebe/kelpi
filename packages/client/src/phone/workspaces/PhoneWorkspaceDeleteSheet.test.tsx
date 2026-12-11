@@ -172,6 +172,8 @@ describe('the delete sheet', () => {
         fireEvent.click(nested);
         expect(nested.getAttribute('aria-checked')).toBe('true');
         expect(screen.queryByTestId('phone-workspace-delete-nested-note')).toBeNull();
+        // Their panes close too.
+        expect(screen.getByTestId('phone-workspace-delete-message').textContent).toBe('Its 6 panes close. This can’t be undone.');
         // The children's agents count once they go too (the sidebar's `sumAgentSummaries`).
         expect(screen.getByTestId('phone-workspace-delete-agents').textContent).toBe(
             'This workspace has 1 running agent, 1 agent waiting for input and 1 inactive agent. Deleting it will close all 3.'

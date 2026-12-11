@@ -185,7 +185,7 @@ export default async function ({ page, cli, sandbox, rec, d, shell }) {
         rec.check('leaving external-editor mode preserves the native document before plugin development resumes', (await json(['document', 'get', editorPaneID])).text === fs.readFileSync(editorFile, 'utf8'));
 
         dev = spawnDesktopHelper(process.execPath, [path.join(repoRoot, 'packages/cli/dist/kelpi.js'), 'plugin', 'dev', source, '--trust'], {
-            cwd: external, env: { PATH: sandbox.env.PATH, HOME: sandbox.home, KELPI_SOCKET: 'tcp:127.0.0.1:' + sandbox.controlPort, KELPI_REQUIRE_SOCKET: '1' }, stdio: ['ignore', 'pipe', 'pipe'],
+            cwd: external, env: { PATH: sandbox.env.PATH, HOME: sandbox.home, KELPI_SOCKET: 'tcp:127.0.0.1:' + sandbox.controlPort, KELPI_REQUIRE_SOCKET: '1', KELPID_RUN_DIR: sandbox.runDir }, stdio: ['ignore', 'pipe', 'pipe'],
         }, { signal: 'SIGINT', timeoutMs: 40_000 });
         dev.stdout.setEncoding('utf8'); dev.stderr.setEncoding('utf8');
         dev.stdout.on('data', data => { devOutput += data; }); dev.stderr.on('data', data => { devErrors += data; });

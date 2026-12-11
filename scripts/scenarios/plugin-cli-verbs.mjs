@@ -22,18 +22,26 @@ const fixture = (dir, id, verb) => {
     return dir;
 };
 
-/** A stand-in daemon that records every request a CLI call sends and answers each one. */
+/**
+ * A stand-in daemon that records every request a CLI call sends and answers each one. The auth
+ * line a TCP caller writes first (wire-protocol.md §1.3) is not a request: it is skipped.
+ */
 const probeDaemon = async () => {
     const requests = [];
     const server = net.createServer(socket => {
         let buffered = '';
+        let answered = false;
         socket.setEncoding('utf8');
         socket.on('data', chunk => {
             buffered += chunk;
-            if (!buffered.includes('\n')) return;
-            const request = JSON.parse(buffered.slice(0, buffered.indexOf('\n')));
-            requests.push(request);
-            socket.end(JSON.stringify(request.command === 'plugin' ? { ok: true, result: { text: 'probe' } } : { ok: true, result: [] }) + '\n');
+            for (let end = buffered.indexOf('\n'); end >= 0 && !answered; end = buffered.indexOf('\n')) {
+                const request = JSON.parse(buffered.slice(0, end));
+                buffered = buffered.slice(end + 1);
+                if (request.command === 'auth') continue;
+                answered = true;
+                requests.push(request);
+                socket.end(JSON.stringify(request.command === 'plugin' ? { ok: true, result: { text: 'probe' } } : { ok: true, result: [] }) + '\n');
+            }
         });
         socket.on('error', () => {});
     });
@@ -49,7 +57,7 @@ export default async function ({ cli, sandbox, rec }) {
     // under test, so this one call goes through the same entry and route without that guard.
     const unguarded = args => new Promise(resolve => execFile(process.execPath, [entry, ...args], {
         cwd, timeout: 45_000,
-        env: { PATH: sandbox.env.PATH, HOME: sandbox.home, KELPI_SOCKET: 'tcp:127.0.0.1:' + sandbox.controlPort, KELPI_REQUIRE_SOCKET: '1' },
+        env: { PATH: sandbox.env.PATH, HOME: sandbox.home, KELPI_SOCKET: 'tcp:127.0.0.1:' + sandbox.controlPort, KELPI_REQUIRE_SOCKET: '1', KELPID_RUN_DIR: sandbox.runDir },
     }, (error, stdout, stderr) => resolve({ code: error ? (typeof error.code === 'number' ? error.code : -1) : 0, stdout, stderr })));
     const summary = result => JSON.stringify({ code: result.code, stdout: result.stdout, stderr: result.stderr.slice(0, 600) });
     const probe = await probeDaemon();

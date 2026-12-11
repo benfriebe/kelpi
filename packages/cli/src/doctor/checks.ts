@@ -26,7 +26,8 @@ import { PROTOCOL_VERSION } from '@kelpi/protocol';
 
 import { asInt, asString, parseJsonObject } from '../json.js';
 import { pidsOfExecutable, type ProcessResult } from '../proc.js';
-import { describeTransportFailure, takeLastTransportFailure, type Transport } from '../transport.js';
+import { resolveRunDir } from '../rundir.js';
+import { describeTransportFailure, takeLastTransportFailure, type ControlSecretSource, type Transport } from '../transport.js';
 import type { CliIdentity } from '../version.js';
 import type { DoctorCheck } from './types.js';
 
@@ -41,16 +42,25 @@ export interface PingFacts {
     paneRoute?: string | undefined;
 }
 
-export function transportCheck(transport: Transport, fromEnv?: boolean): DoctorCheck {
+export function transportCheck(transport: Transport, fromEnv?: boolean, secret?: ControlSecretSource): DoctorCheck {
     if (transport.kind === 'unix') {
         const provenance =
             fromEnv === undefined ? '' : fromEnv ? ' (from KELPI_SOCKET)' : ' (the default; KELPI_SOCKET unset)';
         return { name: 'transport', status: 'PASS', detail: `Unix socket at ${transport.path}${provenance}` };
     }
+    // wire-protocol.md §1.3: say where the control secret comes from, never what it is.
+    const presented =
+        secret === undefined
+            ? ''
+            : secret.kind === 'env'
+              ? '; control secret from KELPI_SOCKET_SECRET'
+              : secret.kind === 'file'
+                ? `; control secret from ${secret.path}`
+                : '; no control secret to present';
     return {
         name: 'transport',
         status: 'PASS',
-        detail: `TCP ${transport.host}:${String(transport.port)} (from KELPI_SOCKET)`
+        detail: `TCP ${transport.host}:${String(transport.port)} (from KELPI_SOCKET)${presented}`
     };
 }
 
@@ -189,16 +199,7 @@ export function routingCheck(facts: PingFacts): DoctorCheck {
 
 // ── the daemon run dir (a local mirror of lifecycle/rundir.ts, no @kelpi/daemon dependency) ──
 
-export function resolveRunDir(env: NodeJS.ProcessEnv, platform: NodeJS.Platform, home: string): string {
-    const override = env['KELPID_RUN_DIR']?.trim();
-    if (override !== undefined && override.length > 0) {
-        return path.resolve(override.startsWith('~') ? path.join(home, override.slice(1)) : override);
-    }
-    if (platform === 'darwin') return path.join(home, 'Library', 'Application Support', 'kelpid', 'run');
-    const xdg = env['XDG_RUNTIME_DIR']?.trim();
-    if (xdg !== undefined && xdg.length > 0) return path.join(path.resolve(xdg), 'kelpid');
-    return path.join(home, '.local', 'state', 'kelpid', 'run');
-}
+export { resolveRunDir };
 
 export interface DaemonRecord {
     readonly pid: number;

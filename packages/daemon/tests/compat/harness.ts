@@ -16,6 +16,11 @@
  *
  * NEVER point the harness at `/tmp/nex.sock`: the production Swift app owns it on this
  * machine. The daemon always gets `controlSocketPath` inside the test's tmp dir.
+ *
+ * The control TCP listener asks for the control secret before anything else
+ * (wire-protocol.md §1.3), which the shipped Swift binary predates. So the CLI is pointed at
+ * a loopback proxy that presents the secret on each connection and then relays bytes both
+ * ways untouched: the contract checked is still the one the binary speaks, after auth.
  */
 
 import { execFile, spawn } from 'node:child_process';
@@ -25,10 +30,11 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { WS_PROTOCOL_VERSION } from '@kelpi/protocol';
+import { WS_PROTOCOL_VERSION, controlAuthLine } from '@kelpi/protocol';
 import { WebSocket } from 'ws';
 
 import { createDaemon, type Daemon, type DaemonInfo } from '../../src/boot/index.js';
+import { readControlSecret } from '../../src/control/index.js';
 import { readToken } from '../../src/lifecycle/index.js';
 
 /** The shipped Swift CLI. Absent on a machine without Kelpi installed → the suites skip. */
@@ -91,8 +97,15 @@ export interface CompatDaemonOptions {
 export interface CompatDaemon {
     readonly daemon: Daemon;
     readonly info: DaemonInfo;
-    /** The control TCP port the CLI is pointed at. */
+    /**
+     * The port the CLI is pointed at: a proxy that presents the control secret, then relays the
+     * connection to the daemon's control TCP listener untouched.
+     */
     readonly port: number;
+    /** The daemon's own control TCP port, which refuses a caller without the secret. */
+    readonly controlPort: number;
+    /** The daemon's control secret (`<run dir>/control.secret`). */
+    readonly secret: string;
     readonly home: string;
     readonly root: string;
     /** Run the CLI (the Swift one unless `cli` said otherwise) against this daemon. */
@@ -132,12 +145,15 @@ export async function startCompatDaemon(compat: CompatDaemonOptions = {}): Promi
     });
 
     const info = await daemon.start();
-    const port = info.tcpPort;
-    if (port === undefined) {
+    const controlPort = info.tcpPort;
+    const secret = readControlSecret(path.join(root, 'run'));
+    if (controlPort === undefined || secret === undefined) {
         await daemon.stop();
         fs.rmSync(root, { recursive: true, force: true });
-        throw new Error('compat daemon started without a control TCP listener');
+        throw new Error('compat daemon started without a control TCP listener or a control secret');
     }
+    const proxy = await authProxy(controlPort, secret);
+    const port = proxy.port;
 
     const run = (args: readonly string[], options: CliOptions = {}): Promise<CliResult> =>
         new Promise<CliResult>((resolve, reject) => {
@@ -210,10 +226,48 @@ export async function startCompatDaemon(compat: CompatDaemonOptions = {}): Promi
                 );
             }
         },
+        controlPort,
+        secret,
         async stop() {
+            await proxy.close();
             await daemon.stop();
             fs.rmSync(root, { recursive: true, force: true });
         }
+    };
+}
+
+/**
+ * A loopback relay to the control TCP listener that writes the auth line first on each
+ * upstream connection, then pipes both directions (half-closes included, so a fire-and-forget
+ * `kelpi event` still reads as one). Upstream gone ⇒ the client's connection is dropped, as a
+ * refused connect would be.
+ */
+async function authProxy(upstreamPort: number, secret: string): Promise<{ readonly port: number; close(): Promise<void> }> {
+    const open = new Set<net.Socket>();
+    const server = net.createServer((client) => {
+        const upstream = net.connect({ host: '127.0.0.1', port: upstreamPort });
+        open.add(client);
+        open.add(upstream);
+        const drop = (): void => {
+            client.destroy();
+            upstream.destroy();
+        };
+        client.on('error', drop);
+        upstream.on('error', drop);
+        client.on('close', () => open.delete(client));
+        upstream.on('close', () => open.delete(upstream));
+        upstream.write(controlAuthLine(secret));
+        client.pipe(upstream);
+        upstream.pipe(client);
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    return {
+        port: (server.address() as net.AddressInfo).port,
+        close: () =>
+            new Promise<void>((resolve) => {
+                for (const socket of open) socket.destroy();
+                server.close(() => resolve());
+            })
     };
 }
 
@@ -244,7 +298,10 @@ export function deltaEvents(message: Message): Message[] {
     return message['events'] as Message[];
 }
 
-/** One control line over TCP, one reply line back: what the CLI does, minus the CLI. */
+/**
+ * One control line over TCP, one reply line back: what the CLI does, minus the CLI. Pass the
+ * harness's `port` (the auth proxy) unless the case is about the secret itself.
+ */
 export function rawRequest(port: number, message: Message): Promise<Message> {
     return new Promise<Message>((resolve, reject) => {
         const socket = net.connect({ host: '127.0.0.1', port });

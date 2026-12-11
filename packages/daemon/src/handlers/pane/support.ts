@@ -193,7 +193,8 @@ export function spawnEnvVars(
     }
     const profileEnv = resolveProfileEnv(profiles, profileName);
     const socketRoute = ctx.spawn?.controlRoute?.() ?? null;
-    return mergedEnvVars({ paneID, path, socketRoute, profileEnv });
+    const socketSecret = ctx.spawn?.controlSecret?.() ?? null;
+    return mergedEnvVars({ paneID, path, socketRoute, socketSecret, profileEnv });
 }
 
 /**

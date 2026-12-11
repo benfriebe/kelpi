@@ -72,20 +72,24 @@ the instance and retains its data for the next launch.
 This launches a separate instance from the checkout; it does not install it over your current
 Kelpi application or replace your global CLI.
 
-Use the checkout's CLI and the socket printed by this launcher. In an external terminal,
-define a helper with your actual checkout path and printed socket:
+Use the checkout's CLI and the socket and run dir printed by this launcher. In an external
+terminal, define a helper with your actual checkout path, printed socket and run dir:
 
 ~~~sh
 KELPI_PLUGIN_CHECKOUT=/path/to/plugin-checkout
 KELPI_PLUGIN_TEST_SOCKET=tcp:127.0.0.1:PRINTED_PORT
+KELPI_PLUGIN_TEST_RUN_DIR=/path/printed/as/run-dir
 kelpi_test() {
   KELPI_SOCKET="$KELPI_PLUGIN_TEST_SOCKET" KELPI_REQUIRE_SOCKET=1 \
+    KELPID_RUN_DIR="$KELPI_PLUGIN_TEST_RUN_DIR" \
     node "$KELPI_PLUGIN_CHECKOUT/packages/cli/dist/kelpi.js" "$@"
 }
 ~~~
 
 The required-socket flag makes a missing route fail instead of falling back to another local
-daemon. You can also run the private instance's CLI directly from one of its terminal panes.
+daemon. The run dir is where the CLI reads the instance's control secret, which its TCP route
+asks for first ([wire protocol](wire-protocol.md) §1.3). You can also run the private
+instance's CLI directly from one of its terminal panes.
 
 ## Create and edit a project
 

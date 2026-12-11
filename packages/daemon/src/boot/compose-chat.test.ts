@@ -15,8 +15,9 @@ import { afterEach, describe, expect, it } from 'vitest';
 
 import type { ChatItem, PromptItem } from '@kelpi/core/transcript';
 import { ClaudeTranscriptBuilder, claudeResults, outputLines, paddockPng } from '@kelpi/core/transcript/fixtures';
-import { TRANSCRIPT_APPENDED_MESSAGE, WS_PROTOCOL_VERSION, transcriptAssetPath } from '@kelpi/protocol';
+import { TRANSCRIPT_APPENDED_MESSAGE, WS_PROTOCOL_VERSION, controlAuthLine, transcriptAssetPath } from '@kelpi/protocol';
 
+import { readControlSecret } from '../control/index.js';
 import { hashDeviceToken } from '../lifecycle/devices.js';
 import { readToken } from '../lifecycle/rundir.js';
 import { findPaneAnywhere } from '../store/index.js';
@@ -33,7 +34,9 @@ async function hook(daemon: Daemon, line: Record<string, unknown>): Promise<void
     const route = daemon.ctx.controlTransport?.().paneRoute ?? '';
     const port = Number(route.split(':').pop());
     await new Promise<void>((resolve, reject) => {
-        const socket = net.createConnection({ host: '127.0.0.1', port }, () => socket.end(`${JSON.stringify(line)}\n`));
+        // The pane route asks for the control secret first (wire-protocol.md §1.3).
+        const auth = controlAuthLine(readControlSecret(daemon.paths.dir) ?? '');
+        const socket = net.createConnection({ host: '127.0.0.1', port }, () => socket.end(`${auth}${JSON.stringify(line)}\n`));
         socket.on('close', () => resolve());
         socket.on('error', reject);
     });

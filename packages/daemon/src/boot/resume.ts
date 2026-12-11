@@ -116,7 +116,8 @@ function restoreEnvVars(
         effectiveProfileName(normalizedAssignment(sessionProfileName ?? workspace.profileName))
     );
     const socketRoute = deps.spawn?.controlRoute?.() ?? null;
-    return mergedEnvVars({ paneID, path, socketRoute, profileEnv });
+    const socketSecret = deps.spawn?.controlSecret?.() ?? null;
+    return mergedEnvVars({ paneID, path, socketRoute, socketSecret, profileEnv });
 }
 
 /**

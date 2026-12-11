@@ -19,8 +19,9 @@
  * Ctrl-C stops the instance. A throwaway state dir is deleted on exit; a --state dir is kept
  * (config and DB survive, so a candidate can be tested against accumulated state).
  *
- * The printed `KELPI_SOCKET=tcp:…` line is how a plain terminal talks to THIS instance's daemon
- * rather than the main one.
+ * The printed `KELPI_SOCKET=tcp:… KELPID_RUN_DIR=…` line is how a plain terminal talks to THIS
+ * instance's daemon rather than the main one: the route says where, and the run dir holds the
+ * control secret the route asks for first.
  */
 
 import fs from 'node:fs';
@@ -263,7 +264,8 @@ const shell = startShell(sandbox, { repoRoot, packaged, verbose });
 clearBackgroundTaskPolicy(shell.child?.pid);
 console.log(`[dev-instance] shell up (${packaged ? 'packaged Kelpi.app' : 'dev electron'})`);
 console.log('[dev-instance]');
-console.log(`[dev-instance]   talk to it:   KELPI_SOCKET=tcp:127.0.0.1:${String(controlPort)} kelpi pane list`);
+// The run dir is where the CLI reads this daemon's control secret (wire-protocol.md §1.3).
+console.log(`[dev-instance]   talk to it:   KELPI_SOCKET=tcp:127.0.0.1:${String(controlPort)} KELPID_RUN_DIR='${sandbox.runDir}' kelpi pane list`);
 console.log(`[dev-instance]   run dir:      ${sandbox.runDir}`);
 // The shell's remote debugging port, printed because it is how you tell a window that is the app
 // from one that is the placeholder: with the client served, its renderer shows up here as a page

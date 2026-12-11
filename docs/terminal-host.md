@@ -187,7 +187,12 @@ restored screen.
 **The pane route.** Every shell carries `KELPI_SOCKET=tcp:127.0.0.1:<port>`, the daemon's
 ephemeral pane-route listener. The daemon records it in `<run dir>/pane-route.port` (deliberately
 not named by the daemon protocol, so a protocol bump still inherits the shells) and asks for the
-same port on boot, falling back to a fresh one with a warning if it is taken. The re-pinned port
+same port on boot, falling back to a fresh one with a warning if it is taken. The route asks for
+the control secret first (wire-protocol.md §1.3), which every shell carries as
+`KELPI_SOCKET_SECRET` and which lives in `<run dir>/control.secret`, written once and read back by
+every later daemon for the same reason: a shell that outlives its daemon still holds the secret
+the next one asks for. A shell spawned before secrets existed has none in its environment; its
+`kelpi` reads the file. The re-pinned port
 is still reported as the internal route, not as a configured `tcp-port`. Inside a pane, the
 `kelpi` CLI retries a refused pane-route connection for up to 5 s (`KELPI_ROUTE_RETRY_MS`), so an
 agent hook fired during a handoff is not lost. The cost is that where the route is gone for good

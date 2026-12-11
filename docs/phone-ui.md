@@ -13,15 +13,16 @@ UI rebuild's `DESIGN.md` (kelpi-docs, `mobile-ui-rebuild/`); this page says what
 | Inbox (root) | The first screen ([below](#the-inbox)). Host chips when there is more than one host. Needs you: a card per permission, question or error on every host, longest wait first, answered on the card where it can be. Finished: an agent's last message and "Reply to Claude"; swipe left marks it seen, with Undo. Working: a row per running agent or command, with its task and how long. "All clear" (and, with nothing going on, the recently active workspaces) when nothing needs the person; "Can't reach …" with Retry all when no host in view answers | `inbox/` |
 | Workspaces (root) | Every host stacked ([below](#workspaces)): its dot and workspace count, or "offline since 14:02" with Retry and its rows dimmed as they were. Its sidebar entries in the daemon's order: groups as blocks that fold on the phone, with what their workspaces are doing summed; a row per workspace (avatar, name, branch · size · agent, a status word or, idle, how long ago). A long press opens its actions. Its header button opens Settings | `workspaces/` |
 | Bottom bar | On the roots only: Inbox (badged with its Needs you count, in the needs-you amber) and Workspaces as one capsule, then Search, then New (the accent, trailing) | `PhoneBottomBar.tsx` |
-| Session (pushed) | One pane: the 48 pt header (the pane's glyph and name in words, its status in words and colour, for an agent pane with a transcript the Chat and Terminal toggle, ⋯ for the pane's actions, which start with Find…, Copy last output and Select text), the content (the live terminal, with the wide-pane banner when it is sized for another window; or the agent's Chat, [below](#chat); or the Text view while Find… or Select text has it open, [below](#reading-the-pane-find-copy-select)), the dock (the composer, and the prompt tray over it while a prompt waits; in raw mode the key bar with Done instead, [below](#one-way-to-type)), and the 52 pt toolbar (Back, the switcher pill showing the group on a small line above the workspace, which a sideways swipe flips to the previous or next workspace, Next) | `PhoneShell.tsx`, `session/` |
-| Layout grid | The session's workspace as its `PaneGrid`, from the switcher's Show layout, with Done to go back to one pane (DESIGN.md D2) | `PhoneShell.tsx`, `session/PhoneSessionHeader.tsx` |
+| Session (pushed) | One pane: the 48 pt header (the pane's glyph and name in words, its status in words and colour, for an agent pane with a transcript the Chat and Terminal toggle, ⋯ for the pane's actions, which start with Find…, Copy last output and Select text; a sideways swipe on it steps to the previous or next pane of the workspace, [below](#the-switcher)), the content (the live terminal, with the wide-pane banner when it is sized for another window; or the agent's Chat, [below](#chat); or the Text view while Find… or Select text has it open, [below](#reading-the-pane-find-copy-select)), the dock (the composer, and the prompt tray over it while a prompt waits; in raw mode the key bar with Done instead, [below](#one-way-to-type)), and the 52 pt toolbar (Back, the switcher pill showing the group on a small line above the workspace, which a sideways swipe flips to the previous or next workspace, the Panes button with the workspace's pane count and a needs-you dot, Next) | `PhoneShell.tsx`, `session/` |
+| Panes (popover) | From the toolbar's Panes button ([below](#the-switcher)): a card above the toolbar, its caret on the button, over a scrim. "mobile-ui · 5 panes", Layout (the layout grid) and + (+ Agent, + Terminal, + Tab, Services); with more than one tab a pill per tab, this one first, which filters the grid; a two-column grid of the panes as tiles (type glyph, name, a status word in its kind's colour), the one on screen filled. A tile's tap shows the pane, its long press (or a pill's) opens its tab's actions | `session/PhonePanesPopover.tsx`, `session/workspace-panes.ts` |
+| Layout grid | The session's workspace as its `PaneGrid`, from Layout in the Panes popover, with Done to go back to one pane (DESIGN.md D2) | `PhoneShell.tsx`, `session/PhoneSessionHeader.tsx` |
 | Image viewer (pushed) | A chat's pictures full screen on black, with Share, Copy and Image pane ([Chat](#chat)) | `chat/Lightbox.tsx` |
 | File viewer (pushed) | A file the chat names (a file step's row, a new file's card, a diff's header, a Files changed chip, Image pane), drawn by the desktop's own bodies over a viewer pane the Mac never sees, with Open on the Mac ([below](#the-file-viewer)) | `viewer/PhoneFileViewer.tsx` |
 | Subagent chat (pushed) | A subagent's chat from its Agent row, read only, under "Explore · subagent" and its status ([Chat](#chat)) | `chat/PhoneChatThreadScreen.tsx` |
 | Settings (pushed) | Hosts (a dot and a status line per host, Retry where it applies, a tap for the host's sheet; Scan a Mac's code, Paste a link), Notifications (push on or off, "When an agent finishes", each host's registration, Send a test), Terminal on this phone (the phone's text size, the key bar's Auto, Always or Never), More (All settings, Appearance, About). See [Settings](#settings) | `settings/` |
 | A host (sheet) | From a host's row in Settings: its status, address (Copy, without the token), kind, push state and Kelpi version; Remove (a second tap) for a host this phone added | `settings/PhoneHostDetailSheet.tsx` |
 | About (sheet) | Kelpi on this phone (the origin's version) and each host's | `settings/PhoneAboutSheet.tsx` |
-| Switcher (sheet) | From the session's pill ([below](#the-switcher)). The path (host › group › workspace, branch); Recent (the last five workspaces this phone opened, across hosts); This workspace (a chip per pane, this tab's first, then each other tab behind a chip naming it, and + for + Agent, + Terminal, + Tab, Services, Show layout); All workspaces, grouped exactly as the Workspaces root groups them (one shared component); a field that opens Search. A tab chip's long press (or any of its panes') opens the tab's actions | `switcher/PhoneSwitcherSheet.tsx`, `workspaces/PhoneWorkspaceList.tsx` |
+| Switcher (sheet) | From the session's pill ([below](#the-switcher)). The path (host › group › workspace, branch); Recent (the last five workspaces this phone opened, across hosts); All workspaces, grouped exactly as the Workspaces root groups them (one shared component); a field that opens Search. The workspace's own panes are the Panes popover's | `switcher/PhoneSwitcherSheet.tsx`, `workspaces/PhoneWorkspaceList.tsx` |
 | Pane actions (sheet) | ⋯ in the header: Rename, New terminal, New tab, Services (origin), Take size control (when another client owns the size), Settings, Close pane; over Chat, Chat text size with A− and A+ | `PhoneShell.tsx`, `PhoneMenuSheet.tsx` |
 | Attach to… (sheet) | Photos and files shared from another app (Android), and the agent panes to attach them to ([Photos and files](#photos-and-files)) | `attach/PhoneShareSheet.tsx` |
 | Tab actions (sheet) | Rename tab, Duplicate tab, Move to workspace, Close tab (asks first when the tab holds agents, the desktop's close-tab gate). Every tab verb goes over the connection of the host on screen | `PhoneShell.tsx`, `PhoneMenuSheet.tsx`, `PhonePromptSheet.tsx` |
@@ -29,7 +30,7 @@ UI rebuild's `DESIGN.md` (kelpi-docs, `mobile-ui-rebuild/`); this page says what
 | New (sheet) | "What do you want to do?": Agent (a prompt, then where and with what; #454), Terminal, Workspace (below, New) | `create/` |
 | Add a Mac, Scan a Mac's code | The pairing flows, drawn with the kit: a pasted or scanned pairing link and an optional name; the camera over it | `PhoneHostSheet.tsx`, `PhoneQrScanSheet.tsx` |
 | Pair this phone (sheet) | The same sheet for the app's own Mac, from the connection splash when that Mac refuses the token: the link alone, no name, and a scanned code goes straight through ([below](#the-home-screen-apps-token)) | `PhoneOriginPairing.tsx`, `PhoneHostSheet.tsx` |
-| Services, Rename | Today's sheets, unchanged, opened from the switcher and the pane's actions | `PhoneServicesSheet.tsx`, `PhonePromptSheet.tsx` |
+| Services, Rename | Today's sheets, unchanged, opened from the Panes popover's + and the pane's actions | `PhoneServicesSheet.tsx`, `PhonePromptSheet.tsx` |
 
 A pane is named in words, never by a path (`naming.ts`, over `parts.tsx` `phonePaneTitle`):
 
@@ -47,10 +48,10 @@ A pane is named in words, never by a path (`naming.ts`, over `parts.tsx` `phoneP
 - **context**: the workspace, the branch, then the host when there is more than one
   (`phonePaneContext`).
 
-Every surface names a pane through `naming.ts`: the Inbox and Workspaces, Search, the switcher
-(the name, and under it an agent's task when it has set one, else what the pane is doing) and the
-session header (the name and the task on one line, "Claude · Fix the flaky tests", as the
-prototype's Reply screen has it; Back's label, the pane's actions and Rename take the name alone).
+Every surface names a pane through `naming.ts`: the Inbox and Workspaces, Search, the Panes
+popover's tiles (the name alone, with a status word under it) and the session header (the name and
+the task on one line, "Claude · Fix the flaky tests", as the prototype's Reply screen has it;
+Back's label, the pane's actions, Rename and the header swipe's overlay take the name alone).
 
 ## Navigation
 
@@ -81,8 +82,9 @@ one sheet, always on top, with at most one picker over that sheet.
   two sheets (a host, About) are entries in the same stack (`settings-host`, `settings-about`), so
   Back closes them; Settings draws them itself and the shell only names the one open.
 - **Sheets.** One at a time. A sheet opened from a sheet takes its place (the pane's actions to
-  Rename, the switcher to a tab's actions), and a sheet that opens a screen gives its place to
-  that screen.
+  Rename, the Panes popover to a tab's actions), and a sheet that opens a screen gives its place
+  to that screen. The Panes popover is one of them (`panes`), drawn in the toolbar rather than as
+  a sheet, so it owns one history entry and Back closes it.
 - **Pickers.** A chip's choices (New's host, group, repo, where, agent and profile;
   [the kit's picker](#pickers)) are a sheet stacked over the sheet that holds the chip, and an
   entry of their own (`picker`, named after the chip), so Back closes the picker and leaves the
@@ -137,9 +139,10 @@ its own and opened with no token at all (#507). Two things cover it:
 
 ### The shown pane, and nothing streaming on a root
 
-A session shows the daemon's focused pane (`view.ts` says why: one rule, one owner), so the
-switcher's pane chips and Next move focus. The pill's swipe moves between WORKSPACES, not panes
-(device round 1). The visible-pane report
+A session shows the daemon's focused pane (`view.ts` says why: one rule, one owner), so the Panes
+popover's tiles, the header's swipe and Next move focus (a pane in another tab selects that tab
+first). The pill's swipe moves between WORKSPACES, the header's between the panes of this one.
+The visible-pane report
 (`phoneVisiblePaneIDs`) names that one pane, the grid's set in the layout, and nothing at all on a
 root, so a person reading the Inbox streams nothing from anybody.
 
@@ -325,8 +328,8 @@ what was already waiting when the Inbox opened is not news.
 - **A long press** (or a right-click) opens the workspace's actions: Open, New agent here, Rename,
   and Mute or Unmute, each over that workspace's own host, and each only when the host's runtime
   has the verb. New agent here (offered while the host answers) opens New on Agent set to start in
-  that workspace (`openCreate`, as the switcher's + Agent does), in the actions sheet's place, so
-  Back from New goes to the list.
+  that workspace (`openCreate`, as the Panes popover's + Agent does), in the actions sheet's
+  place, so Back from New goes to the list.
 
 ## Quick replies
 
@@ -591,8 +594,8 @@ the bottom bar's Search, the switcher's field.
 
 `create/PhoneCreateSheet.tsx` (DESIGN.md §3.7, prototype Create.dc.html): "What do you want to
 do?", then **Agent** (the default), **Terminal** or **Workspace**. The bottom bar's New opens it on
-Agent; the switcher's + Agent opens it on Agent in this workspace; Search's actions and a host's own
-New workspace button open it on their kind (`openCreate(intent)`). It is a large sheet whose chips
+Agent; the Panes popover's + Agent opens it on Agent in this workspace; Search's actions and a
+host's own New workspace button open it on their kind (`openCreate(intent)`). It is a large sheet whose chips
 and Start sit on the keyboard (its footer is as tall as the part of the keyboard over the panel),
 and its kind's field (the prompt, the workspace's name) takes the caret inside the opening tap, as
 Search's does; changing kind does the same inside that tap.
@@ -1171,7 +1174,10 @@ agents and shells, and the terminal takes keys when you ask (`session/typing-mod
 ## The switcher
 
 Device round 1, the owner's "Swipe pill + grouped list": quickly switching between workspaces, and
-understanding their groups, is what the pill and its sheet are for.
+understanding their groups, is what the pill and its sheet are for. The panes of the workspace on
+screen are one level down (the owner's "G with the swipe header", 2026-12-11): the toolbar's Panes
+button and its popover, and a sideways swipe on the header. They were the sheet's "This workspace"
+chip row, which was often scrolled off the top of the sheet.
 
 - **The pill** (`session/PhoneSessionToolbar.tsx`): two lines (device round 3). The group is the
   small one on top (11.5 px, semibold, dimmed) with a mark in its colour; the workspace's name is
@@ -1180,30 +1186,65 @@ understanding their groups, is what the pill and its sheet are for.
   group shows its name alone, centred. The two lines fit the pill's 44 pt with 5 px to spare above
   and below, so neither the pill's target nor the toolbar's 52 pt changed. Its label still reads the
   path ("paddock › web: map page. Switch workspace; …"). The pill sits inside the toolbar's 12 px
-  sides, above `PHONE_BOTTOM_GUTTER`. The pane dots are gone: panes are the sheet's chip row.
+  sides, above `PHONE_BOTTOM_GUTTER`, and takes what the row leaves (127 pt at 360 wide beside
+  "Next 3", where each line truncates). The pane dots are gone: panes are the Panes button's.
 - **A sideways swipe on the pill** (at least 40 px, mostly horizontal, decided on release so a tap
-  stays a tap) flips to the next (left) or previous (right) workspace on the same host in sidebar
-  order (`sidebarWorkspaceOrder`: groups and nested children flattened as the desktop shows them),
-  opening its focused pane exactly as its row would. While the finger moves and for a second after,
-  an overlay over the toolbar says where: "paddock › web: map page", "3 of 7" and what it is doing,
-  and a polite live region reads it once the finger lifts. At either end nothing wraps: the pill
-  bumps and says First or Last. Android ticks `navigator.vibrate(8)` (feature-checked; iOS has
-  none). Under reduced motion the pill does not slide or bump; the overlay still shows.
+  stays a tap, and never one that starts within 24 px of either edge of the screen, where the
+  system's back and forward gestures live) flips to the next (left) or previous (right) workspace
+  on the same host in sidebar order (`sidebarWorkspaceOrder`: groups and nested children flattened
+  as the desktop shows them), opening its focused pane exactly as its row would. While the finger
+  moves and for a second after, an overlay over the toolbar says where: "paddock › web: map page",
+  "3 of 7" and what it is doing, and a polite live region reads it once the finger lifts. At either
+  end nothing wraps: the pill bumps and says First or Last. Android ticks `navigator.vibrate(8)`
+  (feature-checked; iOS has none). Under reduced motion the pill does not slide or bump; the
+  overlay still shows. The pill and the header share this one gesture (`session/side-swipe.tsx`).
 - **The sheet** (`switcher/PhoneSwitcherSheet.tsx`), from a tap on the pill:
   - **Recent**: the last five workspaces this phone opened, across hosts, newest first, the one on
     screen left out. It is Search's own record (`search/recents.ts`, `kelpi.phone.recent`), not a
     second one. Each chip has the avatar, the name and a status dot, and one tap goes back (to the
     pane it was left on), so two workspaces are one tap apart;
-  - **This workspace**: a chip per pane (its type's glyph, its name from `naming.ts`, a status dot),
-    this tab's first, then each other tab behind a chip naming it; the pane on screen selected. A
-    pane in another tab selects that tab first. A tab chip's long press, or any of its panes', opens
-    the tab's actions. **+** shows + Agent, + Terminal, + Tab, Services and Show layout;
   - **All workspaces**: `workspaces/PhoneWorkspaceList.tsx`, the Workspaces root's own list, with a
     section per host only when there is more than one, group headers with colour, name and counts,
     folds shared with the root, rows with avatar, name, branch and a status word or how long ago,
     the current workspace marked (and its folded group too) and scrolled into view as the sheet
     opens;
   - the field at the foot opens Search, as before.
+- **The Panes button** (`session/PhoneSessionToolbar.tsx`), 52 by 44 between the pill and Next: a
+  2×2 grid glyph and the workspace's pane count (every tab's), always there in a session, even with
+  one pane (the popover is where + Agent and Layout live). An amber dot on it when a pane of this
+  workspace OTHER than the one on screen needs the person: the attention model's `needsYou`
+  (`attention.ts`), what the Inbox lists and badges and Next counts. Its label says it ("Panes in
+  mobile-ui, 5, 1 needs you").
+- **The Panes popover** (`session/PhonePanesPopover.tsx`), from the button: a card right above the
+  toolbar with its caret on the button, at most half the viewport tall, over a scrim that covers
+  everything above the toolbar. It is drawn inside the toolbar, so the toolbar stays in reach: Back
+  there is one step back (it closes the popover first), the pill opens the switcher in its place,
+  and the button closes it again. It is a level of the stack (the `panes` sheet), so it owns one
+  history entry and the system's Back closes it; a scrim tap, Escape and picking a pane do too.
+  - **The label row**: "mobile-ui · 5 panes", then **Layout** (the layout grid) and **+**, which
+    shows + Agent, + Terminal, + Tab and, where the host on screen can read them, Services. What +
+    opens takes the popover's place.
+  - **Tabs**, with more than one: a pill per tab, this tab first and selected as it opens, the
+    others dashed, each with its pane count and the needs-you dot when one of its panes (other than
+    the one on screen) needs the person. A pill FILTERS the grid; it switches no tab, so looking
+    costs nothing. Its long press opens the tab's actions.
+  - **The grid**: two columns of 52 pt tiles, the pane's type glyph, its name (`naming.ts`) and a
+    status word in its kind's colour: "needs you", "working", "your turn", "idle 4m" (the
+    workspace rows' words, `workspaces/describe.ts`, and the attention model's kind, so no screen
+    is read for it; `session/workspace-panes.ts`). A pane that needs the person is tinted in its
+    kind's colour. The pane on screen is the filled light tile, "Here · working". A tap shows the
+    pane, selecting its tab first when that is not the tab on screen; a long press opens its tab's
+    actions. Many panes scroll inside the card.
+- **A sideways swipe on the header** (`session/PhoneSessionHeader.tsx`) steps to the previous or
+  next pane of this workspace: tabs in their order, each tab's panes in layout order
+  (`workspacePanesInOrder`, the popover's order), and a step into another tab selects that tab.
+  The pill's rules, all of them: 40 px, decided on release, never from the screen's edges, an
+  overlay under the header while the finger moves and for a second after ("Codex, 2 of 5, needs
+  you", with the tab first when there is more than one, "tests › Terminal"), a polite live region,
+  a bump and First or Last at the ends with no wrap, the tick on Android, and no slide under reduced
+  motion. The glyph and the name slide; the Chat and Terminal toggle and ⋯ stay put, and the click a
+  swipe's lift becomes never reaches either of them. None in the layout grid, which shows every
+  pane at once.
 
 ## Reading the pane: Find, Copy, Select
 
@@ -1238,8 +1279,9 @@ or shell, and for no other kind:
 - **Done**, pinned at the end of the view's tool strip (outside the tools' own sideways scroll, so
   it is never scrolled off a 393 pt phone), returns to the terminal. A Find opened from the strip
   closes back to the strip.
-- Leaving the session drops it with the session, and showing another pane (the switcher, a flip of
-  the pill, Next, a pane closed under it, the desktop moving focus) is the terminal at once; the
+- Leaving the session drops it with the session, and showing another pane (a Panes tile, a swipe
+  on the header, a flip of the pill, Next, a pane closed under it, the desktop moving focus) is the
+  terminal at once; the
   shell then lets the entry go so Back does not land on a view that is gone. ⌨ from the Text view
   brings the terminal back first, so raw typing has a terminal to type into.
 - Nothing remembers it: a session opens in its place (the terminal, or [Chat](#chat)). The old
@@ -1929,6 +1971,7 @@ touch `PhoneShell.tsx`:
 | Search and New | `openSearch`, `openNew` and `openCreate(intent)` in `PhoneShell.tsx` | One callback each, used by the bottom bar, the switcher's field and anything else that offers them; both open inside the tap (`flushSync`). `openCreate` takes a `PhoneCreateIntent` (`create/create-model.ts`): the kind, the workspace an agent starts in, the host a workspace is made on. Search's rows come back through `onPlace`, `onHost` and `onAction` (the shell runs the phone's verbs) |
 | Settings | `settings/PhoneSettings.tsx` | `fleet`, `attention`, `backLabel`, `onBack`, the host verbs (`onRetryHost`, `onRemoveHost`, `onScanHost`, `onPasteHost`), `hostURLs`, `push` (the device state, each host's registration, `onEnable`, `onDisable`, `onTest`), `sheet` with `onOpenSheet` and `onCloseSheet` for its own two sheets, `onAllSettings`, `onAppearance` |
 | The terminal's settings | `settings/PhoneTerminalSection.tsx` | `macFontSize`, `originName`; reads and writes `terminal/phone-font-size.ts` and `terminal/phone-key-bar-mode.ts` |
+| A workspace's panes | `session/workspace-panes.ts`, `session/side-swipe.tsx` | `workspacePanesInOrder(workspace, tabs)` (tab by tab, layout order: the Panes popover's grid and the header swipe's order), `workspacePaneKind(attention, hostKey, pane, muted)` and `workspacePaneWord(kind, pane, now)` (a tile's state, read from no screen), `needsYouElsewhere(attention, hostKey, workspaceID, shownPaneID)` (the Panes button's dot and a tab pill's); `useSideSwipe({ neighbours, onStep, noun, where })` and `SideSwipeOverlayCard`, the pill's and the header's one gesture |
 | The grouped list | `workspaces/PhoneWorkspaceList.tsx` | `fleet`, `attention`, `bucket`, `now`, `folds` (`useGroupFolds`), `onOpenWorkspace`, optional `onRetryHost`, `onNewWorkspace`, `onActions`, `hostHeaders` (`always` or `several`), `current`, `surface` (the test-id prefix). The Workspaces root and the switcher both draw it |
 | How a pane is typed into | `session/typing-mode.ts`, `terminal/phone-typing.ts` | `usePhoneTypingMode(key)` (`compose` or `raw`, per host and pane), `PHONE_TYPING_ATTR` on the content box, `phoneComposeOnly(element)` and `phoneRawTyping(element)` for the terminal |
 | Everyone | `kit/`, `nav.ts`, `view.ts` | The kit above; the stack's moves (`navWithSheet`, `navWithPicker`, `navWithSession`, …) and `PhoneView`'s verbs (`openSheet`, `closeSheet`, `openPicker`, `closePicker`, `openSession`, `openSettings`, `showLayout`, `back`, `selectRoot`) |
@@ -1956,7 +1999,15 @@ touch `PhoneShell.tsx`:
   view, the pane's Copy last output (`copy-output.test.ts`) and the banner's rules each have their
   own file, and the shell file drives them together (the tray's grant confirm, Sent and "The prompt
   changed", the composer stepping the toolbar and key bar aside, Find…, Copy last output and Select
-  text from the pane's actions, the Text view's Done, Back and a pane switch, the banner with Fit). Settings' are in
+  text from the pane's actions, the Text view's Done, Back and a pane switch, the banner with Fit).
+  The Panes design has three of its own: `PhonePanesPopover.test.tsx` (a workspace built by the
+  daemon's reducer with three tabs and a hand-made attention model: the pills, the filter, the
+  tiles' words, a tap with and without its tab, the long presses, + and Services, Escape, the
+  scrim, the caret), `PhoneSessionToolbar.test.tsx` (the pill's swipe and the Panes button: its
+  place, size, count, dot and label) and `PhoneSessionHeader.test.tsx` (the header's swipe: the
+  overlay, the announcement, the ends, the edges, a swipe's click kept off ⋯ and the toggle); the
+  shell file drives them together (the popover's history entry, a tile in another tab selecting
+  it, the dot for another pane's permission, the swipe across tabs). Settings' are in
   `settings/` (the screen with fake hosts and a fake push device, the host states, the
   finished-turn choice); the badge's in `badge.test.ts` (a fake navigator, document and record);
   the worker's decisions in `pwa/sw-state.test.ts`, with `pwa/push-state.test.ts` holding the

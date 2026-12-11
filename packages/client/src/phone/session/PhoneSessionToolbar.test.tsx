@@ -1,7 +1,8 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import type { ReactNode } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { PILL_GROUP_LINE_PX, PILL_NAME_LINE_PX, PhoneSessionToolbar, type PhoneWorkspaceFlip } from './PhoneSessionToolbar';
+import { PANES_BUTTON_WIDTH_PX, PILL_GROUP_LINE_PX, PILL_NAME_LINE_PX, PhoneSessionToolbar, type PhoneWorkspaceFlip } from './PhoneSessionToolbar';
 
 const FLIP: PhoneWorkspaceFlip = {
     position: 2,
@@ -140,5 +141,86 @@ describe('the pill (device round 1)', () => {
         fireEvent.touchEnd(pill(), { changedTouches: [{ clientX: 150, clientY: 700 }] });
         expect(onFlip).not.toHaveBeenCalled();
         expect(screen.queryByTestId('phone-pill-overlay')).toBeNull();
+    });
+
+    it('ignores a swipe that starts at the screen’s edge, the system’s back gesture', () => {
+        const { onFlip } = setup();
+        fireEvent.touchStart(pill(), { touches: [{ clientX: 10, clientY: 800 }] });
+        fireEvent.touchMove(pill(), { touches: [{ clientX: 90, clientY: 800 }] });
+        fireEvent.touchEnd(pill(), { changedTouches: [{ clientX: 120, clientY: 800 }] });
+        expect(onFlip).not.toHaveBeenCalled();
+        expect(screen.queryByTestId('phone-pill-overlay')).toBeNull();
+    });
+});
+
+describe('the Panes button (the Panes design, 2026-12-11)', () => {
+    function withPanes(
+        panes: { readonly count: number; readonly needsYou: number; readonly open: boolean },
+        popover: ((caretX: number | null) => ReactNode) | null = null
+    ): { readonly onToggle: ReturnType<typeof vi.fn> } {
+        const onToggle = vi.fn();
+        render(
+            <PhoneSessionToolbar
+                backTo="Inbox"
+                onBack={() => undefined}
+                workspaceLabel="web: map page"
+                group={null}
+                paneID="p1"
+                switcherOpen={false}
+                onSwitcher={() => undefined}
+                flip={null}
+                onFlip={() => undefined}
+                panes={{ workspaceName: 'web: map page', ...panes, onToggle }}
+                panesPopover={popover}
+                nextCount={0}
+                onNext={() => undefined}
+                vibrate={null}
+                reducedMotion={false}
+            />
+        );
+        return { onToggle };
+    }
+    const button = (): HTMLElement => screen.getByTestId('phone-panes-button');
+
+    it('sits between the pill and Next, 52 by 44, with the workspace’s pane count', () => {
+        withPanes({ count: 1, needsYou: 0, open: false });
+        const order = Array.from(screen.getByTestId('phone-session-toolbar').querySelectorAll('button')).map((element) => element.getAttribute('data-testid'));
+        expect(order).toEqual(['phone-back', 'phone-switcher-pill', 'phone-panes-button', 'phone-next']);
+        // One pane is still a button: the popover is where + Agent and Layout live.
+        expect(screen.getByTestId('phone-panes-button-count').textContent).toBe('1');
+        expect(button().style.width).toBe(`${String(PANES_BUTTON_WIDTH_PX)}px`);
+        expect(button().className).toContain('h-[44px]');
+        expect(button().className).toContain('shrink-0');
+        expect(button().querySelector('svg[data-glyph="panes"]')).toBeTruthy();
+        expect(button().getAttribute('aria-label')).toBe('Panes in web: map page, 1');
+        expect(button().getAttribute('aria-haspopup')).toBe('dialog');
+        expect(button().getAttribute('aria-expanded')).toBe('false');
+        expect(screen.queryByTestId('phone-panes-button-dot')).toBeNull();
+        // The pill takes the rest of the row and gives way first.
+        expect(pill().className).toContain('flex-1');
+        expect(pill().className).toContain('min-w-0');
+    });
+
+    it('carries the needs-you dot, and says how many in its label', () => {
+        withPanes({ count: 5, needsYou: 2, open: false });
+        expect(button().getAttribute('data-needs-you')).toBe('true');
+        expect(screen.getByTestId('phone-panes-button-dot')).toBeTruthy();
+        expect(button().getAttribute('aria-label')).toBe('Panes in web: map page, 5, 2 need you');
+    });
+
+    it('toggles, and draws the popover with the button’s centre for its caret while open', () => {
+        const popover = vi.fn((caretX: number | null) => <div data-testid="stub-popover" data-caret={caretX ?? 'none'} />);
+        const { onToggle } = withPanes({ count: 3, needsYou: 0, open: true }, popover);
+        expect(button().getAttribute('aria-expanded')).toBe('true');
+        expect(screen.getByTestId('stub-popover')).toBeTruthy();
+        // jsdom lays nothing out, so the centre reads 0 there; on a device it is the button's.
+        expect(popover).toHaveBeenLastCalledWith(0);
+        fireEvent.click(button());
+        expect(onToggle).toHaveBeenCalledTimes(1);
+    });
+
+    it('draws no popover when none is given', () => {
+        withPanes({ count: 3, needsYou: 0, open: false });
+        expect(screen.queryByTestId('stub-popover')).toBeNull();
     });
 });

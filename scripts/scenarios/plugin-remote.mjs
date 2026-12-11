@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { makeSandbox, startDaemon, waitForHealthz, makeCli, PROTOCOL_VERSION } from '../ui-audit/lib/stack.mjs';
-import { phoneRevealWorkspace, phoneToRoot } from '../ui-audit/lib/workbench.mjs';
+import { phoneRevealWorkspace, phoneShowPane, phoneToRoot } from '../ui-audit/lib/workbench.mjs';
 
 export const covers = ['packages/client/src/app/RemoteWorkspaceView.tsx', 'packages/client/src/phone/PhoneRemoteWorkspace.tsx', 'packages/client/src/plugins/', 'packages/daemon/src/plugins/',
     'packages/client/src/settings/RemoteTab.tsx', 'packages/client/src/settings/SettingsOverlay.tsx', 'packages/client/src/settings/sections.ts',
@@ -149,9 +149,8 @@ export default async function ({ page, cli, sandbox, rec, d }) {
         await phoneRevealWorkspace(page, d, workspace.workspace_id);
         rec.check('the phone host picker includes the plugin workspace', await d.settleDom(page, `document.querySelector(${JSON.stringify(phoneRow)})`, { ceilingMs: 8_000 }));
         await page.click(phoneRow);
-        await page.click('[data-testid="phone-switcher-pill"]');
-        await d.settleDom(page, `document.querySelector('[data-testid="phone-pane-show-${pane.paneID}"]')`);
-        await page.click(`[data-testid="phone-pane-show-${pane.paneID}"]`);
+        // The pane: the toolbar's Panes, then its tile.
+        await phoneShowPane(page, d, pane.paneID);
         rec.check('phone single-pane mode renders the remote plugin and its saved state', await ready() && await page.evalInFrame(frame, `kelpi.state.filter === 'remote remembered'`));
     } finally {
         /*

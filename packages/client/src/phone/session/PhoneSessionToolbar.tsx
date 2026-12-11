@@ -2,7 +2,7 @@
  * The session's toolbar (DESIGN.md §3.4, prototype `Approve` and `Running`), 52 pt at the bottom
  * where the thumb is:
  *
- *   [ < ]  [ ■ paddock          ^ ]  [ Next 2 > ]
+ *   [ < ]  [ ■ paddock          ^ ]  [ ▦ 5 ]  [ Next 2 > ]
  *          [ web: map page        ]
  *
  *   Back     one step back: to the root the session was opened from
@@ -10,27 +10,36 @@
  *            lines (device round 3), the group small and dimmed above with a mark in its colour,
  *            and the workspace's name in bold under it; a workspace in no group shows its name
  *            alone, centred. Each line truncates on its own (see {@link PILL_GROUP_LINE_PX}). A
- *            tap opens the switcher sheet; a sideways
- *            swipe ON THE PILL flips to the previous or next workspace on this host, in sidebar
- *            order, with "paddock › web: map page, 3 of 7, working" over the toolbar while the
- *            finger moves and for a second after. Never on the canvas (a terminal's touch is its
+ *            tap opens the switcher sheet; a sideways swipe ON THE PILL flips to the previous or
+ *            next workspace on this host, in sidebar order, with "paddock › web: map page, 3 of 7,
+ *            working" over the toolbar while the finger moves and for a second after
+ *            (`side-swipe.tsx` holds the rules). Never on the canvas (a terminal's touch is its
  *            own) and never at the screen's edges (the system's back gesture)
+ *   Panes    the workspace's panes (the owner's "G with the swipe header", 2026-12-11): a 52 by
+ *            44 pt button with a 2x2 grid and the pane count, and the needs-you dot when a pane
+ *            here OTHER than the one on screen needs the person (`workspace-panes.ts`). A tap
+ *            opens the Panes popover (`PhonePanesPopover.tsx`) right above the toolbar, its caret
+ *            on this button. Always there in a session, even with one pane, because the popover
+ *            also carries + and Layout
  *   Next     straight to the next waiting pane, oldest wait first, counting how many others wait;
  *            "Inbox" when nothing else does
  *
- * Pane switching inside a workspace is the switcher's chip row (and Next); the pill no longer
- * steps between panes. It replaces the location bar, the strip's pager and the attention pill (the
- * rebuild's audit, findings 1 and 2). While the software keyboard is up the shell takes it away
- * (`keyboard.ts`).
+ * Pane switching inside a workspace is the Panes popover, the header's sideways swipe and Next;
+ * the pill steps between workspaces only. It replaces the location bar, the strip's pager and the
+ * attention pill (the rebuild's audit, findings 1 and 2). While the software keyboard is up the
+ * shell takes it away (`keyboard.ts`).
+ *
+ * Room for the pill: Back 48, Panes 52 and "Next 3" 91 leave it 127 pt at 360 wide (160 at 393,
+ * 197 at 430; measured 2026-12-11), which still holds "paddock" over "web: map page".
  */
 
-import { useEffect, useRef, useState, type ReactElement, type TouchEvent } from 'react';
+import { useLayoutEffect, useRef, useState, type ReactElement, type ReactNode, type RefObject } from 'react';
 
 import { TOAST_FLOOR_ATTR } from '../../chrome/toast-floor';
 import { tokens } from '../../chrome/tokens';
 import { PhoneGlyph } from '../glyphs';
-import { StatusDot, type PhoneStatusKind } from '../kit';
 import { phoneStyle } from '../style';
+import { SIDE_SWIPE_BUMP_CSS, SideSwipeOverlayCard, sideSwipeContentStyle, useSideSwipe, type PhoneSwipeTarget, type SideSwipeNeighbours } from './side-swipe';
 
 /** The toolbar's height (DESIGN.md §3.4). */
 export const PHONE_SESSION_TOOLBAR_PX = 52;
@@ -51,33 +60,27 @@ export const PILL_GROUP_LINE_PX = 14;
 export const PILL_NAME_LINE_PX = 18;
 /** The workspace name's line with no group above it, round 1's single line. */
 const PILL_NAME_ALONE_PX = 20;
-/** How far a finger travels sideways on the pill before it is a swipe to another workspace. */
-export const PILL_SWIPE_MIN_PX = 40;
-/** Sideways travel that makes the gesture a swipe in progress (the overlay comes, the pill slides). */
-const PILL_SWIPE_START_PX = 12;
-/** How long the overlay stays after the finger lifts. */
-export const PILL_OVERLAY_MS = 1000;
-/** How far the pill's contents follow the finger, at most. */
-const PILL_SLIDE_MAX_PX = 56;
+/** The Panes button's width (the owner's chosen mock, `ToolbarPanes`); 44 tall like the pill. */
+export const PANES_BUTTON_WIDTH_PX = 52;
 
 /** A workspace the pill can flip to (the shell's, from the host's sidebar order). */
-export interface PhoneFlipTarget {
+export interface PhoneFlipTarget extends PhoneSwipeTarget {
     readonly workspaceID: string;
-    readonly name: string;
     readonly group: string | null;
-    /** Its 1-based place in the host's sidebar order. */
-    readonly position: number;
-    readonly kind: PhoneStatusKind;
-    /** What it is doing, in a word: "working", "needs you", or how long ago, idle. */
-    readonly word: string;
 }
 
 /** Where the session's workspace sits in its host's sidebar order, and its two neighbours. */
-export interface PhoneWorkspaceFlip {
-    readonly position: number;
+export type PhoneWorkspaceFlip = SideSwipeNeighbours<PhoneFlipTarget>;
+
+/** The Panes button: the workspace's pane count, and whether anything else here needs the person. */
+export interface PhonePanesButtonProps {
+    readonly workspaceName: string;
+    /** Every pane of the workspace, across its tabs. */
     readonly count: number;
-    readonly previous: PhoneFlipTarget | null;
-    readonly next: PhoneFlipTarget | null;
+    /** How many panes here, other than the one on screen, need the person (the dot, when any). */
+    readonly needsYou: number;
+    readonly open: boolean;
+    readonly onToggle: () => void;
 }
 
 export interface PhoneSessionToolbarProps {
@@ -94,6 +97,14 @@ export interface PhoneSessionToolbarProps {
     /** The neighbours a swipe flips to; null with no workspace to flip from. */
     readonly flip: PhoneWorkspaceFlip | null;
     readonly onFlip: (workspaceID: string) => void;
+    /** The Panes button; null (or left out) with no workspace on screen. */
+    readonly panes?: PhonePanesButtonProps | null | undefined;
+    /**
+     * The Panes popover while it is open, drawn INSIDE the toolbar so it sits right above it and
+     * the toolbar stays clear of its scrim. Handed the caret's x: the Panes button's centre, from
+     * the toolbar's left edge, or null until it has been measured.
+     */
+    readonly panesPopover?: ((caretX: number | null) => ReactNode) | null | undefined;
     /** How many OTHER panes wait; 0 turns Next into "Inbox". */
     readonly nextCount: number;
     readonly onNext: () => void;
@@ -103,125 +114,86 @@ export interface PhoneSessionToolbarProps {
     readonly overlayMs?: number | undefined;
 }
 
-type Overlay = { readonly kind: 'target'; readonly target: PhoneFlipTarget; readonly count: number } | { readonly kind: 'end'; readonly which: 'First' | 'Last'; readonly count: number } | null;
-
-/** `navigator.vibrate` on Android, behind a feature check; nothing anywhere else (iOS has none). */
-function defaultVibrate(): ((ms: number) => void) | null {
-    const nav = (globalThis as { navigator?: Navigator }).navigator;
-    if (nav === undefined || typeof nav.vibrate !== 'function' || !/Android/i.test(nav.userAgent)) return null;
-    return (ms) => {
-        try {
-            nav.vibrate(ms);
-        } catch {
-            // A refused vibration is not an error worth showing.
-        }
-    };
+/** "Panes in web: map page, 5, 1 needs you". */
+function panesLabel(panes: PhonePanesButtonProps): string {
+    const others = panes.needsYou === 0 ? '' : `, ${String(panes.needsYou)} ${panes.needsYou === 1 ? 'needs' : 'need'} you`;
+    return `Panes in ${panes.workspaceName}, ${String(panes.count)}${others}`;
 }
 
-function prefersReducedMotion(): boolean {
-    const win = (globalThis as { window?: Window }).window;
-    return win?.matchMedia?.('(prefers-reduced-motion: reduce)').matches === true;
-}
-
-/** The pill's bump at the first or last workspace: a nudge the way the finger went, and back. */
-const PILL_BUMP_CSS = `
-@keyframes kelpi-pill-bump-left { 0% { transform: translateX(0) } 35% { transform: translateX(-10px) } 100% { transform: translateX(0) } }
-@keyframes kelpi-pill-bump-right { 0% { transform: translateX(0) } 35% { transform: translateX(10px) } 100% { transform: translateX(0) } }
-`;
-
-function overlayWords(overlay: NonNullable<Overlay>): string {
-    if (overlay.kind === 'end') return `${overlay.which}: no more workspaces this way`;
-    const { target } = overlay;
-    return `${target.group === null ? '' : `${target.group} › `}${target.name}, ${String(target.position)} of ${String(overlay.count)}, ${target.word}`;
+/** The Panes button (the owner's chosen `ToolbarPanes` mock): a 2x2 grid, the count, the dot. */
+function PanesButton(props: { readonly panes: PhonePanesButtonProps; readonly buttonRef: RefObject<HTMLButtonElement | null> }): ReactElement {
+    const { panes } = props;
+    const fill = panes.open ? phoneStyle.selected : phoneStyle.bar;
+    return (
+        <button
+            ref={props.buttonRef}
+            type="button"
+            data-testid="phone-panes-button"
+            data-pane-count={panes.count}
+            data-needs-you={panes.needsYou > 0 ? 'true' : 'false'}
+            aria-label={panesLabel(panes)}
+            aria-haspopup="dialog"
+            aria-expanded={panes.open}
+            className="relative flex h-[44px] shrink-0 items-center justify-center gap-[4px] rounded-full border text-[13px] font-bold"
+            style={{
+                width: PANES_BUTTON_WIDTH_PX,
+                background: fill,
+                borderColor: panes.open ? phoneStyle.raisedBorder : phoneStyle.barBorder,
+                color: tokens.textPrimary
+            }}
+            onClick={panes.onToggle}
+        >
+            <PhoneGlyph name="panes" size={16} weight={2.1} />
+            <span data-testid="phone-panes-button-count">{panes.count}</span>
+            {panes.needsYou === 0 ? null : (
+                // The needs-you dot (the mock's top right), ringed in the button's own fill so it
+                // reads as a badge on the button rather than a mark beside it.
+                <span
+                    aria-hidden
+                    data-testid="phone-panes-button-dot"
+                    className="absolute top-[3px] right-[5px] block h-[9px] w-[9px] rounded-full"
+                    style={{ background: phoneStyle.needsYou, boxShadow: `0 0 0 2px ${fill}` }}
+                />
+            )}
+        </button>
+    );
 }
 
 export function PhoneSessionToolbar(props: PhoneSessionToolbarProps): ReactElement {
-    const swipe = useRef<{ readonly x: number; readonly y: number; moving: boolean } | null>(null);
-    /** A swipe just flipped (or bumped): the click its touchend becomes is not a tap that opens the sheet. */
-    const swiped = useRef(false);
-    const [slide, setSlide] = useState(0);
-    const [bump, setBump] = useState<{ readonly side: 'left' | 'right'; readonly at: number } | null>(null);
-    const [overlay, setOverlay] = useState<Overlay>(null);
-    /** What the live region says: the workspace a swipe reached, once the finger has lifted. */
-    const [announce, setAnnounce] = useState('');
-    const hideTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-    const flipRef = useRef(props.flip);
-    flipRef.current = props.flip;
-    const reduced = props.reducedMotion ?? prefersReducedMotion();
+    const swipe = useSideSwipe<PhoneFlipTarget, HTMLButtonElement>({
+        neighbours: props.flip,
+        onStep: (target) => props.onFlip(target.workspaceID),
+        noun: 'workspace',
+        where: (target) => target.group,
+        vibrate: props.vibrate,
+        reducedMotion: props.reducedMotion,
+        overlayMs: props.overlayMs
+    });
 
-    const clearHide = (): void => {
-        if (hideTimer.current !== null) clearTimeout(hideTimer.current);
-        hideTimer.current = null;
-    };
-    useEffect(() => clearHide, []);
-    const hideLater = (): void => {
-        clearHide();
-        hideTimer.current = setTimeout(() => {
-            hideTimer.current = null;
-            setOverlay(null);
-        }, props.overlayMs ?? PILL_OVERLAY_MS);
-    };
-
-    /** What a swipe this way would reach: the neighbour, or the end of the order. */
-    const aim = (dx: number): Overlay => {
-        const flip = flipRef.current;
-        if (flip === null) return null;
-        const target = dx < 0 ? flip.next : flip.previous;
-        return target === null ? { kind: 'end', which: dx < 0 ? 'Last' : 'First', count: flip.count } : { kind: 'target', target, count: flip.count };
-    };
-
-    const onTouchStart = (event: TouchEvent<HTMLButtonElement>): void => {
-        const touch = event.touches[0];
-        swiped.current = false;
-        swipe.current = touch === undefined || props.flip === null ? null : { x: touch.clientX, y: touch.clientY, moving: false };
-    };
-    const onTouchMove = (event: TouchEvent<HTMLButtonElement>): void => {
-        const start = swipe.current;
-        const touch = event.touches[0];
-        if (start === null || touch === undefined) return;
-        const dx = touch.clientX - start.x;
-        const dy = touch.clientY - start.y;
-        if (!start.moving) {
-            if (Math.abs(dx) < PILL_SWIPE_START_PX || Math.abs(dx) < Math.abs(dy)) return;
-            start.moving = true;
-        }
-        if (!reduced) setSlide(Math.max(-PILL_SLIDE_MAX_PX, Math.min(PILL_SLIDE_MAX_PX, dx * 0.5)));
-        clearHide();
-        setOverlay(aim(dx));
-    };
-    const end = (event: TouchEvent<HTMLButtonElement> | null): void => {
-        const start = swipe.current;
-        swipe.current = null;
-        setSlide(0);
-        const touch = event?.changedTouches[0];
-        if (start === null || touch === undefined) {
-            if (start?.moving === true) setOverlay(null);
-            return;
-        }
-        const dx = touch.clientX - start.x;
-        const dy = touch.clientY - start.y;
-        // Decided on release, so a tap stays a tap: far enough, and mostly sideways.
-        if (Math.abs(dx) < PILL_SWIPE_MIN_PX || Math.abs(dx) < Math.abs(dy) * 1.5) {
-            if (start.moving) setOverlay(null);
-            return;
-        }
-        swiped.current = true;
-        const reached = aim(dx);
-        setOverlay(reached);
-        setAnnounce(reached === null ? '' : overlayWords(reached));
-        hideLater();
-        if (reached === null) return;
-        if (reached.kind === 'end') {
-            if (!reduced) setBump({ side: dx < 0 ? 'left' : 'right', at: Date.now() });
-            return;
-        }
-        const tick = props.vibrate === undefined ? defaultVibrate() : props.vibrate;
-        tick?.(8);
-        props.onFlip(reached.target.workspaceID);
-    };
+    /*
+     * The popover's caret points at the Panes button's centre, whatever Next's width ("Inbox",
+     * "Next 12") leaves it. Measured as the popover opens and again if the window is resized under
+     * it (a phone turned on its side).
+     */
+    const panesRef = useRef<HTMLButtonElement | null>(null);
+    const [caretX, setCaretX] = useState<number | null>(null);
+    const popoverOpen = props.panesPopover !== null && props.panesPopover !== undefined;
+    useLayoutEffect(() => {
+        if (!popoverOpen) return;
+        const measure = (): void => {
+            const button = panesRef.current;
+            if (button === null) return;
+            setCaretX(Math.round(button.offsetLeft + button.offsetWidth / 2));
+        };
+        measure();
+        const win = (globalThis as { window?: Window }).window;
+        win?.addEventListener('resize', measure);
+        return () => win?.removeEventListener('resize', measure);
+    }, [popoverOpen]);
 
     const nothingElse = props.nextCount === 0;
     const path = `${props.group === null ? '' : `${props.group.name} › `}${props.workspaceLabel}`;
+    const where = swipe.overlay?.kind === 'target' ? swipe.overlay.target.group : null;
     return (
         <nav
             aria-label="Session"
@@ -230,49 +202,13 @@ export function PhoneSessionToolbar(props: PhoneSessionToolbarProps): ReactEleme
             className="relative flex shrink-0 items-center gap-[6px] border-t px-3"
             style={{ height: PHONE_SESSION_TOOLBAR_PX, borderColor: tokens.divider, background: phoneStyle.sunken }}
         >
-            <style>{PILL_BUMP_CSS}</style>
+            <style>{SIDE_SWIPE_BUMP_CSS}</style>
             {/* The overlay over the toolbar while a swipe moves and a second after; read out politely. */}
             <div role="status" aria-live="polite" className="sr-only" data-testid="phone-pill-announce">
-                {announce}
+                {swipe.announce}
             </div>
-            {overlay === null ? null : (
-                <div
-                    aria-hidden
-                    data-testid="phone-pill-overlay"
-                    data-overlay-kind={overlay.kind}
-                    className="pointer-events-none absolute right-3 bottom-full left-3 z-30 mb-2 flex flex-col items-center gap-[3px] rounded-[16px] border px-4 py-[10px]"
-                    style={{ background: phoneStyle.raised, borderColor: phoneStyle.raisedBorder, boxShadow: '0 8px 28px rgba(0, 0, 0, 0.45)', color: tokens.textPrimary }}
-                >
-                    {overlay.kind === 'end' ? (
-                        <>
-                            <span className="text-[15px] font-bold" data-testid="phone-pill-overlay-title">
-                                {overlay.which}
-                            </span>
-                            <span className="text-[12.5px]" style={{ color: tokens.textSecondary }}>
-                                {overlay.which === 'First' ? 'This is the first workspace' : 'This is the last workspace'}
-                            </span>
-                        </>
-                    ) : (
-                        <>
-                            <span className="flex max-w-full min-w-0 items-baseline gap-[5px] text-[15px]" data-testid="phone-pill-overlay-title">
-                                {overlay.target.group === null ? null : (
-                                    <span className="min-w-0 shrink-[100] truncate" style={{ color: tokens.textSecondary }}>
-                                        {`${overlay.target.group} ›`}
-                                    </span>
-                                )}
-                                <b className="min-w-[3ch] shrink truncate font-bold">{overlay.target.name}</b>
-                            </span>
-                            <span className="flex items-center gap-[8px] text-[12.5px] font-semibold" style={{ color: tokens.textSecondary }} data-testid="phone-pill-overlay-detail">
-                                {`${String(overlay.target.position)} of ${String(overlay.count)}`}
-                                <span className="flex items-center gap-[5px]">
-                                    {overlay.target.kind === 'idle' ? null : <StatusDot kind={overlay.target.kind} size={7} />}
-                                    {overlay.target.word}
-                                </span>
-                            </span>
-                        </>
-                    )}
-                </div>
-            )}
+            {swipe.overlay === null ? null : <SideSwipeOverlayCard overlay={swipe.overlay} noun="workspace" where={where} testID="phone-pill" placement="above" />}
+            {popoverOpen ? props.panesPopover?.(caretX) : null}
             <button
                 type="button"
                 data-testid="phone-back"
@@ -290,22 +226,12 @@ export function PhoneSessionToolbar(props: PhoneSessionToolbarProps): ReactEleme
                 aria-haspopup="dialog"
                 aria-expanded={props.switcherOpen}
                 data-pane-id={props.paneID ?? ''}
-                data-swiping={slide !== 0 ? 'true' : undefined}
+                data-swiping={swipe.slide !== 0 ? 'true' : undefined}
                 className="flex h-[44px] min-w-0 flex-1 items-center overflow-hidden rounded-full border pr-3 pl-[12px]"
                 style={{ background: phoneStyle.bar, borderColor: phoneStyle.barBorder, color: tokens.textPrimary, touchAction: 'pan-y' }}
-                onTouchStart={onTouchStart}
-                onTouchMove={onTouchMove}
-                onTouchEnd={end}
-                onTouchCancel={() => {
-                    swipe.current = null;
-                    setSlide(0);
-                    setOverlay(null);
-                }}
+                {...swipe.handlers}
                 onClick={() => {
-                    if (swiped.current) {
-                        swiped.current = false;
-                        return;
-                    }
+                    if (swipe.consumeSwipe()) return;
                     props.onSwitcher();
                 }}
             >
@@ -317,15 +243,11 @@ export function PhoneSessionToolbar(props: PhoneSessionToolbarProps): ReactEleme
                  * name is the column's one line, centred by the column.
                  */}
                 <span
-                    key={bump?.at ?? 0}
+                    key={swipe.bump?.at ?? 0}
                     data-testid="phone-switcher-pill-lines"
                     data-lines={props.group === null ? 1 : 2}
                     className="flex min-w-0 flex-1 flex-col justify-center text-left"
-                    style={{
-                        transform: slide === 0 ? undefined : `translateX(${String(slide)}px)`,
-                        transition: slide === 0 && !reduced ? 'transform 160ms ease-out' : undefined,
-                        animation: bump === null || reduced ? undefined : `kelpi-pill-bump-${bump.side} 240ms ease-out`
-                    }}
+                    style={sideSwipeContentStyle(swipe)}
                 >
                     {props.group === null ? null : (
                         <span className="flex min-w-0 items-center gap-[5px]" style={{ height: PILL_GROUP_LINE_PX }}>
@@ -352,6 +274,7 @@ export function PhoneSessionToolbar(props: PhoneSessionToolbarProps): ReactEleme
                     <PhoneGlyph name="chevron-up" size={14} weight={2.4} />
                 </span>
             </button>
+            {props.panes === null || props.panes === undefined ? null : <PanesButton panes={props.panes} buttonRef={panesRef} />}
             <button
                 type="button"
                 data-testid="phone-next"

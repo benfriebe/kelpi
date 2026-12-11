@@ -373,8 +373,8 @@ describe("what Chat opens and sends", () => {
         h.transport.set(PANE_B, { agent: 'codex', items: codex.items });
         await settle();
         expect(h.transport.followers(PANE_A)).toBe(1);
-        // The switcher's pane chip focuses B, as on the device.
-        fireEvent.click(screen.getByTestId('phone-switcher-pill'));
+        // The Panes popover's tile focuses B, as on the device.
+        fireEvent.click(screen.getByTestId('phone-panes-button'));
         fireEvent.click(screen.getByTestId(`phone-pane-show-${PANE_B}`));
         await settle();
         expect(viewOf()).toBe('chat');

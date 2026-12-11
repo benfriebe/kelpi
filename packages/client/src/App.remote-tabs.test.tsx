@@ -278,7 +278,8 @@ describe('the phone layout and a desktop selection left behind (§12)', () => {
         );
         expect(tabCommands(h.remoteCommands())).toEqual([]);
 
-        // ...and the switcher's tabs, once the local workspace is open, go the same way.
+        // ...and the Panes popover's tabs, once the local workspace is open, go the same way: its
+        // pill picks the tab to look in, and a pane there selects that tab.
         act(() => {
             fireEvent.click(screen.getByTestId('phone-root-workspaces'));
         });
@@ -286,11 +287,14 @@ describe('the phone layout and a desktop selection left behind (§12)', () => {
             fireEvent.click(screen.getByTestId(`phone-workspace-row-${W1}`));
         });
         act(() => {
-            fireEvent.click(screen.getByTestId('phone-switcher-pill'));
+            fireEvent.click(screen.getByTestId('phone-panes-button'));
         });
-        const tab = await screen.findByTestId(`phone-switcher-tab-${LOCAL_T2}`);
+        const tab = await screen.findByTestId(`phone-panes-tab-${LOCAL_T2}`);
         act(() => {
             fireEvent.click(tab);
+        });
+        act(() => {
+            fireEvent.click(screen.getByTestId(`phone-pane-show-${PANE_B}`));
         });
         await waitFor(() =>
             expect(tabCommands(h.localCommands()).filter((command) => command['tab_id'] === LOCAL_T2)).toHaveLength(2)

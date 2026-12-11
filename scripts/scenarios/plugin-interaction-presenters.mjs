@@ -87,7 +87,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { phoneRevealWorkspace, phoneToRoot } from '../ui-audit/lib/workbench.mjs';
+import { phoneRevealWorkspace, phoneShowPane, phoneToRoot } from '../ui-audit/lib/workbench.mjs';
 
 /*
  * `examples/plugins/interaction-lab/` is the example this drives; `interaction/` is the surface and
@@ -965,12 +965,11 @@ export default async function ({ page, cli, rec, d, sleep, daemon, shell }) {
             throw new Error('the phone palette did not dismiss on the close chord');
         }
         let phonePrompt = null, phoneNotice = null;
-        // The pane list is two taps in from the root, and each one re-lays-out the shell,
-        // so both go through the aim-checked click rather than a rect measured a frame too early.
-        if (await d.settleDom(page, `document.querySelector('[data-testid="phone-switcher-pill"]')`, { ceilingMs: 10_000 })) {
-            await clickHost('[data-testid="phone-switcher-pill"]');
-            if (await d.settleDom(page, `document.querySelector('[data-testid="phone-pane-show-${uiPane.paneID}"]')`, { ceilingMs: 10_000 })) {
-                await clickHost(`[data-testid="phone-pane-show-${uiPane.paneID}"]`);
+        // The pane is two taps in from the session (the toolbar's Panes, then its tile), and each
+        // re-lays-out the shell, so both go through the aim-checked click rather than a rect
+        // measured a frame too early.
+        if (await d.settleDom(page, `document.querySelector('[data-testid="phone-panes-button"]')`, { ceilingMs: 10_000 })) {
+            if (await phoneShowPane(page, d, uiPane.paneID, { tap: (selector) => clickHost(selector), ceilingMs: 10_000 })) {
                 if (await uiReady()) {
                     await raise(`void kelpi.ui.showInput({title:'Phone bundled prompt'}).then(value => { document.body.dataset.phone = JSON.stringify(value); }); true`);
                     phonePrompt = await d.settleDom(page, `document.querySelector('${bundledPrompts} ${modal}')?.textContent.includes('Phone bundled prompt')`, { ceilingMs: 8_000 });

@@ -18,13 +18,24 @@
  * (Chat) and `>_` (Terminal), 32 pt tall in a 44 pt target. It pushes nothing on the history:
  * places are not levels of the stack.
  *
- * In the layout grid the same row says so, and its Done takes the person back to one pane.
+ * A sideways swipe on the header steps to the previous or next pane of this workspace (the owner's
+ * "G with the swipe header", 2026-12-11), as a sideways swipe on the toolbar's pill steps between
+ * workspaces, with the pill's rules (`side-swipe.tsx`): at least 40 px and mostly sideways,
+ * decided on release; "tests › Codex, 2 of 5, needs you" under the header while the finger moves
+ * and for a second after, read out politely once it lifts; a bump and First or Last at either end,
+ * no wrap; never from the screen's edges, which are the system's Back. The order is the tabs'
+ * order, and each tab's panes in layout order (`workspace-panes.ts`); a step into another tab
+ * selects that tab. A swipe that starts on the Chat/Terminal toggle or ⋯ never also taps it.
+ *
+ * In the layout grid the same row says so, and its Done takes the person back to one pane. It
+ * has no swipe: the grid is every pane at once.
  */
 
-import type { ReactElement } from 'react';
+import type { MouseEvent, ReactElement } from 'react';
 
 import { tokens } from '../../chrome/tokens';
 import type { PhoneSessionPlace } from './session-view';
+import { SIDE_SWIPE_BUMP_CSS, SideSwipeOverlayCard, sideSwipeContentStyle, useSideSwipe, type PhoneSwipeTarget, type SideSwipeNeighbours } from './side-swipe';
 import { ageWords, useWaitClock, waitedFor } from '../attention';
 import { PhoneGlyph, type PhoneGlyphName } from '../glyphs';
 import { IconButton, PHONE_STATUS, StatusDot, statusWords, type PhoneStatusKind } from '../kit';
@@ -33,6 +44,18 @@ import { PHONE_SAFE_AREA } from '../ui';
 
 /** The header's own height, under the safe area (DESIGN.md §3.4). */
 export const PHONE_SESSION_HEADER_PX = 48;
+
+/** A pane the header's swipe can step to (the shell's, from `workspacePanesInOrder`). */
+export interface PhonePaneStepTarget extends PhoneSwipeTarget {
+    readonly paneID: string;
+    /** The tab to select first when the pane is in a tab not on screen; null when it is on screen. */
+    readonly tabID: string | null;
+    /** The tab's name when the workspace has more than one, for the overlay ("tests › Codex"). */
+    readonly tab: string | null;
+}
+
+/** Where the pane on screen sits in the workspace's order, and its two neighbours. */
+export type PhonePaneStep = SideSwipeNeighbours<PhonePaneStepTarget>;
 
 export interface PhoneSessionHeaderProps {
     /** The pane's type glyph (`parts.ts` `paneTypeGlyph`): the agent's mark for an agent. */
@@ -47,6 +70,13 @@ export interface PhoneSessionHeaderProps {
     readonly onMenu: () => void;
     /** Chat and Terminal, for a pane that offers both: the place on screen and the switch. */
     readonly places?: { readonly current: PhoneSessionPlace; readonly onChange: (place: PhoneSessionPlace) => void } | undefined;
+    /** The panes a sideways swipe steps between; null (or left out) turns the swipe off. */
+    readonly step?: PhonePaneStep | null | undefined;
+    readonly onStep?: ((target: PhonePaneStepTarget) => void) | undefined;
+    /** Seams: the haptic tick (Android only), reduced motion, and the overlay's clock. */
+    readonly vibrate?: ((ms: number) => void) | null | undefined;
+    readonly reducedMotion?: boolean | undefined;
+    readonly overlayMs?: number | undefined;
 }
 
 const PLACE_GLYPH: Readonly<Record<PhoneSessionPlace, { readonly glyph: PhoneGlyphName; readonly label: string }>> = {
@@ -106,21 +136,55 @@ function StatusLine(props: { readonly kind: PhoneStatusKind; readonly waitingKey
 
 export function PhoneSessionHeader(props: PhoneSessionHeaderProps): ReactElement {
     const style = PHONE_STATUS[props.status];
+    const swipe = useSideSwipe<PhonePaneStepTarget, HTMLDivElement>({
+        neighbours: props.step ?? null,
+        onStep: (target) => props.onStep?.(target),
+        noun: 'pane',
+        where: (target) => target.tab,
+        vibrate: props.vibrate,
+        reducedMotion: props.reducedMotion,
+        overlayMs: props.overlayMs
+    });
+    const where = swipe.overlay?.kind === 'target' ? swipe.overlay.target.tab : null;
+    /*
+     * The click a swipe's touchend becomes lands on whatever was under the finger when it lifted:
+     * the toggle or ⋯ as often as not. Caught on the way DOWN, so neither button ever sees it.
+     */
+    const swallowSwipeClick = (event: MouseEvent<HTMLDivElement>): void => {
+        if (!swipe.consumeSwipe()) return;
+        event.preventDefault();
+        event.stopPropagation();
+    };
     return (
-        <div data-testid="phone-header" className="shrink-0 border-b" style={{ borderColor: tokens.divider, paddingTop: PHONE_SAFE_AREA.top }}>
-            <div className="flex items-center gap-[10px] pr-[6px] pl-[14px]" style={{ height: PHONE_SESSION_HEADER_PX }}>
-                <span
-                    aria-hidden
-                    className="flex h-[28px] w-[28px] shrink-0 items-center justify-center rounded-[8px]"
-                    style={{ background: props.status === 'idle' ? phoneStyle.well : style.fill, color: props.status === 'idle' ? tokens.textSecondary : style.color }}
-                >
-                    <PhoneGlyph name={props.glyph} size={16} weight={2} />
-                </span>
-                <span className="flex min-w-0 flex-1 flex-col">
-                    <span className="truncate text-[15px] font-semibold" data-testid="phone-pane-title" style={{ color: tokens.textPrimary }}>
-                        {props.title}
+        <div data-testid="phone-header" className="relative shrink-0 border-b" style={{ borderColor: tokens.divider, paddingTop: PHONE_SAFE_AREA.top }}>
+            <style>{SIDE_SWIPE_BUMP_CSS}</style>
+            <div role="status" aria-live="polite" className="sr-only" data-testid="phone-header-announce">
+                {swipe.announce}
+            </div>
+            {swipe.overlay === null ? null : <SideSwipeOverlayCard overlay={swipe.overlay} noun="pane" where={where} testID="phone-header" placement="below" />}
+            <div
+                data-testid="phone-header-row"
+                data-swiping={swipe.slide !== 0 ? 'true' : undefined}
+                className="flex items-center gap-[10px] pr-[6px] pl-[14px]"
+                style={{ height: PHONE_SESSION_HEADER_PX, touchAction: 'pan-y' }}
+                {...swipe.handlers}
+                onClickCapture={swallowSwipeClick}
+            >
+                {/* The pane's glyph and words, which slide with the finger and bump at an end. */}
+                <span key={swipe.bump?.at ?? 0} data-testid="phone-header-lines" className="flex min-w-0 flex-1 items-center gap-[10px]" style={sideSwipeContentStyle(swipe)}>
+                    <span
+                        aria-hidden
+                        className="flex h-[28px] w-[28px] shrink-0 items-center justify-center rounded-[8px]"
+                        style={{ background: props.status === 'idle' ? phoneStyle.well : style.fill, color: props.status === 'idle' ? tokens.textSecondary : style.color }}
+                    >
+                        <PhoneGlyph name={props.glyph} size={16} weight={2} />
                     </span>
-                    <StatusLine kind={props.status} waitingKey={props.waitingKey} startedAt={props.startedAt} />
+                    <span className="flex min-w-0 flex-1 flex-col">
+                        <span className="truncate text-[15px] font-semibold" data-testid="phone-pane-title" style={{ color: tokens.textPrimary }}>
+                            {props.title}
+                        </span>
+                        <StatusLine kind={props.status} waitingKey={props.waitingKey} startedAt={props.startedAt} />
+                    </span>
                 </span>
                 {props.places === undefined ? null : <PhonePlaceToggle current={props.places.current} onChange={props.places.onChange} />}
                 <IconButton testID="phone-more" label="Pane actions" expanded={props.menuOpen} haspopup onClick={props.onMenu}>

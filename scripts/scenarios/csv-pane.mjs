@@ -25,7 +25,7 @@ const bigSource = () => {
 import fs from 'node:fs';
 import path from 'node:path';
 
-import { phoneRevealWorkspace, phoneToRoot } from '../ui-audit/lib/workbench.mjs';
+import { phoneRevealWorkspace, phoneShowPane, phoneToRoot } from '../ui-audit/lib/workbench.mjs';
 
 /** The source this presses (ui-audit/README.md ▸ The rule). */
 export const covers = [
@@ -236,14 +236,12 @@ export default async function ({ page, cli, sandbox, rec, d, sleep }) {
         await page.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 });
         try {
             await d.settleDom(page, `document.querySelector('[data-testid="phone-shell"]') !== null`, { ceilingMs: 8_000 });
-            // The phone opens on a root: pick this workspace, then its switcher.
+            // The phone opens on a root: pick this workspace, then its pane from the toolbar's Panes.
             const phoneRow = `[data-testid="phone-shell"] [data-workspace-id="${String(ownID)}"]`;
             // The Workspaces root lists every host's workspaces: bring this one's row on screen.
             await phoneRevealWorkspace(page, d, String(ownID));
             if (await d.settleDom(page, `document.querySelector(${JSON.stringify(phoneRow)}) !== null`, { ceilingMs: 6_000 })) await page.click(phoneRow);
-            if (await d.settleDom(page, `document.querySelector('[data-testid="phone-switcher-pill"]') !== null`, { ceilingMs: 6_000 })) await page.click('[data-testid="phone-switcher-pill"]');
-            const show = `[data-testid="phone-pane-show-${paneID}"]`;
-            if (await d.settleDom(page, `document.querySelector(${JSON.stringify(show)}) !== null`, { ceilingMs: 6_000 })) await page.click(show);
+            await phoneShowPane(page, d, String(paneID), { ceilingMs: 6_000 });
             const phoneGrid = await d.settleDom(page, `document.querySelector('[data-testid="phone-shell"] [data-testid="csv-grid-${paneID}"] [data-testid="csv-cell-1-1"]') !== null`, { ceilingMs: 8_000 });
             const phoneIDs = String(await page.eval(`[...document.querySelectorAll('[data-testid^="phone-"], [data-testid^="csv-grid-"]')].map((el) => el.getAttribute('data-testid')).slice(0, 40).join(' ')`));
             rec.check('the phone shows the csv pane as a table', phoneGrid, phoneIDs);

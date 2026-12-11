@@ -14,7 +14,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import zlib from 'node:zlib';
 
-import { phoneRevealWorkspace, phoneToRoot } from '../ui-audit/lib/workbench.mjs';
+import { phoneRevealWorkspace, phoneShowPane, phoneToRoot } from '../ui-audit/lib/workbench.mjs';
 
 /** The source this presses (ui-audit/README.md ▸ The rule). */
 export const covers = [
@@ -255,9 +255,8 @@ export default async function ({ page, cli, sandbox, rec, d, sleep }) {
                 // The Workspaces root lists every host's workspaces: bring this one's row on screen.
                 await phoneRevealWorkspace(page, d, String(ownID));
                 if (await d.settleDom(page, `document.querySelector(${JSON.stringify(phoneRow)}) !== null`, { ceilingMs: 6_000 })) await page.click(phoneRow);
-                if (await d.settleDom(page, `document.querySelector('[data-testid="phone-switcher-pill"]') !== null`, { ceilingMs: 6_000 })) await page.click('[data-testid="phone-switcher-pill"]');
-                const show = `[data-testid="phone-pane-show-${svgPane}"]`;
-                if (await d.settleDom(page, `document.querySelector(${JSON.stringify(show)}) !== null`, { ceilingMs: 6_000 })) await page.click(show);
+                // Its pane: the toolbar's Panes, then the pane's tile.
+                await phoneShowPane(page, d, svgPane, { ceilingMs: 6_000 });
                 const phoneImage = await d.settleDom(page, `document.querySelector('[data-testid="phone-shell"] [data-testid="image-pane-img-${svgPane}"]')?.naturalWidth === 320`, { ceilingMs: 8_000 });
                 rec.check('the phone shows the image pane', phoneImage);
                 await rec.shot(page, 'image-phone');

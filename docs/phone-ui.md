@@ -1224,7 +1224,8 @@ chip row, which was often scrolled off the top of the sheet.
   - **The label row**: "mobile-ui · 5 panes", then **Layout** (the layout grid) and **+**, which
     shows + Agent, + Terminal, + Tab and, where the host on screen can read them, Services. What +
     opens takes the popover's place.
-  - **Tabs**, with more than one: a pill per tab, this tab first and selected as it opens, the
+  - **Tabs**, with more than one: a pill per tab in the tabs' own order, never reordered, this tab
+    selected as it opens and lit where it stands, the
     others dashed, each with its pane count and the needs-you dot when one of its panes (other than
     the one on screen) needs the person. A pill FILTERS the grid; it switches no tab, so looking
     costs nothing. Its long press opens the tab's actions.

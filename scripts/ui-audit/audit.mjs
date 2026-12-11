@@ -35542,7 +35542,7 @@ function buildFlows(ctx) {
                             [...panes.tiles.map((tile) => tile.id)].sort().join(',') === [...tilesExpected].sort().join(',') &&
                             panes.tiles.filter((tile) => tile.shown === 'true').map((tile) => tile.id).join(',') === paneID &&
                             panes.tiles.every((tile) => tile.h >= 44) &&
-                            (panes.tabs.length === 0 || panes.tabs[0].selected === 'true'),
+                            (panes.tabs.length === 0 || panes.tabs.filter((tab) => tab.selected === 'true').length === 1),
                         `label=${JSON.stringify(panes.label)} tiles=${panes.tiles.map((tile) => `${tile.id}:${String(tile.shown)}:${String(tile.h)}`).join(' ')} expected=${tilesExpected.join(',')} tabs=${JSON.stringify(panes.tabs)}`
                     );
                     recorder.check(

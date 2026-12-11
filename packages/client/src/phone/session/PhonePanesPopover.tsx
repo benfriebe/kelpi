@@ -21,7 +21,8 @@
  *   - **The label row.** "mobile-ui · 5 panes", every pane across the tabs; then Layout and +. +
  *     shows + Agent, + Terminal, + Tab and, where this host's services can be read, Services: the
  *     switcher's + row, moved here.
- *   - **Tabs.** With more than one tab, a pill per tab: this tab first and selected as it opens,
+ *   - **Tabs.** With more than one tab, a pill per tab in the tabs' own order (never reordered):
+ *     this tab selected as it opens, lit where it stands,
  *     the others dashed, each with its pane count and the needs-you dot when a pane in it (other
  *     than the one on screen) needs the person. A pill FILTERS the grid to its tab; it never
  *     switches tabs by itself, so looking costs nothing. Its long press opens the tab's actions.
@@ -258,8 +259,9 @@ export function PhonePanesPopover(props: PhonePanesPopoverProps): ReactElement {
     const [actionsOpen, setActionsOpen] = useState(false);
 
     const activeTab = props.tabs.find((tab) => tab.active) ?? props.tabs[0] ?? null;
-    // This tab first, then the others in their order.
-    const pills = activeTab === null ? props.tabs : [activeTab, ...props.tabs.filter((tab) => tab !== activeTab)];
+    // The tabs in their own order, always: the chosen one is lit where it stands, as the pane on
+    // screen is among the tiles, so a pill never moves under the thumb between openings.
+    const pills = props.tabs;
     const severalTabs = props.tabs.length > 1;
     const [chosenTabID, setChosenTabID] = useState<string | null>(null);
     const selectedTab = props.tabs.find((tab) => tab.id === chosenTabID) ?? activeTab;

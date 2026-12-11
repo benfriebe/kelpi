@@ -22,7 +22,7 @@ const NOW = 1_765_000_000_000;
  * "mobile-ui": main (Claude, on screen, and Codex asking for a permission), tests (a terminal idle
  * four minutes and a watcher), review (an agent with a question). `tabs: false`: main alone.
  */
-function workspace(tabs = true): WorkspaceState {
+function workspace(tabs = true, activeTab: string = W): WorkspaceState {
     const store = createDaemonStore(emptyDaemonState('/Users/test'));
     store.dispatch({ type: 'create-workspace', id: W, paneID: P_CLAUDE, name: 'mobile-ui', color: 'blue', now: NOW });
     store.dispatch({ type: 'split-pane', workspaceID: W, paneID: P_CODEX, sourcePaneID: P_CLAUDE, direction: 'horizontal', now: NOW });
@@ -32,7 +32,7 @@ function workspace(tabs = true): WorkspaceState {
         store.dispatch({ type: 'rename-tab', workspaceID: W, tabID: T_TESTS, name: 'tests' });
         store.dispatch({ type: 'create-tab', workspaceID: W, tabID: T_REVIEW, create: { type: 'create-pane', workspaceID: W, paneID: P_REVIEW, now: NOW, workingDirectory: '/Users/test/mobile-ui' } });
         store.dispatch({ type: 'rename-tab', workspaceID: W, tabID: T_REVIEW, name: 'review' });
-        store.dispatch({ type: 'select-tab', workspaceID: W, tabID: W });
+        store.dispatch({ type: 'select-tab', workspaceID: W, tabID: activeTab });
     }
     const state = store.getState().workspaces.find((candidate) => candidate.id === W);
     if (state === undefined) throw new Error('no workspace');
@@ -83,8 +83,8 @@ function attention(): PhoneAttention {
     };
 }
 
-function setup(options: { readonly tabs?: boolean; readonly services?: number | null; readonly caretX?: number | null; readonly shown?: string } = {}) {
-    const ws = workspace(options.tabs ?? true);
+function setup(options: { readonly tabs?: boolean; readonly services?: number | null; readonly caretX?: number | null; readonly shown?: string; readonly activeTab?: string } = {}) {
+    const ws = workspace(options.tabs ?? true, options.activeTab);
     const calls = {
         onClose: vi.fn(),
         onPane: vi.fn(),
@@ -133,7 +133,16 @@ describe('the Panes popover (the Panes design, 2026-12-11)', () => {
         expect(grid().className).toContain('grid-cols-2');
     });
 
-    it('shows a pill per tab, this tab first and chosen, each with its pane count and the needs-you dot', () => {
+    it('keeps the pills in the tabs\' order with this tab lit in place, even when it is not the first', () => {
+        setup({ activeTab: T_REVIEW, shown: P_REVIEW });
+        const pills = within(screen.getByTestId('phone-panes-tabs')).getAllByRole('button');
+        expect(pills.map((pill) => pill.getAttribute('data-testid'))).toEqual([`phone-panes-tab-${W}`, `phone-panes-tab-${T_TESTS}`, `phone-panes-tab-${T_REVIEW}`]);
+        expect(pills.map((pill) => pill.getAttribute('data-selected'))).toEqual(['false', 'false', 'true']);
+        expect(pills[2]?.style.borderStyle).toBe('solid');
+        expect(tiles()).toEqual([`phone-pane-show-${P_REVIEW}`]);
+    });
+
+    it('shows a pill per tab, this tab chosen, each with its pane count and the needs-you dot', () => {
         setup();
         const pills = within(screen.getByTestId('phone-panes-tabs')).getAllByRole('button');
         expect(pills.map((pill) => pill.getAttribute('data-testid'))).toEqual([`phone-panes-tab-${W}`, `phone-panes-tab-${T_TESTS}`, `phone-panes-tab-${T_REVIEW}`]);

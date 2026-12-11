@@ -177,6 +177,8 @@ export default async function ({ page, cli, sandbox, rec, d, sleep }) {
         rec.check('the Workspaces root', await toWorkspaces());
         await reveal(scratch);
         await sleep(300);
+        // Chromium's hold here raises no contextmenu, so its lift clicks whatever is under the
+        // finger by then: the sheet's scrim. The sheet must survive that (`kit/parts.tsx`).
         await page.longPress(row(scratch), { ms: 700 });
         const sheetOpen = await d.settleDom(page, present('phone-workspace-actions-delete'), { ceilingMs: 5_000 });
         const listDelete = JSON.parse(
@@ -270,8 +272,13 @@ export default async function ({ page, cli, sandbox, rec, d, sleep }) {
         const removed = await d.settle(async () => !fs.existsSync(realWorktree), { ceilingMs: 20_000, intervalMs: 200 });
         const worktrees = git(repo, 'worktree', 'list', '--porcelain');
         rec.check('its worktree is gone from disk and from git’s list, uncommitted changes and all', removed && !worktrees.includes(realWorktree), worktrees);
-        const branchKept = git(repo, 'branch', '--list', 'flaky-tests') !== '';
-        rec.check('its branch stays, as the branch switch was off', forcing.branches === 'true' || branchKept, JSON.stringify({ branches: forcing.branches, branchKept }));
+        // The branch has no commits of its own, so it counts as merged: the branch switch decides.
+        const branchLeft = await d.settle(async () => (git(repo, 'branch', '--list', 'flaky-tests') !== '') === (forcing.branches !== 'true'), { ceilingMs: 10_000, intervalMs: 200 });
+        rec.check(
+            'its branch goes with it when the branch switch is on (the sandbox’s default), and stays when it is off',
+            (forcing.branches === 'true' || forcing.branches === 'false') && branchLeft,
+            JSON.stringify({ branches: forcing.branches, branch: git(repo, 'branch', '--list', 'flaky-tests') })
+        );
         rec.check('the snackbar says the worktree went', await snackbar('Deleted “flaky tests” and removed its worktree'), await text('phone-snackbar-text'));
         await sleep(200);
         await rec.shot(page, 'phone-delete-worktree-snackbar');

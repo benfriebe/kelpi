@@ -52,6 +52,7 @@ import { TOAST_FLOOR_ATTR } from '../../chrome/toast-floor';
 import { tokens } from '../../chrome/tokens';
 import { LONG_PRESS_MS } from '../../terminal/touch-scroll';
 import { PhoneGlyph } from '../glyphs';
+import { swallowGhostClick } from '../kit/parts';
 import { phoneStyle } from '../style';
 import {
     SIDE_SWIPE_BUMP_CSS,
@@ -207,8 +208,15 @@ function PanesButton(props: { readonly panes: PhonePanesButtonProps; readonly bu
 interface PillHold {
     readonly onTouchStart: (event: ReactTouchEvent<HTMLButtonElement>) => void;
     readonly onTouchMove: (event: ReactTouchEvent<HTMLButtonElement>) => void;
-    readonly onTouchEnd: () => void;
+    readonly onTouchEnd: (event: ReactTouchEvent<HTMLButtonElement> | null) => void;
     readonly onContextMenu: (event: ReactMouseEvent<HTMLButtonElement>) => void;
+    /**
+     * The right-button mousedown Chromium sends for a held finger before its contextmenu
+     * (`SendContextMenuEventForGesture`, on the press or on the lift) would move the focus to the
+     * pill, out of the card the hold has just opened (the audit's `phone-shell` caught it). A
+     * mousedown made from a touch, or one during or right after a hold, moves no focus.
+     */
+    readonly onMouseDown: (event: ReactMouseEvent<HTMLButtonElement>) => void;
     /** A new pointer or a key: whatever came before is over. */
     readonly reset: () => void;
     /** True once, right after a long press fired: the click that ends that press is not a tap. */
@@ -255,9 +263,11 @@ function usePillHold(onHold: (() => void) | undefined, abandonSwipe: () => void,
             if (pending === null || touch === undefined) return;
             if (Math.abs(touch.clientX - pending.x) > SIDE_SWIPE_START_PX || Math.abs(touch.clientY - pending.y) > SIDE_SWIPE_START_PX) cancel();
         },
-        onTouchEnd: () => {
+        onTouchEnd: (event) => {
             cancel();
             touching.current = false;
+            // The card opened over where the finger was: a stray lift click there is not a tap.
+            if (fired.current && event !== null) swallowGhostClick(event.currentTarget);
         },
         onContextMenu: (event) => {
             if (latest.current.onHold === undefined) return;
@@ -269,6 +279,12 @@ function usePillHold(onHold: (() => void) | undefined, abandonSwipe: () => void,
             // Under a finger the release may still click; a mouse's right-click never does.
             if (touching.current || pending) fired.current = true;
             fire();
+        },
+        onMouseDown: (event) => {
+            if (latest.current.onHold === undefined) return;
+            // Chromium marks the mouse events it makes from a touch (`InputDeviceCapabilities`).
+            const fromTouch = (event.nativeEvent as MouseEvent & { readonly sourceCapabilities?: { readonly firesTouchEvents?: boolean } | null }).sourceCapabilities?.firesTouchEvents === true;
+            if (touching.current || fired.current || fromTouch) event.preventDefault();
         },
         reset: () => {
             fired.current = false;
@@ -389,17 +405,18 @@ export function PhoneSessionToolbar(props: PhoneSessionToolbarProps): ReactEleme
                     swipe.handlers.onTouchMove(event);
                 }}
                 onTouchEnd={(event) => {
-                    hold.onTouchEnd();
+                    hold.onTouchEnd(event);
                     swipe.handlers.onTouchEnd(event);
                 }}
                 onTouchCancel={() => {
-                    hold.onTouchEnd();
+                    hold.onTouchEnd(null);
                     swipe.handlers.onTouchCancel();
                 }}
                 onPointerDown={(event) => {
                     // A mouse's press starts afresh; a finger's resets in its touchstart.
                     if (event.pointerType !== 'touch') hold.reset();
                 }}
+                onMouseDown={hold.onMouseDown}
                 onKeyDown={hold.reset}
                 onContextMenu={hold.onContextMenu}
                 onClick={() => {

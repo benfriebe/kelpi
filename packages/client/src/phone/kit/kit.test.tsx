@@ -5,6 +5,7 @@
  */
 
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { useState, type ReactElement } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type { PhonePromptEntry } from '../prompt-capture';
@@ -100,6 +101,52 @@ describe('Row and IconButton', () => {
             fireEvent.click(row);
             expect(onLongPress).toHaveBeenCalledTimes(1);
             expect(onClick).toHaveBeenCalledTimes(1);
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it('keeps the lift of a long press off what the press opened under the finger, and only that click', () => {
+        // What Chromium does when a hold raises no contextmenu, and iOS with the callout off: the
+        // lift's click lands on whatever the hold opened there (a sheet's scrim, which closes it).
+        vi.useFakeTimers();
+        try {
+            const onScrim = vi.fn();
+            const onClick = vi.fn();
+            function Opened(): ReactElement {
+                const [open, setOpen] = useState(false);
+                return (
+                    <>
+                        <Row testID="row" title="api" onClick={onClick} onLongPress={() => setOpen(true)} />
+                        {open ? <div data-testid="scrim" onClick={onScrim} /> : null}
+                    </>
+                );
+            }
+            render(<Opened />);
+            const row = screen.getByTestId('row');
+            fireEvent.pointerDown(row, { button: 0, clientX: 10, clientY: 10 });
+            act(() => {
+                vi.advanceTimersByTime(600);
+            });
+            fireEvent.pointerUp(row);
+            fireEvent.click(screen.getByTestId('scrim'));
+            expect(onScrim).not.toHaveBeenCalled();
+            // Once: the next click on what it opened is the person's.
+            fireEvent.click(screen.getByTestId('scrim'));
+            expect(onScrim).toHaveBeenCalledTimes(1);
+            expect(onClick).not.toHaveBeenCalled();
+
+            // A click that comes long after the lift is the person's too.
+            fireEvent.pointerDown(row, { button: 0, clientX: 10, clientY: 10 });
+            act(() => {
+                vi.advanceTimersByTime(600);
+            });
+            fireEvent.pointerUp(row);
+            act(() => {
+                vi.advanceTimersByTime(1_000);
+            });
+            fireEvent.click(screen.getByTestId('scrim'));
+            expect(onScrim).toHaveBeenCalledTimes(2);
         } finally {
             vi.useRealTimers();
         }

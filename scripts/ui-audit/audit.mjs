@@ -35620,7 +35620,8 @@ function buildFlows(ctx) {
                                         depth: (history.state && typeof history.state === 'object' ? history.state['kelpi.phone.nav'] : null) ?? 0,
                                         sheet: document.querySelector('[data-testid="phone-shell"]')?.getAttribute('data-phone-sheet') ?? '',
                                         switcher: document.querySelector('[data-testid="phone-switcher"]') !== null,
-                                        modal: card.contains(document.activeElement)
+                                        modal: card.contains(document.activeElement),
+                                        active: document.activeElement?.getAttribute('data-testid') ?? document.activeElement?.tagName ?? '(none)'
                                     });
                                 })()`
                             )
@@ -35631,7 +35632,7 @@ function buildFlows(ctx) {
                     recorder.check(
                         "a long press on the pill opens the workspace's card as one more history entry, takes focus, and does not also open the switcher",
                         workspaceCard.sheet === 'workspace-card' && workspaceCard.depth === opened.depth + 1 && workspaceCard.modal === true && workspaceCard.switcher === false,
-                        `sheet=${String(workspaceCard.sheet)} depth ${String(opened.depth)} -> ${String(workspaceCard.depth)} modal=${String(workspaceCard.modal)} switcher=${String(workspaceCard.switcher)}`
+                        `sheet=${String(workspaceCard.sheet)} depth ${String(opened.depth)} -> ${String(workspaceCard.depth)} modal=${String(workspaceCard.modal)} (focus on ${String(workspaceCard.active)}) switcher=${String(workspaceCard.switcher)}`
                     );
                     recorder.check(
                         "the card names the workspace and offers New agent here, Rename, Mute and Delete workspace in red, no Open, every row at least 44 px",

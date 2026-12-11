@@ -164,7 +164,7 @@ where it is.
 | `Sheet` | A bottom sheet with a grabber, `fit`, `medium` and `large` detents, drag down to dismiss (or a flick), drag up to grow, and a Close control. Modal presence, focus trap and Escape as every phone sheet |
 | `PickerSheet` | A chip's choices as a `Sheet` stacked over the one that holds the chip, with its own history entry (`usePickerState`); a ✓ on the current value, a second line and a mark per row, section headers, and a filter on a long list. [Pickers](#pickers) says why the phone draws its own |
 | `Card` | A rounded surface (radius 18 to 20); `needsYou` outlines it in amber; `group` holds rows |
-| `Row` | A 58 pt list row, tappable end to end, with an optional long press (and right-click) |
+| `Row` | A 58 pt list row, tappable end to end, with an optional long press (and right-click). The click a browser may still send as a held finger lifts (Chromium when the hold raised no contextmenu, iOS with the callout off) is swallowed if it lands outside the row, so it never closes the sheet the hold just opened under the finger (`swallowGhostClick`) |
 | `SectionLabel` | 13/700 uppercase, with a count; `needsYou` in amber |
 | `StatusGlyph`, `StatusDot`, `statusWords`, `paneStatusKind` | One kind per thing a pane can be doing (permission, question, error, finished, working, idle), each with a glyph, a colour and a word (`kit/status.tsx`). The kind of a wait is read off the screen: a numbered menu is a permission, a `[y/N]` a question, an agent whose screen asks nothing has finished its turn |
 | `Avatar` | A workspace's colour and icon or letter, rounded or round |

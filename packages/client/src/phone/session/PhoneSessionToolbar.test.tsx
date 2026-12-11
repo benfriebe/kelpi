@@ -353,6 +353,20 @@ describe('the pill’s long press: the workspace’s actions (Delete workspace, 
         expect(h.onSwitcher).toHaveBeenCalledTimes(1);
     });
 
+    it('keeps the focus where the card put it: a mousedown under a held finger moves nothing, a mouse’s still does', () => {
+        vi.useFakeTimers();
+        withHold();
+        fireEvent.touchStart(pill(), { touches: [{ clientX: 150, clientY: 800 }] });
+        hold(500);
+        // Chromium's held finger: a right-button mousedown, then the contextmenu, on the press or the lift.
+        expect(fireEvent.mouseDown(pill(), { button: 2 })).toBe(false);
+        fireEvent.touchEnd(pill(), { changedTouches: [{ clientX: 150, clientY: 800 }] });
+        expect(fireEvent.mouseDown(pill(), { button: 2 })).toBe(false);
+        // A mouse's own press starts afresh, and focuses as a click does.
+        fireEvent.pointerDown(pill(), { pointerType: 'mouse', button: 0 });
+        expect(fireEvent.mouseDown(pill(), { button: 0 })).toBe(true);
+    });
+
     it('does nothing of the kind without the verb: no hold, and the browser keeps its menu', () => {
         vi.useFakeTimers();
         const h = withHold({ actions: false });

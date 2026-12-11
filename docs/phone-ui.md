@@ -11,10 +11,12 @@ UI rebuild's `DESIGN.md` (kelpi-docs, `mobile-ui-rebuild/`); this page says what
 | Screen | What it shows | Code |
 | --- | --- | --- |
 | Inbox (root) | The first screen ([below](#the-inbox)). Host chips when there is more than one host. Needs you: a card per permission, question or error on every host, longest wait first, answered on the card where it can be. Finished: an agent's last message and "Reply to Claude"; swipe left marks it seen, with Undo. Working: a row per running agent or command, with its task and how long. "All clear" (and, with nothing going on, the recently active workspaces) when nothing needs the person; "Can't reach …" with Retry all when no host in view answers | `inbox/` |
-| Workspaces (root) | Every host stacked ([below](#workspaces)): its dot and workspace count, or "offline since 14:02" with Retry and its rows dimmed as they were. Its sidebar entries in the daemon's order: groups as blocks that fold on the phone, with what their workspaces are doing summed; a row per workspace (avatar, name, branch · size · agent, a status word or, idle, how long ago). A long press opens its actions. Its header button opens Settings | `workspaces/` |
+| Workspaces (root) | Every host stacked ([below](#workspaces)): its dot and workspace count, or "offline since 14:02" with Retry and its rows dimmed as they were. Its sidebar entries in the daemon's order: groups as blocks that fold on the phone, with what their workspaces are doing summed; a row per workspace (avatar, name, branch · size · agent, a status word or, idle, how long ago). A long press opens its actions, Delete workspace in red at their foot. Its header button opens Settings | `workspaces/` |
 | Bottom bar | On the roots only: Inbox (badged with its Needs you count, in the needs-you amber) and Workspaces as one capsule, then Search, then New (the accent, trailing) | `PhoneBottomBar.tsx` |
-| Session (pushed) | One pane: the 48 pt header (the pane's glyph and name in words, its status in words and colour, for an agent pane with a transcript the Chat and Terminal toggle, ⋯ for the pane's actions, which start with Find…, Copy last output and Select text; a sideways swipe on it steps to the previous or next pane of the workspace, [below](#the-switcher)), the content (the live terminal, with the wide-pane banner when it is sized for another window; or the agent's Chat, [below](#chat); or the Text view while Find… or Select text has it open, [below](#reading-the-pane-find-copy-select)), the dock (the composer, and the prompt tray over it while a prompt waits; in raw mode the key bar with Done instead, [below](#one-way-to-type)), and the 52 pt toolbar (Back, the switcher pill showing the group on a small line above the workspace, which a sideways swipe flips to the previous or next workspace, the Panes button with the workspace's pane count and a needs-you dot, Next) | `PhoneShell.tsx`, `session/` |
+| Session (pushed) | One pane: the 48 pt header (the pane's glyph and name in words, its status in words and colour, for an agent pane with a transcript the Chat and Terminal toggle, ⋯ for the pane's actions, which start with Find…, Copy last output and Select text; a sideways swipe on it steps to the previous or next pane of the workspace, [below](#the-switcher)), the content (the live terminal, with the wide-pane banner when it is sized for another window; or the agent's Chat, [below](#chat); or the Text view while Find… or Select text has it open, [below](#reading-the-pane-find-copy-select)), the dock (the composer, and the prompt tray over it while a prompt waits; in raw mode the key bar with Done instead, [below](#one-way-to-type)), and the 52 pt toolbar (Back, the switcher pill showing the group on a small line above the workspace, which a sideways swipe flips to the previous or next workspace and a long press opens the workspace's actions on, the Panes button with the workspace's pane count and a needs-you dot, Next) | `PhoneShell.tsx`, `session/` |
 | Panes (popover) | From the toolbar's Panes button ([below](#the-switcher)): a card above the toolbar, its caret on the button, over a scrim. "mobile-ui · 5 panes", Layout (the layout grid) and + (+ Agent, + Terminal, + Tab, Services); with more than one tab a pill per tab, this one first, which filters the grid; a two-column grid of the panes as tiles (type glyph, name, a status word in its kind's colour), the one on screen filled. A tile's tap shows the pane, its long press (or a pill's) opens its tab's actions | `session/PhonePanesPopover.tsx`, `session/workspace-panes.ts` |
+| Workspace actions (card) | From a long press (or a right-click) on the toolbar's pill ([below](#the-switcher)): a card above the toolbar, its caret on the pill, over a scrim. The workspace's avatar, name and its row's line (with the host when there is more than one), then the list's actions less Open: New agent here, Rename, Mute or Unmute, Delete workspace in red | `session/PhoneWorkspaceCard.tsx`, `workspaces/workspace-actions.ts` |
+| Delete workspace (sheet) | From the list's long press, the pill's card or ⋯ ([below](#deleting-a-workspace)): `Delete “flaky tests”?` with the avatar, "Its 4 panes close. This can’t be undone.", the agents that stop in an amber box, the nested workspaces and services switches, the worktree section, then Delete workspace in solid red and Cancel | `workspaces/PhoneWorkspaceDeleteSheet.tsx`, `workspaces/delete-workspace.ts` |
 | Layout grid | The session's workspace as its `PaneGrid`, from Layout in the Panes popover, with Done to go back to one pane (DESIGN.md D2) | `PhoneShell.tsx`, `session/PhoneSessionHeader.tsx` |
 | Image viewer (pushed) | A chat's pictures full screen on black, with Share, Copy and Image pane ([Chat](#chat)) | `chat/Lightbox.tsx` |
 | File viewer (pushed) | A file the chat names (a file step's row, a new file's card, a diff's header, a Files changed chip, Image pane), drawn by the desktop's own bodies over a viewer pane the Mac never sees, with Open on the Mac ([below](#the-file-viewer)) | `viewer/PhoneFileViewer.tsx` |
@@ -23,7 +25,7 @@ UI rebuild's `DESIGN.md` (kelpi-docs, `mobile-ui-rebuild/`); this page says what
 | A host (sheet) | From a host's row in Settings: its status, address (Copy, without the token), kind, push state and Kelpi version; Remove (a second tap) for a host this phone added | `settings/PhoneHostDetailSheet.tsx` |
 | About (sheet) | Kelpi on this phone (the origin's version) and each host's | `settings/PhoneAboutSheet.tsx` |
 | Switcher (sheet) | From the session's pill ([below](#the-switcher)). The path (host › group › workspace, branch); Recent (the last five workspaces this phone opened, across hosts); All workspaces, grouped exactly as the Workspaces root groups them (one shared component); a field that opens Search. The workspace's own panes are the Panes popover's | `switcher/PhoneSwitcherSheet.tsx`, `workspaces/PhoneWorkspaceList.tsx` |
-| Pane actions (sheet) | ⋯ in the header: Rename, New terminal, New tab, Services (origin), Take size control (when another client owns the size), Settings, Close pane; over Chat, Chat text size with A− and A+ | `PhoneShell.tsx`, `PhoneMenuSheet.tsx` |
+| Pane actions (sheet) | ⋯ in the header: Rename, New terminal, New tab, Services (origin), Take size control (when another client owns the size), Settings, Close pane, Delete workspace (where the host has the verb; dimmed with its reason on a host's last workspace); over Chat, Chat text size with A− and A+ | `PhoneShell.tsx`, `PhoneMenuSheet.tsx` |
 | Attach to… (sheet) | Photos and files shared from another app (Android), and the agent panes to attach them to ([Photos and files](#photos-and-files)) | `attach/PhoneShareSheet.tsx` |
 | Tab actions (sheet) | Rename tab, Duplicate tab, Move to workspace, Close tab (asks first when the tab holds agents, the desktop's close-tab gate). Every tab verb goes over the connection of the host on screen | `PhoneShell.tsx`, `PhoneMenuSheet.tsx`, `PhonePromptSheet.tsx` |
 | Search (full screen) | The field at the bottom, above the keyboard, the results stacked above it. Empty: Waiting, Recent, Hosts. A query: workspaces, panes, tabs and the phone's actions on every host that answers, the top result with a Go chip (below, Search) | `search/` |
@@ -84,7 +86,9 @@ one sheet, always on top, with at most one picker over that sheet.
 - **Sheets.** One at a time. A sheet opened from a sheet takes its place (the pane's actions to
   Rename, the Panes popover to a tab's actions), and a sheet that opens a screen gives its place
   to that screen. The Panes popover is one of them (`panes`), drawn in the toolbar rather than as
-  a sheet, so it owns one history entry and Back closes it.
+  a sheet, so it owns one history entry and Back closes it; so is the pill's workspace card
+  (`workspace-card`), whose Rename and Delete take its place. Deleting the workspace on screen
+  empties the stack: the phone lands on the Workspaces root with nothing left to go back to.
 - **Pickers.** A chip's choices (New's host, group, repo, where, agent and profile;
   [the kit's picker](#pickers)) are a sheet stacked over the sheet that holds the chip, and an
   entry of their own (`picker`, named after the chip), so Back closes the picker and leaves the
@@ -160,7 +164,7 @@ where it is.
 | `Sheet` | A bottom sheet with a grabber, `fit`, `medium` and `large` detents, drag down to dismiss (or a flick), drag up to grow, and a Close control. Modal presence, focus trap and Escape as every phone sheet |
 | `PickerSheet` | A chip's choices as a `Sheet` stacked over the one that holds the chip, with its own history entry (`usePickerState`); a ✓ on the current value, a second line and a mark per row, section headers, and a filter on a long list. [Pickers](#pickers) says why the phone draws its own |
 | `Card` | A rounded surface (radius 18 to 20); `needsYou` outlines it in amber; `group` holds rows |
-| `Row` | A 58 pt list row, tappable end to end, with an optional long press (and right-click) |
+| `Row` | A 58 pt list row, tappable end to end, with an optional long press (and right-click). The click a browser may still send as a held finger lifts (Chromium when the hold raised no contextmenu, iOS with the callout off) is swallowed if it lands outside the row, so it never closes the sheet the hold just opened under the finger (`swallowGhostClick`) |
 | `SectionLabel` | 13/700 uppercase, with a count; `needsYou` in amber |
 | `StatusGlyph`, `StatusDot`, `statusWords`, `paneStatusKind` | One kind per thing a pane can be doing (permission, question, error, finished, working, idle), each with a glyph, a colour and a word (`kit/status.tsx`). The kind of a wait is read off the screen: a numbered menu is a permission, a `[y/N]` a question, an agent whose screen asks nothing has finished its turn |
 | `Avatar` | A workspace's colour and icon or letter, rounded or round |
@@ -326,10 +330,56 @@ what was already waiting when the Inbox opened is not news.
   on the right a dot and a word ("needs you", "your turn", "working", "error"), or, idle, how long
   ago anything in it moved ("1h", "yesterday"). A muted workspace wears a bell-off mark.
 - **A long press** (or a right-click) opens the workspace's actions: Open, New agent here, Rename,
-  and Mute or Unmute, each over that workspace's own host, and each only when the host's runtime
-  has the verb. New agent here (offered while the host answers) opens New on Agent set to start in
-  that workspace (`openCreate`, as the Panes popover's + Agent does), in the actions sheet's
-  place, so Back from New goes to the list.
+  Mute or Unmute, and Delete workspace in red at the foot, each over that workspace's own host, and
+  each only when the host's runtime has the verb. New agent here (offered while the host answers)
+  opens New on Agent set to start in that workspace (`openCreate`, as the Panes popover's + Agent
+  does), in the actions sheet's place, so Back from New goes to the list. Delete workspace opens
+  the confirmation in the sheet's place ([below](#deleting-a-workspace)); on a host's last
+  workspace it is dimmed and says why ("The last workspace on studio can’t be deleted"), as it is
+  while the host does not answer. The rows are one builder (`workspaces/workspace-actions.ts`),
+  which the pill's card draws too.
+
+### Deleting a workspace
+
+From three places, all to one confirmation (`workspaces/PhoneWorkspaceDeleteSheet.tsx`, the
+`workspace-delete` sheet, drawn by the shell): the list's long press, the pill's card and ⋯. It
+always asks (a phone has no "Don't ask again"), and it is the desktop's dialog in the phone's kit,
+its rules and words shared rather than copied:
+
+- **The title** `Delete “flaky tests”?` beside the avatar, and "Its 4 panes close. This can’t be
+  undone." (`deleteMessage`). The count takes in the nested workspaces' panes once the nested
+  switch is on, since they close too.
+- **The agents that stop**, in an amber box: the desktop's `workspaceAgentDeleteWarning` words
+  ("This workspace has 2 running agents and 1 agent waiting for input. Deleting it will close all
+  3."), a pill per
+  agent pane (its name and its status word in its kind's colour) and "+ 3 terminals" for the rest. Parked panes count. The desktop shows this only
+  when its confirm setting is on; the phone always asks, so always shows it.
+- **Nested workspaces**, when there are any: "Also delete 2 nested workspaces", off, "Off: they
+  move up to take its place". On, the panes, agents and worktrees counted are theirs too, and the
+  command carries `cascadeChildren`. Dimmed when that would take every workspace on the host.
+- **Services**, only where the host's running services can be read (today, the origin's): "Also
+  stop 2 services (182 MB)", off by default.
+- **The worktree**, the desktop's `useWorktreeCleanup` over the host's own
+  `worktreeCleanupPreview`, honouring the host's "Worktrees when deleting a workspace" setting:
+  `ask` lists each worktree with a switch ("Also remove its worktree", on for a clean one), its
+  name, where it is and the desktop's status line (`worktreeRowStatus`: uncommitted changes in
+  amber, in red once a forceable one is switched on; why a blocked one is kept), with "Also delete
+  its branch if pushed or merged" beneath; "Could not check worktrees (…); they will be kept." when
+  the preview fails; under `remove`, the desktop's note that clean worktrees Kelpi created go too;
+  nothing under `keep`. A host without the preview verb keeps every worktree under `ask`.
+- **The buttons**: Delete workspace in solid red (`#E5484D`), "Delete and remove worktree" when a
+  worktree goes with it, then Cancel.
+
+The command is the desktop's, field for field (`workspaceDeleteInput` in
+`features/workspaces-actions.ts`: `force`, `cascadeChildren`, `stopServices`, `worktreePaths`,
+`forceWorktreePaths`, `pruneWorktrees`, `deleteBranches`), over the workspace's own host. Deleting
+the workspace on screen leaves for the Workspaces root at once, with no history left behind; from
+the list, the sheet closes and the row goes. When the daemon answers, a snackbar says what went
+("Deleted “flaky tests” and removed its worktree"; no Undo: nothing can bring it back), a worktree
+git kept raises the desktop's sticky "Kept on disk" toast, and a refusal is the phone's usual "Could
+not delete the workspace" toast. When the workspace on screen is deleted from elsewhere (the Mac,
+another phone, the CLI), the phone leaves the session for the root beneath it and says "“flaky
+tests” was deleted", rather than showing whichever workspace the client falls back to.
 
 ## Quick replies
 
@@ -1188,6 +1238,16 @@ chip row, which was often scrolled off the top of the sheet.
   path ("paddock › web: map page. Switch workspace; …"). The pill sits inside the toolbar's 12 px
   sides, above `PHONE_BOTTOM_GUTTER`, and takes what the row leaves (127 pt at 360 wide beside
   "Next 3", where each line truncates). The pane dots are gone: panes are the Panes button's.
+- **A long press on the pill** (half a second held within the swipe's 12 px slop, or a
+  right-click) opens the workspace's actions as a card right above the toolbar, its caret on the
+  pill, over a scrim, like the Panes popover (`session/PhoneWorkspaceCard.tsx`): the avatar, the
+  name and "group · host", then New agent here, Rename, Mute or Unmute and Delete workspace in red
+  (the list's rows less Open). It is the `workspace-card` sheet, one history entry: Back, the
+  scrim, Escape and its close each close it. A move past the slop cancels the press, so a swipe
+  stays a swipe; a press that fired abandons the swipe under way and is never also a tap; Android
+  ticks `navigator.vibrate(10)`. The pill sets `-webkit-touch-callout: none` and `user-select:
+  none`, so iOS draws no callout and selects nothing. Its label ends "; long press for its
+  actions". Only offered when the host on screen is known.
 - **A sideways swipe on the pill** (at least 40 px, mostly horizontal, decided on release so a tap
   stays a tap, and never one that starts within 24 px of either edge of the screen, where the
   system's back and forward gestures live) flips to the next (left) or previous (right) workspace
@@ -1962,7 +2022,7 @@ touch `PhoneShell.tsx`:
 
 | For | Where | What it gets |
 | --- | --- | --- |
-| B1, the roots | `inbox/`, `workspaces/` | `fleet` (every host read as one value), `attention` (`usePhoneAttention`: the kinds, Needs you, Finished, pending), `bucket`, `storage` (the shell's host storage seam), and callbacks: `onOpenItem(item, options?)` (`options.autoFocusComposer: true` opens the session with its composer focused, for the Finished card's "Reply to Claude" and a permission card's "No, tell Claude…"; `PhoneOpenPaneOptions`), `onOpenWorkspace(hostKey, workspaceID)`, `onRetryHost(hostKey)`; `onSettings()`, `onNewWorkspace(hostKey)`, and the stack's `sheet`, `onOpenSheet`, `onCloseSheet`, so a root's own sheets (`workspace-actions`, `workspace-rename`) are history entries too. Both draw inside `PhoneRootScreen` (the title, the safe area, the bar's clearance) |
+| B1, the roots | `inbox/`, `workspaces/` | `fleet` (every host read as one value), `attention` (`usePhoneAttention`: the kinds, Needs you, Finished, pending), `bucket`, `storage` (the shell's host storage seam), and callbacks: `onOpenItem(item, options?)` (`options.autoFocusComposer: true` opens the session with its composer focused, for the Finished card's "Reply to Claude" and a permission card's "No, tell Claude…"; `PhoneOpenPaneOptions`), `onOpenWorkspace(hostKey, workspaceID)`, `onRetryHost(hostKey)`; `onSettings()`, `onNewWorkspace(hostKey)`, `onDeleteWorkspace(hostKey, workspaceID)` (the shell's confirmation), and the stack's `sheet`, `onOpenSheet`, `onCloseSheet`, so a root's own sheets (`workspace-actions`, `workspace-rename`) are history entries too. Both draw inside `PhoneRootScreen` (the title, the safe area, the bar's clearance) |
 | Anyone naming a pane | `naming.ts` | `phonePaneName(pane, home)` (`{ name, task }`), `phonePaneLine` ("Claude · Fix the flaky tests"), `phonePaneContext({ workspaceName, branch, hostName, hostCount })`, `agentTaskTitle` |
 | Anyone reading an agent's words | `agent-signals.ts` | `signalFor(key, agentStartedAt)`: the agent's last hook event in the pane's current turn (a Stop's `lastAssistantMessage`, a notification's type, title and body, an error's message) |
 | The dock | `session/PhoneDock.tsx` | `pane`, `hostKey`, `runtime` (the pane's host), `status` (its kit kind), `waitingKey`, `prompt` (read once per wait by the shell and shared with the header), `keyboardUp`, `softKeyboard` (any software keyboard up: the accessory row rides it), `viewMode`, `workspaceName`, `home`, `autoFocusComposer` with `onAutoFocusComposerDone`, `onComposerFocusChange`, `onKeys` (⌨ and the tray's Keys: raw mode), `raw` (the dock steps aside) |
@@ -1973,6 +2033,7 @@ touch `PhoneShell.tsx`:
 | Settings | `settings/PhoneSettings.tsx` | `fleet`, `attention`, `backLabel`, `onBack`, the host verbs (`onRetryHost`, `onRemoveHost`, `onScanHost`, `onPasteHost`), `hostURLs`, `push` (the device state, each host's registration, `onEnable`, `onDisable`, `onTest`), `sheet` with `onOpenSheet` and `onCloseSheet` for its own two sheets, `onAllSettings`, `onAppearance` |
 | The terminal's settings | `settings/PhoneTerminalSection.tsx` | `macFontSize`, `originName`; reads and writes `terminal/phone-font-size.ts` and `terminal/phone-key-bar-mode.ts` |
 | A workspace's panes | `session/workspace-panes.ts`, `session/side-swipe.tsx` | `workspacePanesInOrder(workspace, tabs)` (tab by tab, layout order: the Panes popover's grid and the header swipe's order), `workspacePaneKind(attention, hostKey, pane, muted)` and `workspacePaneWord(kind, pane, now)` (a tile's state, read from no screen), `needsYouElsewhere(attention, hostKey, workspaceID, shownPaneID)` (the Panes button's dot and a tab pill's); `useSideSwipe({ neighbours, onStep, noun, where })` and `SideSwipeOverlayCard`, the pill's and the header's one gesture |
+| A workspace's actions | `workspaces/workspace-actions.ts`, `workspaces/delete-workspace.ts`, `workspaces/PhoneWorkspaceDeleteSheet.tsx` | `workspaceActionItems({ reading, workspace, onOpen?, onNewAgent?, onRename?, onDelete? })` (the list's sheet and the pill's card: each verb only where the host's runtime has it); `workspaceDeleteAvailability(reading)` (null without the verb, else the reason it is dimmed); `PhoneWorkspaceDeleteSheet` takes `host`, `workspaceID`, `attention`, `bucket`, `onClose` and `onConfirm(request)`, where `request.input` is `workspaceDeleteInput`'s (`features/workspaces-actions.ts`), the desktop's own command |
 | The grouped list | `workspaces/PhoneWorkspaceList.tsx` | `fleet`, `attention`, `bucket`, `now`, `folds` (`useGroupFolds`), `onOpenWorkspace`, optional `onRetryHost`, `onNewWorkspace`, `onActions`, `hostHeaders` (`always` or `several`), `current`, `surface` (the test-id prefix). The Workspaces root and the switcher both draw it |
 | How a pane is typed into | `session/typing-mode.ts`, `terminal/phone-typing.ts` | `usePhoneTypingMode(key)` (`compose` or `raw`, per host and pane), `PHONE_TYPING_ATTR` on the content box, `phoneComposeOnly(element)` and `phoneRawTyping(element)` for the terminal |
 | Everyone | `kit/`, `nav.ts`, `view.ts` | The kit above; the stack's moves (`navWithSheet`, `navWithPicker`, `navWithSession`, …) and `PhoneView`'s verbs (`openSheet`, `closeSheet`, `openPicker`, `closePicker`, `openSession`, `openSettings`, `showLayout`, `back`, `selectRoot`) |
@@ -1995,7 +2056,12 @@ touch `PhoneShell.tsx`:
   `inbox/PhoneInbox.test.tsx` runs the real attention pipeline over `testing-hosts.ts` hosts with a
   fake connection (the agents' events) and fake `pane-capture` and `pane-send-key` (each card kind,
   the answer path, swipe and Undo), and `workspaces/PhoneWorkspaces.test.tsx` covers hosts, an
-  offline host, folds and the long press. The session's parts (`session/`) test against a real
+  offline host, folds and the long press (Delete in red, hidden without the verb, dimmed on a
+  host's last workspace). Deleting a workspace has `workspaces/delete-workspace.test.ts` (when it is
+  offered, the words, the nested cascade and the command's fields against a fake runtime's
+  settings) and `workspaces/PhoneWorkspaceDeleteSheet.test.tsx` (plain, agents, nested on and
+  off, services, every worktree case under `ask`, `remove` and `keep`, a failed preview, no preview
+  verb, the workspace gone under it). The session's parts (`session/`) test against a real
   runtime over a fake socket (`session/testing.ts`): the dock, the tray, the composer, the Text
   view, the pane's Copy last output (`copy-output.test.ts`) and the banner's rules each have their
   own file, and the shell file drives them together (the tray's grant confirm, Sent and "The prompt
@@ -2004,11 +2070,15 @@ touch `PhoneShell.tsx`:
   The Panes design has three of its own: `PhonePanesPopover.test.tsx` (a workspace built by the
   daemon's reducer with three tabs and a hand-made attention model: the pills, the filter, the
   tiles' words, a tap with and without its tab, the long presses, + and Services, Escape, the
-  scrim, the caret), `PhoneSessionToolbar.test.tsx` (the pill's swipe and the Panes button: its
-  place, size, count, dot and label) and `PhoneSessionHeader.test.tsx` (the header's swipe: the
+  scrim, the caret), `PhoneSessionToolbar.test.tsx` (the pill's swipe, its long press kept apart
+  from a tap and a swipe, and the Panes button: its place, size, count, dot and label) and `PhoneSessionHeader.test.tsx` (the header's swipe: the
   overlay, the announcement, the ends, the edges, a swipe's click kept off ⋯ and the toggle); the
   shell file drives them together (the popover's history entry, a tile in another tab selecting
-  it, the dot for another pane's permission, the swipe across tabs). Settings' are in
+  it, the dot for another pane's permission, the swipe across tabs). The shell file also drives
+  deleting a workspace: the pill's card as one history entry (Back, the scrim, Escape, its close,
+  the toolbar's Back), Rename from it, Delete from the card, ⋯ and the list, landing on Workspaces
+  with no history left, the snackbar, the kept toast, a refused delete, and the workspace on screen
+  deleted elsewhere on the origin and on a paired host. Settings' are in
   `settings/` (the screen with fake hosts and a fake push device, the host states, the
   finished-turn choice); the badge's in `badge.test.ts` (a fake navigator, document and record);
   the worker's decisions in `pwa/sw-state.test.ts`, with `pwa/push-state.test.ts` holding the
@@ -2075,7 +2145,11 @@ touch `PhoneShell.tsx`:
   Agent kinds against real git (a worktree off a freshly fetched main, an agent started in it with
   its prompt, a fake agent standing in for a real one) and Search's field; its pickers are tapped
   open and picked from by touch, and the system's Back is checked to close the Location picker and
-  leave New.
+  leave New. The audit's `phone-shell` step only opens and cancels Delete (the list's long press,
+  the pill's card, ⋯), since its roster must come out unchanged; the `phone-delete-workspace`
+  scenario does the real deletes against its own sandbox daemon: from the list, from the pill's card
+  and from ⋯, and one with a worktree holding uncommitted changes (made under the sandbox's temp
+  directory) removed with its switch on, checked on disk and through the CLI.
 - By hand: `node scripts/dev-hmr.mjs --state /tmp/kelpi-hmr` and open the printed URL with
   `&form=phone`. Use a short state path: the daemon's Unix socket lives under it, and macOS caps
   socket paths at 104 bytes.

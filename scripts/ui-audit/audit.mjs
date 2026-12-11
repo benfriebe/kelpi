@@ -35239,7 +35239,7 @@ function buildFlows(ctx) {
         {
             id: 'phone-shell',
             expect:
-                'Under a 390x844 phone viewport the desktop chrome (title bar, sidebar, pane grid, status footer) is gone and the phone session is on screen: a header naming the focused pane in words (never a path) with every control at least 44 px, a toolbar at the bottom whose pill names the active workspace and the focused pane, and exactly ONE pane body - the focused pane\'s - filling the content box. Each level is one history entry. The pill opens the switcher sheet: it takes focus, lists no pane of the workspace any more (no This workspace section), and lists the second, unreachable host with how to reach it, every row at least 44 px; it closes on Escape. The toolbar\'s Panes button (52x44, between the pill and Next) carries the workspace\'s pane count and opens the Panes popover above the toolbar as one history entry: it takes focus, names the workspace and its pane count, shows the tab on screen\'s panes as tiles at least 44 px tall with the shown one marked, sits above the toolbar with its caret on the button, and closes on Escape. Its Layout draws the workspace\'s own pane grid with every pane body, and Done returns to one pane, the same one, with nothing remembered. The header has no Terminal/Text toggle (device round 3): the pane\'s actions (⋯) start with Find…, Copy last output and Select text. Find… opens the Text view over the still-live terminal with Find\'s field focused, as one history entry, and Find\'s Done returns to the terminal; Select text opens it without Find, says how to select, pins Done inside the phone\'s width, and the system Back returns to the terminal; Copy last output copies the marker lines without leaving the terminal and says so in a toast. Tapping a sibling\'s tile in the Panes popover (from the Text view) focuses it (the sibling\'s body replaces the shown one, in the terminal, the pill follows) and the daemon zooms nothing. With the emulation cleared the desktop tree is back and the roster, the focused pane and the active workspace are exactly what they were.',
+                'Under a 390x844 phone viewport the desktop chrome (title bar, sidebar, pane grid, status footer) is gone and the phone session is on screen: a header naming the focused pane in words (never a path) with every control at least 44 px, a toolbar at the bottom whose pill names the active workspace and the focused pane, and exactly ONE pane body - the focused pane\'s - filling the content box. Each level is one history entry. The pill opens the switcher sheet: it takes focus, lists no pane of the workspace any more (no This workspace section), and lists the second, unreachable host with how to reach it, every row at least 44 px; it closes on Escape. The toolbar\'s Panes button (52x44, between the pill and Next) carries the workspace\'s pane count and opens the Panes popover above the toolbar as one history entry: it takes focus, names the workspace and its pane count, shows the tab on screen\'s panes as tiles at least 44 px tall with the shown one marked, sits above the toolbar with its caret on the button, and closes on Escape. A long press on the pill (Chromium\'s own, a held touch) opens the workspace\'s card above the toolbar as one history entry, its caret on the pill, with New agent here, Rename, Mute and Delete workspace in red and no Open, and does not also open the switcher; the system\'s Back closes it. Its Layout draws the workspace\'s own pane grid with every pane body, and Done returns to one pane, the same one, with nothing remembered. The header has no Terminal/Text toggle (device round 3): the pane\'s actions (⋯) start with Find…, Copy last output and Select text. Find… opens the Text view over the still-live terminal with Find\'s field focused, as one history entry, and Find\'s Done returns to the terminal; Select text opens it without Find, says how to select, pins Done inside the phone\'s width, and the system Back returns to the terminal; Copy last output copies the marker lines without leaving the terminal and says so in a toast. The pane\'s actions end with Delete workspace in red right after Close pane: dimmed with its reason on the host\'s last workspace, else opening the confirmation (the workspace named, a solid red Delete) in the menu\'s place, which Cancel closes with nothing deleted. Tapping a sibling\'s tile in the Panes popover (from the Text view) focuses it (the sibling\'s body replaces the shown one, in the terminal, the pill follows) and the daemon zooms nothing. With the emulation cleared the desktop tree is back and the roster, the focused pane and the active workspace are exactly what they were.',
             async run(recorder) {
                 // `reattach-after-relaunch` replaces the CDP session, and this step is after it.
                 const view = runtime.page ?? page;
@@ -35569,6 +35569,102 @@ function buildFlows(ctx) {
                         `depth ${String(opened.depth)} -> ${String(panesClosed.depth)} screen=${String(panesClosed.screen)}`
                     );
 
+
+                    // ── the workspace's actions, from a long press on the pill (2026-12-11) ──
+                    /*
+                     * Chromium's own long press (a held touch fires its contextmenu at 500 ms, as
+                     * Android's does) opens the card; the release that follows must not also open
+                     * the switcher. Nothing is chosen from it: the real deletes are the
+                     * `phone-delete-workspace` scenario's, since this step's roster must come out
+                     * byte-identical.
+                     */
+                    const pillBox = JSON.parse(
+                        String(
+                            await view.eval(
+                                `(() => {
+                                    const pill = document.querySelector('[data-testid="phone-switcher-pill"]');
+                                    const box = pill.getBoundingClientRect();
+                                    return JSON.stringify({ centre: Math.round(box.x + box.width / 2), userSelect: getComputedStyle(pill).userSelect, label: pill.getAttribute('aria-label') ?? '' });
+                                })()`
+                            )
+                        )
+                    );
+                    recorder.check(
+                        'the pill selects no text under a held finger and says it has actions',
+                        pillBox.userSelect === 'none' && pillBox.label.endsWith('; long press for its actions'),
+                        JSON.stringify(pillBox)
+                    );
+                    await view.longPress('[data-testid="phone-switcher-pill"]', { ms: 700 });
+                    await view.waitFor(`document.querySelector('[data-testid="phone-workspace-card"]') !== null`, {
+                        timeoutMs: 8000,
+                        label: "the workspace's card on a long press of the pill"
+                    });
+                    await sleep(400);
+                    const workspaceCard = JSON.parse(
+                        String(
+                            await view.eval(
+                                `(() => {
+                                    const card = document.querySelector('[data-testid="phone-workspace-card"]');
+                                    const toolbar = document.querySelector('[data-testid="phone-session-toolbar"]');
+                                    const caret = document.querySelector('[data-testid="phone-workspace-card-caret"]');
+                                    const remove = document.querySelector('[data-testid="phone-workspace-card-delete"]');
+                                    const box = card.getBoundingClientRect();
+                                    const caretBox = caret === null ? null : caret.getBoundingClientRect();
+                                    return JSON.stringify({
+                                        rows: Array.from(card.querySelectorAll('[data-testid="phone-workspace-card-items"] button')).map((el) => ({ id: el.getAttribute('data-testid').slice('phone-workspace-card-'.length), h: Math.round(el.getBoundingClientRect().height), disabled: el.disabled })),
+                                        deleteColor: remove === null ? null : getComputedStyle(remove).color,
+                                        head: (document.querySelector('[data-testid="phone-workspace-card-head"]')?.textContent ?? '').trim(),
+                                        card: { y: Math.round(box.y), bottom: Math.round(box.bottom), x: Math.round(box.x), w: Math.round(box.width) },
+                                        toolbarTop: toolbar === null ? null : Math.round(toolbar.getBoundingClientRect().top),
+                                        caret: caretBox === null ? null : Math.round(caretBox.x + caretBox.width / 2),
+                                        depth: (history.state && typeof history.state === 'object' ? history.state['kelpi.phone.nav'] : null) ?? 0,
+                                        sheet: document.querySelector('[data-testid="phone-shell"]')?.getAttribute('data-phone-sheet') ?? '',
+                                        switcher: document.querySelector('[data-testid="phone-switcher"]') !== null,
+                                        modal: card.contains(document.activeElement),
+                                        active: document.activeElement?.getAttribute('data-testid') ?? document.activeElement?.tagName ?? '(none)'
+                                    });
+                                })()`
+                            )
+                        )
+                    );
+                    recorder.note(`the workspace's card: ${JSON.stringify(workspaceCard)}`);
+                    await recorder.shot(view, 'phone-shell-workspace-card');
+                    recorder.check(
+                        "a long press on the pill opens the workspace's card as one more history entry, takes focus, and does not also open the switcher",
+                        workspaceCard.sheet === 'workspace-card' && workspaceCard.depth === opened.depth + 1 && workspaceCard.modal === true && workspaceCard.switcher === false,
+                        `sheet=${String(workspaceCard.sheet)} depth ${String(opened.depth)} -> ${String(workspaceCard.depth)} modal=${String(workspaceCard.modal)} (focus on ${String(workspaceCard.active)}) switcher=${String(workspaceCard.switcher)}`
+                    );
+                    recorder.check(
+                        "the card names the workspace and offers New agent here, Rename, Mute and Delete workspace in red, no Open, every row at least 44 px",
+                        workspaceCard.head.includes(opened.title) &&
+                            workspaceCard.rows.map((row) => row.id).join(',') === 'new-agent,rename,mute,delete' &&
+                            workspaceCard.rows.every((row) => row.h >= 44) &&
+                            workspaceCard.deleteColor === 'rgb(229, 72, 77)',
+                        `head=${JSON.stringify(workspaceCard.head)} rows=${workspaceCard.rows.map((row) => `${String(row.id)}:${String(row.h)}${row.disabled ? ':disabled' : ''}`).join(' ')} delete=${String(workspaceCard.deleteColor)}`
+                    );
+                    recorder.check(
+                        'the card sits above the toolbar, inside the phone’s width, its caret on the pill',
+                        workspaceCard.toolbarTop !== null &&
+                            workspaceCard.card.bottom <= workspaceCard.toolbarTop &&
+                            workspaceCard.card.x >= 0 &&
+                            workspaceCard.card.x + workspaceCard.card.w <= PHONE_VIEWPORT.width &&
+                            workspaceCard.caret !== null &&
+                            Math.abs(workspaceCard.caret - pillBox.centre) <= 2,
+                        `card=${JSON.stringify(workspaceCard.card)} toolbarTop=${String(workspaceCard.toolbarTop)} caret=${String(workspaceCard.caret)} pill centre=${String(pillBox.centre)}`
+                    );
+                    await view.eval('history.back()');
+                    await view.waitFor(`document.querySelector('[data-testid="phone-workspace-card"]') === null`, {
+                        timeoutMs: 8000,
+                        label: "the workspace's card to close on the system's Back"
+                    });
+                    await sleep(300);
+                    const cardClosed = await readShell();
+                    recorder.check(
+                        "the system's Back closes the workspace's card, and only its entry",
+                        cardClosed.depth === opened.depth && cardClosed.screen === 'session' && cardClosed.switcher === false,
+                        `depth ${String(opened.depth)} -> ${String(cardClosed.depth)} screen=${String(cardClosed.screen)} switcher=${String(cardClosed.switcher)}`
+                    );
+
                     // ── the layout grid, behind Show layout ────────────────────────────
                     await phoneShowLayout(view, true);
                     await view.waitFor(`document.querySelector('[data-testid="pane-grid"]') !== null`, {
@@ -35631,6 +35727,103 @@ function buildFlows(ctx) {
                         menuRows.slice(0, 3).map((row) => row.id).join(',') === 'phone-menu-find,phone-menu-copy-output,phone-menu-select-text' && menuRows.every((row) => row.h >= 44),
                         menuRows.map((row) => `${String(row.id)}:${String(row.h)}`).join(' ')
                     );
+
+                    // ── Delete workspace, in the pane's actions (2026-12-11) ───────────────
+                    /*
+                     * Offered after Close pane. In the lane the workspace on screen is its host's
+                     * only one, so Delete is dimmed with its reason; in a full run there are others,
+                     * so the confirmation opens in the menu's place and Cancel closes it. Nothing is
+                     * deleted either way: the deletes are the `phone-delete-workspace` scenario's.
+                     */
+                    const menuDelete = JSON.parse(
+                        String(
+                            await view.eval(
+                                `(() => {
+                                    const el = document.querySelector('[data-testid="phone-menu-delete-workspace"]');
+                                    if (el === null) return JSON.stringify(null);
+                                    return JSON.stringify({
+                                        disabled: el.disabled,
+                                        label: (el.textContent ?? '').trim(),
+                                        color: getComputedStyle(el).color,
+                                        detail: (document.querySelector('[data-testid="phone-menu-delete-workspace-detail"]')?.textContent ?? '').trim()
+                                    });
+                                })()`
+                            )
+                        )
+                    );
+                    recorder.note(`⋯'s Delete workspace: ${JSON.stringify(menuDelete)}`);
+                    const menuIDs = menuRows.map((row) => row.id);
+                    recorder.check(
+                        "the pane's actions offer Delete workspace in red, right after Close pane",
+                        menuDelete !== null &&
+                            menuDelete.label === 'Delete workspace' &&
+                            menuDelete.color === 'rgb(229, 72, 77)' &&
+                            menuIDs.indexOf('phone-menu-delete-workspace') === menuIDs.indexOf('phone-menu-close-pane') + 1,
+                        `${JSON.stringify(menuDelete)} order=${menuIDs.join(',')}`
+                    );
+                    if (menuDelete !== null && menuDelete.disabled === true) {
+                        recorder.check(
+                            "on its host's last workspace Delete workspace is dimmed and says why",
+                            /^The last workspace on .+ can’t be deleted$/.test(menuDelete.detail),
+                            JSON.stringify(menuDelete.detail)
+                        );
+                        await view.eval('history.back()');
+                    } else if (menuDelete !== null) {
+                        await tapPhoneTarget(view, recorder, '[data-testid="phone-menu-delete-workspace"]', 'Delete workspace');
+                        await view.waitFor(`document.querySelector('[data-testid="phone-workspace-delete-confirm"]') !== null`, {
+                            timeoutMs: 8000,
+                            label: 'the delete confirmation'
+                        });
+                        await sleep(400);
+                        const confirmSheet = JSON.parse(
+                            String(
+                                await view.eval(
+                                    `(() => {
+                                        const confirm = document.querySelector('[data-testid="phone-workspace-delete-confirm"]');
+                                        const box = confirm.getBoundingClientRect();
+                                        return JSON.stringify({
+                                            title: (document.querySelector('[data-testid="phone-workspace-delete-title"]')?.textContent ?? '').trim(),
+                                            message: (document.querySelector('[data-testid="phone-workspace-delete-message"]')?.textContent ?? '').trim(),
+                                            confirm: { label: (confirm.textContent ?? '').trim(), background: getComputedStyle(confirm).backgroundColor, h: Math.round(box.height), bottom: Math.round(box.bottom) },
+                                            cancel: document.querySelector('[data-testid="phone-workspace-delete-cancel"]') !== null,
+                                            menu: document.querySelector('[data-testid="phone-menu"]') !== null,
+                                            depth: (history.state && typeof history.state === 'object' ? history.state['kelpi.phone.nav'] : null) ?? 0,
+                                            sheet: document.querySelector('[data-testid="phone-shell"]')?.getAttribute('data-phone-sheet') ?? ''
+                                        });
+                                    })()`
+                                )
+                            )
+                        );
+                        recorder.note(`the delete confirmation: ${JSON.stringify(confirmSheet)}`);
+                        await recorder.shot(view, 'phone-shell-delete-confirm');
+                        recorder.check(
+                            'Delete workspace opens the confirmation in the menu’s place: the workspace named, its panes counted, a solid red Delete and Cancel, inside the screen',
+                            confirmSheet.sheet === 'workspace-delete' &&
+                                confirmSheet.depth === opened.depth + 1 &&
+                                confirmSheet.menu === false &&
+                                confirmSheet.title === `Delete “${opened.title}”?` &&
+                                /^Its \d+ panes? closes?\. This can’t be undone\.$/.test(confirmSheet.message) &&
+                                confirmSheet.confirm.label.startsWith('Delete') &&
+                                confirmSheet.confirm.background === 'rgb(229, 72, 77)' &&
+                                confirmSheet.confirm.h >= 44 &&
+                                confirmSheet.confirm.bottom <= PHONE_VIEWPORT.height &&
+                                confirmSheet.cancel === true,
+                            JSON.stringify(confirmSheet)
+                        );
+                        await tapPhoneTarget(view, recorder, '[data-testid="phone-workspace-delete-cancel"]', 'Cancel');
+                    }
+                    await view.waitFor(
+                        `document.querySelector('[data-testid="phone-menu"]') === null && document.querySelector('[data-testid="phone-workspace-delete"]') === null`,
+                        { timeoutMs: 8000, label: "the pane's actions and the confirmation to close" }
+                    );
+                    await sleep(300);
+                    const deleteClosed = await readShell();
+                    recorder.check(
+                        'closing either takes its history entry back, and the workspace is still on screen',
+                        deleteClosed.depth === opened.depth && deleteClosed.screen === 'session' && deleteClosed.title === opened.title,
+                        `depth ${String(opened.depth)} -> ${String(deleteClosed.depth)} screen=${String(deleteClosed.screen)} title=${JSON.stringify(deleteClosed.title)}`
+                    );
+                    await openMenu();
 
                     // Find…: the Text view with Find's field focused inside the tap.
                     await tapPhoneTarget(view, recorder, '[data-testid="phone-menu-find"]', 'Find…');

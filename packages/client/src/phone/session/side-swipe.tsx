@@ -103,8 +103,11 @@ export interface SideSwipe<T extends PhoneSwipeTarget, E extends Element> {
     consumeSwipe(): boolean;
 }
 
-/** `navigator.vibrate` on Android, behind a feature check; nothing anywhere else (iOS has none). */
-function defaultVibrate(): ((ms: number) => void) | null {
+/**
+ * `navigator.vibrate` on Android, behind a feature check; nothing anywhere else (iOS has none).
+ * The pill's long press (`PhoneSessionToolbar.tsx`) ticks with it too.
+ */
+export function defaultVibrate(): ((ms: number) => void) | null {
     const nav = (globalThis as { navigator?: Navigator }).navigator;
     if (nav === undefined || typeof nav.vibrate !== 'function' || !/Android/i.test(nav.userAgent)) return null;
     return (ms) => {

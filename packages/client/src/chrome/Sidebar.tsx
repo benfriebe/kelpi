@@ -23,7 +23,7 @@
  * Everything else is props/callbacks — the sidebar never reads the store or sends a command.
  */
 
-import { workspaceAgentDeleteWarning, type WorkspaceAgentSummary } from '@kelpi/core/agent';
+import { sumAgentSummaries, workspaceAgentDeleteWarning, type WorkspaceAgentSummary } from '@kelpi/core/agent';
 import { firstGrapheme } from '@kelpi/core/codec';
 import type { PaneStatus } from '@kelpi/core/layout';
 import type { IconRef, WorkspaceColor } from '@kelpi/daemon/store';
@@ -2176,22 +2176,6 @@ function groupsInEntries(entries: readonly ChromeSidebarEntry[]): ReadonlySet<st
     const ids = new Set<string>();
     for (const entry of entries) if (entry.kind === 'group') ids.add(entry.group.id);
     return ids;
-}
-
-/** §2.9: the children's delete-gate summaries, added up (missing ones count as none). */
-function sumAgentSummaries(summaries: readonly (WorkspaceAgentSummary | undefined)[]): WorkspaceAgentSummary {
-    let running = 0;
-    let waiting = 0;
-    let inactive = 0;
-    let total = 0;
-    for (const summary of summaries) {
-        if (summary === undefined) continue;
-        running += summary.running;
-        waiting += summary.waiting;
-        inactive += summary.inactive;
-        total += summary.total;
-    }
-    return { running, waiting, inactive, total };
 }
 
 /** §2.9: parent id → its nested workspaces, across every entry. */

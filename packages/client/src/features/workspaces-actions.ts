@@ -1,6 +1,7 @@
 /** Workspaces feature commands. Retained callbacks resolve the current mirror on invocation. */
 import type { PaneStatus } from '@kelpi/core/layout';
 import type { WorkspaceColor } from '@kelpi/daemon/store';
+import type { WsGeneralSettings } from '@kelpi/protocol';
 import type { Dispatch, SetStateAction } from 'react';
 import {
     DEFAULT_PROFILE_NAME,
@@ -47,6 +48,72 @@ let worktreeToastSequence = 0;
  */
 export type WorkspaceDeleteCleanup = WorktreeCleanupChoice | null | undefined;
 
+/** The two settings a delete reads when no dialog chose for it (graft-git.md §8.7). */
+export type WorkspaceDeleteSettings = Pick<WsGeneralSettings, 'workspaceDeleteWorktrees' | 'workspaceDeleteBranches'>;
+
+/** What one workspace's delete asks for beyond the workspace: the sidebar's and the phone's choices. */
+export interface WorkspaceDeleteOptions {
+    readonly allowLast?: boolean | undefined;
+    readonly cleanup?: WorkspaceDeleteCleanup;
+    /** app-state-core.md §2.9: also delete its nested workspaces. */
+    readonly cascadeChildren?: boolean | undefined;
+    /** docs/running-services.md §6: also stop its services. */
+    readonly stopServices?: boolean | undefined;
+}
+
+/** `deleteWorkspace`'s input: what one delete puts on the wire. */
+export type WorkspaceDeleteInput = Parameters<CommandClient['deleteWorkspace']>[0];
+
+/**
+ * The cleanup a delete asks the daemon for: the dialog's ticked worktrees (by path), the
+ * `remove` setting's "every worktree Kelpi made that is safe" (`prune_worktrees`, chosen by
+ * the daemon, so nothing waits on a preview), or none. `settings` is the HOST's (the daemon the
+ * workspace lives on), read at the moment the delete goes out.
+ */
+export function workspaceDeleteCleanupFields(
+    cleanup: WorkspaceDeleteCleanup,
+    settings: WorkspaceDeleteSettings
+): {
+    worktreePaths?: readonly string[];
+    forceWorktreePaths?: readonly string[];
+    pruneWorktrees?: boolean;
+    deleteBranches: boolean;
+} | null {
+    if (cleanup === null) return null;
+    if (cleanup !== undefined) {
+        if (cleanup.candidates.length === 0) return null;
+        // A ticked row the plan blocked can only be one whose uncommitted changes the user
+        // chose to lose (the list never lets any other blocked row be ticked).
+        const force = cleanup.candidates.filter((candidate) => candidate.blocked !== null && candidate.forceable);
+        return {
+            worktreePaths: cleanup.candidates.map((candidate) => candidate.worktreePath),
+            ...(force.length > 0 ? { forceWorktreePaths: force.map((candidate) => candidate.worktreePath) } : {}),
+            deleteBranches: cleanup.deleteBranches
+        };
+    }
+    return settings.workspaceDeleteWorktrees === 'remove'
+        ? { pruneWorktrees: true, deleteBranches: settings.workspaceDeleteBranches }
+        : null;
+}
+
+/**
+ * ONE workspace's delete, as the sidebar's Delete sends it once its dialog has been answered
+ * (`deleteWorkspace` below, through `sendDeletes`): forced, because the dialog WAS the "delete
+ * anyway?"; `allow_last` only when asked; the cascade and the services stop when chosen; and the
+ * cleanup fields. The phone's delete sheet sends exactly this (`phone/workspaces/delete-workspace.ts`).
+ */
+export function workspaceDeleteInput(workspaceID: string, options: WorkspaceDeleteOptions, settings: WorkspaceDeleteSettings): WorkspaceDeleteInput {
+    const fields = workspaceDeleteCleanupFields(options.cleanup, settings);
+    return {
+        workspace: workspaceID,
+        force: true,
+        ...(options.allowLast === true ? { allowLast: true } : {}),
+        ...(options.cascadeChildren === true ? { cascadeChildren: true } : {}),
+        ...(options.stopServices === true ? { stopServices: true } : {}),
+        ...(fields ?? {})
+    };
+}
+
 /**
  * The New Workspace sheet's Agent row on the wire (wire-protocol.md §6.3): `start_agent` with the
  * kind, `agent_prompt` with the prompt as typed, `send_prompt` only when it is true.
@@ -87,36 +154,9 @@ export function createWorkspacesActions(host: WorkspacesActionHost) {
         });
         if (!toast.sticky) setTimeout(() => store.getState().dismissToast(id), WORKTREE_TOAST_MS);
     };
-    /**
-     * The cleanup a delete asks the daemon for: the dialog's ticked worktrees (by path), the
-     * `remove` setting's "every worktree Kelpi made that is safe" (`prune_worktrees`, chosen by
-     * the daemon, so nothing waits on a preview), or none.
-     */
-    const cleanupFields = (
-        cleanup: WorkspaceDeleteCleanup
-    ): {
-        worktreePaths?: readonly string[];
-        forceWorktreePaths?: readonly string[];
-        pruneWorktrees?: boolean;
-        deleteBranches: boolean;
-    } | null => {
-        if (cleanup === null) return null;
-        if (cleanup !== undefined) {
-            if (cleanup.candidates.length === 0) return null;
-            // A ticked row the plan blocked can only be one whose uncommitted changes the user
-            // chose to lose (the list never lets any other blocked row be ticked).
-            const force = cleanup.candidates.filter((candidate) => candidate.blocked !== null && candidate.forceable);
-            return {
-                worktreePaths: cleanup.candidates.map((candidate) => candidate.worktreePath),
-                ...(force.length > 0 ? { forceWorktreePaths: force.map((candidate) => candidate.worktreePath) } : {}),
-                deleteBranches: cleanup.deleteBranches
-            };
-        }
-        const general = store.getState().settings.value.general;
-        return general.workspaceDeleteWorktrees === 'remove'
-            ? { pruneWorktrees: true, deleteBranches: general.workspaceDeleteBranches }
-            : null;
-    };
+    /** The cleanup a delete asks for (`workspaceDeleteCleanupFields`), under the setting as it is now. */
+    const cleanupFields = (cleanup: WorkspaceDeleteCleanup): ReturnType<typeof workspaceDeleteCleanupFields> =>
+        workspaceDeleteCleanupFields(cleanup, store.getState().settings.value.general);
     /** One delete, reported: a refusal as a failure toast, worktree outcomes as their own. */
     const sendDelete = async (
         label: string,

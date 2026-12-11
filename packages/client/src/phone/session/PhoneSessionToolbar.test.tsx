@@ -224,3 +224,175 @@ describe('the Panes button (the Panes design, 2026-12-11)', () => {
         expect(screen.queryByTestId('stub-popover')).toBeNull();
     });
 });
+
+describe('the pill’s long press: the workspace’s actions (Delete workspace, 2026-12-11)', () => {
+    function withHold(options: { readonly card?: (caretX: number | null) => ReactNode; readonly actions?: boolean } = {}) {
+        const onSwitcher = vi.fn();
+        const onFlip = vi.fn();
+        const onWorkspaceActions = vi.fn();
+        const vibrate = vi.fn();
+        render(
+            <PhoneSessionToolbar
+                backTo="Inbox"
+                onBack={() => undefined}
+                workspaceLabel="web: map page"
+                group={{ name: 'paddock', color: '#3a3' }}
+                paneID="p1"
+                switcherOpen={false}
+                onSwitcher={onSwitcher}
+                flip={FLIP}
+                onFlip={onFlip}
+                {...(options.actions === false ? {} : { onWorkspaceActions })}
+                workspaceCard={options.card ?? null}
+                nextCount={0}
+                onNext={() => undefined}
+                vibrate={vibrate}
+                reducedMotion={false}
+                overlayMs={1000}
+            />
+        );
+        return { onSwitcher, onFlip, onWorkspaceActions, vibrate };
+    }
+    const hold = (ms: number): void => {
+        act(() => {
+            vi.advanceTimersByTime(ms);
+        });
+    };
+
+    it('opens after half a second held still, ticks once, and the release that follows is not also a tap', () => {
+        vi.useFakeTimers();
+        const h = withHold();
+        fireEvent.touchStart(pill(), { touches: [{ clientX: 150, clientY: 800 }] });
+        hold(499);
+        expect(h.onWorkspaceActions).not.toHaveBeenCalled();
+        hold(1);
+        expect(h.onWorkspaceActions).toHaveBeenCalledTimes(1);
+        expect(h.vibrate).toHaveBeenCalledWith(10);
+        fireEvent.touchEnd(pill(), { changedTouches: [{ clientX: 150, clientY: 800 }] });
+        fireEvent.click(pill());
+        expect(h.onSwitcher).not.toHaveBeenCalled();
+        expect(h.onFlip).not.toHaveBeenCalled();
+        // The next tap is a tap again.
+        fireEvent.touchStart(pill(), { touches: [{ clientX: 150, clientY: 800 }] });
+        fireEvent.touchEnd(pill(), { changedTouches: [{ clientX: 150, clientY: 800 }] });
+        fireEvent.click(pill());
+        expect(h.onSwitcher).toHaveBeenCalledTimes(1);
+        expect(h.onWorkspaceActions).toHaveBeenCalledTimes(1);
+    });
+
+    it('leaves a tap a tap: it opens the switcher, and no long press fires after the finger has gone', () => {
+        vi.useFakeTimers();
+        const h = withHold();
+        fireEvent.touchStart(pill(), { touches: [{ clientX: 150, clientY: 800 }] });
+        hold(120);
+        fireEvent.touchEnd(pill(), { changedTouches: [{ clientX: 150, clientY: 800 }] });
+        fireEvent.click(pill());
+        hold(1000);
+        expect(h.onSwitcher).toHaveBeenCalledTimes(1);
+        expect(h.onWorkspaceActions).not.toHaveBeenCalled();
+    });
+
+    it('leaves a swipe a swipe: moving past the swipe’s slop cancels the hold, and the swipe still flips', () => {
+        vi.useFakeTimers();
+        const h = withHold();
+        fireEvent.touchStart(pill(), { touches: [{ clientX: 100, clientY: 800 }] });
+        fireEvent.touchMove(pill(), { touches: [{ clientX: 160, clientY: 801 }] });
+        hold(800);
+        expect(h.onWorkspaceActions).not.toHaveBeenCalled();
+        fireEvent.touchEnd(pill(), { changedTouches: [{ clientX: 180, clientY: 802 }] });
+        expect(h.onFlip).toHaveBeenCalledWith('w1');
+        fireEvent.click(pill());
+        expect(h.onSwitcher).not.toHaveBeenCalled();
+    });
+
+    it('cancels on a vertical move past the slop too, but holds through a wobble inside it', () => {
+        vi.useFakeTimers();
+        const h = withHold();
+        fireEvent.touchStart(pill(), { touches: [{ clientX: 150, clientY: 800 }] });
+        fireEvent.touchMove(pill(), { touches: [{ clientX: 150, clientY: 780 }] });
+        hold(800);
+        expect(h.onWorkspaceActions).not.toHaveBeenCalled();
+        fireEvent.touchEnd(pill(), { changedTouches: [{ clientX: 150, clientY: 780 }] });
+
+        fireEvent.touchStart(pill(), { touches: [{ clientX: 150, clientY: 800 }] });
+        fireEvent.touchMove(pill(), { touches: [{ clientX: 156, clientY: 805 }] });
+        hold(500);
+        expect(h.onWorkspaceActions).toHaveBeenCalledTimes(1);
+    });
+
+    it('never becomes a swipe once it has fired: the finger moving on after the hold flips nothing', () => {
+        vi.useFakeTimers();
+        const h = withHold();
+        fireEvent.touchStart(pill(), { touches: [{ clientX: 100, clientY: 800 }] });
+        hold(500);
+        fireEvent.touchMove(pill(), { touches: [{ clientX: 180, clientY: 800 }] });
+        fireEvent.touchEnd(pill(), { changedTouches: [{ clientX: 190, clientY: 800 }] });
+        expect(h.onWorkspaceActions).toHaveBeenCalledTimes(1);
+        expect(h.onFlip).not.toHaveBeenCalled();
+        expect(screen.queryByTestId('phone-pill-overlay')).toBeNull();
+    });
+
+    it('answers a right-click (and Android’s own long press) once, without the browser’s menu', () => {
+        vi.useFakeTimers();
+        const h = withHold();
+        // A mouse: the actions open, and the next click is an ordinary tap.
+        fireEvent.pointerDown(pill(), { pointerType: 'mouse', button: 2 });
+        expect(fireEvent.contextMenu(pill())).toBe(false);
+        expect(h.onWorkspaceActions).toHaveBeenCalledTimes(1);
+        fireEvent.pointerDown(pill(), { pointerType: 'mouse', button: 0 });
+        fireEvent.click(pill());
+        expect(h.onSwitcher).toHaveBeenCalledTimes(1);
+
+        // A finger: the timer and the system's contextmenu are the same press, answered once.
+        fireEvent.touchStart(pill(), { touches: [{ clientX: 150, clientY: 800 }] });
+        hold(500);
+        expect(fireEvent.contextMenu(pill())).toBe(false);
+        expect(h.onWorkspaceActions).toHaveBeenCalledTimes(2);
+        fireEvent.touchEnd(pill(), { changedTouches: [{ clientX: 150, clientY: 800 }] });
+        fireEvent.click(pill());
+        expect(h.onSwitcher).toHaveBeenCalledTimes(1);
+    });
+
+    it('keeps the focus where the card put it: a mousedown under a held finger moves nothing, a mouse’s still does', () => {
+        vi.useFakeTimers();
+        withHold();
+        fireEvent.touchStart(pill(), { touches: [{ clientX: 150, clientY: 800 }] });
+        hold(500);
+        // Chromium's held finger: a right-button mousedown, then the contextmenu, on the press or the lift.
+        expect(fireEvent.mouseDown(pill(), { button: 2 })).toBe(false);
+        fireEvent.touchEnd(pill(), { changedTouches: [{ clientX: 150, clientY: 800 }] });
+        expect(fireEvent.mouseDown(pill(), { button: 2 })).toBe(false);
+        // A mouse's own press starts afresh, and focuses as a click does.
+        fireEvent.pointerDown(pill(), { pointerType: 'mouse', button: 0 });
+        expect(fireEvent.mouseDown(pill(), { button: 0 })).toBe(true);
+    });
+
+    it('does nothing of the kind without the verb: no hold, and the browser keeps its menu', () => {
+        vi.useFakeTimers();
+        const h = withHold({ actions: false });
+        expect(pill().getAttribute('aria-label')).toBe('paddock › web: map page. Switch workspace; swipe sideways for the previous or next');
+        fireEvent.touchStart(pill(), { touches: [{ clientX: 150, clientY: 800 }] });
+        hold(800);
+        fireEvent.touchEnd(pill(), { changedTouches: [{ clientX: 150, clientY: 800 }] });
+        fireEvent.click(pill());
+        expect(h.onSwitcher).toHaveBeenCalledTimes(1);
+        expect(h.onWorkspaceActions).not.toHaveBeenCalled();
+        expect(fireEvent.contextMenu(pill())).toBe(true);
+    });
+
+    it('keeps text selection off the pill, and says it has actions', () => {
+        withHold();
+        // `-webkit-touch-callout: none` is set beside it, but it is Safari's alone: neither jsdom
+        // nor Chromium keeps the property, so only a device shows it.
+        expect(pill().style.userSelect).toBe('none');
+        expect(pill().getAttribute('aria-label')).toBe('paddock › web: map page. Switch workspace; swipe sideways for the previous or next; long press for its actions');
+    });
+
+    it('draws the card while open, its caret on the pill’s centre', () => {
+        const card = vi.fn((caretX: number | null) => <div data-testid="stub-card" data-caret={caretX ?? 'none'} />);
+        withHold({ card });
+        expect(screen.getByTestId('stub-card')).toBeTruthy();
+        // jsdom lays nothing out, so the centre reads 0 there; on a device it is the pill's.
+        expect(card).toHaveBeenLastCalledWith(0);
+    });
+});

@@ -211,37 +211,80 @@ function capitalized(text: string): string {
     return text.length === 0 ? text : `${text[0]?.toUpperCase() ?? ''}${text.slice(1)}`;
 }
 
-function baseName(worktreePath: string): string {
+/** The worktree's folder name: what the user named it, so what a row leads with. */
+export function worktreeBaseName(worktreePath: string): string {
     const trimmed = worktreePath.replace(/\/+$/, '');
     return trimmed.slice(trimmed.lastIndexOf('/') + 1) || trimmed;
 }
 
-function parentDir(worktreePath: string): string {
+/** The folder the worktree lives in, shown under its name. */
+export function worktreeParentDir(worktreePath: string): string {
     const trimmed = worktreePath.replace(/\/+$/, '');
     const cut = trimmed.lastIndexOf('/');
     return cut <= 0 ? '/' : trimmed.slice(0, cut);
 }
 
-/** The line under a row's location: what the user should weigh, in its colour; null = none. */
-function rowStatus(
+/**
+ * How a row's status line weighs: `destructive` for changes a tick will lose, `caution` for
+ * changes the row keeps unless ticked, `reason` for why it cannot be ticked, `note` for the rest.
+ * The desktop's list and the phone's delete sheet each paint these in their own colours.
+ */
+export type WorktreeRowTone = 'destructive' | 'caution' | 'reason' | 'note';
+
+/**
+ * The line under a row's location: what the user should weigh; null = none. The one source of
+ * these words for both the desktop's list and the phone's delete sheet.
+ */
+export function worktreeRowStatus(
     candidate: WorktreeCleanupCandidate,
     selected: boolean,
     deleteBranches: boolean
-): { readonly text: string; readonly color: string } | null {
+): { readonly text: string; readonly tone: WorktreeRowTone } | null {
     if (candidate.forceable) {
         const changes = plural(candidate.changedFiles ?? 0, 'uncommitted change', 'uncommitted changes');
-        return selected
-            ? { text: `${capitalized(changes)} will be lost`, color: DESTRUCTIVE_COLOR }
-            : { text: capitalized(changes), color: tokens.activeAgent };
+        return selected ? { text: `${capitalized(changes)} will be lost`, tone: 'destructive' } : { text: capitalized(changes), tone: 'caution' };
     }
-    if (candidate.blocked !== null) return { text: capitalized(candidate.blocked.reason), color: tokens.textSecondary };
+    if (candidate.blocked !== null) return { text: capitalized(candidate.blocked.reason), tone: 'reason' };
     const notes: string[] = [];
     if (!candidate.managed) notes.push('Not created by Kelpi');
     if (candidate.branch !== null && candidate.commitsOnlyHere !== null && candidate.commitsOnlyHere > 0) {
         const commits = plural(candidate.commitsOnlyHere, 'unpushed commit', 'unpushed commits');
         notes.push(selected && deleteBranches ? `${commits}, branch kept` : commits);
     }
-    return notes.length === 0 ? null : { text: notes.join(' · '), color: tokens.textTertiary };
+    return notes.length === 0 ? null : { text: notes.join(' · '), tone: 'note' };
+}
+
+/** The branch checkbox's label, for one row with a branch or several. */
+export function worktreeBranchesLabel(branchRows: number): string {
+    return branchRows === 1 ? 'Also delete its branch if pushed or merged' : 'Also delete branches that are pushed or merged';
+}
+
+/** What the list says when the preview failed: nothing was chosen, so nothing goes. */
+export function worktreePreviewErrorText(message: string): string {
+    return `Could not check worktrees (${message}); they will be kept.`;
+}
+
+/** Said under every list: a removed worktree takes its ignored files with it. */
+export const WORKTREE_IGNORED_FILES_NOTE = 'Files git ignores, like .env, are deleted too.';
+
+/** Said while the preview is on its way. */
+export const WORKTREE_CHECKING_TEXT = 'Checking worktrees…';
+
+const ROW_TONE_COLOR: Readonly<Record<WorktreeRowTone, string>> = {
+    destructive: DESTRUCTIVE_COLOR,
+    caution: tokens.activeAgent,
+    reason: tokens.textSecondary,
+    note: tokens.textTertiary
+};
+
+/** The line under a row's location, in the desktop's colours. */
+function rowStatus(
+    candidate: WorktreeCleanupCandidate,
+    selected: boolean,
+    deleteBranches: boolean
+): { readonly text: string; readonly color: string } | null {
+    const status = worktreeRowStatus(candidate, selected, deleteBranches);
+    return status === null ? null : { text: status.text, color: ROW_TONE_COLOR[status.tone] };
 }
 
 export interface WorktreeCleanupListProps {
@@ -272,14 +315,14 @@ export function WorktreeCleanupList(props: WorktreeCleanupListProps): ReactEleme
     if (status.kind === 'loading') {
         return (
             <div data-testid="worktree-cleanup-loading" className="mb-3 text-[11px]" style={{ color: tokens.textTertiary }}>
-                Checking worktrees…
+                {WORKTREE_CHECKING_TEXT}
             </div>
         );
     }
     if (status.kind === 'error') {
         return (
             <div data-testid="worktree-cleanup-error" className="mb-3 text-[11px]" style={{ color: tokens.textTertiary }}>
-                {`Could not check worktrees (${status.message}); they will be kept.`}
+                {worktreePreviewErrorText(status.message)}
             </div>
         );
     }
@@ -305,8 +348,8 @@ export function WorktreeCleanupList(props: WorktreeCleanupListProps): ReactEleme
                 {status.candidates.map((candidate, index) => {
                     const selectable = isSelectable(candidate);
                     const checked = selectable && state.selected.has(candidate.worktreePath);
-                    const name = baseName(candidate.worktreePath);
-                    const where = homeAbbreviated(parentDir(candidate.worktreePath), home);
+                    const name = worktreeBaseName(candidate.worktreePath);
+                    const where = homeAbbreviated(worktreeParentDir(candidate.worktreePath), home);
                     const fullPath = homeAbbreviated(candidate.worktreePath, home);
                     const line = rowStatus(candidate, checked, state.deleteBranches);
                     const branch = candidate.branch ?? 'detached HEAD';
@@ -382,11 +425,11 @@ export function WorktreeCleanupList(props: WorktreeCleanupListProps): ReactEleme
                         checked={state.deleteBranches}
                         onChange={(event) => state.setDeleteBranches(event.target.checked)}
                     />
-                    {branchRows === 1 ? 'Also delete its branch if pushed or merged' : 'Also delete branches that are pushed or merged'}
+                    {worktreeBranchesLabel(branchRows)}
                 </label>
             ) : null}
             <div className="mt-1.5" style={{ color: tokens.textTertiary }}>
-                Files git ignores, like .env, are deleted too.
+                {WORKTREE_IGNORED_FILES_NOTE}
             </div>
         </div>
     );

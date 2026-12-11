@@ -126,6 +126,15 @@ export function worktreeCleanupToasts(reply: CommandReply, home: string): Worktr
     return toasts;
 }
 
+/**
+ * How many worktrees a delete's `worktrees` reply says went: the phone's "and removed its
+ * worktree" after a delete, where the desktop raises `worktreeCleanupToasts`' "Removed" toast.
+ */
+export function removedWorktreeCount(reply: CommandReply): number {
+    const entries = Array.isArray(reply['worktrees']) ? reply['worktrees'].filter(isRecord) : [];
+    return entries.filter((entry) => entry['removed'] === true).length;
+}
+
 export interface WorktreeCleanupSourceHost {
     readonly store: KelpiStoreApi;
     readonly preview: (workspaceIDs: readonly string[]) => Promise<CommandReply>;

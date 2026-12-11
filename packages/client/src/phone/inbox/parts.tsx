@@ -3,7 +3,7 @@
  * workspaces under it, the card that says no host answers, and the snackbar that offers Undo.
  */
 
-import { useEffect, type ReactElement } from 'react';
+import { useEffect, type ReactElement, type ReactNode } from 'react';
 
 import type { WorkspaceState } from '@kelpi/daemon/store';
 
@@ -241,21 +241,32 @@ export function Unreachable(props: { readonly fleet: readonly PhoneHostReading[]
 export const SNACKBAR_MS = 5_000;
 
 /**
- * A transient line above the bottom bar with one action; it goes on its own after a few seconds.
- * Its timer starts when it mounts, so a caller gives each occasion its own `key`.
+ * A transient line above the bottom bar, with one action or none; it goes on its own after a few
+ * seconds. Its timer starts when it mounts, so a caller gives each occasion its own `key`. The
+ * Inbox's "marked seen" offers Undo; the shell's "Deleted “flaky tests”" leads with a check and
+ * offers nothing, because a delete cannot be taken back.
  */
-export function Snackbar(props: { readonly text: string; readonly action: string; readonly onAction: () => void; readonly onDone: () => void; readonly testID: string }): ReactElement {
+export function Snackbar(props: {
+    readonly text: string;
+    readonly action?: string | undefined;
+    readonly onAction?: (() => void) | undefined;
+    /** Drawn before the text: the delete's green check. */
+    readonly leading?: ReactNode;
+    readonly onDone: () => void;
+    readonly testID: string;
+}): ReactElement {
     const { onDone } = props;
     useEffect(() => {
         const timer = setTimeout(onDone, SNACKBAR_MS);
         return () => clearTimeout(timer);
     }, [onDone]);
+    const action = props.action;
     return (
         <div
             role="status"
             data-testid={props.testID}
             {...{ [TOAST_FLOOR_ATTR]: '' }}
-            className="fixed right-3 left-3 z-20 flex min-h-[48px] items-center gap-3 rounded-[14px] border pr-2 pl-4 text-[14.5px]"
+            className={`fixed right-3 left-3 z-20 flex min-h-[48px] items-center gap-3 rounded-[14px] border pl-4 text-[14.5px] ${action === undefined ? 'py-[10px] pr-4' : 'pr-2'}`}
             style={{
                 bottom: `calc(${PHONE_BOTTOM_BAR_OFFSET} + ${String(PHONE_BOTTOM_BAR_HEIGHT_PX + 12)}px)`,
                 background: phoneStyle.raised,
@@ -264,11 +275,15 @@ export function Snackbar(props: { readonly text: string; readonly action: string
                 boxShadow: phoneStyle.shadow
             }}
         >
-            <span className="min-w-0 flex-1 truncate">{props.text}</span>
-            <button type="button" data-testid={`${props.testID}-action`} className="h-[44px] shrink-0 rounded-[10px] px-3 text-[15px] font-semibold" style={{ color: tokens.accent }} onClick={props.onAction}>
-                {props.action}
-            </button>
+            {props.leading}
+            <span data-testid={`${props.testID}-text`} className={`min-w-0 flex-1 ${action === undefined ? 'leading-[19px]' : 'truncate'}`}>
+                {props.text}
+            </span>
+            {action === undefined ? null : (
+                <button type="button" data-testid={`${props.testID}-action`} className="h-[44px] shrink-0 rounded-[10px] px-3 text-[15px] font-semibold" style={{ color: tokens.accent }} onClick={props.onAction}>
+                    {action}
+                </button>
+            )}
         </div>
     );
 }
-

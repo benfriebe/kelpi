@@ -52,12 +52,49 @@ export function Card(props: CardProps): ReactElement {
 
 // ── Row ─────────────────────────────────────────────────────────────────────────────────
 
+/** How long after a held press lifts its stray click may still arrive. */
+const GHOST_CLICK_MS = 400;
+
+/**
+ * The click a browser may still send when a held press lifts, which lands on whatever the hold
+ * opened under it: a sheet's scrim, which closes the sheet the moment it opened. Chromium sends
+ * it when the hold raised no contextmenu (measured in the `phone-delete-workspace` scenario: the
+ * lift's mousedown, mouseup and click all hit `phone-workspace-actions-scrim`), and iOS does with
+ * the callout off. So the next click, if it comes within a moment and lands outside the element
+ * that was held, is swallowed in the capture phase; the held element's own click is left to its
+ * `consumed()`. The listener goes on that click, on the next press (a stray click always comes
+ * before one), or after the moment, whichever is first.
+ */
+export function swallowGhostClick(held: Element | null): void {
+    const doc = (globalThis as { document?: Document }).document;
+    if (doc === undefined) return;
+    const since = Date.now();
+    const done = (): void => {
+        doc.removeEventListener('click', swallow, true);
+        doc.removeEventListener('pointerdown', done, true);
+        doc.removeEventListener('touchstart', done, true);
+        clearTimeout(timer);
+    };
+    const swallow = (event: Event): void => {
+        done();
+        if (Date.now() - since > GHOST_CLICK_MS) return;
+        const target = event.target;
+        if (held !== null && target instanceof Node && held.contains(target)) return;
+        event.preventDefault();
+        event.stopPropagation();
+    };
+    const timer = setTimeout(done, GHOST_CLICK_MS);
+    doc.addEventListener('click', swallow, true);
+    doc.addEventListener('pointerdown', done, true);
+    doc.addEventListener('touchstart', done, true);
+}
+
 /** The long press a row (or a chip) answers: a timer that a move or a release cancels. */
 export function useLongPress(onLongPress: (() => void) | undefined): {
     readonly handlers: {
         readonly onPointerDown: (event: ReactPointerEvent<HTMLElement>) => void;
         readonly onPointerMove: (event: ReactPointerEvent<HTMLElement>) => void;
-        readonly onPointerUp: () => void;
+        readonly onPointerUp: (event: ReactPointerEvent<HTMLElement>) => void;
         readonly onPointerCancel: () => void;
         readonly onPointerLeave: () => void;
     };
@@ -89,7 +126,11 @@ export function useLongPress(onLongPress: (() => void) | undefined): {
                 // A finger that travels is scrolling the list, never holding the row.
                 if (pending !== null && Math.hypot(event.clientX - pending.x, event.clientY - pending.y) > 10) cancel();
             },
-            onPointerUp: cancel,
+            onPointerUp: (event) => {
+                cancel();
+                // The hold opened something under the finger: its lift is not a tap on that.
+                if (fired.current) swallowGhostClick(event.currentTarget);
+            },
             onPointerCancel: cancel,
             onPointerLeave: cancel
         },

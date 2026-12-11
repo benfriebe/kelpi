@@ -58,7 +58,9 @@ export type PhoneGlyphName =
     // The key bar editor (Settings ▸ Terminal on this phone ▸ Key bar keys): a row's drag handle
     // (two columns of dots) and its remove control.
     | 'grip'
-    | 'minus';
+    | 'minus'
+    /** The session toolbar's Panes button: four tiles, the workspace's panes. */
+    | 'panes';
 
 const PATHS: Readonly<Record<PhoneGlyphName, string>> = {
     agent: 'M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z',
@@ -104,7 +106,8 @@ const PATHS: Readonly<Record<PhoneGlyphName, string>> = {
     sidebar: 'M3 4h18v16H3zM9 4v16',
     sliders: 'M4 7h10M18 7h2M4 17h2M10 17h10M16 5a2 2 0 1 0 0 4a2 2 0 1 0 0-4M8 15a2 2 0 1 0 0 4a2 2 0 1 0 0-4',
     grip: 'M9 6h.01M15 6h.01M9 12h.01M15 12h.01M9 18h.01M15 18h.01',
-    minus: 'M5 12h14'
+    minus: 'M5 12h14',
+    panes: 'M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z'
 };
 
 export interface PhoneGlyphProps {

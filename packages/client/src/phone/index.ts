@@ -16,8 +16,9 @@
  *   `inbox/PhoneInbox.tsx`     the Inbox root
  *   `workspaces/PhoneWorkspaces.tsx`  the Workspaces root
  *   `settings/PhoneSettings.tsx`      the Settings screen
- *   `session/`                 the session's header, dock, toolbar and its view slot
- *   `switcher/PhoneSwitcherSheet.tsx` panes, tabs, workspaces and hosts, from the session's pill
+ *   `session/`                 the session's header (and its swipe between panes), dock, toolbar,
+ *                              the toolbar's Panes popover and its view slot
+ *   `switcher/PhoneSwitcherSheet.tsx` recent places, workspaces and hosts, from the session's pill
  *   `search/`                  Search: the field at the bottom, recent places, the phone's actions
  *   `create/`                  New: an agent with a prompt (#454), a terminal, a workspace
  *   `new-pane.ts`              the kinds of pane a phone can open, and how

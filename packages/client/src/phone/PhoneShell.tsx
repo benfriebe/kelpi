@@ -18,9 +18,10 @@
  *               a header, a dock and a toolbar (`session/`); "Show layout" draws the workspace's
  *               grid in its place until Done
  *   Settings    pushed from Workspaces or a pane's ⋯ (`settings/PhoneSettings.tsx`)
- *   sheets      the switcher (`switcher/PhoneSwitcherSheet.tsx`), the pane's actions, Search
- *               (`search/`), New (`create/`), Add host, a tab's actions, Services, Rename, and
- *               Settings' own two (a host, About), which Settings draws
+ *   sheets      the switcher (`switcher/PhoneSwitcherSheet.tsx`), the toolbar's Panes popover
+ *               (`session/PhonePanesPopover.tsx`, a level of the stack like a sheet), the pane's
+ *               actions, Search (`search/`), New (`create/`), Add host, a tab's actions, Services,
+ *               Rename, and Settings' own two (a host, About), which Settings draws
  *
  * The roots carry the bottom bar (`PhoneBottomBar.tsx`). Every pushed screen and every sheet is
  * one browser history entry (`nav-history.ts`), so Android's back and the iOS edge swipe go back
@@ -141,8 +142,10 @@ import {
     type PhoneTypingRequestDetail
 } from './session/typing-mode';
 import { PhoneSessionAltView } from './session/PhoneSessionAltView';
-import { PhoneLayoutHeader, PhoneSessionHeader } from './session/PhoneSessionHeader';
+import { PhonePanesPopover } from './session/PhonePanesPopover';
+import { PhoneLayoutHeader, PhoneSessionHeader, type PhonePaneStep, type PhonePaneStepTarget } from './session/PhoneSessionHeader';
 import { PhoneSessionToolbar, type PhoneFlipTarget, type PhoneWorkspaceFlip } from './session/PhoneSessionToolbar';
+import { needsYouElsewhere, workspacePaneKind, workspacePanesInOrder, workspacePaneWord } from './session/workspace-panes';
 import { PhoneMirrorScroll, PhoneSizeBanner, usePaneMirror } from './session/PhoneSizeBanner';
 import { copyPaneOutput, copyToast } from './session/copy-output';
 import type { PhoneTextViewOpening } from './session/PhoneTextView';
@@ -254,6 +257,9 @@ export interface PhoneShellProps {
  */
 type Sheet =
     | 'switcher'
+    // The toolbar's Panes popover (`session/PhonePanesPopover.tsx`): not a bottom sheet, but a
+    // level of the stack like one, so it owns a history entry and Back closes it.
+    | 'panes'
     | 'menu'
     | 'search'
     | 'new'
@@ -269,6 +275,7 @@ type Sheet =
 
 const SHEETS: ReadonlySet<string> = new Set<Sheet>([
     'switcher',
+    'panes',
     'menu',
     'search',
     'new',
@@ -1659,6 +1666,55 @@ export function PhoneShell(props: PhoneShellProps): ReactElement {
         },
         [onScreenHost, onSelectWorkspace]
     );
+    /*
+     * Show a pane of the workspace on screen, selecting its tab first when that tab is not the one
+     * on screen: the Panes popover's tiles and the header's swipe take this one path (and Search's
+     * and the Inbox's rows take `openPane`, which comes to the same focus).
+     */
+    const showPaneHere = useCallback(
+        (paneID: string, tabID: string | null): void => {
+            if (tabID !== null) tabActions.selectTab(tabID);
+            verbs.focusPane(paneID);
+        },
+        [tabActions, verbs]
+    );
+
+    /*
+     * The Panes design's header swipe (2026-12-11), the pill's twin one level down: a sideways
+     * swipe on the header steps to the previous or next pane of this workspace, tabs in their
+     * order and each tab's panes in layout order (`session/workspace-panes.ts`), and a step into
+     * another tab selects that tab. None in the layout grid, which shows every pane at once.
+     */
+    const paneStep = useMemo<PhonePaneStep | null>(() => {
+        if (workspace === null || onScreenHost === null || shownPaneID === null || view.mode !== 'pane') return null;
+        const order = workspacePanesInOrder(workspace, tabViews);
+        const at = order.findIndex((entry) => entry.pane.id === shownPaneID);
+        if (at < 0) return null;
+        const severalTabs = tabViews.length > 1;
+        const home = onScreenHost.runtime.store.getState().daemon.state.homeDirectory;
+        const now = Date.now();
+        const target = (index: number): PhonePaneStepTarget | null => {
+            const entry = order[index];
+            if (entry === undefined) return null;
+            const kind = workspacePaneKind(attention, onScreenHost.key, entry.pane, workspace.muted);
+            return {
+                paneID: entry.pane.id,
+                tabID: entry.tab.active ? null : entry.tab.id,
+                tab: severalTabs ? entry.tab.title : null,
+                name: phonePaneName(entry.pane, home).name,
+                position: index + 1,
+                kind,
+                word: workspacePaneWord(kind, entry.pane, now)
+            };
+        };
+        return { position: at + 1, count: order.length, previous: target(at - 1), next: target(at + 1) };
+    }, [workspace, onScreenHost, shownPaneID, view.mode, tabViews, attention]);
+    const stepTo = useCallback((target: PhonePaneStepTarget): void => showPaneHere(target.paneID, target.tabID), [showPaneHere]);
+
+    /** The Panes button: every pane here, and how many others need the person (its dot). */
+    const panesCount = useMemo(() => (workspace === null ? 0 : workspacePanesInOrder(workspace, tabViews).length), [workspace, tabViews]);
+    const panesNeedYou = workspace === null || onScreenHost === null ? 0 : needsYouElsewhere(attention, onScreenHost.key, workspace.id, shownPaneID).size;
+
     /** The pill's group: its name and colour, or none for a workspace in no group. */
     const pillGroup = useMemo(() => {
         if (workspace === null) return null;
@@ -1846,6 +1902,8 @@ export function PhoneShell(props: PhoneShellProps): ReactElement {
                     menuOpen={sheet === 'menu'}
                     onMenu={() => openSheet('menu')}
                     places={chatAgent === null ? undefined : { current: rawMode ? 'terminal' : place, onChange: choosePlace }}
+                    step={paneStep}
+                    onStep={stepTo}
                 />
             )}
             <div ref={contentRef} data-testid="phone-content" {...{ [PHONE_TYPING_ATTR]: typingAttr }} className="relative flex min-h-0 flex-1 flex-col">
@@ -1941,6 +1999,50 @@ export function PhoneShell(props: PhoneShellProps): ReactElement {
                     }}
                     flip={flip}
                     onFlip={flipTo}
+                    panes={
+                        workspace === null
+                            ? null
+                            : {
+                                  workspaceName: workspace.name,
+                                  count: panesCount,
+                                  needsYou: panesNeedYou,
+                                  open: sheet === 'panes',
+                                  onToggle: () => {
+                                      if (sheet === 'panes') closeSheet();
+                                      else openSheet('panes');
+                                  }
+                              }
+                    }
+                    panesPopover={
+                        sheet !== 'panes' || workspace === null || onScreenHost === null
+                            ? null
+                            : (caretX) => (
+                                  <PhonePanesPopover
+                                      hostKey={onScreenHost.key}
+                                      workspace={workspace}
+                                      tabs={tabViews}
+                                      attention={attention}
+                                      shownPaneID={shownPaneID}
+                                      homeDirectory={screenHome}
+                                      services={servicesHere ? (workspaceServices?.length ?? 0) : null}
+                                      caretX={caretX}
+                                      onClose={closeSheet}
+                                      onPane={(paneID, tabID) => {
+                                          closeSheet();
+                                          showPaneHere(paneID, tabID);
+                                      }}
+                                      onTabMenu={onTabMenu}
+                                      onShowLayout={view.showLayout}
+                                      onNewAgent={() => openCreate({ kind: 'agent', workspace: { hostKey: onScreenHost.key, workspaceID: workspace.id } })}
+                                      onNewTerminal={() => newPane('terminal')}
+                                      onNewTab={() => {
+                                          closeSheet();
+                                          tabActions.newTab();
+                                      }}
+                                      onServices={() => openSheet('services')}
+                                  />
+                              )
+                    }
                     nextCount={nextCount}
                     onNext={goNext}
                 />
@@ -2065,35 +2167,14 @@ export function PhoneShell(props: PhoneShellProps): ReactElement {
                     host={onScreenHost}
                     workspace={workspace}
                     groupName={groupName}
-                    tabs={tabViews}
                     shownPaneID={shownPaneID}
-                    homeDirectory={screenHome}
-                    services={servicesHere ? (workspaceServices?.length ?? 0) : null}
                     storage={props.hostStorage}
-                    onPane={(paneID, tabID) => {
-                        closeSheet();
-                        if (tabID !== null) tabActions.selectTab(tabID);
-                        verbs.focusPane(paneID);
-                    }}
-                    onTab={(tabID) => {
-                        closeSheet();
-                        tabActions.selectTab(tabID);
-                    }}
-                    onTabMenu={onTabMenu}
                     onWorkspace={(hostKey, workspaceID) => {
                         closeSheet();
                         onSelectWorkspace({ host: hostKey, workspaceID });
                     }}
                     onRecent={(place) => openSearchPlace({ kind: 'place', hostKey: place.host, workspaceID: place.workspaceID, paneID: place.paneID, tabID: null })}
                     onRetryHost={retryHost}
-                    onNewAgent={() => openCreate({ kind: 'agent', workspace: { hostKey: onScreenHost.key, workspaceID: workspace.id } })}
-                    onNewTerminal={() => newPane('terminal')}
-                    onNewTab={() => {
-                        closeSheet();
-                        tabActions.newTab();
-                    }}
-                    onServices={() => openSheet('services')}
-                    onShowLayout={view.showLayout}
                     onSearch={openSearch}
                 />
             )}

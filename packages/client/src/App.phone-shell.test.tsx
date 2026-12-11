@@ -438,11 +438,16 @@ function screenOf(): string | null {
     return screen.getByTestId('phone-shell').getAttribute('data-phone-screen');
 }
 
-/** The session's full grid, the way a person gets there: the pill, +, then Show layout. */
+/** The session's full grid, the way a person gets there: the toolbar's Panes, then Layout. */
 function showLayout(): void {
-    tap('phone-switcher-pill');
-    tap('phone-switcher-more');
-    tap('phone-switcher-show-layout');
+    tap('phone-panes-button');
+    tap('phone-panes-layout');
+}
+
+/** The Panes popover's + actions, the way a person gets there: Panes, then +. */
+function panesActions(): void {
+    tap('phone-panes-button');
+    tap('phone-panes-more');
 }
 
 /** A root, the way a person gets there from a session: Back, then the bottom bar. */
@@ -626,9 +631,16 @@ describe('the session: one pane at a time', () => {
         expect(pill.getAttribute('data-pane-id')).toBe(PANE_A);
         expect(screen.getByTestId('phone-switcher-pill-title').textContent).toBe('dev');
         expect(pill.getAttribute('aria-label')).toBe('dev. Switch workspace; swipe sideways for the previous or next');
-        // No group: the name alone, and no pane dots (panes are the switcher's chip row now).
+        // No group: the name alone, and no pane dots (panes are the Panes button's now).
         expect(screen.queryByTestId('phone-switcher-pill-group')).toBeNull();
         expect(screen.queryByTestId('phone-switcher-dots')).toBeNull();
+        // The Panes button, between the pill and Next, with the workspace's pane count.
+        const panes = screen.getByTestId('phone-panes-button');
+        expect(panes.textContent).toBe('2');
+        expect(panes.getAttribute('aria-label')).toBe('Panes in dev, 2');
+        expect(panes.getAttribute('aria-expanded')).toBe('false');
+        const toolbar = Array.from(screen.getByTestId('phone-session-toolbar').querySelectorAll('button')).map((button) => button.getAttribute('data-testid'));
+        expect(toolbar).toEqual(['phone-back', 'phone-switcher-pill', 'phone-panes-button', 'phone-next']);
         // Device round 3: no view toggle. The header is the glyph, the name and ⋯, and the session
         // shows the terminal.
         expect(screen.queryByTestId('phone-session-views')).toBeNull();
@@ -639,18 +651,25 @@ describe('the session: one pane at a time', () => {
         });
     });
 
-    it('switches panes by FOCUSING from the switcher, and never touches zoom', async () => {
+    it('switches panes by FOCUSING from the Panes popover, and never touches zoom', async () => {
         const h = setup();
-        tap('phone-switcher-pill');
-        const sheet = screen.getByTestId('phone-switcher');
-        expect(sheet.getAttribute('data-phone-sheet-detent')).toBe('medium');
-        expect(within(sheet).getByTestId(`phone-pane-show-${PANE_A}`).getAttribute('data-shown')).toBe('true');
-        expect(within(sheet).getByTestId(`phone-pane-show-${PANE_B}`).getAttribute('data-shown')).toBe('false');
-        expect(within(sheet).getByTestId('phone-switcher-path').textContent).toContain('dev');
+        tap('phone-panes-button');
+        expect(screen.getByTestId('phone-shell').getAttribute('data-phone-sheet')).toBe('panes');
+        expect(screen.getByTestId('phone-panes-button').getAttribute('aria-expanded')).toBe('true');
+        const panes = screen.getByTestId('phone-panes');
+        expect(panes.getAttribute('role')).toBe('dialog');
+        expect(within(panes).getByTestId('phone-panes-label').textContent).toBe('dev · 2 panes');
+        // One tab: no pills, every pane in the grid, the one on screen the filled "Here" tile.
+        expect(within(panes).queryByTestId('phone-panes-tabs')).toBeNull();
+        expect(within(panes).getByTestId(`phone-pane-show-${PANE_A}`).getAttribute('data-shown')).toBe('true');
+        expect(within(panes).getByTestId(`phone-pane-show-${PANE_A}-word`).textContent).toMatch(/^Here · idle( \S.*)?$/);
+        expect(within(panes).getByTestId(`phone-pane-show-${PANE_B}`).getAttribute('data-shown')).toBe('false');
+        expect(within(panes).getByTestId(`phone-pane-show-${PANE_B}-name`).textContent).toBe('Terminal');
         expect(modalPresenceCount()).toBeGreaterThan(0);
 
         tap(`phone-pane-show-${PANE_B}`);
-        expect(screen.queryByTestId('phone-switcher')).toBeNull();
+        expect(screen.queryByTestId('phone-panes')).toBeNull();
+        expect(screen.getByTestId('phone-shell').getAttribute('data-phone-sheet')).toBe('');
         expect(screen.getByTestId(`pane-body-${PANE_B}`)).toBeTruthy();
         expect(screen.queryByTestId(`pane-body-${PANE_A}`)).toBeNull();
         await waitFor(() => {
@@ -659,6 +678,31 @@ describe('the session: one pane at a time', () => {
         });
         expect(h.commands().some((command) => String(command['command']).includes('zoom'))).toBe(false);
         expect(h.runtime.store.getState().daemon.state.workspaces[0]?.zoomedPaneID ?? null).toBeNull();
+    });
+
+    it('steps to the next pane with a sideways swipe on the header, and bumps at the last one', async () => {
+        const h = setup();
+        const row = (): HTMLElement => screen.getByTestId('phone-header-row');
+        fireEvent.touchStart(row(), { touches: [{ clientX: 300, clientY: 30 }] });
+        fireEvent.touchMove(row(), { touches: [{ clientX: 240, clientY: 31 }] });
+        // While the finger moves: where it would land, and its place in the workspace's order.
+        expect(screen.getByTestId('phone-header-overlay-title').textContent).toBe('Terminal');
+        expect(screen.getByTestId('phone-header-overlay-detail').textContent).toContain('2 of 2');
+        fireEvent.touchEnd(row(), { changedTouches: [{ clientX: 200, clientY: 32 }] });
+        expect(screen.getByTestId('phone-header-announce').textContent).toMatch(/^Terminal, 2 of 2, idle\b/);
+        await waitFor(() => {
+            expect(h.lastOfType('focus-report')).toMatchObject({ workspaceID: W1, paneID: PANE_B });
+        });
+        expect(screen.getByTestId(`pane-body-${PANE_B}`)).toBeTruthy();
+        // B is the last pane: another left swipe steps nowhere and says so.
+        fireEvent.touchStart(row(), { touches: [{ clientX: 300, clientY: 30 }] });
+        fireEvent.touchEnd(row(), { changedTouches: [{ clientX: 200, clientY: 30 }] });
+        expect(screen.getByTestId('phone-header-overlay').getAttribute('data-overlay-kind')).toBe('end');
+        expect(screen.getByTestId('phone-header-overlay-title').textContent).toBe('Last');
+        expect(screen.getByTestId(`pane-body-${PANE_B}`)).toBeTruthy();
+        // No swipe in the layout grid: its header is Done's.
+        showLayout();
+        expect(screen.queryByTestId('phone-header-row')).toBeNull();
     });
 
     it('shows the group on the pill, and flips between workspaces in sidebar order with a sideways swipe on it (device round 1)', async () => {
@@ -761,13 +805,78 @@ describe('the switcher: every workspace, grouped, and the recent ones a tap away
         expect(within(screen.getByTestId('phone-switcher-recent')).getByTestId(`phone-switcher-recent-${W2}`)).toBeTruthy();
     });
 
-    it('keeps the actions behind +: + Agent, + Terminal, + Tab and Show layout', () => {
+    it('keeps the actions behind the Panes popover’s +: + Agent, + Terminal, + Tab and Services, with Layout beside it', () => {
+        setup();
+        tap('phone-panes-button');
+        expect(screen.queryByTestId('phone-panes-actions')).toBeNull();
+        expect(screen.getByTestId('phone-panes-layout').getAttribute('aria-label')).toBe('Show layout');
+        tap('phone-panes-more');
+        expect(screen.getByTestId('phone-panes-more').getAttribute('aria-expanded')).toBe('true');
+        const actions = within(screen.getByTestId('phone-panes-actions'));
+        // The origin's services can be read, so Services is there too.
+        expect(actions.getAllByRole('button').map((button) => button.getAttribute('data-testid'))).toEqual([
+            'phone-panes-new-agent',
+            'phone-panes-new-terminal',
+            'phone-panes-new-tab',
+            'phone-panes-services'
+        ]);
+        tap('phone-panes-services');
+        expect(screen.queryByTestId('phone-panes')).toBeNull();
+        expect(screen.getByTestId('phone-shell').getAttribute('data-phone-sheet')).toBe('services');
+    });
+
+    it('keeps the workspace’s panes out of the switcher: the path, Recent, All workspaces and Search', () => {
         setup();
         tap('phone-switcher-pill');
-        expect(screen.queryByTestId('phone-switcher-actions')).toBeNull();
-        tap('phone-switcher-more');
-        const actions = within(screen.getByTestId('phone-switcher-actions'));
-        for (const id of ['phone-switcher-new-agent', 'phone-switcher-new-terminal', 'phone-switcher-new-tab', 'phone-switcher-show-layout']) expect(actions.getByTestId(id)).toBeTruthy();
+        const sheet = screen.getByTestId('phone-switcher');
+        expect(sheet.getAttribute('data-phone-sheet-detent')).toBe('medium');
+        expect(within(sheet).getByTestId('phone-switcher-path').textContent).toContain('dev');
+        expect(within(sheet).getByTestId('phone-switcher-workspaces')).toBeTruthy();
+        expect(within(sheet).getByTestId('phone-switcher-search')).toBeTruthy();
+        expect(within(sheet).getByRole('dialog').getAttribute('aria-label')).toBe('Switch workspace');
+        for (const gone of ['phone-switcher-this-workspace', 'phone-pane-list', 'phone-switcher-more', `phone-pane-show-${PANE_A}`, `phone-pane-show-${PANE_B}`]) {
+            expect(within(sheet).queryByTestId(gone)).toBeNull();
+        }
+    });
+
+    it('marks the Panes button when ANOTHER pane here needs the person, never for the one on screen', async () => {
+        onTestFinished(() => {
+            resetPrompts();
+            resetWaitingClock();
+        });
+        const h = setup();
+        const waitOn = (paneID: string): void => {
+            act(() => {
+                const daemon = h.runtime.store.getState().daemon;
+                const state = {
+                    ...daemon.state,
+                    workspaces: daemon.state.workspaces.map((workspace) => ({
+                        ...workspace,
+                        panes: workspace.panes.map((pane) => (pane.id === paneID ? { ...pane, status: 'waitingForInput' as const, agentKind: 'claude' as const } : pane))
+                    }))
+                };
+                h.runtime.store.getState().applySnapshot(daemon.seq + 1, state as never);
+            });
+        };
+        // The pane on screen asking is the header's and the dock's business, not the button's.
+        waitOn(PANE_A);
+        await waitFor(() => expect(h.commands().some((command) => command['command'] === 'pane-capture')).toBe(true));
+        h.answer('pane-capture', { ok: true, text: 'Run the tests?\n❯ 1. Yes\n  2. No', revision: 2 });
+        await waitFor(() => expect(screen.getByTestId('phone-pane-status').getAttribute('data-status-kind')).toBe('permission'));
+        expect(screen.getByTestId('phone-panes-button').getAttribute('data-needs-you')).toBe('false');
+        expect(screen.queryByTestId('phone-panes-button-dot')).toBeNull();
+
+        // Another pane here asking for a permission (the Inbox's Needs you) puts the dot on.
+        waitOn(PANE_B);
+        await waitFor(() => expect(h.commands().filter((command) => command['command'] === 'pane-capture' && command['target'] === PANE_B)).toHaveLength(1));
+        h.answer('pane-capture', { ok: true, text: 'Run the build?\n❯ 1. Yes\n  2. No', revision: 3 });
+        await waitFor(() => expect(screen.getByTestId('phone-panes-button').getAttribute('data-needs-you')).toBe('true'));
+        expect(screen.getByTestId('phone-panes-button-dot')).toBeTruthy();
+        expect(screen.getByTestId('phone-panes-button').getAttribute('aria-label')).toBe('Panes in dev, 2, 1 needs you');
+        tap('phone-panes-button');
+        expect(screen.getByTestId(`phone-pane-show-${PANE_B}`).getAttribute('data-status-kind')).toBe('permission');
+        expect(screen.getByTestId(`phone-pane-show-${PANE_B}-word`).textContent).toBe('needs you');
+        expect(screen.getByTestId(`phone-pane-show-${PANE_A}-word`).textContent).toBe('Here · needs you');
     });
 });
 
@@ -977,6 +1086,40 @@ describe('navigation and history', () => {
         });
         await settleHistory();
         expect(screenOf()).toBe('workspaces');
+    });
+
+    it('makes the Panes popover one history entry: the back gesture, the scrim, Escape, the button and the toolbar’s Back each close it alone', async () => {
+        setup();
+        await settleHistory();
+        const open = (): void => {
+            tap('phone-panes-button');
+            expect(screen.getByTestId('phone-panes')).toBeTruthy();
+            expect(navHistoryDepth(window.history.state)).toBe(2);
+        };
+        const closedToSession = async (): Promise<void> => {
+            await settleHistory();
+            expect(screen.queryByTestId('phone-panes')).toBeNull();
+            expect(screenOf()).toBe('session');
+            expect(navHistoryDepth(window.history.state)).toBe(1);
+        };
+        open();
+        act(() => {
+            window.history.back();
+        });
+        await closedToSession();
+        open();
+        fireEvent.click(screen.getByTestId('phone-panes-scrim'));
+        await closedToSession();
+        open();
+        fireEvent.keyDown(screen.getByTestId('phone-panes'), { key: 'Escape' });
+        await closedToSession();
+        open();
+        tap('phone-panes-button');
+        await closedToSession();
+        // The toolbar is outside the scrim, so its Back is in reach, and it is one step back.
+        open();
+        tap('phone-back');
+        await closedToSession();
     });
 
     it('closes a sheet from the UI by taking its entry back, and only its entry', async () => {
@@ -1247,20 +1390,21 @@ describe('New workspace', () => {
 });
 
 describe('new panes', () => {
-    it('opens a terminal from the switcher’s + Terminal in the workspace on screen', () => {
+    it('opens a terminal from the Panes popover’s + Terminal in the workspace on screen', () => {
         const h = setup();
-        tap('phone-switcher-pill');
-        tap('phone-switcher-more');
-        tap('phone-switcher-new-terminal');
-        expect(screen.queryByTestId('phone-switcher')).toBeNull();
+        panesActions();
+        tap('phone-panes-new-terminal');
+        expect(screen.queryByTestId('phone-panes')).toBeNull();
+        expect(screen.getByTestId('phone-shell').getAttribute('data-phone-sheet')).toBe('');
         expect(h.commands().find((command) => command['command'] === 'pane-create')).toMatchObject({ workspace: W1, focus: true });
     });
 
     it('starts an agent from + Agent in a new tab of this workspace, but types nothing until the phone has had the pane (the spawn gate)', async () => {
         const h = setup();
-        tap('phone-switcher-pill');
-        tap('phone-switcher-more');
-        tap('phone-switcher-new-agent');
+        panesActions();
+        tap('phone-panes-new-agent');
+        // New takes the popover's place.
+        expect(screen.queryByTestId('phone-panes')).toBeNull();
         expect(screen.getByTestId('phone-create-sheet')).toBeTruthy();
         expect(screen.getByTestId('phone-create-where-chip').textContent).toContain('this workspace');
         fireEvent.change(screen.getByTestId('phone-create-prompt'), { target: { value: 'Explain the failing test' } });
@@ -1287,9 +1431,8 @@ describe('new panes', () => {
 
     it('opens the other kinds in the workspace on screen from New’s Terminal', () => {
         const h = setup();
-        tap('phone-switcher-pill');
-        tap('phone-switcher-more');
-        tap('phone-switcher-new-agent');
+        panesActions();
+        tap('phone-panes-new-agent');
         tap('phone-create-kind-terminal');
         tap('phone-create-pane-scratchpad');
         expect(screen.queryByTestId('phone-create-sheet')).toBeNull();
@@ -2292,10 +2435,10 @@ describe('quick replies', () => {
  * and that the one type it answers itself (a web pane, MOBILE-PLAN.md §9) is a card in both views.
  */
 describe('every pane type', () => {
-    it('lists a terminal, a content pane and a web pane in the switcher, each with its own glyph', () => {
+    it('lists a terminal, a content pane and a web pane in the Panes popover, each with its own glyph', () => {
         setup({ everyPaneType: true });
-        tap('phone-switcher-pill');
-        const sheet = screen.getByTestId('phone-switcher');
+        tap('phone-panes-button');
+        const sheet = screen.getByTestId('phone-panes');
         const glyph = (paneID: string): string | null =>
             within(sheet).getByTestId(`phone-pane-show-${paneID}`).querySelector('svg[data-glyph]')?.getAttribute('data-glyph') ?? null;
         expect(glyph(PANE_A)).toBe('terminal');
@@ -2305,7 +2448,7 @@ describe('every pane type', () => {
 
     it('renders a content pane with the desktop’s own component, and reports it visible', async () => {
         const h = setup({ everyPaneType: true });
-        tap('phone-switcher-pill');
+        tap('phone-panes-button');
         tap(`phone-pane-show-${PANE_MD}`);
         expect(screen.getByTestId(`pane-body-${PANE_MD}`)).toBeTruthy();
         expect(screen.getByTestId(`content-status-${PANE_MD}`)).toBeTruthy();
@@ -2320,7 +2463,7 @@ describe('every pane type', () => {
 
     it('renders a web pane as a card that says so, never the desktop’s browser chrome', async () => {
         const h = setup({ everyPaneType: true });
-        tap('phone-switcher-pill');
+        tap('phone-panes-button');
         tap(`phone-pane-show-${PANE_WEB}`);
         expect(screen.getByTestId(`pane-body-${PANE_WEB}`)).toBeTruthy();
         const card = screen.getByTestId(`phone-web-card-${PANE_WEB}`);
@@ -2352,19 +2495,19 @@ describe('every pane type', () => {
             expect(bar()).not.toBeNull();
         });
 
-        tap('phone-switcher-pill');
+        tap('phone-panes-button');
         tap(`phone-pane-show-${PANE_MD}`);
         await waitFor(() => {
             expect(bar()).toBeNull();
         });
 
-        tap('phone-switcher-pill');
+        tap('phone-panes-button');
         tap(`phone-pane-show-${PANE_WEB}`);
         await waitFor(() => {
             expect(bar()).toBeNull();
         });
 
-        tap('phone-switcher-pill');
+        tap('phone-panes-button');
         tap(`phone-pane-show-${PANE_A}`);
         await waitFor(() => {
             expect(bar()).not.toBeNull();
@@ -2376,39 +2519,61 @@ describe('workspace tabs on the phone (workspace-feature.md §12)', () => {
     const tabCommands = (h: Harness): Record<string, unknown>[] =>
         h.commands().filter((command) => String(command['command']).startsWith('workspace-tab-'));
 
-    it('opens a new tab from the switcher’s + Tab, and from the pane’s actions', () => {
+    it('opens a new tab from the Panes popover’s + Tab, and from the pane’s actions', () => {
         const h = setup({ state: tabbedState() });
-        tap('phone-switcher-pill');
-        tap('phone-switcher-more');
-        tap('phone-switcher-new-tab');
+        panesActions();
+        tap('phone-panes-new-tab');
+        expect(screen.queryByTestId('phone-panes')).toBeNull();
         expect(tabCommands(h).at(-1)).toMatchObject({ command: 'workspace-tab-new', workspace_id: W1 });
         tap('phone-more');
         tap('phone-menu-new-tab');
         expect(tabCommands(h).filter((command) => command['command'] === 'workspace-tab-new')).toHaveLength(2);
     });
 
-    it('lists the other tabs with their panes, and a pane in another tab selects that tab first', () => {
+    it('shows a pill per tab, this one first and chosen; a pill filters the grid, and a pane in another tab selects that tab first', () => {
         const h = setup({ state: tabbedState() });
-        tap('phone-switcher-pill');
-        // One chip row: this tab's panes first, then each other tab behind a chip naming it.
-        const row = screen.getByTestId('phone-pane-list');
-        expect(within(row).getByTestId(`phone-switcher-tab-${T2}`).textContent).toContain('workers');
-        const order = Array.from(row.querySelectorAll('[data-testid]')).map((element) => element.getAttribute('data-testid'));
-        expect(order.indexOf(`phone-pane-show-${PANE_A}`)).toBeLessThan(order.indexOf(`phone-switcher-tab-${T2}`));
-        expect(order.indexOf(`phone-switcher-tab-${T2}`)).toBeLessThan(order.indexOf(`phone-pane-show-${PANE_B}`));
+        tap('phone-panes-button');
+        const panes = screen.getByTestId('phone-panes');
+        expect(screen.getByTestId('phone-panes-button').textContent).toBe('2');
+        expect(within(panes).getByTestId('phone-panes-label').textContent).toBe('dev · 2 panes');
+        const pills = within(screen.getByTestId('phone-panes-tabs')).getAllByRole('button');
+        expect(pills.map((pill) => pill.getAttribute('data-testid'))).toEqual([`phone-panes-tab-${W1}`, `phone-panes-tab-${T2}`]);
+        expect(pills[0]?.getAttribute('data-selected')).toBe('true');
+        expect(pills[1]?.getAttribute('data-selected')).toBe('false');
+        expect(pills[1]?.textContent).toContain('workers');
+        // This tab's panes alone, to begin with.
+        expect(within(panes).getByTestId(`phone-pane-show-${PANE_A}`)).toBeTruthy();
+        expect(within(panes).queryByTestId(`phone-pane-show-${PANE_B}`)).toBeNull();
+        // A pill filters: no tab is selected on the Mac until a pane is picked.
+        const before = tabCommands(h).length;
+        tap(`phone-panes-tab-${T2}`);
+        expect(screen.getByTestId(`phone-panes-tab-${T2}`).getAttribute('data-selected')).toBe('true');
+        expect(screen.getByTestId(`phone-panes-tab-${T2}`).getAttribute('aria-pressed')).toBe('true');
+        expect(within(panes).queryByTestId(`phone-pane-show-${PANE_A}`)).toBeNull();
+        expect(tabCommands(h)).toHaveLength(before);
         tap(`phone-pane-show-${PANE_B}`);
+        expect(screen.queryByTestId('phone-panes')).toBeNull();
         expect(tabCommands(h).at(-1)).toEqual({ command: 'workspace-tab-select', workspace_id: W1, tab_id: T2 });
-        tap('phone-switcher-pill');
-        tap(`phone-switcher-tab-${T2}`);
-        expect(tabCommands(h).filter((command) => command['command'] === 'workspace-tab-select')).toHaveLength(2);
     });
 
-    it("renames, duplicates, moves and closes a tab from its chip's actions in the switcher, on the origin", async () => {
+    it('steps into the next tab with a sideways swipe on the header, naming the tab on the way', () => {
+        const h = setup({ state: tabbedState() });
+        const row = screen.getByTestId('phone-header-row');
+        fireEvent.touchStart(row, { touches: [{ clientX: 300, clientY: 30 }] });
+        fireEvent.touchMove(row, { touches: [{ clientX: 240, clientY: 30 }] });
+        expect(screen.getByTestId('phone-header-overlay-title').textContent).toBe('workers ›Terminal');
+        expect(screen.getByTestId('phone-header-overlay-detail').textContent).toContain('2 of 2');
+        fireEvent.touchEnd(row, { changedTouches: [{ clientX: 200, clientY: 30 }] });
+        expect(tabCommands(h).at(-1)).toEqual({ command: 'workspace-tab-select', workspace_id: W1, tab_id: T2 });
+        expect(screen.getByTestId('phone-header-announce').textContent).toMatch(/^workers › Terminal, 2 of 2, idle\b/);
+    });
+
+    it("renames, duplicates, moves and closes a tab from its pill's actions in the Panes popover, on the origin", async () => {
         const h = setup({ state: tabbedState() });
         const openTabSheet = async (): Promise<void> => {
             await settleHistory();
-            tap('phone-switcher-pill');
-            fireEvent.contextMenu(screen.getByTestId(`phone-switcher-tab-${T2}`));
+            tap('phone-panes-button');
+            fireEvent.contextMenu(screen.getByTestId(`phone-panes-tab-${T2}`));
         };
         await openTabSheet();
         expect(screen.getByTestId('phone-tab-menu').textContent).toContain('workers');
@@ -2433,19 +2598,20 @@ describe('workspace tabs on the phone (workspace-feature.md §12)', () => {
         expect(tabCommands(h).at(-1)).toEqual({ command: 'workspace-tab-close', workspace_id: W1, tab_id: T2 });
     });
 
-    it('opens a tab’s actions with a long press on any of its pane chips too', () => {
+    it('opens a tab’s actions with a long press on any of its pane tiles too', () => {
         setup({ state: tabbedState() });
-        tap('phone-switcher-pill');
+        tap('phone-panes-button');
+        tap(`phone-panes-tab-${T2}`);
         fireEvent.contextMenu(screen.getByTestId(`phone-pane-show-${PANE_B}`));
         expect(screen.getByTestId('phone-tab-menu').textContent).toContain('workers');
     });
 
-    it('opens a tab’s actions with a long press on its chip', () => {
+    it('opens a tab’s actions with a long press on its pill, in the popover’s place', () => {
         setup({ state: tabbedState() });
-        tap('phone-switcher-pill');
-        fireEvent.contextMenu(screen.getByTestId(`phone-switcher-tab-${T2}`));
+        tap('phone-panes-button');
+        fireEvent.contextMenu(screen.getByTestId(`phone-panes-tab-${T2}`));
         expect(screen.getByTestId('phone-tab-menu')).toBeTruthy();
-        expect(screen.queryByTestId('phone-switcher')).toBeNull();
+        expect(screen.queryByTestId('phone-panes')).toBeNull();
     });
 
     it("drives a paired daemon's tabs over that daemon's connection, never the origin's", async () => {
@@ -2457,16 +2623,16 @@ describe('workspace tabs on the phone (workspace-feature.md §12)', () => {
             }
         });
         const before = tabCommands(h).length;
-        tap('phone-switcher-pill');
-        tap(`phone-switcher-tab-${REMOTE_TAB}`);
+        tap('phone-panes-button');
+        tap(`phone-panes-tab-${REMOTE_TAB}`);
+        tap(`phone-pane-show-${REMOTE_PANE_2}`);
         await settleHistory();
-        tap('phone-switcher-pill');
-        fireEvent.contextMenu(screen.getByTestId(`phone-switcher-tab-${REMOTE_TAB}`));
+        tap('phone-panes-button');
+        fireEvent.contextMenu(screen.getByTestId(`phone-panes-tab-${REMOTE_TAB}`));
         tap('phone-tab-menu-close-tab');
         await settleHistory();
-        tap('phone-switcher-pill');
-        tap('phone-switcher-more');
-        tap('phone-switcher-new-tab');
+        panesActions();
+        tap('phone-panes-new-tab');
         const calls = (h.remotes.get(PAIRING_URL)?.calls ?? []).filter((call) => call.startsWith('tab:')).map((call) => JSON.parse(call.slice(4)) as Record<string, unknown>);
         expect(calls.map((call) => call['command'])).toEqual(['workspace-tab-select', 'workspace-tab-close', 'workspace-tab-new']);
         expect(calls.every((call) => call['workspace_id'] === REMOTE_WS)).toBe(true);
@@ -2508,10 +2674,10 @@ describe('the session dock, views and banner (B2)', () => {
         expect(field().placeholder).toBe('Run a command');
         agentPane(h, { agentKind: 'claude' });
         expect(field().placeholder).toBe('Reply to Claude');
-        tap('phone-switcher-pill');
+        tap('phone-panes-button');
         tap(`phone-pane-show-${PANE_MD}`);
         expect(screen.queryByTestId('phone-dock')).toBeNull();
-        tap('phone-switcher-pill');
+        tap('phone-panes-button');
         tap(`phone-pane-show-${PANE_WEB}`);
         expect(screen.queryByTestId('phone-dock')).toBeNull();
     });
@@ -2870,17 +3036,17 @@ describe('the session dock, views and banner (B2)', () => {
         await waitFor(() => expect(screenOf()).not.toBe('session'));
     });
 
-    it('names the pane with naming.ts everywhere: the header says the agent and its task, the switcher’s chip its name', () => {
+    it('names the pane with naming.ts everywhere: the header says the agent and its task, the Panes tile its name', () => {
         const h = setup();
         agentPane(h, { agentKind: 'claude', title: '✳ Fix the flaky rotation tests', workingDirectory: '/Users/ben/code/paddock' });
         expect(screen.getByTestId('phone-pane-title').textContent).toBe('Claude · Fix the flaky rotation tests');
-        tap('phone-switcher-pill');
-        // The switcher's chip is the pane's name alone (the task is the header's).
-        const row = within(screen.getByTestId('phone-switcher')).getByTestId(`phone-pane-show-${PANE_A}`);
-        expect(row.textContent).toBe('Claude');
+        tap('phone-panes-button');
+        // The Panes tile is the pane's name alone (the task is the header's).
+        const name = within(screen.getByTestId('phone-panes')).getByTestId(`phone-pane-show-${PANE_A}-name`);
+        expect(name.textContent).toBe('Claude');
         // A title that is only where the shell is never names a pane, here or in the header.
         agentPane(h, { agentKind: null, title: '~/code/paddock', workingDirectory: '/Users/ben/code/paddock' });
-        expect(within(screen.getByTestId('phone-switcher')).getByTestId(`phone-pane-show-${PANE_A}`).textContent).not.toContain('~/code');
+        expect(within(screen.getByTestId('phone-panes')).getByTestId(`phone-pane-show-${PANE_A}`).textContent).not.toContain('~/code');
         expect(screen.getByTestId('phone-pane-title').textContent).toBe('Terminal');
     });
 
@@ -3162,7 +3328,7 @@ describe('the session dock, views and banner (B2)', () => {
             tap('phone-more');
             tap('phone-menu-select-text');
             expect(sessionView()).toBe('text');
-            tap('phone-switcher-pill');
+            tap('phone-panes-button');
             tap(`phone-pane-show-${PANE_B}`);
             expect(screen.getByTestId('phone-switcher-pill').getAttribute('data-pane-id')).toBe(PANE_B);
             expect(sessionView()).toBe('terminal');

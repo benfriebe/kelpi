@@ -28,6 +28,9 @@
  * else: the Mac's own pane shows the file, so the phone's caps do not apply, and every file the
  * viewer could open can be opened on the Mac too.
  *
+ * `diff` from a paired device has the same rules for a folder and a scope (`checkDiffTarget`,
+ * socket-handlers.md §8.2.1): inside the workspace, never a secret as named or after links.
+ *
  * ## The secret list, and why
  *
  * A paired phone already holds the owner's shells (CHAT-VIEW.md §4, "the trust model"), so this
@@ -304,6 +307,145 @@ export async function checkOpenFile(input: ViewerFileCheckInput): Promise<OpenFi
     if (stat === null) return { ok: false, code: 'no-file', error: `${name} is not there any more.` };
     if (!stat.isFile()) return { ok: false, code: 'no-file', error: `${name} is not a regular file.` };
     return { ok: true, real: located.real };
+}
+
+/**
+ * Why the folder `dir` (absolute) may not be shown, or null: `secretReason` with every segment of
+ * it read as a folder, as it is when it holds a file. `/x/.ssh` is then "inside a .ssh folder",
+ * where `secretReason('/x/.ssh')` would read `.ssh` as a file's name and let it pass.
+ */
+export function secretFolderReason(dir: string, rules: SecretRules): string | null {
+    return secretReason(path.join(dir, 'file'), rules);
+}
+
+/** `file`'s real path when it exists; else its nearest existing folder's, with the rest as named. */
+async function realOrParent(file: string): Promise<string | null> {
+    let missing = '';
+    let current = file;
+    for (;;) {
+        try {
+            const real = await fsp.realpath(current);
+            return missing === '' ? real : path.join(real, missing);
+        } catch {
+            const parent = path.dirname(current);
+            if (parent === current) return null;
+            missing = missing === '' ? path.basename(current) : path.join(path.basename(current), missing);
+            current = parent;
+        }
+    }
+}
+
+/** `child` is the folder `root` or inside it: a repository is often a workspace root itself. */
+function atOrInside(root: string, child: string): boolean {
+    return root === child || isInside(root, child);
+}
+
+/** The repository a folder is in, as `git` finds it: the nearest folder upwards holding `.git`. */
+async function gitToplevel(dir: string): Promise<string | null> {
+    let current = dir;
+    for (;;) {
+        if ((await fsp.lstat(path.join(current, '.git')).catch(() => null)) !== null) return current;
+        const parent = path.dirname(current);
+        if (parent === current) return null;
+        current = parent;
+    }
+}
+
+/**
+ * A `diff` scope that is a path and nothing else: no NUL, no `.` or `..` segment, no empty one,
+ * and none of git's pathspec magic or wildcards (`*`, `?`, `[`, `\`), which would let one scope
+ * name files the checks below never saw. Magic opens a pathspec with `:`; no segment may, since
+ * the handler joins a relative scope onto the pane's folder and the device sent the tail.
+ */
+function isPlainScope(scope: string): boolean {
+    if (scope === '' || scope.includes('\0') || /[*?[\\]/.test(scope)) return false;
+    const segments = (scope.startsWith('/') ? scope.slice(1) : scope).split('/');
+    return segments.every((part) => part !== '' && part !== '.' && part !== '..' && !part.startsWith(':'));
+}
+
+export interface DiffCheckInput {
+    /** The folder `git diff` runs in, as the handler resolved it (`resolveDiffTarget`). */
+    readonly repoPath: string;
+    /** The optional scope, as the handler resolved it: absolute, or relative to `repoPath`. */
+    readonly targetPath?: string | undefined;
+    /** The judging pane's workspace roots (`usableRoots` is applied here). */
+    readonly roots: readonly string[];
+    readonly rules: SecretRules;
+}
+
+export type DiffTargetCheck =
+    | {
+          readonly ok: true;
+          /** The repository folder's real path, which the diff pane is opened on. */
+          readonly repoPath: string;
+          /**
+           * The scope the diff pane is opened with: the real path of the one asked for, or the
+           * repository folder itself when none was and the repository reaches outside the
+           * workspace. Absent: the whole repository, which lies inside the workspace.
+           */
+          readonly targetPath?: string;
+      }
+    | { readonly ok: false; readonly code: TranscriptErrorCode; readonly error: string };
+
+/**
+ * `diff` from a paired device (socket-handlers.md §8.2.1), the rules `open` has, for a folder:
+ *
+ *   1. The repository folder is a plain absolute path, not a secret folder as named, inside the
+ *      workspace's roots after links are resolved, not a secret folder as resolved, and a folder.
+ *      Outside the workspace, the device is not told whether it exists.
+ *   2. A scope, when one is sent, is a plain path (no pathspec magic or wildcards), not a secret
+ *      as named (as a file or as a folder), and inside the workspace and not a secret once
+ *      resolved. A file that is gone is still a scope (its deletion is the diff), judged by its
+ *      nearest folder that is not gone.
+ *   3. With no scope, the diff covers the whole repository `git` finds from the folder, which can
+ *      begin above the workspace (a workspace in one folder of a larger checkout). It is then
+ *      scoped to the folder asked for, so no change outside the workspace is shown.
+ *
+ * Nothing here is "named by the session": a session reading a file does not make the
+ * repository around it one the device may diff.
+ */
+export async function checkDiffTarget(input: DiffCheckInput): Promise<DiffTargetCheck> {
+    const refusal = (code: TranscriptErrorCode, error: string): DiffTargetCheck => ({ ok: false, code, error });
+    const secret = (name: string, why: string): DiffTargetCheck => refusal('not-allowed', `Kelpi does not diff ${name} from a paired device: ${why}.`);
+    const repo = input.repoPath;
+    if (!isPlainAbsolutePath(repo)) return refusal('bad-request', 'diff: repo_path must be a plain absolute path, with no . or .. in it');
+    const repoName = path.basename(repo);
+    const lexical = secretFolderReason(repo, input.rules);
+    if (lexical !== null) return secret(repoName, lexical);
+
+    const roots = usableRoots(input.roots, input.rules.home);
+    const notOurs = (name: string): DiffTargetCheck => refusal('not-allowed', `${name} is not a folder in this workspace.`);
+    const realRootList = await realRoots(roots);
+    let realRepo: string;
+    try {
+        realRepo = await fsp.realpath(repo);
+    } catch {
+        if (!roots.some((root) => atOrInside(root, repo))) return notOurs(repoName);
+        return refusal('no-file', `${repoName} is not there any more.`);
+    }
+    if (!realRootList.some((root) => atOrInside(root, realRepo))) return notOurs(repoName);
+    const resolved = secretFolderReason(realRepo, input.rules);
+    if (resolved !== null) return secret(repoName, resolved);
+    const stat = await fsp.stat(realRepo).catch(() => null);
+    if (stat === null) return refusal('no-file', `${repoName} is not there any more.`);
+    if (!stat.isDirectory()) return refusal('bad-request', `diff: ${repoName} is not a folder.`);
+
+    const scope = input.targetPath;
+    if (scope === undefined || scope === '') {
+        const toplevel = await gitToplevel(realRepo);
+        const whole = toplevel !== null && realRootList.some((root) => atOrInside(root, toplevel));
+        return whole ? { ok: true, repoPath: realRepo } : { ok: true, repoPath: realRepo, targetPath: realRepo };
+    }
+    if (!isPlainScope(scope)) return refusal('bad-request', 'diff: target_path must be a plain path, with no . or .., pathspec magic or wildcards in it');
+    const named = path.isAbsolute(scope) ? scope : path.join(repo, scope);
+    const name = path.basename(named);
+    const namedSecret = secretReason(named, input.rules) ?? secretFolderReason(named, input.rules);
+    if (namedSecret !== null) return secret(name, namedSecret);
+    const real = await realOrParent(named);
+    if (real === null || !realRootList.some((root) => atOrInside(root, real))) return refusal('not-allowed', `${name} is not in this workspace.`);
+    const realSecret = secretReason(real, input.rules) ?? secretFolderReason(real, input.rules);
+    if (realSecret !== null) return secret(name, realSecret);
+    return { ok: true, repoPath: realRepo, targetPath: real };
 }
 
 /**

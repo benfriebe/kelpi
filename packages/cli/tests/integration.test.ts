@@ -1810,6 +1810,99 @@ describe('doctor', () => {
     });
 });
 
+describe('the control secret on a TCP route (wire-protocol.md §1.3)', () => {
+    const SECRET = '5e'.repeat(32);
+    const REFUSAL = { ok: false, error: 'missing or wrong secret on the TCP control route', code: 'unauthorized' };
+
+    /** A run dir holding `secret`, as the daemon writes it. */
+    function runDirWith(secret: string): string {
+        const runDir = path.join(scratchHome(), 'run');
+        fs.mkdirSync(runDir, { recursive: true });
+        fs.writeFileSync(path.join(runDir, 'control.secret'), `${secret}\n`, { mode: 0o600 });
+        return runDir;
+    }
+
+    /** The auths recorded for the run that just finished; fire-and-forget lands late. */
+    async function authsAfter(floor: number): Promise<unknown[]> {
+        const deadline = Date.now() + 5000;
+        while (server.auths.length <= floor && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 5));
+        return server.auths.slice(floor);
+    }
+
+    it('presents KELPI_SOCKET_SECRET first, the request unchanged after it (a pane spawned with it)', async () => {
+        server.respond(() => ({ lines: [{ ok: true, panes: [] }] }));
+        const listed = await runCLI(['pane', 'list', '--json'], { port: server.port, paneID: PANE, env: { KELPI_SOCKET_SECRET: SECRET } });
+        expect(listed).toMatchObject({ code: 0, stderr: '' });
+        expect(server.auths).toEqual([SECRET]);
+        expect(await lastRequest()).toEqual({ command: 'pane-list' });
+
+        const floor = server.auths.length;
+        await runCLI(['event', 'stop'], { port: server.port, paneID: PANE, env: { KELPI_SOCKET_SECRET: SECRET }, stdin: '{}' });
+        expect(await authsAfter(floor)).toEqual([SECRET]);
+        expect(await lastRequest()).toMatchObject({ command: 'stop', pane_id: PANE });
+    });
+
+    it('reads the run dir file when the env has no secret (a pane from before the update)', async () => {
+        const runDir = runDirWith(SECRET);
+        await runCLI(['group', 'create', 'squad'], { port: server.port, env: { KELPID_RUN_DIR: runDir } });
+        expect(await authsAfter(0)).toEqual([SECRET]);
+        expect(await lastRequest()).toEqual({ command: 'group-create', name: 'squad' });
+    });
+
+    it('sends no auth line when it has no secret at all', async () => {
+        await runCLI(['group', 'create', 'squad'], { port: server.port });
+        expect(await lastRequest()).toEqual({ command: 'group-create', name: 'squad' });
+        expect(server.auths).toEqual([]);
+    });
+
+    it('names a refusal for what it is, with a repair, for a request/response command', async () => {
+        server.respond(() => ({ lines: [REFUSAL] }));
+        const result = await runCLI(['pane', 'list'], { port: server.port, env: { KELPI_SOCKET_SECRET: SECRET } });
+        expect(result.code).toBe(1);
+        expect(result.stdout).toBe('');
+        const [line, repair] = result.stderr.split('\n');
+        expect(line).toBe(`Error: kelpi pane list: Kelpi at 127.0.0.1:${String(server.port)} refused the connection: missing or wrong control secret.`);
+        expect(repair).toMatch(/^Repair: KELPI_SOCKET_SECRET is set but is not this daemon's secret\. In a Kelpi pane, unset it/);
+        expect(result.stderr).not.toContain(SECRET);
+    });
+
+    it('never fails the agent on a refused hook: silent, and a warning under KELPI_VERBOSE_HOOKS', async () => {
+        server.respond(() => ({ lines: [REFUSAL] }));
+        const hook = {
+            port: server.port,
+            paneID: PANE,
+            stdin: JSON.stringify({ session_id: 'a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d', tool_name: 'Bash', tool_input: { command: 'ls' } })
+        };
+        // A permission request reads its reply: refused, it decides nothing and leaves Claude's prompt.
+        expect(await runCLI(['event', 'permission-request'], hook)).toMatchObject({ code: 0, stdout: '', stderr: '' });
+        const verbose = await runCLI(['event', 'permission-request'], { ...hook, env: { KELPI_VERBOSE_HOOKS: '1' } });
+        expect(verbose).toMatchObject({ code: 0, stdout: '' });
+        expect(verbose.stderr).toContain('missing or wrong control secret');
+    });
+
+    it('says where doctor found the secret, and fails ping on a refusal', async () => {
+        server.respond(() => ({ lines: [{ ok: true, version: '0.1.0', build: '1', pid: 4242, protocol: 1 }] }));
+        const fromEnv = JSON.parse((await runCLI(['doctor', '--json'], { port: server.port, env: { KELPI_SOCKET_SECRET: SECRET } })).stdout) as {
+            checks: { name: string; status: string; detail: string; repair?: string }[];
+        };
+        expect(fromEnv.checks.find((check) => check.name === 'transport')?.detail).toContain('control secret from KELPI_SOCKET_SECRET');
+
+        const runDir = runDirWith(SECRET);
+        const fromFile = JSON.parse((await runCLI(['doctor', '--json'], { port: server.port, env: { KELPID_RUN_DIR: runDir } })).stdout) as typeof fromEnv;
+        expect(fromFile.checks.find((check) => check.name === 'transport')?.detail).toContain(`control secret from ${path.join(runDir, 'control.secret')}`);
+
+        server.respond(() => ({ lines: [REFUSAL] }));
+        const refused = await runCLI(['doctor', '--json'], { port: server.port, env: { KELPID_RUN_DIR: path.join(runDir, 'missing') } });
+        expect(refused.code).toBe(1);
+        const report = JSON.parse(refused.stdout) as typeof fromEnv;
+        expect(report.checks.find((check) => check.name === 'transport')?.detail).toContain('no control secret to present');
+        const ping = report.checks.find((check) => check.name === 'ping');
+        expect(ping?.status).toBe('fail');
+        expect(ping?.detail).toContain('missing or wrong control secret');
+        expect(ping?.repair).toContain('could not be read');
+    });
+});
+
 describe('graft', () => {
     it('prints started entries on stdout and a partial failure on stderr, exit 0', async () => {
         server.respond(() => ({

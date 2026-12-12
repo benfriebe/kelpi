@@ -15,7 +15,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 
 import { TRANSCRIPT_WIRE_LIMITS } from '@kelpi/protocol';
 
-import { checkOpenFile, checkViewerFile, isPlainAbsolutePath, readViewerFile, secretReason, usableRoots, type SecretRules } from './file-rules.js';
+import { checkDiffTarget, checkOpenFile, checkViewerFile, isPlainAbsolutePath, readViewerFile, secretFolderReason, secretReason, usableRoots, type SecretRules } from './file-rules.js';
 
 const PNG = Buffer.from(
     'iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAFUlEQVR4nGP8z8Dwn4GBgYGJAQoAKAkBAQ1ZYWkAAAAASUVORK5CYII=',
@@ -287,5 +287,48 @@ describe('checkOpenFile (open from a paired device)', () => {
         expect(await checkOpenFile({ path: fifo, named: never, roots: [s.workspace], rules: s.rules })).toMatchObject({ ok: false, code: 'no-file' });
         const gone = join(s.outside, 'gone.md');
         expect(await checkOpenFile({ path: gone, named: namedSet(gone), roots: [], rules: s.rules })).toEqual({ ok: false, code: 'no-file', error: 'gone.md is not there any more.' });
+    });
+});
+
+describe('checkDiffTarget (diff from a paired device)', () => {
+    it('reads every segment of a folder as a folder', () => {
+        const rules: SecretRules = { home: '/Users/drover', agentConfigDirs: [], kelpiDirs: ['/Users/drover/Library/Application Support/kelpid'] };
+        expect(secretReason('/srv/app/.ssh', rules)).toBeNull();
+        expect(secretFolderReason('/srv/app/.ssh', rules)).toBe('it is inside a .ssh folder');
+        expect(secretFolderReason('/Users/drover/.config/gh', rules)).toBe('it is inside ~/.config/gh');
+        expect(secretFolderReason('/Users/drover/.claude', rules)).toBe("it is in an agent's settings, which hold its keys");
+        expect(secretFolderReason('/Users/drover/Library/Application Support/kelpid', rules)).toBe("it is one of Kelpi's own files");
+        expect(secretFolderReason('/Users/drover/paddock-map', rules)).toBeNull();
+    });
+
+    it('never counts the home folder itself as the workspace', async () => {
+        const s = sandbox();
+        fs.mkdirSync(join(s.home, '.git'));
+        expect(await checkDiffTarget({ repoPath: s.home, roots: [s.home], rules: s.rules })).toMatchObject({ ok: false, code: 'not-allowed' });
+        // A workspace inside a home that is a checkout: the home's repository is scoped away.
+        expect(await checkDiffTarget({ repoPath: s.workspace, roots: [s.home, s.workspace], rules: s.rules })).toEqual({ ok: true, repoPath: s.workspace, targetPath: s.workspace });
+    });
+
+    it('takes a scope in a folder that is gone, judged by the nearest folder that is not', async () => {
+        const s = sandbox();
+        fs.mkdirSync(join(s.workspace, '.git'));
+        expect(await checkDiffTarget({ repoPath: s.workspace, targetPath: 'removed/deeper/plan.md', roots: [s.workspace], rules: s.rules })).toEqual({
+            ok: true,
+            repoPath: s.workspace,
+            targetPath: join(s.workspace, 'removed', 'deeper', 'plan.md')
+        });
+        expect(await checkDiffTarget({ repoPath: s.workspace, targetPath: 'removed/.ssh/id_ed25519', roots: [s.workspace], rules: s.rules })).toMatchObject({ ok: false, code: 'not-allowed' });
+    });
+
+    it('diffs the whole repository only when it begins inside the workspace', async () => {
+        const s = sandbox();
+        fs.mkdirSync(join(s.workspace, '.git'));
+        const docs = join(s.workspace, 'docs');
+        // The pane works in docs/, and the workspace's repository root is a root too.
+        expect(await checkDiffTarget({ repoPath: docs, roots: [s.workspace, docs], rules: s.rules })).toEqual({ ok: true, repoPath: docs });
+        // Only docs/ is the workspace: the repository above it is scoped away.
+        expect(await checkDiffTarget({ repoPath: docs, roots: [docs], rules: s.rules })).toEqual({ ok: true, repoPath: docs, targetPath: docs });
+        // No repository at all: git will say so; the scope keeps it to the folder regardless.
+        expect(await checkDiffTarget({ repoPath: s.outside, roots: [s.outside], rules: s.rules })).toEqual({ ok: true, repoPath: s.outside, targetPath: s.outside });
     });
 });

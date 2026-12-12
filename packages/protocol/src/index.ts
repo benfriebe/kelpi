@@ -23,3 +23,4 @@ export * from './transcript.js';
 export * from './upload.js';
 export * from './image.js';
 export * from './browser.js';
+export * from './control-auth.js';

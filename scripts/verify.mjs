@@ -496,12 +496,14 @@ if (has('--plan')) process.exit(0);
 const spawn = (command, options = {}) => {
     const env = { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null', ...options.env };
     // A battery launched from inside a Kelpi pane inherits that pane's injected route to the
-    // LIVE daemon (KELPI_SOCKET, and NEX_SOCKET under the old name). No battery child may
-    // carry it: anything that legitimately talks to a daemon pins its own sandbox route, and
+    // LIVE daemon (KELPI_SOCKET, and NEX_SOCKET under the old name) with that daemon's control
+    // secret (KELPI_SOCKET_SECRET). No battery child may carry them: anything that legitimately
+    // talks to a daemon pins its own sandbox route and run dir, and
     // an inherited pane route would satisfy KELPI_REQUIRE_SOCKET while addressing the real
     // instance — the one hole the guard cannot see.
     delete env.KELPI_SOCKET;
     delete env.NEX_SOCKET;
+    delete env.KELPI_SOCKET_SECRET;
     const result = spawnSync('sh', ['-c', command], {
         cwd: options.cwd ?? repoRoot,
         stdio: 'inherit',

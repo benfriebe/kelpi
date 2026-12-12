@@ -49,7 +49,7 @@ import { runDesktopTest, spawnDesktopHelper, listenDesktopServer, ownDesktopReso
 // The process generation (names the run-dir files, `daemon-v<N>.*`) and the client-sync generation
 // a `hello` must match, from the one place the harness keeps them in step with `@kelpi/protocol`
 // (`scripts/ui-audit/lib/protocol-version.test.mjs` holds them to it).
-import { PROTOCOL_VERSION, WS_PROTOCOL_VERSION } from '../../../scripts/ui-audit/lib/stack.mjs';
+import { PROTOCOL_VERSION, WS_PROTOCOL_VERSION, controlAuthProxyPort } from '../../../scripts/ui-audit/lib/stack.mjs';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -692,8 +692,11 @@ async function cdpCommand(target, method, params = {}) {
 // ── the shipped CLI, pointed at the sandbox daemon ──────────────────────────────────
 
 function makeCli(sandbox) {
-    const invoke = (args, opts = {}) =>
-        new Promise((resolve, reject) => {
+    // The shipped CLI predates the control secret (wire-protocol.md §1.3): its route is a relay
+    // that presents the sandbox's secret first.
+    const invoke = async (args, opts = {}) => {
+        const port = await controlAuthProxyPort(sandbox);
+        return await new Promise((resolve, reject) => {
             const child = spawnDesktopHelper(KELPI_CLI, args, {
                 cwd: opts.cwd ?? sandbox.home,
                 env: {
@@ -701,9 +704,9 @@ function makeCli(sandbox) {
                     HOME: sandbox.home,
                     // The real CLI hardcodes its transports; `tcp:` is the one the compat
                     // harness uses to reach a sandbox daemon without touching /tmp/nex.sock.
-                    KELPI_SOCKET: `tcp:127.0.0.1:${String(sandbox.controlPort)}`,
+                    KELPI_SOCKET: `tcp:127.0.0.1:${String(port)}`,
                     // The Swift compat CLI reads the pre-rename name; the TS CLI ignores it.
-                    NEX_SOCKET: `tcp:127.0.0.1:${String(sandbox.controlPort)}`,
+                    NEX_SOCKET: `tcp:127.0.0.1:${String(port)}`,
                     // Refuse the /tmp/kelpi.sock fallback outright if the route above goes stale.
                     KELPI_REQUIRE_SOCKET: '1',
                     // Screenshots and page loads are slower than a state read.
@@ -724,6 +727,7 @@ function makeCli(sandbox) {
             timer.unref();
             child.on('close', () => clearTimeout(timer));
         });
+    };
 
     return {
         run: invoke,

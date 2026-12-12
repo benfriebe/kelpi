@@ -24,7 +24,7 @@ import path from 'node:path';
 import { ClaudeTranscriptBuilder, claudeResults, paddockPng } from '@kelpi/core/transcript/fixtures';
 import { createDaemon, type Daemon } from '@kelpi/daemon';
 import { mintDevice, readToken } from '@kelpi/daemon/lifecycle';
-import { IMAGE_CHANGED_MESSAGE } from '@kelpi/protocol';
+import { CONTROL_SECRET_FILE, IMAGE_CHANGED_MESSAGE, controlAuthLine } from '@kelpi/protocol';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { createContentClient } from '../../content/client';
@@ -43,7 +43,9 @@ async function hook(daemon: Daemon, line: Record<string, unknown>): Promise<void
     const route = daemon.ctx.controlTransport?.().paneRoute ?? '';
     const port = Number(route.split(':').pop());
     await new Promise<void>((resolve, reject) => {
-        const socket = net.createConnection({ host: '127.0.0.1', port }, () => socket.end(`${JSON.stringify(line)}\n`));
+        // The pane route asks for the control secret first (wire-protocol.md §1.3).
+        const auth = controlAuthLine(fs.readFileSync(path.join(daemon.paths.dir, CONTROL_SECRET_FILE), 'utf8').trim());
+        const socket = net.createConnection({ host: '127.0.0.1', port }, () => socket.end(`${auth}${JSON.stringify(line)}\n`));
         socket.on('close', () => resolve());
         socket.on('error', reject);
     });

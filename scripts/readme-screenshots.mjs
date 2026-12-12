@@ -61,6 +61,7 @@ process.env.TMPDIR = fs.realpathSync(os.tmpdir());
 // This may be started from inside a Kelpi pane: nothing the sandbox runs may inherit that pane.
 delete process.env.KELPI_PANE_ID;
 delete process.env.KELPI_SOCKET;
+delete process.env.KELPI_SOCKET_SECRET;
 // The agent events below would otherwise post real notifications to this Mac's notification
 // centre; the harness still records them.
 process.env.KELPI_HARNESS_QUIET_NOTIFICATIONS = '1';

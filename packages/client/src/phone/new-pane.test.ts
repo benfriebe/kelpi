@@ -65,7 +65,8 @@ describe('openPhonePane', () => {
         await openPhonePane(target(runtime), 'diff', noSleep);
         expect(calls[0]).toEqual({ command: 'createScratchpad', input: { workspaceID: 'w1' } });
         expect(calls[1]?.input).toMatchObject({ command: 'web-open', url: 'about:blank', pane_id: 'p1', target: 'p1', focus: true });
-        expect(calls[2]).toEqual({ command: 'openDiff', input: { repoPath: '/home/me/code/kelpi', focus: true } });
+        // The pane on screen routes the diff to its workspace, and judges it (socket-handlers.md §8.2.1).
+        expect(calls[2]).toEqual({ command: 'openDiff', input: { repoPath: '/home/me/code/kelpi', paneID: 'p1', focus: true } });
     });
 
     it('opens a web page in an empty workspace with no pane to split off', async () => {

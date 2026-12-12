@@ -296,6 +296,22 @@ describe('PtyManager registry (§1.2)', () => {
         }
     });
 
+    it("never hands the launching pane's control secret on, only the one in the overlay", () => {
+        const { spawner, spawned } = stubSpawner();
+        const manager = createPtyManager({ spawner });
+        const saved = process.env['KELPI_SOCKET_SECRET'];
+        process.env['KELPI_SOCKET_SECRET'] = '1f'.repeat(32);
+        try {
+            manager.spawn({ paneID: 'pane-a', cwd: '/tmp', env: [], cols: 80, rows: 24, shell: FALLBACK_SHELL });
+            expect(spawned[0]?.request.env['KELPI_SOCKET_SECRET']).toBeUndefined();
+            manager.spawn({ paneID: 'pane-b', cwd: '/tmp', env: [['KELPI_SOCKET_SECRET', '2e'.repeat(32)]], cols: 80, rows: 24, shell: FALLBACK_SHELL });
+            expect(spawned[1]?.request.env['KELPI_SOCKET_SECRET']).toBe('2e'.repeat(32));
+        } finally {
+            if (saved === undefined) delete process.env['KELPI_SOCKET_SECRET'];
+            else process.env['KELPI_SOCKET_SECRET'] = saved;
+        }
+    });
+
     it('lets a caller-supplied TERM win over the default', () => {
         const { spawner, spawned } = stubSpawner();
         const manager = createPtyManager({ spawner });

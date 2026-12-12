@@ -7,8 +7,10 @@
  * erroring, which is what keeps a typo in a dev container from breaking every hook fire.
  */
 
+import fs from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
+import path from 'node:path';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -16,14 +18,24 @@ import { setEnv } from './env.js';
 import { resetIO, setIO } from './io.js';
 import {
     describeTransportFailure,
+    isLoopbackHost,
     printTransportFailure,
+    resolveControlSecret,
     resolveTransport,
+    sendJSON,
     sendJSONAndReadReply,
     setLastTransportFailure,
     setTransport,
+    streamJSON,
     takeLastTransportFailure,
     UNIX_SOCKET_PATH
 } from './transport.js';
+
+/**
+ * A HOME with no run dir in it. A TCP test that left HOME unset would have the CLI look for the
+ * control secret in the developer's real run dir (wire-protocol.md §1.3); this keeps it out.
+ */
+const EMPTY_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'kelpi-transport-home-'));
 
 afterEach(() => {
     vi.restoreAllMocks();
@@ -108,6 +120,7 @@ describe('KELPI_REQUIRE_SOCKET (the sandbox-harness guard)', () => {
         const port = (probe.address() as net.AddressInfo).port;
         await new Promise<void>((resolve) => probe.close(() => resolve()));
         const routed = {
+            HOME: EMPTY_HOME,
             KELPI_SOCKET: `tcp:127.0.0.1:${String(port)}`,
             KELPI_PANE_ID: 'AAAAAAAA-0000-4000-8000-000000000001',
             KELPI_ROUTE_RETRY_MS: '3000'
@@ -159,7 +172,7 @@ describe('the deadlineMs read option (a wall-clock bound)', () => {
         });
         await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
         setTransport({ kind: 'tcp', host: '127.0.0.1', port: (server.address() as net.AddressInfo).port });
-        setEnv({});
+        setEnv({ HOME: EMPTY_HOME });
         const started = Date.now();
         const reply = await sendJSONAndReadReply({ command: 'ping' }, { timeoutSeconds: 5, deadlineMs: 1000 });
         const elapsed = Date.now() - started;
@@ -198,7 +211,183 @@ describe('the deadlineMs read option (a wall-clock bound)', () => {
     });
 });
 
+// ── the control secret (wire-protocol.md §1.3, cli.md §5.1) ────────────────────────────
+
+const SECRET = 'a1'.repeat(32);
+const OTHER = 'b2'.repeat(32);
+const TCP = { kind: 'tcp', host: '127.0.0.1', port: 52017 } as const;
+
+/** A run dir holding `secret` as its control.secret. */
+function runDirWith(secret: string): string {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kelpi-transport-run-'));
+    fs.writeFileSync(path.join(dir, 'control.secret'), `${secret}\n`, { mode: 0o600 });
+    return dir;
+}
+
+/** A fake TCP control route recording every line, answering each connection with `answer`. */
+async function fakeRoute(answer: string): Promise<{ readonly port: number; readonly lines: string[]; close(): Promise<void> }> {
+    const lines: string[] = [];
+    const server = net.createServer((socket) => {
+        let pending = '';
+        socket.on('error', () => undefined);
+        socket.on('data', (chunk) => {
+            pending += chunk.toString('utf8');
+            for (let index = pending.indexOf('\n'); index >= 0; index = pending.indexOf('\n')) {
+                lines.push(pending.slice(0, index));
+                pending = pending.slice(index + 1);
+            }
+            if (lines.some((line) => !line.includes('"auth"'))) socket.end(answer);
+        });
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    return {
+        port: (server.address() as net.AddressInfo).port,
+        lines,
+        close: () => new Promise<void>((resolve) => server.close(() => resolve()))
+    };
+}
+
+describe('resolveControlSecret', () => {
+    it('takes KELPI_SOCKET_SECRET first, trimmed, even beside a readable file', () => {
+        const runDir = runDirWith(OTHER);
+        expect(resolveControlSecret({ KELPI_SOCKET_SECRET: ` ${SECRET}\n`, KELPID_RUN_DIR: runDir }, TCP)).toEqual({ secret: SECRET, source: { kind: 'env' } });
+    });
+
+    it('falls back to the run dir file for a loopback route (a pane from before secrets, a plain terminal)', () => {
+        const runDir = runDirWith(SECRET);
+        expect(resolveControlSecret({ KELPID_RUN_DIR: runDir }, TCP)).toEqual({ secret: SECRET, source: { kind: 'file', path: path.join(runDir, 'control.secret') } });
+        expect(resolveControlSecret({ KELPID_RUN_DIR: runDir, KELPI_SOCKET_SECRET: '' }, { ...TCP, host: 'localhost' }).secret).toBe(SECRET);
+    });
+
+    it('finds the default run dir under HOME, as the daemon does on each platform', () => {
+        const read: string[] = [];
+        const lookup = resolveControlSecret({}, TCP, { platform: 'darwin', home: '/Users/synthetic', readFile: (file) => { read.push(file); return `${SECRET}\n`; } });
+        expect(read).toEqual(['/Users/synthetic/Library/Application Support/kelpid/run/control.secret']);
+        expect(lookup.secret).toBe(SECRET);
+        const linux = resolveControlSecret({ XDG_RUNTIME_DIR: '/run/user/1000' }, TCP, { platform: 'linux', home: '/home/synthetic', readFile: (file) => (file === '/run/user/1000/kelpid/control.secret' ? SECRET : null) });
+        expect(linux.secret).toBe(SECRET);
+    });
+
+    it('never reads the file for a remote route, which must bring its own secret', () => {
+        const runDir = runDirWith(SECRET);
+        const readFile = vi.fn(() => SECRET);
+        expect(resolveControlSecret({ KELPID_RUN_DIR: runDir }, { kind: 'tcp', host: 'host.docker.internal', port: 19400 }, { readFile })).toEqual({ secret: undefined, source: { kind: 'none', path: null } });
+        expect(readFile).not.toHaveBeenCalled();
+        expect(resolveControlSecret({ KELPI_SOCKET_SECRET: SECRET }, { kind: 'tcp', host: 'host.docker.internal', port: 19400 }).secret).toBe(SECRET);
+    });
+
+    it('under KELPI_REQUIRE_SOCKET reads only an explicit KELPID_RUN_DIR, never the live default', () => {
+        const readFile = vi.fn(() => SECRET);
+        expect(resolveControlSecret({ KELPI_REQUIRE_SOCKET: '1' }, TCP, { platform: 'darwin', home: '/Users/synthetic', readFile })).toEqual({ secret: undefined, source: { kind: 'none', path: null } });
+        expect(readFile).not.toHaveBeenCalled();
+        const runDir = runDirWith(SECRET);
+        expect(resolveControlSecret({ KELPI_REQUIRE_SOCKET: '1', KELPID_RUN_DIR: runDir }, TCP).secret).toBe(SECRET);
+    });
+
+    it('says which file it looked for when it is missing or malformed', () => {
+        const runDir = runDirWith('not-a-secret');
+        expect(resolveControlSecret({ KELPID_RUN_DIR: runDir }, TCP)).toEqual({ secret: undefined, source: { kind: 'none', path: path.join(runDir, 'control.secret') } });
+        expect(resolveControlSecret({ KELPID_RUN_DIR: path.join(runDir, 'gone') }, TCP).secret).toBeUndefined();
+        expect(resolveControlSecret({ KELPI_SOCKET_SECRET: SECRET }, { kind: 'unix', path: UNIX_SOCKET_PATH }).secret).toBeUndefined();
+    });
+
+    it('treats 127.0.0.0/8, localhost and ::1 as loopback, and nothing else', () => {
+        for (const host of ['127.0.0.1', '127.1.2.3', 'localhost', '::1', '[::1]']) expect(isLoopbackHost(host)).toBe(true);
+        for (const host of ['host.docker.internal', '10.0.0.2', '0.0.0.0', '127.0.0.1.example.invalid', '']) expect(isLoopbackHost(host)).toBe(false);
+    });
+});
+
+describe('a TCP connection presents the secret first', () => {
+    it('writes the auth line ahead of a request, and reads the reply as before', async () => {
+        const route = await fakeRoute('{"ok":true,"pid":4242}\n');
+        try {
+            setEnv({ HOME: EMPTY_HOME, KELPI_SOCKET_SECRET: SECRET });
+            setTransport({ kind: 'tcp', host: '127.0.0.1', port: route.port });
+            expect(await sendJSONAndReadReply({ command: 'ping' })).toBe('{"ok":true,"pid":4242}\n');
+            expect(route.lines).toEqual([`{"command":"auth","secret":"${SECRET}"}`, '{"command":"ping"}']);
+        } finally {
+            await route.close();
+        }
+    });
+
+    it('writes it ahead of a fire-and-forget line too (an agent hook)', async () => {
+        const route = await fakeRoute('');
+        try {
+            setEnv({ HOME: EMPTY_HOME, KELPID_RUN_DIR: runDirWith(SECRET) });
+            setTransport({ kind: 'tcp', host: '127.0.0.1', port: route.port });
+            await sendJSON({ command: 'stop', pane_id: 'AAAAAAAA-0000-4000-8000-000000000001' });
+            await vi.waitFor(() => expect(route.lines).toHaveLength(2));
+            expect(route.lines[0]).toBe(`{"command":"auth","secret":"${SECRET}"}`);
+            expect(JSON.parse(route.lines[1] ?? '')).toMatchObject({ command: 'stop' });
+        } finally {
+            await route.close();
+        }
+    });
+
+    it('sends no auth line when it has nothing to present, and never one over the unix socket', async () => {
+        const route = await fakeRoute('{"ok":true}\n');
+        try {
+            setEnv({ HOME: EMPTY_HOME });
+            setTransport({ kind: 'tcp', host: '127.0.0.1', port: route.port });
+            await sendJSONAndReadReply({ command: 'ping' });
+            expect(route.lines).toEqual(['{"command":"ping"}']);
+        } finally {
+            await route.close();
+        }
+    });
+
+    it('turns a refusal into tcpAuthRefused, saying where the secret came from', async () => {
+        const refusal = '{"ok":false,"error":"missing or wrong secret on the TCP control route","code":"unauthorized"}\n';
+        const route = await fakeRoute(refusal);
+        try {
+            setTransport({ kind: 'tcp', host: '127.0.0.1', port: route.port });
+            setEnv({ HOME: EMPTY_HOME, KELPI_SOCKET_SECRET: OTHER });
+            expect(await sendJSONAndReadReply({ command: 'pane-list' })).toBeNull();
+            expect(takeLastTransportFailure()).toEqual({ kind: 'tcpAuthRefused', host: '127.0.0.1', port: route.port, source: { kind: 'env' } });
+
+            const runDir = runDirWith(OTHER);
+            setEnv({ HOME: EMPTY_HOME, KELPID_RUN_DIR: runDir });
+            expect(await sendJSONAndReadReply({ command: 'pane-list' })).toBeNull();
+            expect(takeLastTransportFailure()).toMatchObject({ kind: 'tcpAuthRefused', source: { kind: 'file', path: path.join(runDir, 'control.secret') } });
+
+            // A stream (`web console --follow`) is refused the same way, not handed the line.
+            const seen: string[] = [];
+            expect(await streamJSON({ command: 'web-console', follow: true }, (line) => seen.push(line))).toBe('failed');
+            expect(seen).toEqual([]);
+            expect(takeLastTransportFailure()?.kind).toBe('tcpAuthRefused');
+        } finally {
+            await route.close();
+        }
+    });
+
+    it('leaves an ordinary failure reply alone', async () => {
+        const route = await fakeRoute('{"ok":false,"error":"no pane matches \'x\'"}\n');
+        try {
+            setEnv({ HOME: EMPTY_HOME, KELPI_SOCKET_SECRET: SECRET });
+            setTransport({ kind: 'tcp', host: '127.0.0.1', port: route.port });
+            expect(await sendJSONAndReadReply({ command: 'pane-close' })).toContain('no pane matches');
+            expect(takeLastTransportFailure()).toBeNull();
+        } finally {
+            await route.close();
+        }
+    });
+});
+
 describe('describeTransportFailure', () => {
+    it('names a refused secret as such, never as a timeout, with a repair for each source', () => {
+        const [line, fromEnv] = describeTransportFailure({ kind: 'tcpAuthRefused', host: '127.0.0.1', port: 52017, source: { kind: 'env' } }, 'kelpi pane list');
+        expect(line).toBe('kelpi pane list: Kelpi at 127.0.0.1:52017 refused the connection: missing or wrong control secret.');
+        expect(fromEnv).toContain('KELPI_SOCKET_SECRET is set but is not this daemon');
+        const [, fromFile] = describeTransportFailure({ kind: 'tcpAuthRefused', host: '127.0.0.1', port: 1, source: { kind: 'file', path: '/r/control.secret' } }, 'kelpi doctor');
+        expect(fromFile).toContain('/r/control.secret');
+        const [, missing] = describeTransportFailure({ kind: 'tcpAuthRefused', host: '127.0.0.1', port: 1, source: { kind: 'none', path: '/r/control.secret' } }, 'kelpi doctor');
+        expect(missing).toContain('KELPI_SOCKET_SECRET is unset and /r/control.secret could not be read');
+        const [, remote] = describeTransportFailure({ kind: 'tcpAuthRefused', host: 'host.docker.internal', port: 1, source: { kind: 'none', path: null } }, 'kelpi doctor');
+        expect(remote).toContain('set KELPI_SOCKET_SECRET');
+        // The repair never quotes a secret, whatever the source.
+        for (const text of [line, fromEnv, fromFile, missing, remote]) expect(text).not.toMatch(/[0-9a-f]{64}/);
+    });
+
     it('explains the harness guard and names both env vars', () => {
         const [line, repair] = describeTransportFailure(
             { kind: 'requiredSocketUnmet', raw: undefined },

@@ -214,6 +214,10 @@ async function startDaemon() {
     });
 
     const token = fs.readFileSync(path.join(runDir, `daemon-v${PROTOCOL_VERSION}.token`), 'utf8').trim();
+    // The control TCP listener asks for this before anything else (wire-protocol.md §1.3). The
+    // shipped Swift CLI predates it, so it is pointed at `cliPort`: a relay that presents it.
+    const secret = fs.readFileSync(path.join(runDir, 'control.secret'), 'utf8').trim();
+    const proxy = await authProxy(controlPort, secret);
 
     return {
         root,
@@ -223,15 +227,19 @@ async function startDaemon() {
         configPath,
         ghosttyConfigPath,
         controlPort,
+        runDir,
+        cliPort: proxy.port,
         pid: child.pid ?? 0,
         log: () => log.join(''),
         /** `--keep`: stop holding the event loop open on a daemon we are leaving running. */
         detach() {
+            proxy.close();
             child.stdout.destroy();
             child.stderr.destroy();
             child.unref();
         },
         async stop() {
+            proxy.close();
             if (exited) return;
             child.kill('SIGTERM');
             await Promise.race([new Promise((resolve) => child.on('exit', resolve)), sleep(8000)]);
@@ -239,6 +247,38 @@ async function startDaemon() {
         },
         cleanup() {
             fs.rmSync(root, { recursive: true, force: true });
+        }
+    };
+}
+
+/**
+ * A loopback relay to the control TCP listener that writes the auth line first on each
+ * upstream connection, then pipes both ways untouched (half-closes included).
+ */
+async function authProxy(upstreamPort, secret) {
+    const open = new Set();
+    const server = net.createServer((client) => {
+        const upstream = net.connect({ host: '127.0.0.1', port: upstreamPort });
+        open.add(client);
+        open.add(upstream);
+        const drop = () => {
+            client.destroy();
+            upstream.destroy();
+        };
+        client.on('error', drop);
+        upstream.on('error', drop);
+        client.on('close', () => open.delete(client));
+        upstream.on('close', () => open.delete(upstream));
+        upstream.write(`${JSON.stringify({ command: 'auth', secret })}\n`);
+        client.pipe(upstream);
+        upstream.pipe(client);
+    });
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    return {
+        port: server.address().port,
+        close() {
+            for (const socket of open) socket.destroy();
+            server.close();
         }
     };
 }
@@ -466,7 +506,7 @@ async function main() {
                 cwd: daemon.home,
                 env: {
                     HOME: daemon.home,
-                    NEX_SOCKET: `tcp:127.0.0.1:${daemon.controlPort}`
+                    NEX_SOCKET: `tcp:127.0.0.1:${daemon.cliPort}`
                 }
             });
 
@@ -750,7 +790,7 @@ async function main() {
                     cwd: daemon.home,
                     env: {
                         HOME: daemon.home,
-                        NEX_SOCKET: `tcp:127.0.0.1:${daemon.controlPort}`,
+                        NEX_SOCKET: `tcp:127.0.0.1:${daemon.cliPort}`,
                         NEX_PANE_ID: paneID
                     }
                 });
@@ -876,7 +916,7 @@ async function main() {
         ws?.close();
         if (options.keep) {
             process.stdout.write(
-                `\nleaving the daemon up:\n  open ${daemon.base}/?token=${daemon.token}\n  NEX_SOCKET=tcp:127.0.0.1:${daemon.controlPort} kelpi pane list\n  stop it with: kill ${daemon.pid}   (state lives in ${daemon.root})\n`
+                `\nleaving the daemon up:\n  open ${daemon.base}/?token=${daemon.token}\n  KELPI_SOCKET=tcp:127.0.0.1:${daemon.controlPort} KELPID_RUN_DIR='${daemon.runDir}' kelpi pane list\n  stop it with: kill ${daemon.pid}   (state lives in ${daemon.root})\n`
             );
             // The child keeps this process's event loop alive through its stdio pipes; detach
             // from it so `--keep` returns to the shell instead of hanging on a daemon that is

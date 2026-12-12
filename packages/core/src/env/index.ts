@@ -6,6 +6,7 @@ export {
     KELPI_PANE_ID_ENV_KEY,
     KELPI_PROFILE_ENV_KEY,
     KELPI_SOCKET_ENV_KEY,
+    KELPI_SOCKET_SECRET_ENV_KEY,
     RESERVED_ENV_KEYS,
     buildPanePath,
     effectiveProfileName,

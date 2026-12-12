@@ -53,9 +53,13 @@ import {
 } from '../settings/index.js';
 import {
     ControlSocketBusyError,
+    controlSecretPath,
     createControlServer,
+    ensureControlSecret,
+    generateControlSecret,
     resolveControlEndpoints,
     type ControlServer,
+    type ControlRefusal,
     type ControlTcpStatus
 } from '../control/index.js';
 import {
@@ -1057,6 +1061,27 @@ export function createDaemon(options: DaemonOptions = {}): Daemon {
     /** The port `pinPaneRoute` asked for on the internal listener, if it re-pinned one. */
     let pinnedRoutePort: number | undefined;
     /**
+     * What every TCP control caller must present first (wire-protocol.md §1.3): the run dir's
+     * `control.secret`, read or minted by `start()`. Pane environments carry it as
+     * `KELPI_SOCKET_SECRET`; undefined before `start()`, when every TCP caller is refused.
+     */
+    let controlSecret: string | undefined;
+    /** One log line per minute at most about refused TCP callers, with how many there were. */
+    let refusedSince = 0;
+    let refusedLoggedAt = 0;
+    const noteRefused = (reason: ControlRefusal): void => {
+        refusedSince += 1;
+        const now = Date.now();
+        if (now - refusedLoggedAt < 60_000) return;
+        log(
+            `control tcp: refused ${String(refusedSince)} connection${refusedSince === 1 ? '' : 's'} ` +
+                `(latest: ${reason === 'unauthorized' ? 'missing or wrong secret' : reason}); ` +
+                'TCP callers must send the control secret first (KELPI_SOCKET_SECRET, or the run dir\'s control.secret)'
+        );
+        refusedLoggedAt = now;
+        refusedSince = 0;
+    };
+    /**
      * Why the CLI-compat socket is not serving (typically: another Kelpi — the Swift app — owns
      * `/tmp/nex.sock`), or null while it is. A degraded compat socket never takes the daemon
      * down: panes reach it via their injected `KELPI_SOCKET`, and this is what `ping` reports so
@@ -1405,6 +1430,8 @@ export function createDaemon(options: DaemonOptions = {}): Daemon {
         // Read at env-build time (not captured): the route exists only once the run-dir
         // control server has bound its TCP listener, and it must survive a live re-bind.
         controlRoute: options.spawn?.controlRoute ?? paneRouteValue,
+        // The secret that route asks for first; minted (or read back) by `start()`.
+        controlSecret: options.spawn?.controlSecret ?? ((): string | null => controlSecret ?? null),
         // A pane in a background tab has no measurement coming (no client draws it), so its
         // first size is estimated from the tab on screen rather than borrowed from whichever
         // pane reported last (`pty/background-size.ts`, workspace-feature.md §12.6).
@@ -1866,6 +1893,7 @@ export function createDaemon(options: DaemonOptions = {}): Daemon {
         applicationSettings: () => pluginObject(settings.snapshot),
         cliEnvironment: () => ({
             KELPI_SOCKET: paneRouteValue() ?? '',
+            ...(controlSecret !== undefined ? { KELPI_SOCKET_SECRET: controlSecret } : {}),
             KELPID_RUN_DIR: paths.dir,
             ...(helpersDir ? { PATH: `${helpersDir}:${env['PATH'] ?? process.env['PATH'] ?? ''}` } : {})
         }),
@@ -2986,6 +3014,18 @@ export function createDaemon(options: DaemonOptions = {}): Daemon {
 
         ensureRunDir(paths);
         const token = ensureToken(paths);
+        // Before the listeners: the TCP control route refuses every caller without it. Kept in the
+        // run dir across restarts, because the shells that outlive this daemon carry it.
+        try {
+            controlSecret = ensureControlSecret(paths.dir);
+        } catch (error) {
+            controlSecret = generateControlSecret();
+            report(error, 'control secret');
+            log(
+                `could not record the control secret in ${controlSecretPath(paths.dir)} ` +
+                    `(${toError(error).message}); panes get it in their environment, but a kelpi run outside a pane must set KELPI_SOCKET_SECRET`
+            );
+        }
 
         // §12.2 + step 3 BEFORE any listener: a CLI that connects the instant the socket
         // appears must never see an empty daemon that is still restoring its workspaces.
@@ -3009,6 +3049,8 @@ export function createDaemon(options: DaemonOptions = {}): Daemon {
             socketPath: paths.socket,
             dispatcher: gatedDispatcher,
             tcpPort: runOwnsCompatPath && endpoints.tcpPort !== undefined ? endpoints.tcpPort : 0,
+            tcpSecret: () => controlSecret,
+            onRefused: noteRefused,
             ...(onError !== undefined ? { onError } : {})
         });
         await runControl.start();
@@ -3052,6 +3094,9 @@ export function createDaemon(options: DaemonOptions = {}): Daemon {
                 socketPath: endpoints.socketPath,
                 dispatcher,
                 ...(endpoints.tcpPort !== undefined ? { tcpPort: endpoints.tcpPort } : {}),
+                // A configured `tcp-port` (a dev container's route) asks for the same secret.
+                tcpSecret: () => controlSecret,
+                onRefused: noteRefused,
                 ...(onError !== undefined ? { onError } : {})
             });
             // Best-effort by design: another Kelpi owning `/tmp/kelpi.sock` degrades this socket,

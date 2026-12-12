@@ -146,12 +146,17 @@ function isDirectoryOnDisk(path: string): boolean {
  * The test lanes' markers are the same kind of thing (#313): `KELPI_HARNESS_SOCKET` names a
  * dev instance's or a sandbox's control channel for its SHELL, and it reached every program in
  * every pane. A packaged Kelpi.app launched from such a pane opened that socket as its own.
+ *
+ * `KELPI_SOCKET_SECRET` is the control secret of whichever daemon owned the pane this daemon
+ * was launched from (wire-protocol.md §1.3). A pane gets this daemon's secret beside this
+ * daemon's route, in the overlay pairs; another daemon's secret never travels further.
  */
 export function inheritableEnvKey(key: string): boolean {
     return !(
         key.startsWith('CLAUDE_') ||
         key === 'CLAUDECODE' ||
         key === 'AI_AGENT' ||
+        key === 'KELPI_SOCKET_SECRET' ||
         key.startsWith('KELPI_HARNESS') ||
         key.startsWith('KELPI_AUDIT')
     );

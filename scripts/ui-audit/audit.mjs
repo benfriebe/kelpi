@@ -74,6 +74,7 @@ import {
     assertSandboxDaemon,
     buildAll,
     clearBackgroundTaskPolicy,
+    controlAuthLine,
     freePort,
     makeCli,
     makeSandbox,
@@ -842,7 +843,8 @@ async function kelpidStatus(sandbox, { repoRoot, json = true } = {}) {
 async function sendRawControl(sandbox, message) {
     return new Promise((resolve, reject) => {
         const socket = net.connect({ host: '127.0.0.1', port: sandbox.controlPort }, () => {
-            socket.write(`${JSON.stringify(message)}\n`);
+            // The control secret first (wire-protocol.md §1.3), as any TCP client must.
+            socket.write(`${controlAuthLine(sandbox)}${JSON.stringify(message)}\n`);
             // Fire-and-forget verbs get no reply and the daemon drops the FD, so give it a beat
             // to be read rather than closing the socket out from under it.
             setTimeout(() => {

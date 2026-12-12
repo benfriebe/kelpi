@@ -65,6 +65,19 @@ describe.skipIf(!swiftCLIAvailable())('compat: ping / doctor', () => {
         expect(version?.detail).toContain(kelpi.info.version.version);
     }, 60_000);
 
+    it('refuses a CLI that does not present the control secret, and says why', async () => {
+        // The shipped binary straight at the daemon's own TCP listener, no proxy in between: the
+        // daemon answers with one refusal line, which the CLI prints as the error it is.
+        const direct = { KELPI_SOCKET: `tcp:127.0.0.1:${String(kelpi.controlPort)}`, NEX_SOCKET: `tcp:127.0.0.1:${String(kelpi.controlPort)}` };
+        const refused = await kelpi.run(['pane', 'list', '--json'], { env: direct });
+        expect(refused.code).toBe(1);
+        expect(refused.stderr).toContain('missing or wrong secret on the TCP control route');
+        expect(refused.stdout).toBe('');
+        // Nothing it sent was run: a refused `workspace create` made no workspace.
+        await kelpi.run(['workspace', 'create', 'unauthenticated'], { env: direct });
+        expect(kelpi.daemon.store.getState().workspaces.map((workspace) => workspace.name)).not.toContain('unauthenticated');
+    }, 60_000);
+
     it('reports ping as failed once the daemon is gone', async () => {
         await kelpi.daemon.stop();
         const result = await kelpi.run(['doctor', '--json']);

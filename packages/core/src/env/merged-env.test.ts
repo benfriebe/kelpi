@@ -116,6 +116,34 @@ describe('mergedEnvVars', () => {
         ).toEqual(expected);
     });
 
+    it('injects KELPI_SOCKET_SECRET right after the route, and only beside one', () => {
+        const secret = 'ab'.repeat(32);
+        expect(
+            mergedEnvVars({ paneID: PANE_ID, path: '/helpers:/usr/bin', socketRoute: 'tcp:127.0.0.1:49213', socketSecret: secret, profileEnv: { ALPHA: '2' } })
+        ).toEqual([
+            { key: 'KELPI_PANE_ID', value: PANE_ID },
+            { key: 'PATH', value: '/helpers:/usr/bin' },
+            { key: 'KELPI_SOCKET', value: 'tcp:127.0.0.1:49213' },
+            { key: 'KELPI_SOCKET_SECRET', value: secret },
+            { key: 'ALPHA', value: '2' }
+        ]);
+        // No route, nothing to present the secret to.
+        expect(mergedEnvVars({ paneID: PANE_ID, path: '/p', socketSecret: secret, profileEnv: {} }).map((entry) => entry.key)).toEqual(['KELPI_PANE_ID', 'PATH']);
+        // No secret known: the route alone (the CLI then reads the run dir's file).
+        expect(mergedEnvVars({ paneID: PANE_ID, path: '/p', socketRoute: 'tcp:127.0.0.1:1', socketSecret: null, profileEnv: {} }).map((entry) => entry.key)).toEqual(['KELPI_PANE_ID', 'PATH', 'KELPI_SOCKET']);
+    });
+
+    it('a profile line cannot set or spoof KELPI_SOCKET_SECRET', () => {
+        const merged = mergedEnvVars({
+            paneID: PANE_ID,
+            path: '/p',
+            socketRoute: 'tcp:127.0.0.1:1',
+            socketSecret: 'cd'.repeat(32),
+            profileEnv: { KELPI_SOCKET_SECRET: 'chosen-by-a-profile' }
+        });
+        expect(merged.filter((entry) => entry.key === 'KELPI_SOCKET_SECRET')).toEqual([{ key: 'KELPI_SOCKET_SECRET', value: 'cd'.repeat(32) }]);
+    });
+
     it('a profile line cannot spoof KELPI_SOCKET even when no route is injected', () => {
         const merged = mergedEnvVars({
             paneID: PANE_ID,

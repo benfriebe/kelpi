@@ -70,7 +70,7 @@ import path from 'node:path';
 
 import type { DomainEvent, KelpiStore, Pane, WorkspaceState } from '../store/index.js';
 import { findPaneAnywhere, workspaceByID } from '../store/index.js';
-import { checkOpenFile, checkViewerFile, isPlainAbsolutePath, type OpenFileCheck, type SecretRules } from './file-rules.js';
+import { checkDiffTarget, checkOpenFile, checkViewerFile, isPlainAbsolutePath, type DiffTargetCheck, type OpenFileCheck, type SecretRules } from './file-rules.js';
 import { DEFAULT_FOLLOW_TIMING, Follower, openChecked, type FollowListener, type FollowTiming, type FollowerHost, type WatchFile } from './follower.js';
 import { ItemIndex, type IndexedItem } from './item-index.js';
 import type { PaneTranscript, TranscriptLocator } from './locator.js';
@@ -145,6 +145,23 @@ export interface TranscriptChannel {
      * transcript. Answers the real path the Mac should open.
      */
     checkOpen(request: OpenCheckRequest): Promise<OpenFileCheck>;
+    /**
+     * May a paired device's `diff` open a diff pane on `repoPath` (socket-handlers.md §8.2.1)?
+     * `checkDiffTarget`, judged against the workspace's roots and `paneID`'s working directory.
+     * Answers the real repository folder and the scope the pane should be opened with.
+     */
+    checkDiff(request: DiffCheckRequest): Promise<DiffTargetCheck>;
+}
+
+/** What `diff` from a paired device is judged against (`TranscriptChannel.checkDiff`). */
+export interface DiffCheckRequest {
+    /** The workspace the diff pane lands in. */
+    readonly workspaceID: string;
+    /** The pane it is judged by: the caller's, else the workspace's focused pane; null for none. */
+    readonly paneID: string | null;
+    /** As the handler resolves it (`resolveDiffTarget`). */
+    readonly repoPath: string;
+    readonly targetPath?: string | undefined;
 }
 
 /** What `open` from a paired device is judged against (`TranscriptChannel.checkOpen`). */
@@ -646,6 +663,19 @@ export function createTranscriptService(options: TranscriptServiceOptions): Tran
             } finally {
                 await handle.close();
             }
+        },
+
+        async checkDiff(request) {
+            const state = store.getState();
+            const workspace = workspaceByID(state, request.workspaceID);
+            const location = request.paneID === null ? null : findPaneAnywhere(state, request.paneID);
+            const pane = location !== null && location.workspaceID === request.workspaceID ? location.pane : null;
+            return checkDiffTarget({
+                repoPath: request.repoPath,
+                ...(request.targetPath !== undefined ? { targetPath: request.targetPath } : {}),
+                roots: workspaceRootsOf(workspace, pane),
+                rules: secretRules(pane, workspace)
+            });
         },
 
         get followers() {

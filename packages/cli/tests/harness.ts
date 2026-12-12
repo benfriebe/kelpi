@@ -55,8 +55,13 @@ export interface ServerReply {
 
 export interface FakeServer {
     readonly port: number;
-    /** Every JSON line the CLI has sent, in order. */
+    /** Every JSON line the CLI has sent, in order, apart from the auth lines. */
     readonly requests: Record<string, unknown>[];
+    /**
+     * The secret of each `{"command":"auth"}` line, in order (wire-protocol.md §1.3). Not a
+     * request: the CLI writes one ahead of the request when it has a secret, and nothing answers it.
+     */
+    readonly auths: unknown[];
     /** Sockets still open (a `--follow` stream holds one). */
     readonly open: net.Socket[];
     respond(responder: (request: Record<string, unknown>) => ServerReply): void;
@@ -67,6 +72,7 @@ export interface FakeServer {
 
 export async function startFakeServer(): Promise<FakeServer> {
     const requests: Record<string, unknown>[] = [];
+    const auths: unknown[] = [];
     const open: net.Socket[] = [];
     let responder: (request: Record<string, unknown>) => ServerReply = () => ({ lines: [{ ok: true }] });
 
@@ -82,6 +88,10 @@ export async function startFakeServer(): Promise<FakeServer> {
                 pending = pending.slice(index + 1);
                 if (raw.trim().length === 0) continue;
                 const request = JSON.parse(raw) as Record<string, unknown>;
+                if (request['command'] === 'auth') {
+                    auths.push(request['secret']);
+                    continue;
+                }
                 requests.push(request);
                 const reply = responder(request);
                 const write = (): void => {
@@ -113,6 +123,7 @@ export async function startFakeServer(): Promise<FakeServer> {
     return {
         port: address.port,
         requests,
+        auths,
         open,
         respond(next) {
             responder = next;

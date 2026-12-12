@@ -2047,6 +2047,54 @@ optional path scope. Never reuses a pane. Both `repo_path` and `target_path` go 
 same relative-path resolution as `open` (`files.ts:100`), and the sync group is refreshed
 afterwards (`files.ts:120`).
 
+#### 8.2.1 `diff` from a paired device
+
+The diff pane runs `git diff --no-color [-- <scope>]` in `repoPath` and shows the result to
+every client, so before this check (Kelpi 0.4.4 and earlier) a paired device could have git list
+the uncommitted changes of any checkout on the Mac, and any tracked file in one by naming it as
+the scope (pathspec magic and wildcards included), and read them in the pane. Who is judged
+follows §8.1.1's table: the owner's windows, the control socket's callers and a plugin's session
+are unchanged; a paired device (`kd_…`) is checked in `ws/sync.ts` (`pairedDiff`) by
+`TranscriptChannel.checkDiff` (`transcripts/service.ts`) over `checkDiffTarget`
+(`transcripts/file-rules.ts`), the rules `open` has, for a folder:
+
+1. **Routed as the handler routes it** (`resolveDiffTarget`, `handlers/app/files.ts`), judged by
+   the caller's pane, else the workspace's focused pane; both paths are resolved against that
+   pane first. The phone's Diff names the pane on screen (`pane_id`), so its workspace takes the
+   pane and its folder is a root.
+2. **The folder.** A plain absolute path (`bad-request`, `"diff: repo_path must be a plain
+   absolute path, with no . or .. in it"`), not a secret folder as named (§15.9's list with
+   every segment read as a folder, so `.aws`, `.ssh`, the agent and Kelpi folders are refused
+   themselves and not only what is in them; `not-allowed`, `"Kelpi does not diff <name> from a
+   paired device: <why>."`), at or inside one of the judging pane's workspace roots after links
+   (`not-allowed`, `"<name> is not a folder in this workspace."`, said before the disk is asked
+   whether it exists), not a secret folder as resolved, and a folder (`bad-request`, `"diff:
+   <name> is not a folder."`). Nothing counts as "named by the session" here.
+3. **The scope**, when one is sent: a plain path with no segment opening with `:` (pathspec
+   magic) and no `*`, `?`, `[` or `\` (`bad-request`, `"diff: target_path must be a plain path,
+   with no . or .., pathspec magic or wildcards in it"`), not a secret as a file or as a folder,
+   as named and as resolved, and inside the workspace (`not-allowed`, `"<name> is not in this
+   workspace."`). A file that is gone is still a scope, since its deletion is the diff: it is
+   judged by its nearest folder that is not gone.
+4. **No scope.** `git diff` lists the whole repository it finds from the folder, which can
+   begin above the workspace (a workspace in one package of a larger checkout, or a home
+   folder that is itself a checkout). When the nearest folder upwards holding `.git` is not at
+   or inside a root, the diff is scoped to the folder asked for, so no change outside the
+   workspace is listed.
+
+Allowed, the message is dispatched with `repo_path` set to the real folder and `target_path` to
+the scope the check settled on, and the reply is `{ok: true}`. Refused, nothing is dispatched and
+the reply is `{ok: false, error, code}` (`failed`, `"diffs on this host are not available to a
+paired device"`, when the daemon has no transcript service).
+
+What the check does not do: a whole-repository diff inside the workspace lists every change to a
+tracked file, a tracked `.env` included; the file list is git's, not this check's. The trust model
+is §15.9's: a paired device already holds the owner's shells, so these rules keep the phone's own
+surfaces from reaching outside the workspace, not a determined holder of a paired device.
+
+Tests: `ws/paired-diff.test.ts` (each rule, the owner's and a plugin's sessions unchanged) and
+`transcripts/file-rules.test.ts` (`checkDiffTarget`).
+
 ### 8.3 `layout-cycle` → layoutCycle(paneID)
 
 Workspace containing the pane (visible panes only); drop if none. Dispatch
@@ -2193,7 +2241,8 @@ read by `kelpid status` and `kelpi doctor`:
   where that stops being invisible (§SET-021 / §AGNT-005).
 - `compat {path, error}`: present when the shared compatibility socket could not be bound
   (for example because another Kelpi owns it).
-- `pane_route`: the `KELPI_SOCKET` value injected into panes.
+- `pane_route`: the `KELPI_SOCKET` value injected into panes (beside `KELPI_SOCKET_SECRET`: the
+  route asks for the control secret first, wire-protocol.md §1.3).
 - `http {host, port}`: the live, kernel-reported primary HTTP/WS bind, used to verify tailnet
   forwarding. Absent before bind or on older daemons; absence never implies IPv4 loopback.
 - `persistence {ok, degraded, path, failed_saves, last_save_at, error?, errno?, phase?}`:
@@ -2355,7 +2404,7 @@ Fire-and-forget (no reply ever): agent lifecycle events, `pane-move` (directiona
 `pane-move-to-workspace`, `workspace-move`, `workspace-profile`, `group-create`,
 `group-rename`, `group-delete`, `group-move`, `open`, `diff`, `layout-cycle`,
 `layout-select`. Over the WebSocket every one of them is acknowledged `{ok: true}`, and a paired
-device's `open` may instead be refused `{ok: false, error, code}` (§8.1.1).
+device's `open` or `diff` may instead be refused `{ok: false, error, code}` (§8.1.1, §8.2.1).
 
 ---
 

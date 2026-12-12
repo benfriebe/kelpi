@@ -14,11 +14,17 @@ export const DEFAULT_PROFILE_NAME = 'default';
 export const KELPI_PROFILE_ENV_KEY = 'KELPI_PROFILE';
 export const KELPI_PANE_ID_ENV_KEY = 'KELPI_PANE_ID';
 export const KELPI_SOCKET_ENV_KEY = 'KELPI_SOCKET';
+/**
+ * The control secret the TCP route asks for first (wire-protocol.md §1.3). Same spelling as
+ * `CONTROL_SECRET_ENV` in `@kelpi/protocol`, which this package does not import.
+ */
+export const KELPI_SOCKET_SECRET_ENV_KEY = 'KELPI_SOCKET_SECRET';
 
 /** Built-ins always win; a profile line defining any of these is silently ignored. */
 export const RESERVED_ENV_KEYS: ReadonlySet<string> = new Set([
     KELPI_PANE_ID_ENV_KEY,
     KELPI_SOCKET_ENV_KEY,
+    KELPI_SOCKET_SECRET_ENV_KEY,
     'PATH'
 ]);
 
@@ -83,12 +89,18 @@ export interface MergedEnvInput {
      * default socket may belong to another Kelpi entirely. Null/absent = no injection.
      */
     readonly socketRoute?: string | null | undefined;
+    /**
+     * `KELPI_SOCKET_SECRET`: what the route's TCP listener asks for before anything else. Only
+     * injected beside a route; a pane without one has nothing to present it to.
+     */
+    readonly socketSecret?: string | null | undefined;
     readonly profileEnv: Readonly<Record<string, string>>;
 }
 
 /**
- * Ordering is contractual: `KELPI_PANE_ID`, then `PATH`, then `KELPI_SOCKET` (only when a
- * route is given), then the profile's vars sorted by key with the reserved keys filtered out.
+ * Ordering is contractual: `KELPI_PANE_ID`, then `PATH`, then `KELPI_SOCKET` and
+ * `KELPI_SOCKET_SECRET` (only when a route is given, the secret only when one is known), then the
+ * profile's vars sorted by key with the reserved keys filtered out.
  */
 export function mergedEnvVars(input: MergedEnvInput): EnvVar[] {
     const result: EnvVar[] = [
@@ -97,6 +109,9 @@ export function mergedEnvVars(input: MergedEnvInput): EnvVar[] {
     ];
     if (input.socketRoute !== undefined && input.socketRoute !== null && input.socketRoute !== '') {
         result.push({ key: KELPI_SOCKET_ENV_KEY, value: input.socketRoute });
+        if (input.socketSecret !== undefined && input.socketSecret !== null && input.socketSecret !== '') {
+            result.push({ key: KELPI_SOCKET_SECRET_ENV_KEY, value: input.socketSecret });
+        }
     }
     for (const key of Object.keys(input.profileEnv).sort()) {
         if (RESERVED_ENV_KEYS.has(key)) continue;
@@ -111,6 +126,8 @@ export interface PaneSpawnEnvInput {
     readonly inheritedPath?: string | null | undefined;
     /** See `MergedEnvInput.socketRoute`. */
     readonly socketRoute?: string | null | undefined;
+    /** See `MergedEnvInput.socketSecret`. */
+    readonly socketSecret?: string | null | undefined;
     /** The workspace's stored assignment; null = the built-in `default` baseline. */
     readonly profileName: string | null | undefined;
     readonly profiles: readonly Profile[];
@@ -123,6 +140,7 @@ export function paneSpawnEnvVars(input: PaneSpawnEnvInput): EnvVar[] {
         paneID: input.paneID,
         path: buildPanePath(input.helpersDir, input.inheritedPath),
         ...(input.socketRoute !== undefined ? { socketRoute: input.socketRoute } : {}),
+        ...(input.socketSecret !== undefined ? { socketSecret: input.socketSecret } : {}),
         profileEnv: resolveProfileEnv(input.profiles, name)
     });
 }

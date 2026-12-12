@@ -109,15 +109,17 @@ document (`packages/daemon/src/boot/compose.ts:1437-1480`):
   (`packages/daemon/src/lifecycle/rundir.ts:7`). It always also binds a loopback TCP
   listener: the configured `tcp-port` when the run-dir path is itself the compat path,
   otherwise an ephemeral port. That port is the **pane route**: it is injected into every
-  pane as `KELPI_SOCKET=tcp:127.0.0.1:<port>` and reported by `ping` as `pane_route`
-  (§6.8). A busy run-dir socket is fatal at startup (a daemon of this protocol version is
-  already running);
+  pane as `KELPI_SOCKET=tcp:127.0.0.1:<port>`, beside the control secret it asks for
+  (`KELPI_SOCKET_SECRET`, §1.3), and reported by `ping` as `pane_route` (§6.8). A busy
+  run-dir socket is fatal at startup (a daemon of this protocol version is already running);
 - the **compat server** on `/tmp/kelpi.sock` plus the configured `tcp-port`, which is what
   a plain terminal reaches. Its bind failure is non-fatal: the daemon keeps running on the
   run-dir server, remembers the failure, and reports it in `ping`'s `compat` block
   (`packages/daemon/src/boot/compose.ts:792-814`).
 
-Each server listens on two transports simultaneously (the second is optional):
+Each server listens on two transports simultaneously (the second is optional). Every TCP
+listener, the pane route included, asks for the **control secret** before it reads a command
+(§1.3); the Unix sockets do not.
 
 ### 1.1 Unix domain socket (always on)
 
@@ -158,12 +160,75 @@ Each server listens on two transports simultaneously (the second is optional):
 - Binds **`127.0.0.1` only** (never `0.0.0.0`): the host may be `127.0.0.1`, `localhost` or
   `::1`; anything else is refused when the server is constructed
   (`packages/daemon/src/control/server.ts:31`).
-- **No authentication.** Security model: loopback-only; remote access is via SSH reverse
-  tunnels (`ssh -R <port>:localhost:<port> remote`) or `host.docker.internal:<port>` from
-  dev containers.
-- Protocol on TCP is byte-identical to the Unix socket.
+- **Authenticated** (§1.3): a connection's first line must present the control secret, and a
+  line that is not a JSON frame ends the connection. Loopback alone is no boundary: any local
+  process and any other local user can open a loopback port, and so can a web page (an HTTP
+  POST whose body was one JSON line used to run `open`). Remote access is via SSH reverse
+  tunnels (`ssh -R <port>:localhost:<port> remote`) or `host.docker.internal:<port>` from dev
+  containers, which then present the secret as well (`KELPI_SOCKET_SECRET`, §1.4).
+- After authentication the protocol on TCP is byte-identical to the Unix socket, except that a
+  line that is not a JSON object naming a `command` ends the connection instead of being
+  skipped (§2.1).
 
-### 1.3 Client-side transport selection (the `kelpi` CLI)
+### 1.3 TCP authentication (the control secret)
+
+Every TCP control listener, both servers' (the pane route and the configured `tcp-port`),
+refuses everything until the caller presents the daemon's control secret
+(`packages/daemon/src/control/server.ts`, `packages/protocol/src/control-auth.ts`).
+
+- **The secret.** 32 random bytes as 64 lowercase hex characters, in
+  `<run dir>/control.secret` (mode `0600`, the run dir itself `0700`;
+  `packages/daemon/src/control/secret.ts`). Written once, with an exclusive create, the first
+  time a daemon starts with that run dir, and read back by every later daemon: it **survives
+  restarts and protocol bumps**, as the pane route's port does (`pane-route.port`), because a
+  shell outlives the daemon that spawned it (`terminal-host.md`) and keeps the environment it
+  was given. A malformed file is replaced. If the run dir cannot hold the file the daemon
+  keeps a secret in memory for its own lifetime and logs one line saying so.
+- **Not the run dir's `.token`.** That is the WebSocket owner token, accepted on every
+  WebSocket bind including the tailnet ones, and versioned with the protocol
+  (`daemon-v<N>.token`). Reusing it would put a credential that opens the tailnet listeners in
+  every pane's environment (every process an agent starts reads it), and a protocol bump
+  would change it under panes that outlived the old daemon. The control secret opens only the
+  loopback control listeners, which can do nothing the token cannot.
+- **The handshake.** The first line on a TCP connection must be
+  `{"command":"auth","secret":"<64 hex>"}`. There is no reply to a good one: the caller
+  pipelines it with its request in the same write, so a hook stays one round trip and
+  fire-and-forget. Later lines are dispatched as on the Unix socket. An `auth` line after
+  that is an unknown command and is dropped.
+- **Refusals.**
+  - A first line that parses as a JSON object but carries no secret or the wrong one gets one
+    line, `{"ok":false,"error":"missing or wrong secret on the TCP control route","code":"unauthorized"}`,
+    and the connection is ended. Nothing it sent is dispatched. A caller that sends more is
+    read and discarded for up to 2 s so the reply is not lost to a reset.
+  - A first chunk whose first byte is not `{` (an HTTP request line, TLS, anything that is
+    not this protocol) ends the connection at once, before a header or a body is read. A
+    first line that is not a JSON object does the same. Nothing is written back.
+  - More than 4096 bytes without a complete first line, or no first line within 10 s, ends
+    the connection.
+  - After authentication, a line that is not a JSON object naming a `command` (§3) ends the
+    connection (the Unix socket keeps skipping such lines, §2.1).
+- **Comparison.** Both sides are SHA-256 hashed and compared with `timingSafeEqual`, so the
+  time taken says nothing about the secret, its length included. The secret is never logged:
+  the daemon logs at most one line a minute about refused TCP callers, with a count and the
+  latest reason (`compose.ts`, `noteRefused`).
+- **Where callers get it.**
+  - Every pane is spawned with `KELPI_SOCKET_SECRET=<secret>` right after `KELPI_SOCKET`
+    (`packages/core/src/env/merged-env.ts`; reserved against profile overrides, and never
+    inherited from the environment of whatever launched the daemon,
+    `packages/daemon/src/pty/manager.ts` `inheritableEnvKey`).
+  - Plugins get it in the CLI environment the host hands them (`plugins/service.ts`
+    `cliEnvironment`).
+  - The `kelpi` CLI reads `KELPI_SOCKET_SECRET` first, then, for a loopback route only,
+    `<run dir>/control.secret` (§1.4).
+  - `kelpid status` names the file (`control secret: …`, and `control_secret_file` in
+    `--json`).
+- **Residual risk.** The secret is a bearer credential on a loopback port. Another local user
+  who binds the pane route's port while no daemon holds it (the moment between one daemon and
+  the next) receives the secret from the first CLI that dials it; closing that needs a
+  challenge from the server, which this version does not have. Same-user processes can read
+  the file and were never inside the boundary (they own the Unix socket too).
+
+### 1.4 Client-side transport selection (the `kelpi` CLI)
 
 - Env var `KELPI_SOCKET` (the value the daemon injects into every pane's environment,
   `packages/core/src/env/merged-env.ts:14-16`; `NEX_SOCKET` is not read):
@@ -173,6 +238,24 @@ Each server listens on two transports simultaneously (the second is optional):
     (`packages/cli/src/transport.ts:39-54`), unless `KELPI_REQUIRE_SOCKET` is set, in which
     case the command refuses to dial at all (sandbox guard,
     `packages/cli/src/transport.ts:205-212`).
+- On a TCP route the CLI presents the control secret (§1.3) as the first line of each
+  connection, written in the same flight as the request
+  (`packages/cli/src/transport.ts` `connectOnce`). It takes the secret from:
+  1. `KELPI_SOCKET_SECRET` (trimmed), which every pane has (and which a dev container sets);
+  2. otherwise, **only when the route's host is loopback** (`127.0.0.0/8`, `localhost`,
+     `::1`), the run dir's `control.secret`: `KELPID_RUN_DIR`, else the platform default
+     (`~/Library/Application Support/kelpid/run` on macOS, `$XDG_RUNTIME_DIR/kelpid`, else
+     `~/.local/state/kelpid/run`). This is what keeps a pane spawned before secrets existed
+     working: its environment has the route and no secret, and its `kelpi` (the app
+     bundle's, updated with the app) reads the file. Under `KELPI_REQUIRE_SOCKET` only an
+     explicit `KELPID_RUN_DIR` is read, never the default, so a sandbox harness cannot pick up
+     the live daemon's secret;
+  3. otherwise nothing, and the daemon refuses.
+
+  A refusal is reported as its own transport failure, `tcpAuthRefused`:
+  `Kelpi at <host>:<port> refused the connection: missing or wrong control secret.`, with a
+  repair that says where the secret came from (the env, which file, or neither) and never the
+  secret itself. `kelpi doctor`'s `transport` check says which source it would use.
 - The caller's pane id comes from `KELPI_PANE_ID` (`packages/cli/src/env.ts:35-37`) and its
   profile from `KELPI_PROFILE`; the daemon injects only `KELPI_*` names and reserves them
   against profile overrides (`packages/core/src/env/merged-env.ts:18-20`).
@@ -209,7 +292,8 @@ Each server listens on two transports simultaneously (the second is optional):
   leading/trailing whitespace from each line, and JSON-decodes each line independently.
 - Multiple messages in one chunk/connection are legal and are dispatched **in order**.
 - A line that fails to JSON-decode or names an unknown `command` is **silently dropped**:
-  no reply, no error, connection left open. A line that names a known command but has a
+  no reply, no error, connection left open. On TCP, a line that is not a JSON object naming a
+  `command` instead ends the connection (§1.3); an unknown command is still dropped. A line that names a known command but has a
   wrong-typed known key or fails that command's field guards is likewise dropped **when the
   command is fire-and-forget**; when the command is in the reply allowlist (§4) the server
   answers `{"ok":false,"error":"<detail>"}` and closes, so the CLI prints the error instead

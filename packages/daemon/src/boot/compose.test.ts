@@ -14,7 +14,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { WS_PROTOCOL_VERSION } from '@kelpi/protocol';
 import { WebSocket } from 'ws';
 
-import { probeControlPing } from '../control/index.js';
+import { controlSecretPath, probeControlPing, readControlSecret, requestControl } from '../control/index.js';
 import { createPersistence } from '../db/index.js';
 import { spawnEnvVars, spawnPaneIfShell } from '../handlers/pane/index.js';
 import { mintDevice, readToken, revokeDevice } from '../lifecycle/index.js';
@@ -372,9 +372,20 @@ describe('createDaemon', () => {
         const paths = scratch();
         const first = daemonFor(paths);
         await first.start();
+        await first.restored;
         const route = first.ctx.controlTransport?.().paneRoute;
         expect(route).toMatch(/^tcp:127\.0\.0\.1:\d+$/);
+        // What a shell spawned by the first daemon carries in its environment.
+        const workspace = first.store.getState().workspaces[0];
+        const oldPane = Object.fromEntries(
+            spawnEnvVars(first.ctx, 'CCCCCCCC-0000-4000-8000-000000000002', workspace as NonNullable<typeof workspace>).map((entry) => [entry.key, entry.value])
+        );
+        expect(oldPane['KELPI_SOCKET']).toBe(route);
+        expect(oldPane['KELPI_SOCKET_SECRET']).toMatch(/^[0-9a-f]{64}$/);
         await first.stop();
+        // The secret outlives the daemon, like the route's port file, in the run dir, 0600.
+        expect(readControlSecret(paths.runDir)).toBe(oldPane['KELPI_SOCKET_SECRET']);
+        expect(fs.statSync(controlSecretPath(paths.runDir)).mode & 0o777).toBe(0o600);
 
         const second = daemonFor(paths);
         cleanups.push(() => second.stop());
@@ -382,6 +393,12 @@ describe('createDaemon', () => {
         expect(second.ctx.controlTransport?.().paneRoute).toBe(route);
         // Still the internal route, not a configured `tcp-port` (§SET-021 reports only those).
         expect(second.ctx.controlTransport?.().tcp ?? null).toBeNull();
+
+        // The shell that outlived the first daemon reaches the second with the env it already has.
+        const port = Number((oldPane['KELPI_SOCKET'] as string).split(':').pop());
+        expect(await requestControl({ port, secret: oldPane['KELPI_SOCKET_SECRET'] as string }, { command: 'ping' }, { timeoutMs: 5000 })).toMatchObject({ ok: true, pid: process.pid });
+        // And without the secret, the same port refuses it.
+        expect(await requestControl({ port }, { command: 'ping' }, { timeoutMs: 5000 })).toMatchObject({ ok: false, code: 'unauthorized' });
     }, 20_000);
 
     it('takes a fresh pane route when the saved one is taken', async () => {
@@ -423,12 +440,17 @@ describe('createDaemon', () => {
         // The injected KELPI_SOCKET is the daemon's own loopback TCP listener…
         expect(byKey['KELPI_SOCKET']).toMatch(/^tcp:127\.0\.0\.1:\d+$/);
         expect(daemon.ctx.controlTransport?.().paneRoute).toBe(byKey['KELPI_SOCKET']);
+        // …beside the secret it asks for first (wire-protocol.md §1.3), the run dir's own.
+        expect(byKey['KELPI_SOCKET_SECRET']).toBe(readControlSecret(paths.runDir));
+        const keys = env.map((entry) => entry.key);
+        expect(keys.indexOf('KELPI_SOCKET_SECRET')).toBe(keys.indexOf('KELPI_SOCKET') + 1);
 
-        // …and it ANSWERS: a `ping` over exactly that route reaches exactly this daemon.
+        // …and it ANSWERS: a `ping` over exactly that route, with exactly that env, reaches
+        // exactly this daemon.
         const port = Number((byKey['KELPI_SOCKET'] as string).split(':').pop());
         const reply = await new Promise<string>((resolve, reject) => {
             const socket = net.createConnection({ host: '127.0.0.1', port }, () => {
-                socket.write('{"command":"ping"}\n');
+                socket.write(`${JSON.stringify({ command: 'auth', secret: byKey['KELPI_SOCKET_SECRET'] })}\n{"command":"ping"}\n`);
             });
             const chunks: Buffer[] = [];
             socket.on('data', (chunk) => chunks.push(chunk));

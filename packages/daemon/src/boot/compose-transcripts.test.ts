@@ -11,6 +11,9 @@ import path from 'node:path';
 
 import { afterEach, describe, expect, it } from 'vitest';
 
+import { controlAuthLine } from '@kelpi/protocol';
+
+import { readControlSecret } from '../control/index.js';
 import { findPaneAnywhere } from '../store/index.js';
 import { serializeState } from '../ws/serialize.js';
 import { createDaemon, type Daemon } from './compose.js';
@@ -58,7 +61,8 @@ async function hook(daemon: Daemon, line: Record<string, unknown>): Promise<void
     const port = Number(route.split(':').pop());
     await new Promise<void>((resolve, reject) => {
         const socket = net.createConnection({ host: '127.0.0.1', port }, () => {
-            socket.end(`${JSON.stringify(line)}\n`);
+            // The pane route asks for the control secret first (wire-protocol.md §1.3).
+            socket.end(`${controlAuthLine(readControlSecret(daemon.paths.dir) ?? '')}${JSON.stringify(line)}\n`);
         });
         socket.on('close', () => resolve());
         socket.on('error', reject);

@@ -60,7 +60,8 @@ lifetime; its accepted installations and history belong to the daemon.
 ## 2. Wire protocol basics
 
 - Transport: Unix domain socket at `/tmp/kelpi.sock` (default) or TCP to `127.0.0.1`-bound
-  listener (opt-in via `KELPI_SOCKET`, see section 4).
+  listener (opt-in via `KELPI_SOCKET`, see section 4). A TCP connection first presents the
+  daemon's control secret (5.1, wire-protocol.md §1.3).
 - Framing: the client sends exactly one JSON object serialized on a single line, terminated
   by `\n`. Field types are native JSON (strings, numbers, booleans, arrays); the top-level
   discriminator key is `"command"`.
@@ -157,6 +158,7 @@ holds the size budget, the command coverage and the topic list.
 |---|---|---|
 | `KELPI_PANE_ID` | almost all commands | UUID of the caller's pane. Injected by the app into every PTY it spawns. Used (a) as the implicit target for caller-scoped commands, (b) to scope label resolution to the caller's workspace, and (c) by `workspace create --nested` as the `parent_pane_id` that names the workspace to nest under (§10.2). |
 | `KELPI_SOCKET` | transport selection | Absent/empty or any value not starting with `tcp:` selects the Unix socket at `/tmp/kelpi.sock` (the unix path itself is NOT configurable). `tcp:<host>:<port>` selects TCP. Malformed `tcp:` values (missing port, non-UInt16 port) silently fall back to the Unix socket. The host may not contain a colon (split on the first `:` after the prefix, max 1 split). |
+| `KELPI_SOCKET_SECRET` | TCP transport | The daemon's control secret (64 hex characters), presented as the first line of every TCP connection (5.1, wire-protocol.md §1.3). Injected into every pane beside `KELPI_SOCKET`. Trimmed; empty counts as unset. Unset, a loopback route reads `<run dir>/control.secret` instead (`KELPID_RUN_DIR` below); a non-loopback route (a dev container's `tcp:host.docker.internal:<port>`) has no fallback and must set it. Never printed: doctor and the failure text say only where it came from. |
 | `KELPI_REPLY_TIMEOUT` | reply reading | Positive integer seconds; overrides the default request/response read timeout of **5 seconds**. Non-integer or <=0 values are ignored. |
 | `KELPI_SILENT` | fire-and-forget failure path | If set (to anything), fully suppress the transport-failure `Warning:` stderr lines on fire-and-forget commands. Exit code is unchanged (0). |
 | `KELPI_VERBOSE_HOOKS` | `kelpi event ...` only | `kelpi event` auto-suppresses fire-and-forget warnings (hooks fire constantly and would spam terminals when Kelpi is closed). Setting `KELPI_VERBOSE_HOOKS` (to anything) re-enables the warnings for event commands. |
@@ -164,8 +166,8 @@ holds the size budget, the command coverage and the topic list.
 | `KELPI_REQUIRE_SOCKET` | transport selection | If set (to anything), the silent Unix fallback above becomes a refusal to dial: a `KELPI_SOCKET` without a well-formed `tcp:` route fails with `requiredSocketUnmet` (request/response commands exit 1; fire-and-forget commands keep their exit-0 warning contract), and `/tmp/kelpi.sock` is never touched. Used by isolated test instances and plugin backends/managed processes to preserve their daemon route. Set it with the printed private socket when developing plugins beside the installed app; see [development](plugin-development.md#start-a-private-instance). |
 | `KELPI_PROFILE` | `kelpi event ...` only | The effective profile name the pane's PTY was spawned with (injected by the daemon). Hooks attach it beside `session_id` (the wire `profile` field) so the daemon can resume the session under the same profile (agent-lifecycle.md §6.1). Non-empty only; every other command ignores it. |
 | `KELPI_CLI_VERSION` / `KELPI_CLI_BUILD` | `--version`, doctor | Runtime overrides for the compiled-in `CLI_VERSION` / `CLI_BUILD` (3.1), for a packaging step to stamp identity without a rebuild. Trimmed; empty means no override (`packages/cli/src/version.ts:21`). |
-| `KELPID_RUN_DIR` | doctor's `process` check | Overrides the daemon run dir where the `daemon-v<PROTOCOL_VERSION>.pid` record is looked up (16.4). A leading `~` expands to `$HOME` (`packages/cli/src/doctor/checks.ts:192`). |
-| `XDG_RUNTIME_DIR` | doctor's `process` check | On non-macOS platforms only, and only when `KELPID_RUN_DIR` is unset: the run dir is `$XDG_RUNTIME_DIR/kelpid`, else `~/.local/state/kelpid/run` (`packages/cli/src/doctor/checks.ts:198`). |
+| `KELPID_RUN_DIR` | doctor's `process` check, the TCP control secret | Overrides the daemon run dir where the `daemon-v<PROTOCOL_VERSION>.pid` record (16.4) and the `control.secret` file (5.1) are looked up. A leading `~` expands to `$HOME` (`packages/cli/src/rundir.ts`). Under `KELPI_REQUIRE_SOCKET` the secret is read only from an explicit `KELPID_RUN_DIR`, never the default run dir. |
+| `XDG_RUNTIME_DIR` | doctor's `process` check, the TCP control secret | On non-macOS platforms only, and only when `KELPID_RUN_DIR` is unset: the run dir is `$XDG_RUNTIME_DIR/kelpid`, else `~/.local/state/kelpid/run` (`packages/cli/src/rundir.ts`). |
 | `KELPI_INSTALL_DIR` | `kelpi install-hooks --link` | The symlink destination directory when `--install-dir` is not given; default `/usr/local/bin` (`packages/cli/src/commands/install-hooks.ts:95`). |
 | `PATH` | `kelpi install-hooks` | Read to decide whether a `kelpi` on `PATH` resolves to this binary (which selects the bare `kelpi` hook command, 17) and to warn when the link directory is not on `PATH` (`packages/cli/src/commands/install-hooks.ts:96`). |
 
@@ -198,6 +200,11 @@ explicit target/workspace is available: `pane split`, `pane create`, `pane name`
 2. If serialization fails: exit 1 immediately (practically unreachable).
 3. `socket()` + `connect()`. TCP resolves via `getaddrinfo` with `AF_INET` (IPv4 only),
    `SOCK_STREAM` (hostnames like `host.docker.internal` and IP literals both work).
+   On TCP, the moment the connect completes, write `{"command":"auth","secret":"<secret>"}\n`
+   (wire-protocol.md §1.3) when there is a secret to present; nothing answers it, and the
+   request follows in the same flight. The secret is `KELPI_SOCKET_SECRET`, else (a loopback
+   host only: `127.0.0.0/8`, `localhost`, `::1`) the run dir's `control.secret`, else none
+   (`packages/cli/src/transport.ts` `resolveControlSecret`). Never on the Unix socket.
 4. `send()` the entire line.
 5. Fire-and-forget: close, done. Request/response: set `SO_RCVTIMEO` (see 5.3), read until
    EOF, close.
@@ -252,6 +259,7 @@ workspace delete, never surface a stale diagnostic), then stashes a category on 
 | `createSocketFailed(errno)` | `socket(2)` failed (fd exhaustion etc.) |
 | `emptyReply(command)` | connected and sent, but `readUntilEOF` returned `nil` (read error before any byte, e.g. ECONNRESET). Note: a genuinely empty (0-byte) reply does NOT set this; it is handled by per-command empty-reply text. `command` is the wire `"command"` value from the payload when available, else the CLI label. |
 | `requiredSocketUnmet(raw)` | `KELPI_REQUIRE_SOCKET` is set and the resolved transport is the Unix socket (i.e. `KELPI_SOCKET` is absent or names no well-formed `tcp:` route). Detected at the single connect choke point before `socket(2)` is ever called; `raw` is the `KELPI_SOCKET` value, or absent (`packages/cli/src/transport.ts:205`). |
+| `tcpAuthRefused(host, port, source)` | A TCP route answered with the `unauthorized` refusal (wire-protocol.md §1.3) as its first line: the secret was missing or wrong. `source` says where the secret came from: `env`, `file(path)`, or `none(path?)` (the file it looked for, or none for a non-loopback route). Set for request/response and streaming sends; the refusal is never handed to the command as its reply. |
 
 ### 5.5 Failure rendering (`printTransportFailure`)
 
@@ -293,6 +301,34 @@ Exact error/repair text per category (with `\(command)` = the CLI-facing label l
 - `requiredSocketUnmet`:
   - Error: `<command>: KELPI_REQUIRE_SOCKET is set but KELPI_SOCKET names no tcp route (value: "<raw>" | (unset)) — refusing to dial the default socket /tmp/kelpi.sock.` (the raw value is JSON-quoted; `(unset)` when the variable is absent).
   - Repair: `This guard keeps sandboxed harnesses off the live daemon. Point KELPI_SOCKET=tcp:127.0.0.1:<port> at the sandbox daemon, or unset KELPI_REQUIRE_SOCKET for a command aimed at the real instance.`
+- `tcpAuthRefused`:
+  - Error: `<command>: Kelpi at <host>:<port> refused the connection: missing or wrong control secret.`
+  - Repair, by source:
+    - env: `KELPI_SOCKET_SECRET is set but is not this daemon's secret. In a Kelpi pane, unset it and kelpi reads the run dir's control.secret; elsewhere, set it to the current contents of the daemon's control.secret (`kelpid status` names the file).`
+    - file: `The secret in <path> is not this daemon's. If the daemon uses another run dir, set KELPID_RUN_DIR to it, or KELPI_SOCKET_SECRET to its control.secret (`kelpid status` names the file).`
+    - none, with a file looked for: `No control secret to present: KELPI_SOCKET_SECRET is unset and <path> could not be read. Set KELPI_SOCKET_SECRET to the contents of the daemon's control.secret (`kelpid status` names the file), or KELPID_RUN_DIR to its run dir.`
+    - none, a non-loopback route: `No control secret to present: set KELPI_SOCKET_SECRET to the contents of the daemon's control.secret (`kelpid status` names the file), or KELPID_RUN_DIR to its run dir.`
+
+  A hook (`kelpi event …`) stays silent unless `KELPI_VERBOSE_HOOKS` is set, and never fails the
+  agent, as with any other transport failure. An older CLI that predates the secret prints the
+  daemon's own refusal, `<command>: missing or wrong secret on the TCP control route`.
+
+#### Reaching a daemon from a dev container or over a tunnel
+
+A route that is not loopback has no run dir to read, so the caller sets the secret:
+
+```sh
+# On the Mac: where the secret is.
+kelpid status            # "control secret: <run dir>/control.secret"
+# In the container (the same file's contents, 64 hex characters):
+export KELPI_SOCKET=tcp:host.docker.internal:<port>
+export KELPI_SOCKET_SECRET=<contents of control.secret>
+```
+
+Pass it the way the container gets other credentials (a secret mount or an env file kept out of
+the image), not baked into an image. An SSH reverse tunnel's far end is `127.0.0.1` there, so it
+would look for a run dir on that machine; set `KELPI_SOCKET_SECRET` there too. The secret is
+stable across daemon restarts and updates; it changes only if the file is deleted.
 
 ### 5.6 Fire-and-forget failure path
 
@@ -2379,7 +2415,10 @@ kelpi doctor [--json]
 Always PASS; detail `Unix socket at /tmp/kelpi.sock (the default; KELPI_SOCKET unset)`,
 `Unix socket at /tmp/kelpi.sock (from KELPI_SOCKET)` (the variable is set but named no
 well-formed `tcp:` route, so the silent fallback fired), or `TCP <host>:<port> (from KELPI_SOCKET)`
-(`packages/cli/src/doctor/checks.ts:44`).
+followed by where the control secret comes from: `; control secret from KELPI_SOCKET_SECRET`,
+`; control secret from <path>`, or `; no control secret to present`
+(`packages/cli/src/doctor/checks.ts:45`). A wrong secret then fails the `ping` check with the
+`tcpAuthRefused` text and repair (5.5).
 
 ### 16.2 Check 2: `socket` (unix) / `resolve` (tcp)
 

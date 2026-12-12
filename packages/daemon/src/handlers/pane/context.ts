@@ -66,6 +66,12 @@ export interface PaneSpawnDefaults {
      * a machine also running the Swift app is somebody else's daemon. Null = no injection.
      */
     readonly controlRoute?: (() => string | null) | undefined;
+    /**
+     * `KELPI_SOCKET_SECRET`, injected beside `controlRoute`: the control secret the route's TCP
+     * listener asks for first (wire-protocol.md §1.3). Null = none known (the CLI then reads the
+     * run dir's `control.secret`).
+     */
+    readonly controlSecret?: (() => string | null) | undefined;
     /** `PATH` inherited by the daemon; defaults to `process.env.PATH`. */
     readonly inheritedPath?: string | null | undefined;
     /** Login shell; undefined = the user's default. */

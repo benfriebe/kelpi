@@ -414,13 +414,16 @@ The CLI talks to whatever `KELPI_SOCKET` names. Point it at a development daemon
 # daemon: listen on loopback TCP as well as the unix socket
 KELPID_TCP_PORT=19400 packages/daemon/dist/kelpid.js start
 
-# CLI: reach it over that port
+# CLI: reach it over that port (the CLI reads the TCP route's control secret from the run dir)
 KELPI_SOCKET=tcp:127.0.0.1:19400 kelpi pane list
 KELPI_SOCKET=tcp:127.0.0.1:19400 kelpi pane send --target worker-1 "echo hello"
 ```
 
 The same variable is how a dev container or a remote agent reaches the daemon
-(`KELPI_SOCKET=tcp:host.docker.internal:19400`, or an SSH reverse tunnel).
+(`KELPI_SOCKET=tcp:host.docker.internal:19400`, or an SSH reverse tunnel). Every TCP connection
+presents the daemon's control secret first; off the Mac there is no run dir to read it from, so
+set `KELPI_SOCKET_SECRET` to the contents of the file `kelpid status` names (`control secret:`).
+See [docs/cli.md](docs/cli.md) §5.5.
 
 ### The `kelpi` CLI
 
@@ -481,10 +484,11 @@ packages/daemon/dist/kelpid.js start --foreground
 ```
 
 `KELPI_SOCKET` only selects a TCP endpoint (absent means the default `/tmp/kelpi.sock`), so TCP
-is how a CLI reaches a development daemon:
+is how a CLI reaches a development daemon. Name its run dir too, which holds the control secret
+the TCP route asks for:
 
 ```bash
-KELPI_SOCKET=tcp:127.0.0.1:19400 kelpi workspace list
+KELPI_SOCKET=tcp:127.0.0.1:19400 KELPID_RUN_DIR=~/.local/state/kelpid-dev kelpi workspace list
 ```
 
 A development daemon has its own run dir, and therefore its own token, so ask that daemon for

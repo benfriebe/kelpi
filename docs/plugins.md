@@ -583,8 +583,12 @@ Raw commands preserve their existing `{ok, ...}` replies. Bridge errors reject p
 callers must also inspect a raw command's `ok`. Streaming `follow` commands and content/web
 console subscriptions are excluded from the one-shot command API. Use events and
 `terminal.watch`, and resnapshot when needed. Plugin administration is excluded from this
-API. Full-trust backends can additionally import Node modules and invoke the daemon's CLI.
-Backends and managed processes receive this daemon's `KELPI_SOCKET` and
+API, and so are the remote-access verbs (`remote-status`, `remote-pair`, `remote-revoke`,
+`remote-delete`, #455): who may reach this Mac from another device is the owner's call, so a
+plugin cannot list, mint or revoke device tokens (`"<verb> is not available to plugins"`).
+Full-trust backends can additionally import Node modules and invoke the daemon's CLI.
+Backends and managed processes receive this daemon's `KELPI_SOCKET`, its control secret
+(`KELPI_SOCKET_SECRET`, which the TCP route asks for first, wire-protocol.md §1.3) and
 `KELPI_REQUIRE_SOCKET=1`, so a missing route fails instead of falling back to another local
 daemon. Managed processes read the current route at launch; reload a backend after changing
 its daemon's control listener if it spawns CLI processes directly from its inherited environment.

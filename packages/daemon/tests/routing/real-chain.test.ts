@@ -17,7 +17,7 @@
  * through the same in-pane chain must prevent the next restart's resume (issue #178 parity).
  */
 
-import { execSync } from 'node:child_process';
+import { execFile, execSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -75,7 +75,10 @@ function sandbox(): Sandbox {
 
 function daemonFor(box: Sandbox): Daemon {
     const daemon = createDaemon({
-        env: { KELPID_HELPERS_DIR: box.helpers },
+        // Not a login shell: on macOS a login `/bin/sh` runs path_helper, which moves
+        // /usr/local/bin ahead of the helpers dir, so on a machine with Kelpi installed the bare
+        // `kelpi` would be the installed app's CLI and not the one under test.
+        env: { KELPID_HELPERS_DIR: box.helpers, KELPID_LOGIN_SHELL: '0' },
         home: box.home,
         runDir: path.join(box.root, 'run'),
         controlSocketPath: path.join(box.root, 'kelpi.sock'),
@@ -130,13 +133,85 @@ describe('real-chain event routing', () => {
 
         // Belt and braces: the pane's shell really carried the injected env (not just "some
         // event from somewhere arrived") — KELPI_PANE_ID names this pane, KELPI_SOCKET this daemon.
-        daemon.input.sendText(pane.id, 'echo "route=$KELPI_SOCKET pane=$KELPI_PANE_ID"', { bare: false });
+        // The secret the route asks for first rides beside it (wire-protocol.md §1.3); its length
+        // is printed, never the value.
+        daemon.input.sendText(pane.id, 'echo "route=$KELPI_SOCKET pane=$KELPI_PANE_ID secret=${#KELPI_SOCKET_SECRET}"', { bare: false });
         await settle(500);
         const capture = await daemon.term.captureAsync(pane.id, { scrollback: true });
         expect(capture).toContain(`pane=${pane.id}`);
         expect(capture).toMatch(/route=tcp:127\.0\.0\.1:\d+/);
         expect(capture).toContain(`route=${String(daemon.ctx.controlTransport?.().paneRoute)}`);
+        expect(capture).toContain('secret=64');
     }, 40_000);
+
+    /**
+     * A shell spawned before the daemon had secrets (an update with panes open) has
+     * `KELPI_SOCKET` and no `KELPI_SOCKET_SECRET`. Its `kelpi`, from the updated app bundle,
+     * reads the run dir's `control.secret`. `KELPID_RUN_DIR` stands in for the run dir the pane
+     * resolves from its own HOME, which in this test is the developer's, not the sandbox's.
+     */
+    it('a pane without KELPI_SOCKET_SECRET still reaches the daemon through the run dir file', async () => {
+        const box = sandbox();
+        const daemon = daemonFor(box);
+        await daemon.start();
+        await daemon.restored;
+        const pane = firstPane(daemon);
+
+        await settle();
+        daemon.input.sendText(pane.id, `unset KELPI_SOCKET_SECRET; export KELPID_RUN_DIR='${path.join(box.root, 'run')}'; kelpi event start`, { bare: false });
+        expect(await until(() => firstPane(daemon).status === 'running')).toBe(true);
+
+        // And a wrong secret in the env is refused: the status does not move.
+        daemon.input.sendText(pane.id, `KELPI_SOCKET_SECRET=${'0'.repeat(64)} kelpi event stop; echo "wrong=$?"`, { bare: false });
+        await settle(1_500);
+        expect(firstPane(daemon).status).toBe('running');
+        // A hook never fails, even refused.
+        expect(await daemon.term.captureAsync(pane.id, { scrollback: true })).toContain('wrong=0');
+    }, 40_000);
+
+    /**
+     * A shell outlives its daemon once the terminal host holds it, and keeps the env the first
+     * daemon gave it. The next daemon re-pins the route's port and reads back the same secret, so
+     * that env still works: run the real CLI with exactly the first daemon's pane env against the
+     * second daemon.
+     */
+    it('the env of a pane that outlived a daemon restart still reaches the next daemon', async () => {
+        const box = sandbox();
+        const first = daemonFor(box);
+        await first.start();
+        await first.restored;
+        const pane = firstPane(first);
+        await settle();
+        first.input.sendText(pane.id, `env | grep -E '^KELPI_(SOCKET|SOCKET_SECRET|PANE_ID)=' > '${path.join(box.root, 'pane.env')}'`, { bare: false });
+        expect(await until(() => fs.existsSync(path.join(box.root, 'pane.env')) && fs.readFileSync(path.join(box.root, 'pane.env'), 'utf8').split('\n').length >= 4)).toBe(true);
+        const paneEnv = Object.fromEntries(
+            fs.readFileSync(path.join(box.root, 'pane.env'), 'utf8').trim().split('\n').map((line) => [line.slice(0, line.indexOf('=')), line.slice(line.indexOf('=') + 1)])
+        );
+        expect(Object.keys(paneEnv).sort()).toEqual(['KELPI_PANE_ID', 'KELPI_SOCKET', 'KELPI_SOCKET_SECRET']);
+        await first.stop();
+
+        const second = daemonFor(box);
+        await second.start();
+        await second.restored;
+        expect(second.ctx.controlTransport?.().paneRoute).toBe(paneEnv['KELPI_SOCKET']);
+        // Asynchronously: the daemon answers on this process's event loop.
+        const run = (extra: Record<string, string>): Promise<{ code: number; stdout: string; stderr: string }> =>
+            new Promise((resolve) => {
+                execFile(
+                    process.execPath,
+                    [cliBundle, 'pane', 'list', '--json'],
+                    { env: { PATH: process.env['PATH'] ?? '/usr/bin:/bin', HOME: box.home, KELPI_REQUIRE_SOCKET: '1', ...paneEnv, ...extra }, encoding: 'utf8' },
+                    (error, stdout, stderr) => resolve({ code: error === null ? 0 : Number(error.code ?? 1), stdout, stderr })
+                );
+            });
+        const listed = await run({});
+        expect(listed.stderr).toBe('');
+        expect((JSON.parse(listed.stdout) as unknown[]).length).toBeGreaterThan(0);
+        // Without the secret, and with no run dir to read it from, the same route refuses.
+        const refused = await run({ KELPI_SOCKET_SECRET: '' });
+        expect(refused.code).toBe(1);
+        expect(refused.stderr).toContain('missing or wrong control secret');
+    }, 60_000);
 
     it('in-pane session-start binds the session id; restart types `claude --resume` once; session-end prevents the next one', async () => {
         const box = sandbox();

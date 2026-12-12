@@ -117,7 +117,7 @@ export default async function ({ page, cli, sandbox, rec, d }) {
         rec.check('rapid input preserves the newest draft through serialized revision checks', await savedText(scratch, 'Rapid input 24') && await check(scratch, `document.body.dataset.pending === 'false' && !document.body.dataset.error`));
         const watched = []; let streamBuffer = '';
         watcher = spawnDesktopHelper(process.execPath, [path.join(repoRoot, 'packages/cli/dist/kelpi.js'), 'document', 'watch', scratch], {
-            env: { PATH: sandbox.env.PATH, HOME: sandbox.home, KELPI_SOCKET: `tcp:127.0.0.1:${sandbox.controlPort}`, KELPI_REQUIRE_SOCKET: '1' }, stdio: ['ignore', 'pipe', 'pipe']
+            env: { PATH: sandbox.env.PATH, HOME: sandbox.home, KELPI_SOCKET: `tcp:127.0.0.1:${sandbox.controlPort}`, KELPI_REQUIRE_SOCKET: '1', KELPID_RUN_DIR: sandbox.runDir }, stdio: ['ignore', 'pipe', 'pipe']
         });
         watcher.stdout.on('data', chunk => {
             streamBuffer += chunk.toString(); let index;

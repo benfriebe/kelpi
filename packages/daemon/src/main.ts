@@ -36,7 +36,7 @@ import {
     resolveDaemonVersion,
     type DaemonInfo
 } from './boot/index.js';
-import { requestControl, resolveControlEndpoints, type ControlPingOldHost } from './control/index.js';
+import { controlSecretPath, requestControl, resolveControlEndpoints, type ControlPingOldHost } from './control/index.js';
 import type { TerminalHostLaunch } from './boot/compose.js';
 import { HOST_BUNDLE_NAME } from './host/runtime.js';
 import { endHost, recordedHostProtocols, resolveHostPaths, verifiedHostPid } from './host/launch.js';
@@ -235,8 +235,10 @@ Environment:
   KELPID_BUILD         Override the reported build (packaging)
   KELPID_ENTRY         Executable/script re-spawned by \`kelpid start\` when detaching
 
-The \`kelpi\` CLI reaches the daemon over KELPI_SOCKET:
-  KELPI_SOCKET=tcp:127.0.0.1:19400 kelpi pane list
+The \`kelpi\` CLI reaches the daemon over KELPI_SOCKET. A TCP route asks for the control
+secret first: panes carry it as KELPI_SOCKET_SECRET, and a kelpi run on this machine reads
+<run dir>/control.secret when that is unset. Elsewhere (a dev container), pass it yourself:
+  KELPI_SOCKET=tcp:127.0.0.1:19400 KELPI_SOCKET_SECRET=<contents of control.secret> kelpi pane list
 `;
 
 export function helpText(): string {
@@ -1069,6 +1071,9 @@ async function commandStatus(io: CliIO, args: ParsedArgs): Promise<number> {
                         : { path: probe.compat.path, error: probe.compat.error },
                 // The KELPI_SOCKET value panes carry; null = the daemon did not report one.
                 pane_route: probe.paneRoute ?? null,
+                // Where the TCP route's secret lives (wire-protocol.md §1.3). The path, never the
+                // value: a dev container is told where to copy KELPI_SOCKET_SECRET from.
+                control_secret_file: controlSecretPath(paths.dir),
                 // #372: null = in-process PTYs, or a daemon that did not report its hosts.
                 terminal_hosts:
                     probe.terminalHosts === undefined
@@ -1112,6 +1117,8 @@ async function commandStatus(io: CliIO, args: ParsedArgs): Promise<number> {
             : `  control: ${probe.compat.path} DEGRADED — ${probe.compat.error}`
     );
     if (probe.paneRoute !== undefined) io.out(`  pane route: ${probe.paneRoute}`);
+    // wire-protocol.md §1.3: every TCP caller presents this file's contents first.
+    io.out(`  control secret: ${controlSecretPath(paths.dir)} (KELPI_SOCKET_SECRET for TCP callers outside a pane)`);
     // §SET-021 / §AGNT-005: a `tcp-port` that never bound used to be a log line inside the
     // daemon, so every `KELPI_SOCKET=tcp:…` client just timed out with nothing to read. Printed
     // only when TCP was actually asked for — silence still means "Unix socket only".

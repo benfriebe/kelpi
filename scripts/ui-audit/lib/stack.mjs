@@ -616,6 +616,57 @@ export function restartableDaemon(sandbox, { healthzMs = 30_000, ...daemonOption
 }
 
 /**
+ * The line a raw TCP caller writes before anything else (wire-protocol.md §1.3): the sandbox
+ * daemon's control secret, from its own run dir. The CLI finds the same file itself through
+ * the `KELPID_RUN_DIR` that `makeCli` gives it.
+ */
+export function controlAuthLine(sandbox) {
+    const secret = fs.readFileSync(path.join(sandbox.runDir, 'control.secret'), 'utf8').trim();
+    return `${JSON.stringify({ command: 'auth', secret })}\n`;
+}
+
+const authProxies = new WeakMap();
+
+/**
+ * The port of a loopback relay to `sandbox.controlPort` for a CLI that predates the control
+ * secret (the shipped Swift `nex`): each connection gets the auth line first, read fresh from
+ * the run dir (so a daemon that starts later, or restarts, is still met), and then both
+ * directions are piped untouched, half-closes included. One per sandbox, and unref'd, so it
+ * never holds a script open.
+ */
+export async function controlAuthProxyPort(sandbox) {
+    let pending = authProxies.get(sandbox);
+    if (pending === undefined) {
+        pending = new Promise((resolve, reject) => {
+            const server = net.createServer((client) => {
+                const upstream = net.createConnection({ host: '127.0.0.1', port: sandbox.controlPort, family: 4 });
+                const drop = () => {
+                    client.destroy();
+                    upstream.destroy();
+                };
+                client.on('error', drop);
+                upstream.on('error', drop);
+                try {
+                    upstream.write(controlAuthLine(sandbox));
+                } catch {
+                    drop();
+                    return;
+                }
+                client.pipe(upstream);
+                upstream.pipe(client);
+            });
+            server.on('error', reject);
+            server.listen(0, '127.0.0.1', () => {
+                server.unref();
+                resolve(server.address().port);
+            });
+        });
+        authProxies.set(sandbox, pending);
+    }
+    return await pending;
+}
+
+/**
  * Identity pre-flight: prove the process answering the sandbox control port IS the daemon
  * this harness just spawned, before any step mutates anything. `ping` replies with the
  * daemon's own `pid` (socket-handlers.md §10); comparing it against the spawned child's pid
@@ -637,7 +688,7 @@ export async function assertSandboxDaemon(sandbox, expectedPid, timeoutMs = 10_0
             clearTimeout(timer);
             reject(new Error(`identity ping failed: ${String(error.message ?? error)}`));
         });
-        socket.on('connect', () => socket.write('{"command":"ping"}\n'));
+        socket.on('connect', () => socket.write(`${controlAuthLine(sandbox)}{"command":"ping"}\n`));
         socket.on('data', (chunk) => (data += String(chunk)));
         socket.on('close', () => {
             clearTimeout(timer);
@@ -906,6 +957,9 @@ export function makeCli(sandbox, { repoRoot }) {
                     HOME: sandbox.home,
                     KELPI_SOCKET: `tcp:127.0.0.1:${String(sandbox.controlPort)}`,
                     KELPI_REQUIRE_SOCKET: '1',
+                    // Where the CLI reads the sandbox daemon's control secret. Under
+                    // KELPI_REQUIRE_SOCKET it reads only an explicit run dir, never the live one.
+                    KELPID_RUN_DIR: sandbox.runDir,
                     KELPI_REPLY_TIMEOUT: '30',
                     ...(opts.paneID === undefined ? {} : { KELPI_PANE_ID: opts.paneID }),
                     ...opts.env

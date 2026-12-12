@@ -14,7 +14,7 @@ import { env, homeDirectory } from '../env.js';
 import { errLine, exit, printLine } from '../io.js';
 import { stableStringify } from '../json.js';
 import { runProcess } from '../proc.js';
-import { currentTransport, sendJSONAndReadReply } from '../transport.js';
+import { currentTransport, resolveControlSecret, sendJSONAndReadReply } from '../transport.js';
 import { resolveCliIdentity } from '../version.js';
 import {
     nodeDoctorDeps,
@@ -50,7 +50,7 @@ export async function handleDoctor(args: string[]): Promise<void> {
     const checks: DoctorCheck[] = [];
     const facts: PingFacts = {};
 
-    checks.push(transportCheck(transport, env()['KELPI_SOCKET'] !== undefined));
+    checks.push(transportCheck(transport, env()['KELPI_SOCKET'] !== undefined, resolveControlSecret(env(), transport).source));
     checks.push(
         await reachabilityCheck(transport, {
             socketExists: nodeDoctorDeps.socketExists,

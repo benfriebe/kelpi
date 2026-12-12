@@ -5,13 +5,19 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 
-import type { WireMessage } from '@kelpi/protocol';
+import { controlAuthLine, type WireMessage } from '@kelpi/protocol';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import type { ControlDispatcher, ReplyHandle } from '../seams.js';
-import { ControlSocketBusyError, createControlServer, dispatchWireLine, type ControlServer } from './server.js';
+import { generateControlSecret } from './secret.js';
+import { ControlSocketBusyError, createControlServer, dispatchWireLine, judgeAuthLine, type ControlRefusal, type ControlServer } from './server.js';
 
 const PANE = 'AAAAAAAA-BBBB-4CCC-8DDD-EEEEEEEEEEEE';
+
+/** The control secret every TCP test server asks for (synthetic, minted per run). */
+const SECRET = generateControlSecret();
+/** The auth line a TCP caller opens with. */
+const AUTH = controlAuthLine(SECRET);
 
 interface Recorded {
     readonly message: WireMessage;
@@ -85,12 +91,18 @@ describe('control server', () => {
     const servers: ControlServer[] = [];
     const sockets: net.Socket[] = [];
 
-    const startServer = async (dispatcher: ControlDispatcher, options: { tcpPort?: number } = {}): Promise<ControlServer> => {
+    const startServer = async (
+        dispatcher: ControlDispatcher,
+        options: { tcpPort?: number; secret?: string | null; onRefused?: (reason: ControlRefusal) => void; preAuthTimeoutMs?: number } = {}
+    ): Promise<ControlServer> => {
         const server = createControlServer({
             socketPath,
             dispatcher,
             staleProbeTimeoutMs: 250,
-            ...(options.tcpPort !== undefined ? { tcpPort: options.tcpPort } : {})
+            ...(options.tcpPort !== undefined ? { tcpPort: options.tcpPort } : {}),
+            ...(options.secret === null ? {} : { tcpSecret: options.secret ?? SECRET }),
+            ...(options.onRefused !== undefined ? { onRefused: options.onRefused } : {}),
+            ...(options.preAuthTimeoutMs !== undefined ? { preAuthTimeoutMs: options.preAuthTimeoutMs } : {})
         });
         servers.push(server);
         await server.start();
@@ -375,7 +387,7 @@ describe('control server', () => {
 
         const socket = await connect({ port: port as number });
         sockets.push(socket);
-        socket.write('{"command":"ping"}\n');
+        socket.write(`${AUTH}{"command":"ping"}\n`);
         const result = await readAll(socket);
 
         expect(result.eof).toBe(true);
@@ -468,7 +480,7 @@ describe('control server', () => {
         sockets.push(held);
         // A fire-and-forget command: the server acts and leaves the connection open, which is
         // what makes this a live socket rather than a half-dead handshake.
-        held.write(`{"command":"stop","pane_id":"${PANE}"}\n`);
+        held.write(`${AUTH}{"command":"stop","pane_id":"${PANE}"}\n`);
         await delay(50);
         expect(rec.calls).toHaveLength(1);
         expect(server.connections).toBe(1);
@@ -532,7 +544,7 @@ describe('control server', () => {
 
         const socket = await connect({ port: second });
         sockets.push(socket);
-        socket.write('{"command":"ping"}\n');
+        socket.write(`${AUTH}{"command":"ping"}\n`);
         expect(JSON.parse((await readAll(socket)).text)).toEqual({ ok: true, command: 'ping' });
 
         // `undefined` means "no listener at all", which clears the status rather than leaving a
@@ -557,6 +569,187 @@ describe('control server', () => {
         } finally {
             await new Promise<void>((resolve) => squatter.close(() => resolve()));
         }
+    });
+
+    /**
+     * wire-protocol.md §1.3. The TCP route is open to every local user and, through a
+     * cross-protocol `fetch`, maybe to a web page; before this, an HTTP POST whose body was one
+     * JSON line ran `open` on a sandbox daemon, because the server skipped the lines that were not
+     * JSON and dispatched the one that was.
+     */
+    describe('the TCP route asks for the control secret', () => {
+        const tcpServer = async (options: Parameters<typeof startServer>[1] = {}): Promise<{ server: ControlServer; rec: Recorder; port: number }> => {
+            const rec = recorder();
+            const server = await startServer(rec.dispatcher, { tcpPort: 0, ...options });
+            return { server, rec, port: server.tcpPort as number };
+        };
+        const tcpClient = async (port: number): Promise<net.Socket> => {
+            const socket = await connect({ port });
+            socket.on('error', () => undefined);
+            sockets.push(socket);
+            return socket;
+        };
+        const httpPost = (body: string): string =>
+            'POST / HTTP/1.1\r\nHost: 127.0.0.1\r\nOrigin: https://example.invalid\r\nContent-Type: text/plain;charset=UTF-8\r\n' +
+            `Content-Length: ${String(Buffer.byteLength(body))}\r\n\r\n${body}`;
+
+        it('no longer runs the JSON line in an HTTP POST body (the reported exploit)', async () => {
+            const refusals: ControlRefusal[] = [];
+            const { rec, port } = await tcpServer({ onRefused: (reason) => refusals.push(reason) });
+            const socket = await tcpClient(port);
+            socket.write(httpPost(`{"command":"open","path":"/tmp/kelpi-exploit-probe.md"}\n`));
+            const result = await readAll(socket);
+
+            expect(result.eof).toBe(true);
+            expect(result.text).toBe('');
+            expect(rec.calls).toHaveLength(0);
+            expect(refusals).toEqual(['not-a-frame']);
+        });
+
+        it('ends a browser request at its request line, so even a body holding the secret is never read', async () => {
+            const { rec, port } = await tcpServer();
+            const socket = await tcpClient(port);
+            // The request line alone, as a browser's first segment would carry it.
+            socket.write('POST / HTTP/1.1\r\n');
+            const result = await readAll(socket);
+            expect(result.eof).toBe(true);
+            expect(socket.destroyed || socket.readableEnded).toBe(true);
+
+            // And in one flight with a body that knows the secret: still nothing dispatched.
+            const again = await tcpClient(port);
+            again.write(httpPost(`${AUTH}{"command":"open","path":"/tmp/kelpi-exploit-probe.md"}\n`));
+            expect((await readAll(again)).text).toBe('');
+            expect(rec.calls).toHaveLength(0);
+        });
+
+        it('refuses a command sent without the secret, answering why, and dispatches nothing', async () => {
+            const refusals: ControlRefusal[] = [];
+            const { rec, port } = await tcpServer({ onRefused: (reason) => refusals.push(reason) });
+
+            const asking = await tcpClient(port);
+            asking.write('{"command":"ping"}\n');
+            const answered = await readAll(asking);
+            expect(answered.eof).toBe(true);
+            expect(JSON.parse(answered.text)).toEqual({ ok: false, error: 'missing or wrong secret on the TCP control route', code: 'unauthorized' });
+
+            // A fire-and-forget verb (a hook, `pane-send`'s cousins) is refused the same way.
+            const typing = await tcpClient(port);
+            typing.write(`{"command":"stop","pane_id":"${PANE}"}\n{"command":"ping"}\n`);
+            await readAll(typing);
+
+            expect(rec.calls).toHaveLength(0);
+            expect(refusals).toEqual(['unauthorized', 'unauthorized']);
+        });
+
+        it('refuses a wrong secret, a missing one and one of the wrong type', async () => {
+            const { rec, port } = await tcpServer();
+            const wrong = generateControlSecret();
+            for (const first of [
+                controlAuthLine(wrong),
+                '{"command":"auth"}\n',
+                '{"command":"auth","secret":42}\n',
+                `{"command":"auth","secret":"${SECRET.slice(0, 63)}"}\n`,
+                `{"command":"auth","secret":"${SECRET}x"}\n`
+            ]) {
+                const socket = await tcpClient(port);
+                socket.write(`${first}{"command":"ping"}\n`);
+                const result = await readAll(socket);
+                expect(JSON.parse(result.text)).toMatchObject({ ok: false, code: 'unauthorized' });
+            }
+            expect(rec.calls).toHaveLength(0);
+        });
+
+        it('refuses every caller when no secret is configured, the right-looking one included', async () => {
+            const { rec, port } = await tcpServer({ secret: null });
+            const socket = await tcpClient(port);
+            socket.write(`${AUTH}{"command":"ping"}\n`);
+            expect(JSON.parse((await readAll(socket)).text)).toMatchObject({ ok: false, code: 'unauthorized' });
+            expect(rec.calls).toHaveLength(0);
+        });
+
+        it('serves a caller that authenticates, across chunks and with several lines', async () => {
+            const { rec, port } = await tcpServer();
+            const socket = await tcpClient(port);
+            // The auth line split across writes, then a fire-and-forget verb and a request.
+            socket.write(AUTH.slice(0, 20));
+            await delay(20);
+            socket.write(`${AUTH.slice(20)}{"command":"stop","pane_id":"${PANE}"}\n`);
+            await delay(20);
+            socket.write('{"command":"ping"}\n');
+            const result = await readAll(socket);
+            expect(JSON.parse(result.text)).toEqual({ ok: true, command: 'ping' });
+            expect(rec.calls.map((call) => call.message.command)).toEqual(['stop', 'ping']);
+        });
+
+        it('closes an authenticated connection at the first line that is not a frame', async () => {
+            const { rec, port } = await tcpServer();
+            const socket = await tcpClient(port);
+            socket.write(`${AUTH}{"command":"stop","pane_id":"${PANE}"}\nGET / HTTP/1.1\n{"command":"ping"}\n`);
+            const result = await readAll(socket);
+            expect(result.eof).toBe(true);
+            expect(result.text).toBe('');
+            expect(rec.calls.map((call) => call.message.command)).toEqual(['stop']);
+        });
+
+        it('still drops an unknown but readable command after auth without closing', async () => {
+            const { rec, port } = await tcpServer();
+            const socket = await tcpClient(port);
+            socket.write(`${AUTH}{"command":"no-such-verb"}\n${AUTH}{"command":"ping"}\n`);
+            const result = await readAll(socket);
+            expect(JSON.parse(result.text)).toEqual({ ok: true, command: 'ping' });
+            expect(rec.calls.map((call) => call.message.command)).toEqual(['ping']);
+        });
+
+        it('drops a caller that sends too much before authenticating, or nothing in time', async () => {
+            const refusals: ControlRefusal[] = [];
+            const { port } = await tcpServer({ onRefused: (reason) => refusals.push(reason), preAuthTimeoutMs: 150 });
+            const flooding = await tcpClient(port);
+            flooding.write(`{"command":"auth","secret":"${'a'.repeat(8192)}`);
+            expect((await readAll(flooding)).eof).toBe(true);
+
+            const idle = await tcpClient(port);
+            expect((await readAll(idle, 2000)).eof).toBe(true);
+            expect(refusals).toEqual(['oversized', 'timeout']);
+        });
+
+        it('reads the secret through a getter, so a new one applies to the next connection', async () => {
+            let current = SECRET;
+            const rec = recorder();
+            const server = createControlServer({ socketPath, dispatcher: rec.dispatcher, staleProbeTimeoutMs: 250, tcpPort: 0, tcpSecret: () => current });
+            servers.push(server);
+            await server.start();
+            const port = server.tcpPort as number;
+
+            current = generateControlSecret();
+            const stale = await tcpClient(port);
+            stale.write(`${AUTH}{"command":"ping"}\n`);
+            expect(JSON.parse((await readAll(stale)).text)).toMatchObject({ ok: false, code: 'unauthorized' });
+
+            const fresh = await tcpClient(port);
+            fresh.write(`${controlAuthLine(current)}{"command":"ping"}\n`);
+            expect(JSON.parse((await readAll(fresh)).text)).toEqual({ ok: true, command: 'ping' });
+        });
+
+        it('never asks the unix socket for it, and ignores an auth line sent there', async () => {
+            const { rec } = await tcpServer();
+            const unix = await client();
+            unix.write(`${controlAuthLine(generateControlSecret())}{"command":"ping"}\n`);
+            expect(JSON.parse((await readAll(unix)).text)).toEqual({ ok: true, command: 'ping' });
+            expect(rec.calls.map((call) => call.message.command)).toEqual(['ping']);
+        });
+
+        it('judges the first line: right secret, wrong or absent secret, not a frame', () => {
+            expect(judgeAuthLine(AUTH, SECRET)).toBe('ok');
+            expect(judgeAuthLine(`  ${AUTH.trim()}  `, SECRET)).toBe('ok');
+            expect(judgeAuthLine(controlAuthLine(generateControlSecret()), SECRET)).toBe('unauthorized');
+            expect(judgeAuthLine('{"command":"ping"}', SECRET)).toBe('unauthorized');
+            expect(judgeAuthLine(AUTH, undefined)).toBe('unauthorized');
+            expect(judgeAuthLine(AUTH, '')).toBe('unauthorized');
+            expect(judgeAuthLine('POST / HTTP/1.1', SECRET)).toBe('not-a-frame');
+            expect(judgeAuthLine('Content-Type: text/plain', SECRET)).toBe('not-a-frame');
+            expect(judgeAuthLine('["auth"]', SECRET)).toBe('not-a-frame');
+            expect(judgeAuthLine('"auth"', SECRET)).toBe('not-a-frame');
+        });
     });
 
     it('refuses a non-loopback TCP host', () => {

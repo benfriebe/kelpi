@@ -10,6 +10,13 @@
  * `/tmp/nex.sock` is the Swift app's and is never
  * dialed: the two apps run side by side, and `kelpid import` is the bridge between them.
  *
+ * A TCP route asks for the control secret first (wire-protocol.md §1.3, cli.md §5.1): every TCP
+ * connection opens with `{"command":"auth","secret":…}` before its request. The secret comes from
+ * `KELPI_SOCKET_SECRET` (every pane carries it beside `KELPI_SOCKET`), else, for a loopback route,
+ * from the run dir's `control.secret` (a pane spawned before the daemon had secrets, or a plain
+ * terminal). A refusal (`{"ok":false,"code":"unauthorized"}`) is a transport failure of its own,
+ * `tcpAuthRefused`, so it never reads as a timeout or an old Kelpi.
+ *
  * Failures are classified into `TransportFailure` and stashed in a module global that
  * `printTransportFailure` renders as an `Error:`/`Warning:` + `Repair:` pair. The global is
  * reset at the start of every send so a chained call (doctor's ping, then `ps`; a bulk
@@ -24,13 +31,18 @@
  *     SIGINT that closes the socket so the daemon releases the held reply handle.
  */
 
+import fs from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
+import path from 'node:path';
 import util from 'node:util';
 
-import { env, replyTimeoutSeconds, requireSocketRequested, silentRequested } from './env.js';
+import { CONTROL_SECRET_ENV, CONTROL_SECRET_FILE, controlAuthLine, isControlSecret, isControlUnauthorizedReply } from '@kelpi/protocol';
+
+import { env, homeDirectory, replyTimeoutSeconds, requireSocketRequested, silentRequested } from './env.js';
 import { errLine, exit } from './io.js';
 import type { JsonObject } from './json.js';
+import { resolveRunDir } from './rundir.js';
 
 export const UNIX_SOCKET_PATH = '/tmp/kelpi.sock';
 
@@ -63,6 +75,87 @@ export function currentTransport(): Transport {
     return transport;
 }
 
+// ── the control secret (wire-protocol.md §1.3) ──────────────────────────────────────
+
+/** Where the secret a TCP connection presents came from; diagnostics say which to fix. */
+export type ControlSecretSource =
+    | { readonly kind: 'env' }
+    | { readonly kind: 'file'; readonly path: string }
+    /** Nothing to present. `path` is the file that was looked for, null when none was. */
+    | { readonly kind: 'none'; readonly path: string | null };
+
+export interface ControlSecretLookup {
+    readonly secret: string | undefined;
+    readonly source: ControlSecretSource;
+}
+
+export interface ControlSecretDeps {
+    readonly platform?: NodeJS.Platform | undefined;
+    readonly home?: string | undefined;
+    readonly readFile?: ((file: string) => string | null) | undefined;
+}
+
+/** A route on this machine: the only kind the run dir's file is ever sent to. */
+export function isLoopbackHost(host: string): boolean {
+    const bare = host.startsWith('[') && host.endsWith(']') ? host.slice(1, -1) : host;
+    return bare === 'localhost' || bare === '::1' || /^127(\.\d{1,3}){3}$/.test(bare);
+}
+
+function readFileOrNull(file: string): string | null {
+    try {
+        return fs.readFileSync(file, 'utf8');
+    } catch {
+        return null;
+    }
+}
+
+/**
+ * The secret a TCP connection opens with. `KELPI_SOCKET_SECRET` wins; otherwise a loopback route
+ * reads `<run dir>/control.secret`. Never the file for a remote host (a dev container's
+ * `host.docker.internal`), which has no business with this machine's file. Under
+ * `KELPI_REQUIRE_SOCKET` the file is read only from an explicit `KELPID_RUN_DIR`: the default run
+ * dir belongs to the live app, and a sandbox harness must not touch it.
+ */
+export function resolveControlSecret(
+    environment: NodeJS.ProcessEnv,
+    route: Transport,
+    deps: ControlSecretDeps = {}
+): ControlSecretLookup {
+    if (route.kind !== 'tcp') return { secret: undefined, source: { kind: 'none', path: null } };
+    const fromEnv = environment[CONTROL_SECRET_ENV]?.trim();
+    if (fromEnv !== undefined && fromEnv.length > 0) return { secret: fromEnv, source: { kind: 'env' } };
+    if (!isLoopbackHost(route.host)) return { secret: undefined, source: { kind: 'none', path: null } };
+    const explicitRunDir = (environment['KELPID_RUN_DIR']?.trim() ?? '') !== '';
+    if (environment['KELPI_REQUIRE_SOCKET'] !== undefined && !explicitRunDir) {
+        return { secret: undefined, source: { kind: 'none', path: null } };
+    }
+    const runDir = resolveRunDir(environment, deps.platform ?? process.platform, deps.home ?? homeDirectory());
+    const file = path.join(runDir, CONTROL_SECRET_FILE);
+    const raw = (deps.readFile ?? readFileOrNull)(file)?.trim();
+    if (raw !== undefined && isControlSecret(raw)) return { secret: raw, source: { kind: 'file', path: file } };
+    return { secret: undefined, source: { kind: 'none', path: file } };
+}
+
+/** What the last TCP connection presented, for a refusal's diagnostic. */
+let lastSecretSource: ControlSecretSource = { kind: 'none', path: null };
+
+/** True when this reply is the daemon refusing the connection's secret (first line only). */
+function refusedForSecret(reply: string): boolean {
+    const newline = reply.indexOf('\n');
+    const first = (newline < 0 ? reply : reply.slice(0, newline)).trim();
+    if (first.length === 0 || !first.includes('unauthorized')) return false;
+    try {
+        return isControlUnauthorizedReply(JSON.parse(first));
+    } catch {
+        return false;
+    }
+}
+
+function authRefusedFailure(): TransportFailure | null {
+    if (transport.kind !== 'tcp') return null;
+    return { kind: 'tcpAuthRefused', host: transport.host, port: transport.port, source: lastSecretSource };
+}
+
 // ── failure classification ──────────────────────────────────────────────────────────
 
 export type TransportFailure =
@@ -73,7 +166,9 @@ export type TransportFailure =
     | { readonly kind: 'tcpResolveFailed'; readonly host: string }
     | { readonly kind: 'tcpConnectFailed'; readonly host: string; readonly port: number; readonly errno: number; readonly message: string }
     | { readonly kind: 'createSocketFailed'; readonly errno: number; readonly message: string }
-    | { readonly kind: 'emptyReply'; readonly command: string };
+    | { readonly kind: 'emptyReply'; readonly command: string }
+    /** The TCP route answered, but refused the control secret (missing or wrong). */
+    | { readonly kind: 'tcpAuthRefused'; readonly host: string; readonly port: number; readonly source: ControlSecretSource };
 
 let lastTransportFailure: TransportFailure | null = null;
 
@@ -141,6 +236,26 @@ export function describeTransportFailure(failure: TransportFailure, command: str
                 `${command}: no response from Kelpi for \`${failure.command}\` (connected, then peer closed before replying).`,
                 'Likely an older Kelpi that doesn\'t recognise the command, or the app is wedged. Run `kelpi doctor` to confirm. Restart Kelpi if the doctor reports the app pid is responsive but commands hang.'
             ];
+        case 'tcpAuthRefused':
+            return [
+                `${command}: Kelpi at ${failure.host}:${String(failure.port)} refused the connection: missing or wrong control secret.`,
+                authRepair(failure.source)
+            ];
+    }
+}
+
+/** What to do about a refused secret, by where it came from. */
+function authRepair(source: ControlSecretSource): string {
+    const where = '`kelpid status` names the file';
+    switch (source.kind) {
+        case 'env':
+            return `${CONTROL_SECRET_ENV} is set but is not this daemon's secret. In a Kelpi pane, unset it and kelpi reads the run dir's ${CONTROL_SECRET_FILE}; elsewhere, set it to the current contents of the daemon's ${CONTROL_SECRET_FILE} (${where}).`;
+        case 'file':
+            return `The secret in ${source.path} is not this daemon's. If the daemon uses another run dir, set KELPID_RUN_DIR to it, or ${CONTROL_SECRET_ENV} to its ${CONTROL_SECRET_FILE} (${where}).`;
+        case 'none':
+            return source.path === null
+                ? `No control secret to present: set ${CONTROL_SECRET_ENV} to the contents of the daemon's ${CONTROL_SECRET_FILE} (${where}), or KELPID_RUN_DIR to its run dir.`
+                : `No control secret to present: ${CONTROL_SECRET_ENV} is unset and ${source.path} could not be read. Set ${CONTROL_SECRET_ENV} to the contents of the daemon's ${CONTROL_SECRET_FILE} (${where}), or KELPID_RUN_DIR to its run dir.`;
     }
 }
 
@@ -269,6 +384,12 @@ async function connectOnce(deadlineAt?: number): Promise<ConnectOutcome> {
         socket.once('connect', () => {
             clearTimeout(stall);
             socket.removeListener('error', onError);
+            // TCP: the control secret goes first, in the same flight as the request that follows.
+            if (transport.kind === 'tcp') {
+                const lookup = resolveControlSecret(env(), transport);
+                lastSecretSource = lookup.source;
+                if (lookup.secret !== undefined) socket.write(controlAuthLine(lookup.secret));
+            }
             resolve({ socket });
         });
     });
@@ -394,6 +515,10 @@ export async function sendJSONAndReadReply(payload: JsonObject, options: ReadOpt
 
     if (reply === null) {
         lastTransportFailure = { kind: 'emptyReply', command: wireCommand };
+    } else if (transport.kind === 'tcp' && refusedForSecret(reply)) {
+        // Not this command's answer: the route refused the connection before reading it.
+        lastTransportFailure = authRefusedFailure();
+        return null;
     }
     return reply;
 }
@@ -421,6 +546,8 @@ export async function streamJSON(payload: JsonObject, onLine: (line: string) => 
         let pending = '';
         let interrupted = false;
         let settled = false;
+        let firstLine = true;
+        let refused = false;
         // A line callback may `exit()` (an `ok:false` drain does). Throwing out of a socket
         // event handler would be an uncaught exception; carry it out of the promise instead.
         let thrown: unknown = null;
@@ -441,6 +568,11 @@ export async function streamJSON(payload: JsonObject, onLine: (line: string) => 
                 reject(thrown as Error);
                 return;
             }
+            if (refused) {
+                lastTransportFailure = authRefusedFailure();
+                resolve('failed');
+                return;
+            }
             resolve(interrupted ? 'interrupted' : 'closed');
         };
 
@@ -451,6 +583,14 @@ export async function streamJSON(payload: JsonObject, onLine: (line: string) => 
                 if (index < 0) break;
                 const line = pending.slice(0, index);
                 pending = pending.slice(index + 1);
+                if (firstLine) {
+                    firstLine = false;
+                    if (transport.kind === 'tcp' && refusedForSecret(line)) {
+                        refused = true;
+                        finish();
+                        return;
+                    }
+                }
                 try {
                     onLine(line);
                 } catch (error) {

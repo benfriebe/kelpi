@@ -117,7 +117,9 @@ export async function openPhonePane(target: PhoneNewPaneTarget, kind: PhoneNewPa
             }
             case 'diff': {
                 if (target.repoPath === null) return 'This pane has no folder to diff.';
-                const reply = await runtime.commands.openDiff({ repoPath: target.repoPath, focus: true });
+                // The pane on screen routes it: its workspace takes the diff, and its folder is what
+                // a paired device's diff is judged by (socket-handlers.md §8.2.1).
+                const reply = await runtime.commands.openDiff({ repoPath: target.repoPath, ...(target.anchorPaneID === null ? {} : { paneID: target.anchorPaneID }), focus: true });
                 return isOkReply(reply) ? null : replyError(reply);
             }
             case 'terminal':

@@ -16,23 +16,69 @@
  *     drop, connection left open.
  * The `session_id` dual-fire rides on `dispatchSequence`: the synthesized session-start is
  * dispatched **after** its primary message and never gets a reply handle (port note 7).
+ *
+ * TCP is stricter (wire-protocol.md §1.3). The unix socket is 0600, so its peer is the owner;
+ * a loopback port is open to every local user and, through a cross-protocol `fetch`, maybe to a
+ * web page. So a TCP connection must open with the control secret, and it ends at the first line
+ * that is not a frame:
+ *   - the first line must be `{"command":"auth","secret":…}` with the right secret. A different
+ *     command, or a wrong or missing secret, gets one `{"ok":false,"code":"unauthorized"}` line
+ *     and the connection is closed; nothing on it is dispatched, before or after;
+ *   - the first byte must open a JSON object, so an HTTP request line (`POST / HTTP/1.1`) closes
+ *     the connection on its first chunk, before any header or body is read;
+ *   - before auth a line may be at most `PRE_AUTH_MAX_BYTES`, and the caller has
+ *     `PRE_AUTH_TIMEOUT_MS` to send it;
+ *   - after auth, a line that is not a JSON object with a readable `command` closes the
+ *     connection too, rather than being skipped (an unknown but readable command is still
+ *     dropped silently, as on the unix socket).
  */
 
 import fs from 'node:fs';
 import net, { type AddressInfo, type ListenOptions, type Server, type Socket } from 'node:net';
 import path from 'node:path';
 
-import { createLineBuffer, dispatchSequence, errorReply, isReplyCommand, parseWireLine, type SynthesizedSessionStart, type WireMessage } from '@kelpi/protocol';
+import {
+    CONTROL_AUTH_COMMAND,
+    CONTROL_UNAUTHORIZED_CODE,
+    CONTROL_UNAUTHORIZED_ERROR,
+    createLineBuffer,
+    dispatchSequence,
+    errorReply,
+    isReplyCommand,
+    parseWireLine,
+    type SynthesizedSessionStart,
+    type WireMessage
+} from '@kelpi/protocol';
 
 import type { ControlDispatcher, ReplyHandle } from '../seams.js';
 import { markDualFire } from './dual-fire.js';
 import { probeControlPing } from './probe.js';
 import { createReplyHandle, type TransportReplyHandle } from './reply.js';
+import { controlSecretMatches } from './secret.js';
 
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1']);
 
 /** Mode for the unix socket file: same-UID only (port note 9 invites tightening it). */
 const SOCKET_MODE = 0o600;
+
+/** The auth line is ~100 bytes; a TCP caller that has sent this much without one is not ours. */
+export const PRE_AUTH_MAX_BYTES = 4096;
+
+/** How long a TCP caller has to authenticate before the connection is dropped. */
+export const PRE_AUTH_TIMEOUT_MS = 10_000;
+
+/** After a refusal, how long the connection may linger so the caller can read why. */
+const REFUSED_LINGER_MS = 2_000;
+
+/** Why a TCP connection was ended before it authenticated (`onRefused`, diagnostics only). */
+export type ControlRefusal =
+    /** The first bytes were not a JSON object: an HTTP request, or some other protocol. */
+    | 'not-a-frame'
+    /** A JSON frame, but not an auth line with the right secret. */
+    | 'unauthorized'
+    /** Too many bytes without a line, or no line in time. */
+    | 'oversized'
+    | 'timeout';
 
 export interface ControlServerOptions {
     /** Unix domain socket path (production: `/tmp/kelpi.sock`, hardcoded in the CLI). */
@@ -50,6 +96,16 @@ export interface ControlServerOptions {
     readonly socketMode?: number | undefined;
     /** Non-fatal transport problems (client EPIPE, handler throw, …). */
     readonly onError?: ((error: Error, context: string) => void) | undefined;
+    /**
+     * The control secret every TCP caller must present first (wire-protocol.md §1.3). A getter so
+     * a test can rotate it; undefined, or a getter answering undefined, refuses every TCP caller.
+     * The unix socket never asks for it.
+     */
+    readonly tcpSecret?: string | (() => string | undefined) | undefined;
+    /** A TCP connection was refused before it authenticated. Never carries what was presented. */
+    readonly onRefused?: ((reason: ControlRefusal) => void) | undefined;
+    /** Test seam for `PRE_AUTH_TIMEOUT_MS`. */
+    readonly preAuthTimeoutMs?: number | undefined;
 }
 
 /**
@@ -161,24 +217,32 @@ export interface WireLineDispatch {
  * The whole per-line policy, transport-free so it can be tested (and reused by a future
  * transport) without a socket.
  */
-export function dispatchWireLine(line: string, deps: WireLineDispatch): void {
+/**
+ * What became of a line: `invalid` when it was not a frame at all (not JSON, not an object, or no
+ * readable `command`), which ends a TCP connection; `rejected` for a readable command that did not
+ * decode; `dispatched` otherwise.
+ */
+export type WireLineOutcome = 'dispatched' | 'rejected' | 'invalid';
+
+export function dispatchWireLine(line: string, deps: WireLineDispatch): WireLineOutcome {
     const decoded = parseWireLine(line);
 
     if (!decoded.ok) {
         // Never answer an undecodable line (we cannot know whether the sender is reading)
         // and never answer a fire-and-forget command (§9 port note 3).
-        if (decoded.command === undefined || !isReplyCommand(decoded.command)) return;
+        if (decoded.command === undefined) return 'invalid';
+        if (!isReplyCommand(decoded.command)) return 'rejected';
         const handle = deps.allocateReply();
         handle.send({ ...errorReply(decoded.detail) });
         handle.close();
-        return;
+        return 'rejected';
     }
 
     const sequence = dispatchSequence(decoded);
     if (deps.dispatcher.dispatchBatch) {
         try { deps.dispatcher.dispatchBatch(sequence.map(item => ({ message: item.kind === 'message' ? item.message : dualFireMessage(item.event, decoded.message), reply: item.reply ? deps.allocateReply() : null }))); }
         catch (error) { deps.onError?.(toError(error), 'dispatch batch'); }
-        return;
+        return 'dispatched';
     }
     for (const item of sequence) {
         const message = item.kind === 'message' ? item.message : dualFireMessage(item.event, decoded.message);
@@ -189,6 +253,37 @@ export function dispatchWireLine(line: string, deps: WireLineDispatch): void {
             deps.onError?.(toError(error), `dispatch ${message.command}`);
         }
     }
+    return 'dispatched';
+}
+
+/** The first line's verdict on a TCP connection: authenticated, refused, or not a frame at all. */
+export type AuthLineVerdict = 'ok' | 'unauthorized' | 'not-a-frame';
+
+/**
+ * Judge the first line of a TCP connection. Exported for tests; the server calls it once.
+ * The secret is compared in constant time and never echoed or logged.
+ */
+export function judgeAuthLine(line: string, expected: string | undefined): AuthLineVerdict {
+    let parsed: unknown;
+    try {
+        parsed = JSON.parse(line.trim());
+    } catch {
+        return 'not-a-frame';
+    }
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return 'not-a-frame';
+    const frame = parsed as Record<string, unknown>;
+    if (frame['command'] !== CONTROL_AUTH_COMMAND) return 'unauthorized';
+    if (expected === undefined || expected.length === 0) return 'unauthorized';
+    return controlSecretMatches(expected, frame['secret']) ? 'ok' : 'unauthorized';
+}
+
+/** True when `chunk` cannot be the start of a JSON object (leading whitespace allowed). */
+function opensWithNonObject(chunk: Buffer): boolean {
+    for (const byte of chunk) {
+        if (byte === 0x20 || byte === 0x09 || byte === 0x0a || byte === 0x0d) continue;
+        return byte !== 0x7b; // '{'
+    }
+    return false;
 }
 
 interface ControlConnection {
@@ -262,11 +357,49 @@ export function createControlServer(options: ControlServerOptions): ControlServe
         options.onError?.(toError(error), context);
     };
 
-    const handleConnection = (socket: Socket): void => {
+    const currentSecret = (): string | undefined =>
+        typeof options.tcpSecret === 'function' ? options.tcpSecret() : options.tcpSecret;
+
+    const handleConnection = (socket: Socket, transport: 'unix' | 'tcp'): void => {
         socket.setNoDelay(true);
         const buffer = createLineBuffer(options.maxLineLength !== undefined ? { maxLineLength: options.maxLineLength } : {});
         const connection: ControlConnection = { socket, handles: new Set<TransportReplyHandle>() };
         connections.add(connection);
+
+        /** TCP only: nothing is dispatched until the first line carried the secret. */
+        let authenticated = transport === 'unix';
+        /** Set once the connection is being ended; every later byte is ignored. */
+        let ended = false;
+        let preAuthTimer: NodeJS.Timeout | undefined;
+
+        const drop = (reason: ControlRefusal | null): void => {
+            if (ended) return;
+            ended = true;
+            clearTimeout(preAuthTimer);
+            buffer.reset();
+            if (reason !== null) options.onRefused?.(reason);
+            socket.destroy();
+        };
+
+        /** A readable frame that failed auth: say why in one line, then close. */
+        const refuse = (): void => {
+            if (ended) return;
+            ended = true;
+            clearTimeout(preAuthTimer);
+            buffer.reset();
+            options.onRefused?.('unauthorized');
+            socket.end(`${JSON.stringify({ ok: false, error: CONTROL_UNAUTHORIZED_ERROR, code: CONTROL_UNAUTHORIZED_CODE })}\n`);
+            // Whatever the caller still sends is read and discarded, so the reply is not lost to a
+            // reset; the connection goes once the caller hangs up or the linger runs out.
+            const linger = setTimeout(() => socket.destroy(), REFUSED_LINGER_MS);
+            linger.unref?.();
+            socket.once('close', () => clearTimeout(linger));
+        };
+
+        if (!authenticated) {
+            preAuthTimer = setTimeout(() => drop('timeout'), options.preAuthTimeoutMs ?? PRE_AUTH_TIMEOUT_MS);
+            preAuthTimer.unref?.();
+        }
 
         const allocateReply = (): ReplyHandle => {
             const handle = createReplyHandle(socket, {
@@ -277,26 +410,57 @@ export function createControlServer(options: ControlServerOptions): ControlServe
         };
 
         socket.on('data', (chunk: Buffer) => {
+            if (ended) return;
+            // An HTTP request line (or any other protocol) never opens with `{`: end it on the
+            // first chunk, before a header or a body is read.
+            if (!authenticated && buffer.pending === 0 && opensWithNonObject(chunk)) {
+                drop('not-a-frame');
+                return;
+            }
             let lines: string[];
             try {
                 lines = buffer.push(chunk);
             } catch (error) {
                 report(error, 'line-buffer');
+                if (transport === 'tcp') drop(null);
                 return;
             }
             for (const line of lines) {
-                dispatchWireLine(line, {
+                if (ended) return;
+                if (!authenticated) {
+                    const verdict = judgeAuthLine(line, currentSecret());
+                    if (verdict === 'not-a-frame') {
+                        drop('not-a-frame');
+                        return;
+                    }
+                    if (verdict === 'unauthorized') {
+                        refuse();
+                        return;
+                    }
+                    authenticated = true;
+                    clearTimeout(preAuthTimer);
+                    continue;
+                }
+                const outcome = dispatchWireLine(line, {
                     dispatcher,
                     allocateReply,
                     onError: (error, context) => report(error, context)
                 });
+                // TCP ends at the first line that is not a frame rather than skipping it.
+                if (outcome === 'invalid' && transport === 'tcp') {
+                    drop(null);
+                    return;
+                }
             }
+            if (!authenticated && buffer.pending > PRE_AUTH_MAX_BYTES) drop('oversized');
         });
 
         // EPIPE on a vanished client, ECONNRESET on a ^C — never fatal (§2.1, port note 13).
         socket.on('error', (error) => report(error, 'connection'));
 
         socket.on('close', () => {
+            ended = true;
+            clearTimeout(preAuthTimer);
             connections.delete(connection);
             buffer.reset();
             for (const handle of connection.handles) handle.peerGone();
@@ -354,7 +518,7 @@ export function createControlServer(options: ControlServerOptions): ControlServe
         tcpBindError = null;
         boundTcpPort = undefined;
         if (port === undefined) return;
-        const tcp = net.createServer(handleConnection);
+        const tcp = net.createServer((socket) => handleConnection(socket, 'tcp'));
         tcp.on('error', (error) => report(error, 'tcp-listener'));
         try {
             await listenAsync(tcp, { host: tcpHost, port });
@@ -380,7 +544,7 @@ export function createControlServer(options: ControlServerOptions): ControlServe
         starting = (async () => {
             await prepareUnixPath();
 
-            const unix = net.createServer(handleConnection);
+            const unix = net.createServer((socket) => handleConnection(socket, 'unix'));
             unix.on('error', (error) => report(error, 'unix-listener'));
             await listenAsync(unix, { path: socketPath });
             unixServer = unix;

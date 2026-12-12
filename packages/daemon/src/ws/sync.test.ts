@@ -2287,6 +2287,29 @@ describe('remote-access commands (ws/remote.ts) — owner-only', () => {
         expect(replyFor(transport, 'g3')?.['reply']).toEqual({ ok: false, error: 'remote-delete is owner-only' });
     });
 
+    it("refuses a plugin view's executeCommand, which runs with the owner's credential (#455)", async () => {
+        const { hub, calls } = remoteHub();
+        const signal = new AbortController().signal;
+        const context = { daemonID: 'D', clientID: 'window-1' };
+        expect(await hub.executeCommand({ command: 'remote-pair', name: 'from-a-plugin', tailnet: true }, context, signal)).toEqual({
+            ok: false,
+            error: 'remote-pair is not available to plugins'
+        });
+        expect(await hub.executeCommand({ command: 'remote-status' }, context, signal)).toEqual({ ok: false, error: 'remote-status is not available to plugins' });
+        expect(await hub.executeCommand({ command: 'remote-revoke', target: 'a1' }, context, signal)).toEqual({ ok: false, error: 'remote-revoke is not available to plugins' });
+        expect(await hub.executeCommand({ command: 'remote-delete', target: 'a1' }, context, signal)).toEqual({ ok: false, error: 'remote-delete is not available to plugins' });
+        // No device was minted, listed, revoked or deleted.
+        expect(calls).toEqual([]);
+        // The owner's own window still pairs.
+        const transport = recordingTransport();
+        const session = hub.createSession(transport);
+        session.handleMessage(hello({ token: 'tok' }));
+        session.handleMessage(JSON.stringify({ type: 'command', id: 'o1', payload: { command: 'remote-pair', name: 'phone' } }));
+        await settle();
+        expect(calls).toEqual(['pair:phone:false']);
+        hub.close();
+    });
+
     it('answers "not available" when no channel is composed', async () => {
         const hub = createSyncHub({ store: storeHarness(seededState()).store, dispatcher: () => {}, daemon: DAEMON });
         const transport = recordingTransport();

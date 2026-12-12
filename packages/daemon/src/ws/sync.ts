@@ -93,6 +93,7 @@ import {
     type UploadCommand,
     type ViewerCommand,
     type JsonObject,
+    type DiffMessage,
     type OpenMessage,
     type WireDecodeSuccess,
     type WsClientInfo,
@@ -118,7 +119,7 @@ import type { CsvChannel, CsvSubscription } from '../content/csv/channel.js';
 import { renderReleaseNotes } from '../content/markdown.js';
 import { dualFireMessage } from '../control/server.js';
 import { dispatchAgentEvent, type AgentTurns } from '../handlers/app/agent-turns.js';
-import { resolveOpenTarget } from '../handlers/app/files.js';
+import { resolveDiffTarget, resolveOpenTarget } from '../handlers/app/files.js';
 import { promoteRepo } from '../git/registry.js';
 import type { BroadcastOptions, ControlDispatchItem, ControlDispatcher, DomainStore, ReplyHandle } from '../seams.js';
 import {
@@ -3167,6 +3168,11 @@ export function createSyncHub(options: SyncHubOptions): SyncHub {
                 this.pairedOpen(id, decoded, decoded.message, isRecord(payload) ? payload : {});
                 return;
             }
+            // §8.2.1: and its `diff` runs git only in a folder of the workspace, never a secret one.
+            if (decoded.message.command === 'diff' && this.pairedDevice) {
+                this.pairedDiff(id, decoded, decoded.message);
+                return;
+            }
 
             this.dispatchDecoded(id, decoded, createRequestID);
         }
@@ -3257,6 +3263,56 @@ export function createSyncHub(options: SyncHubOptions): SyncHub {
                     reply({ ok: false, error: toError(error).message, code: 'failed' });
                 }
             );
+        }
+
+        /**
+         * `diff` from a paired device (socket-handlers.md §8.2.1): the repository folder and any
+         * scope inside the judging pane's workspace and never a secret, as named or after links
+         * (`checkDiffTarget`). Allowed, it is dispatched with the real folder and the scope the
+         * check settled on, so git runs where it was checked and shows nothing outside the
+         * workspace. Owner sessions, the control socket and a plugin's session never come here.
+         */
+        private pairedDiff(id: string, decoded: WireDecodeSuccess, message: DiffMessage): void {
+            const reply = (answer: JsonObject): void => this.send({ type: 'command-reply', id, reply: answer });
+            const channel = options.transcripts;
+            if (channel === undefined) {
+                reply({ ok: false, error: 'diffs on this host are not available to a paired device', code: 'failed' });
+                return;
+            }
+            const target = resolveDiffTarget(store.getState(), message.pane_id, message.repo_path, message.target_path);
+            if (target === null) {
+                // Nowhere to open it: the handler drops it, as it does for every caller.
+                this.dispatchDecoded(id, decoded, undefined);
+                return;
+            }
+            channel
+                .checkDiff({
+                    workspaceID: target.workspaceID,
+                    paneID: target.judgePaneID,
+                    repoPath: target.repoPath,
+                    ...(target.targetPath !== undefined ? { targetPath: target.targetPath } : {})
+                })
+                .then(
+                    (checked) => {
+                        if (!checked.ok) {
+                            reply({ ok: false, error: checked.error, code: checked.code });
+                            return;
+                        }
+                        if (this.disposed) return;
+                        const checkedMessage: DiffMessage = {
+                            command: 'diff',
+                            repo_path: checked.repoPath,
+                            ...(checked.targetPath !== undefined ? { target_path: checked.targetPath } : {}),
+                            ...(message.pane_id !== undefined ? { pane_id: message.pane_id } : {}),
+                            ...(message.focus !== undefined ? { focus: message.focus } : {})
+                        };
+                        this.dispatchDecoded(id, { ...decoded, message: checkedMessage }, undefined);
+                    },
+                    (error: unknown) => {
+                        report(error, 'ws-command diff');
+                        reply({ ok: false, error: toError(error).message, code: 'failed' });
+                    }
+                );
         }
 
         /** #294: `workspace-create-cancel`, scoped to this session's own creates. */
@@ -3790,6 +3846,11 @@ export function createSyncHub(options: SyncHubOptions): SyncHub {
          * with a paired-device token must not read the registry, mint peers, or revoke the
          * hand that paired it; the device-token prefix is the classifier (a null credential is
          * the owner too: the shell's authenticated upgrade, or an anonymous local daemon).
+         *
+         * Nor may a plugin (#455). A plugin view's `executeCommand` runs in a session holding the
+         * owner's credential (`internalCommand`), but who else may reach this Mac is the owner's
+         * call alone: a plugin is trusted with the owner's panes, not with minting a device token
+         * that outlives the plugin. The same rule as the transcript, upload and viewer verbs.
          */
         private remoteCommand(id: string, command: RemoteCommand, payload: Record<string, unknown>): void {
             const channel = options.remote;
@@ -3799,6 +3860,10 @@ export function createSyncHub(options: SyncHubOptions): SyncHub {
             }
             if (this.credential !== null && this.credential.startsWith(DEVICE_TOKEN_PREFIX)) {
                 this.contentReply(id, failure(`${command} is owner-only`));
+                return;
+            }
+            if (this.commandSource === 'plugin') {
+                this.contentReply(id, failure(`${command} is not available to plugins`));
                 return;
             }
             const settle = (promise: Promise<unknown>): void => {

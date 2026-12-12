@@ -55,6 +55,8 @@ import { fileURLToPath } from 'node:url';
 
 import { FuseState, FuseV1Options, getCurrentFuseWire } from '@electron/fuses';
 
+import { controlAuthProxyPort } from '../../../scripts/ui-audit/lib/stack.mjs';
+
 const shellRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 /**
  * The build-time helpers, from the same compiled module `forge.config.cjs` uses — so the fuse
@@ -718,17 +720,22 @@ function startApp(sandbox) {
     }, 'quit');
 }
 
-/** The shipped CLI, pointed at the sandbox daemon over TCP (its only non-hardcoded transport). */
-function cli(sandbox, args, timeoutMs = 20_000) {
-    return new Promise((resolve) => {
+/**
+ * The shipped CLI, pointed at the sandbox daemon over TCP (its only non-hardcoded transport).
+ * It predates the control secret (wire-protocol.md §1.3), so the route it is given is a relay
+ * that presents the sandbox's secret first.
+ */
+async function cli(sandbox, args, timeoutMs = 20_000) {
+    const port = await controlAuthProxyPort(sandbox);
+    return await new Promise((resolve) => {
         const child = spawnDesktopHelper(KELPI_CLI, args, {
             cwd: sandbox.home,
             env: {
                 PATH: sandbox.env.PATH,
                 HOME: sandbox.home,
-                KELPI_SOCKET: `tcp:127.0.0.1:${String(sandbox.controlPort)}`,
+                KELPI_SOCKET: `tcp:127.0.0.1:${String(port)}`,
                 // The Swift compat CLI reads the pre-rename name; the TS CLI ignores it.
-                NEX_SOCKET: `tcp:127.0.0.1:${String(sandbox.controlPort)}`,
+                NEX_SOCKET: `tcp:127.0.0.1:${String(port)}`,
                 // Refuse the /tmp/kelpi.sock fallback outright if the route above goes stale.
                 KELPI_REQUIRE_SOCKET: '1'
             },

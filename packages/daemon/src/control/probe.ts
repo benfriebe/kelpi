@@ -12,9 +12,20 @@
 
 import net from 'node:net';
 
-import { createLineBuffer } from '@kelpi/protocol';
+import { controlAuthLine, createLineBuffer } from '@kelpi/protocol';
 
-export type ControlProbeTarget = { readonly socketPath: string } | { readonly port: number; readonly host?: string | undefined };
+/**
+ * A unix socket path, or a TCP port. A TCP target needs the control secret (wire-protocol.md
+ * §1.3): without it the daemon answers every request with `{"ok":false,"code":"unauthorized"}`.
+ */
+export type ControlProbeTarget =
+    | { readonly socketPath: string }
+    | { readonly port: number; readonly host?: string | undefined; readonly secret?: string | undefined };
+
+/** The auth line a TCP target opens with, or nothing for a unix socket or a target without one. */
+function authPrefix(target: ControlProbeTarget): string {
+    return 'port' in target && target.secret !== undefined ? controlAuthLine(target.secret) : '';
+}
 
 /**
  * The `persistence` block of a `ping` reply, decoded.
@@ -278,7 +289,7 @@ export function probeControlPing(target: ControlProbeTarget, options: ControlPro
 
         socket.on('connect', () => {
             try {
-                socket.write(PING_LINE);
+                socket.write(authPrefix(target) + PING_LINE);
             } catch (error) {
                 finish({ alive: false, reason: error instanceof Error ? error.message : 'write-failed' });
             }
@@ -364,7 +375,7 @@ export function requestControl(
         };
         const timer = setTimeout(() => finish(undefined), timeoutMs);
         timer.unref?.();
-        socket.on('connect', () => socket.write(`${JSON.stringify(payload)}\n`));
+        socket.on('connect', () => socket.write(`${authPrefix(target)}${JSON.stringify(payload)}\n`));
         socket.on('data', (chunk: Buffer) => {
             for (const line of buffer.push(chunk)) {
                 try {

@@ -460,6 +460,7 @@ if (value('--edit') !== undefined) {
 process.env.TMPDIR = fs.realpathSync(os.tmpdir());
 delete process.env.KELPI_PANE_ID;
 delete process.env.KELPI_SOCKET;
+delete process.env.KELPI_SOCKET_SECRET;
 process.env.KELPI_HARNESS_QUIET_NOTIFICATIONS = '1';
 
 const realHome = os.homedir();

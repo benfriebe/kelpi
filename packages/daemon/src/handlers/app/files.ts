@@ -96,6 +96,34 @@ export function resolveOpenTarget(state: DaemonState, paneID: string | undefined
     return { workspaceID: target.workspaceID, judgePaneID: target.paneID ?? focused, path: resolveAgainstPane(state, target, filePath) };
 }
 
+/** Where a `diff` lands, and what a paired device's is judged against (`resolveDiffTarget`). */
+export interface DiffTarget {
+    readonly workspaceID: string;
+    /** As `OpenTarget.judgePaneID`: the caller's visible pane, else the focused one, else null. */
+    readonly judgePaneID: string | null;
+    /** The repository folder as the handler will use it: a relative one joined onto that pane's. */
+    readonly repoPath: string;
+    /** The scope as the handler will use it, when one was sent. */
+    readonly targetPath?: string;
+}
+
+/**
+ * The routing and path resolution the `diff` handler below performs, read without dispatching:
+ * `ws/sync.ts` checks a paired device's diff against it (socket-handlers.md §8.2.1). Null when
+ * the handler would drop the diff.
+ */
+export function resolveDiffTarget(state: DaemonState, paneID: string | undefined, repoPath: string, targetPath: string | undefined): DiffTarget | null {
+    const target = route(state, paneID);
+    if (target === null) return null;
+    const focused = workspaceByID(state, target.workspaceID)?.focusedPaneID ?? null;
+    return {
+        workspaceID: target.workspaceID,
+        judgePaneID: target.paneID ?? focused,
+        repoPath: resolveAgainstPane(state, target, repoPath),
+        ...(targetPath !== undefined ? { targetPath: resolveAgainstPane(state, target, targetPath) } : {})
+    };
+}
+
 /** The pane type `open` picks by extension; markdown (the reducer's default) when neither. */
 function routedPaneType(filePath: string): { readonly paneType?: 'csv' | 'image' } {
     if (isCsvPath(filePath)) return { paneType: 'csv' };

@@ -1042,8 +1042,7 @@ the engine leaves a one-cell selection behind a click), sends `probe-terminal-ta
 same `pane_id`, `row`, `col`. That verb is `open-terminal-target`'s two reads with **no side
 effects**: the markdown branch reports `opened: "markdown", probe: true` and opens no pane. It is
 a separate verb rather than a flag so a daemon older than it refuses it as unknown instead of
-running the markdown branch. It is sent at the click, so a TUI that redraws in answer to the
-click cannot change what it reads; only showing the menu waits for the 500 ms. Only an `external`
+running the markdown branch. The probe runs immediately. After 500 ms an `external`
 answer raises a menu at the pointer, so it offers exactly the links a ⌘-click opens and nothing a
 ⌘-click refuses:
 
@@ -1054,8 +1053,14 @@ answer raises a menu at the pointer, so it offers exactly the links a ⌘-click 
 - **Open in Browser**: the system opener, the ⌘-click path;
 - **Copy Link**: the URL to the clipboard.
 
-The click is observed in capture and never consumed, so a TUI under mouse reporting still gets
-its press and release. The menu is passive: the caret stays in the terminal, and a key, a wheel
+When a terminal app requests mouse reports, a plain press on an OSC 8 hyperlink starts the
+probe immediately. Kelpi holds the press and release until the daemon identifies the target.
+For a web link the menu uses that same answer and the app receives neither report. Otherwise
+Codex could open the system browser before the menu appears. Other targets receive the mouse
+reports in order. Dragging past 4 px sends the original press and continues the drag in the app.
+Clicks on ordinary text still reach the app immediately.
+
+The menu is passive. The caret stays in the terminal, and a key, a wheel
 scroll or a window blur closes it (or drops a pending one) without consuming the key, so ↑ is
 still history and Escape still reaches an agent. Not on the phone layout, where a tap belongs to
 the soft keyboard. The logic is `packages/client/src/app/link-click.ts`.
@@ -1809,8 +1814,8 @@ and the kitty forms when a pane has negotiated the protocol.
   bypass, and it is Kelpi's own** (#83): ⌘-click is the link-and-path gesture (section 7.6) and
   the DEC protocol has no bit for ⌘, so a ⌘-held press or release is recorded as held and not
   reported, which is what stops a TUI seeing a plain click the user never aimed at it. Ghostty
-  captures ⌘ the same way. Neither bypass touches a PLAIN click, which reports exactly as it
-  always did. `mouseTracking: 'none'` resets the reporter. Consuming a press also keeps it
+  captures ⌘ the same way. The plain-click menu reserves OSC 8 web links as described in
+  section 7.6. `mouseTracking: 'none'` resets the reporter. Consuming a press also keeps it
   from the engine's canvas `mousedown → textarea.focus()`, the only thing that re-focuses a
   pane that is already the focused one, so the reporter makes that claim itself (#158), the
   way the listener it replaces does: whatever holds the caret, a rename or the sidebar filter

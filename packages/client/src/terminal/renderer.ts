@@ -445,6 +445,8 @@ export interface TerminalRenderer {
      * replaces it, so a swap under identical text is invisible here.
      */
     screenRowsKey(rows: readonly number[]): string | null;
+    /** Whether a shown cell carries OSC 8. The daemon alone knows the address. */
+    hasHyperlinkAt(row: number, col: number): boolean;
     /**
      * #327: the rows above, at and below this shown row as fingerprints the daemon can find its
      * own copy of the row by (`cellsFingerprint`), a neighbour past either end of the buffer as
@@ -1707,7 +1709,7 @@ class AdapterRenderer implements TerminalRenderer {
         this.applySearchHighlight();
     }
 
-    screenRowsKey(rows: readonly number[]): string | null {
+    private screenSnapshot(): ScreenSnapshot | null {
         const handle = this.handle;
         if (handle?.screenSnapshot === undefined || this.disposed || this.poisoned) return null;
         if (this.screen === undefined) {
@@ -1717,7 +1719,17 @@ class AdapterRenderer implements TerminalRenderer {
             });
             this.screen = snapshot;
         }
-        const screen = this.screen;
+        return this.screen;
+    }
+
+    hasHyperlinkAt(row: number, col: number): boolean {
+        const screen = this.screenSnapshot();
+        return screen !== null && row >= 0 && row < screen.rows && col >= 0 && col < screen.cols &&
+            (screen.links[row * screen.cols + col] ?? 0) !== 0;
+    }
+
+    screenRowsKey(rows: readonly number[]): string | null {
+        const screen = this.screenSnapshot();
         if (screen === null) return null;
         const parts = [`${String(screen.cols)}x${String(screen.rows)}`];
         for (const row of rows) {

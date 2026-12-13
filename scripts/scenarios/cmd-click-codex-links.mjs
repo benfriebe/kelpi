@@ -41,7 +41,9 @@ import path from 'node:path';
 export const covers = [
     'packages/daemon/src/ws/desktop.ts',
     'packages/daemon/src/term/service.ts',
-    'packages/client/src/terminal/mouse.ts'
+    'packages/client/src/terminal/mouse.ts',
+    'packages/client/src/terminal/TerminalPane.tsx',
+    'packages/client/src/terminal/renderer.ts'
 ];
 
 /** The three URLs the boxes carry. Long on purpose: a truncation has to be visible as one. */
@@ -106,9 +108,17 @@ export default async function ({ page, harness, cli, sandbox, rec, d, sleep }) {
     fs.writeFileSync(scriptPath, tuiScript(), 'utf8');
 
     // ── the pane ────────────────────────────────────────────────────────────────────
-    const domIDs = new Set(await d.domPaneIDs(page));
-    const shells = JSON.parse(await cli.ok(['pane', 'list', '--json'])).filter(
-        (pane) => pane.type === 'shell' && domIDs.has(pane.id)
+    // The app root can appear before the first terminal mounts.
+    let shells = [];
+    await d.settle(
+        async () => {
+            const domIDs = new Set(await d.domPaneIDs(page));
+            shells = JSON.parse(await cli.ok(['pane', 'list', '--json'])).filter(
+                (pane) => pane.type === 'shell' && domIDs.has(pane.id)
+            );
+            return shells.length > 0;
+        },
+        { ceilingMs: 10_000, intervalMs: 200 }
     );
     let paneID = null;
     let paneWidth = 0;
@@ -139,25 +149,19 @@ export default async function ({ page, harness, cli, sandbox, rec, d, sleep }) {
     rec.check('the TUI turned mouse reporting on and the client knows (1000 + 1006)', reporting);
 
     /*
-     * The grid, read from the pane's own published metrics, and the click point computed with
-     * the CLIENT's arithmetic rather than the engine's.
-     *
-     * `cellFromPoint` (app/open-file.ts) divides the HOST BOX by cols and rows, so a point built
-     * the same way resolves to exactly the cell it names, whatever the sub-pixel difference
-     * between `width / cols` and the engine's own cell advance. That matters here because the
-     * assertions are about which BUFFER CELL the daemon read, not about which pixel was painted.
+     * Aim at the centre of the cell with the renderer's metrics. The host can contain a
+     * partial cell of extra space at the right and bottom edges.
      */
     const metrics = await page.eval(
         `(() => {
             const root = document.querySelector('[data-pane-id="${paneID}"][data-terminal-cell]');
             const host = root?.querySelector('[data-terminal-host]') ?? null;
             const cell = (root?.getAttribute('data-terminal-cell') ?? '').split('x');
-            const rect = host?.getBoundingClientRect?.() ?? null;
+            const rect = (host?.querySelector('canvas') ?? host)?.getBoundingClientRect() ?? null;
             return {
                 cellW: Number(cell[0] ?? 0), cellH: Number(cell[1] ?? 0),
                 clientW: host?.clientWidth ?? 0, clientH: host?.clientHeight ?? 0,
-                left: rect?.left ?? 0, top: rect?.top ?? 0,
-                width: rect?.width ?? 0, height: rect?.height ?? 0
+                left: rect?.left ?? 0, top: rect?.top ?? 0
             };
         })()`
     );
@@ -174,8 +178,8 @@ export default async function ({ page, harness, cli, sandbox, rec, d, sleep }) {
 
     /** The pixel at the centre of a 0-based viewport cell. */
     const at = (row, col) => ({
-        x: metrics.left + (col + 0.5) * (metrics.width / cols),
-        y: metrics.top + (row + 0.5) * (metrics.height / rows)
+        x: metrics.left + (col + 0.5) * metrics.cellW,
+        y: metrics.top + (row + 0.5) * metrics.cellH
     });
 
     await rec.shot(page, 'tui-drawn');
@@ -277,10 +281,21 @@ export default async function ({ page, harness, cli, sandbox, rec, d, sleep }) {
         `${String(afterMeta.length)} bytes: ${JSON.stringify(afterMeta.toString('latin1'))}`
     );
 
-    // A PLAIN click at the same point is the application's, and still is.
+    // Codex opens the browser itself if the link click also reaches the PTY.
     const beforePlain = await harness.counters();
     const point = at(12, 10);
     await page.clickAt(point.x, point.y);
+    const menu = await d.settleDom(page, `[...document.querySelectorAll('[role="menuitem"]')].some((el) => el.textContent.includes('Open in Kelpi'))`, {
+        ceilingMs: 3_000
+    });
+    rec.check('a plain click on the OSC 8 title offers Open in Kelpi', menu);
+    const afterLink = readLog();
+    rec.check('the link press and release stay out of the TUI', afterLink.length === 0, JSON.stringify(afterLink.toString('latin1')));
+    await page.key('Escape');
+
+    // Plain text beside the title on the same row still belongs to the application.
+    const beside = at(12, 25);
+    await page.clickAt(beside.x, beside.y);
     // SGR 1006: ESC [ < button ; col ; row M for the press, lowercase m for the release.
     const pressReport = /\x1b\[<0;(\d+);(\d+)M/;
     // Settled on the WHOLE press report, not on the first byte: the fixture records with
@@ -293,15 +308,14 @@ export default async function ({ page, harness, cli, sandbox, rec, d, sleep }) {
     const bytes = readLog().toString('latin1');
     rec.note(`plain click delivered: ${JSON.stringify(bytes)}`);
     const sgr = pressReport.exec(bytes);
-    rec.check('a PLAIN click still reaches the TUI as an SGR mouse report', reported && sgr !== null, JSON.stringify(bytes));
+    rec.check('a plain click beside the link reaches the TUI as an SGR mouse report', reported && sgr !== null, JSON.stringify(bytes));
     if (sgr !== null) {
-        // 1-based in the report; the title sits on screen row 13, and the click was at 0-based
-        // viewport row 12.
-        rec.check('and it names the cell that was clicked', Number(sgr[2]) === 13, `row ${String(sgr[2])} of ${String(bytes)}`);
+        // SGR coordinates start at one. The link itself was at column 11.
+        rec.check('and it names the cell beside the link', Number(sgr[1]) === 26 && Number(sgr[2]) === 13, JSON.stringify(bytes));
     }
     const afterPlain = await harness.counters();
     rec.check(
-        'a plain click opens nothing: ⌘ is what makes it a link click',
+        'no plain click automatically opens the browser',
         afterPlain.externalOpens === beforePlain.externalOpens,
         `${String(beforePlain.externalOpens)} -> ${String(afterPlain.externalOpens)}`
     );

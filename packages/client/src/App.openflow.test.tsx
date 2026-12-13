@@ -6,7 +6,7 @@
  * is asserted is the wire traffic a gesture actually produces — not that a handler was called.
  */
 
-import type { JsonObject } from '@kelpi/protocol';
+import { decodePtyFrame, PTY_FRAME_TYPES, type JsonObject } from '@kelpi/protocol';
 import { createStore as createDaemonStore, emptyDaemonState } from '@kelpi/daemon/store';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -60,6 +60,7 @@ function snapshotState(options: { markdown?: 'preview' | 'external' } = {}): Jso
 
 interface Harness {
     readonly runtime: KelpiRuntime;
+    readonly renderers: ReturnType<typeof createFakeRendererFactory>;
     socket(): FakeWebSocket;
     sent(): Record<string, unknown>[];
     commands(): Record<string, unknown>[];
@@ -81,7 +82,8 @@ function setup(options: { markdown?: 'preview' | 'external' } = {}): Harness {
         heartbeatIntervalMs: 0,
         backoff: { initialMs: 10, maxMs: 10, factor: 1, jitter: 0 }
     });
-    render(<App runtime={runtime} createRenderer={createFakeRendererFactory().factory} />);
+    const renderers = createFakeRendererFactory();
+    render(<App runtime={runtime} createRenderer={renderers.factory} />);
     act(() => {
         completeHandshake(sockets.last(), { state: snapshotState(options) });
     });
@@ -91,6 +93,7 @@ function setup(options: { markdown?: 'preview' | 'external' } = {}): Harness {
         sent().filter((message) => message['type'] === 'command');
     return {
         runtime,
+        renderers,
         socket: () => sockets.last(),
         sent,
         commands: () => commandFrames().map((message) => message['payload'] as Record<string, unknown>),
@@ -663,8 +666,7 @@ describe('⌘-click a terminal cell (CONT-122 / TERM-052)', () => {
 /**
  * #326: a PLAIN click on a link asks where to open it.
  *
- * The click is only observed (a mouse-tracking TUI still gets it); after the double-click window
- * the daemon is PROBED, and only an `external` answer opens the menu. The menu's three rows are
+ * Only an `external` probe answer opens the menu after the double-click window. Its rows are
  * the web pane, the system opener, and the clipboard.
  */
 describe('a plain click on a terminal link (#326)', () => {
@@ -721,6 +723,27 @@ describe('a plain click on a terminal link (#326)', () => {
         expect(screen.getByText('Open in Kelpi')).toBeDefined();
         expect(screen.getByText('Open in Browser')).toBeDefined();
         expect(screen.getByText('Copy Link')).toBeDefined();
+    });
+
+    it('captures a Codex OSC 8 click without a prior hover or a second probe', async () => {
+        const h = setup();
+        const host = await grid();
+        act(() => h.socket().emit({
+            type: 'pane-modes',
+            paneID: PANE_A,
+            modes: { applicationCursorKeys: false, bracketedPaste: false, mouseTracking: 'any', mouseFormat: 'sgr' }
+        }));
+        vi.spyOn(h.renderers.last(), 'hasHyperlinkAt').mockImplementation((row, col) => row === 5 && col === 10);
+        const point = { button: 0, clientX: 100, clientY: 100, detail: 1 };
+        fireEvent.mouseDown(host, point);
+        expect(h.lastCommand('probe-terminal-target')).toMatchObject({ pane_id: PANE_A, row: 5, col: 10 });
+        fireEvent.mouseUp(host, point);
+        fireEvent.click(host, point);
+        expect(h.commands().filter(cmd => cmd['command'] === 'probe-terminal-target')).toHaveLength(1);
+        h.reply({ opened: 'external', source: 'hyperlink', url: 'https://example.com/docs' });
+        fireEvent.click(await screen.findByText('Open in Kelpi'));
+        expect(h.lastCommand('web-open')).toMatchObject({ url: 'https://example.com/docs', pane_id: PANE_A });
+        expect(h.socket().frames.some(frame => decodePtyFrame(frame)?.type === PTY_FRAME_TYPES.inputDirect)).toBe(false);
     });
 
     it('opens the link in a focused web pane beside the clicked pane', async () => {

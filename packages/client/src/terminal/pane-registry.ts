@@ -162,6 +162,8 @@ export interface TerminalPaneHandle {
      * `selection`.
      */
     linkCommands?(): TerminalLinkCommands | undefined;
+    /** Reuse the OSC 8 probe that held back a mouse report for this click. */
+    takeLinkPress?(row: number, col: number): Promise<string | null> | undefined;
     /**
      * C9 - this pane is the focused one AND on screen: exactly the condition C1's bar mounted
      * itself under (`focused && visible`), now asked once for the window.

@@ -502,7 +502,8 @@ export interface TerminalPaneProps {
         | undefined;
     /**
      * The same question as {@link probeLink}, answered with the URL a ⌘-click would hand to a
-     * browser: what a phone's TAP asks, so it can offer the link (`state/clipboard.ts`
+     * browser. A desktop press on an OSC 8 cell asks before reporting it to a TUI.
+     * A phone's tap asks so it can offer the link (`state/clipboard.ts`
      * `offerLink`). Falls back to `linkCommands` as `probeLink` does; with neither, a tap offers
      * nothing.
      */
@@ -884,6 +885,12 @@ function TerminalPaneImpl(props: TerminalPaneProps): ReactElement {
      */
     const [cellHint, setCellHint] = useState('');
     const mouseRef = useRef<MouseReporter | null>(null);
+    const linkPress = useRef<{ row: number; col: number; url: Promise<string | null> } | null>(null);
+    const probeURL = (row: number, col: number): Promise<string | null> | undefined => {
+        const { probeLinkURL, linkCommands } = latest.current;
+        const probe = probeLinkURL ?? (linkCommands === undefined ? undefined : probeLinkURLVia(linkCommands));
+        return probe?.(paneID, row, col, historyAt(row));
+    };
     /** #303: the hover underline over a link (`link-hover.ts`), while the pointer is over the grid. */
     const linkHoverRef = useRef<LinkHover | null>(null);
     if (mouseRef.current === null) {
@@ -1523,6 +1530,11 @@ function TerminalPaneImpl(props: TerminalPaneProps): ReactElement {
                     return history === undefined ? { row: cell.y, col: cell.x } : { row: cell.y, col: cell.x, history };
                 },
                 linkCommands: () => latest.current.linkCommands,
+                takeLinkPress: (row, col) => {
+                    const press = linkPress.current;
+                    linkPress.current = null;
+                    return press?.row === row && press.col === col ? press.url : undefined;
+                },
                 // `latest` is written in a LAYOUT effect (§N35 residual (b)), so this answers with
                 // the commit that gave the pane the ring rather than one commit later.
                 focusedOnScreen: () => latest.current.focused && latest.current.visible,
@@ -1982,7 +1994,18 @@ function TerminalPaneImpl(props: TerminalPaneProps): ReactElement {
 
         const onDown = (event: MouseEvent): void => {
             if (!inside(event)) return;
-            if (!reporter.active || !reporter.down(event)) {
+            linkPress.current = null;
+            // Only an explicit hyperlink needs a decision before the press goes to the
+            // application. Ordinary terminal input stays synchronous, even over a remote link.
+            if (reporter.active && !phoneRef.current && event.button === 0 &&
+                !event.metaKey && !event.shiftKey && !event.ctrlKey && !event.altKey) {
+                const cell = reporter.cellAt(event);
+                if (cell !== null && rendererRef.current?.hasHyperlinkAt(cell.y, cell.x)) {
+                    const url = probeURL(cell.y, cell.x);
+                    if (url !== undefined) linkPress.current = { row: cell.y, col: cell.x, url };
+                }
+            }
+            if (!reporter.active || !reporter.down(event, linkPress.current?.url)) {
                 // Not the application's press: a middle one is a paste, when the setting is on.
                 const paste = latest.current.onMiddleClickPaste;
                 if (event.button === 1 && paste !== undefined) {
@@ -2313,12 +2336,9 @@ function TerminalPaneImpl(props: TerminalPaneProps): ReactElement {
              */
             onTap: (point) => {
                 tapped = true;
-                const { probeLinkURL, linkCommands } = latest.current;
-                const probe = probeLinkURL ?? (linkCommands === undefined ? undefined : probeLinkURLVia(linkCommands));
-                if (probe === undefined) return;
                 const cell = mouseRef.current?.cellAt(point) ?? null;
                 if (cell === null) return;
-                void probe(paneID, cell.y, cell.x, historyAt(cell.y)).then((url) => {
+                void probeURL(cell.y, cell.x)?.then((url) => {
                     if (url !== null) offerLink(paneID, url);
                 });
             }

@@ -335,7 +335,10 @@ describe('screenRowsKey and onContentChange through the adapter (#303)', () => {
             t.renderer.write(`\x1b[1;1H${osc8('https://a.example/', 'the docs')}`);
             const linked = t.renderer.screenRowsKey([0]);
             expect(linked).not.toBe(plain);
+            expect(t.renderer.hasHyperlinkAt(0, 3)).toBe(true);
+            expect(t.renderer.hasHyperlinkAt(0, 8)).toBe(false);
             t.renderer.write('\x1b[1;1Hthe docs');
+            expect(t.renderer.hasHyperlinkAt(0, 3)).toBe(false);
             expect(t.renderer.screenRowsKey([0])).not.toBe(linked);
         } finally {
             t.dispose();

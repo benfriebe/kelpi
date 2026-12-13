@@ -28,6 +28,8 @@
  * UTF-8 format (1005) is *meant* to be UTF-8, and it says so.
  */
 
+import { LINK_CLICK_SLOP_PX } from '../app/link-click';
+
 /** DEC tracking mode, in xterm's vocabulary (`@kelpi/protocol` `WsMouseTrackingMode`). */
 export type MouseTrackingMode = 'none' | 'x10' | 'vt200' | 'drag' | 'any';
 
@@ -362,7 +364,7 @@ export interface MouseReporter {
     /** True while a reported (non-bypassed) drag is in progress. */
     readonly dragging: boolean;
     /** Returns true when the event was CONSUMED — the engine must not also see it. */
-    down(event: PointerLike): boolean;
+    down(event: PointerLike, link?: Promise<string | null>): boolean;
     move(event: PointerLike): boolean;
     up(event: PointerLike): boolean;
     wheel(event: WheelLike): boolean;
@@ -411,8 +413,25 @@ export function createMouseReporter(options: MouseReporterOptions): MouseReporte
     let lastCell: Cell | null = null;
     let pendingScrollX = 0;
     let pendingScrollY = 0;
-    /** True once a press was REPORTED; the pane uses it to own the rest of the drag. */
+    /** A reported or pending press makes the pane responsible for the rest of the drag. */
     let capturing = false;
+
+    // Codex launches the system browser on a reported click. Keep both halves of a
+    // possible link click together until the daemon answers. A drag belongs to the TUI
+    // immediately, even when the probe is still outstanding.
+    type LinkPress = {
+        start: PointerLike;
+        bytes: Uint8Array[];
+        state: 'probing' | 'linked' | 'released';
+    };
+    let pending: LinkPress | null = null;
+    const forward = (press: LinkPress): void => {
+        if (pending !== press) return;
+        pending = null;
+        for (const bytes of press.bytes) options.write(bytes);
+    };
+    const dragged = (press: LinkPress, event: PointerLike): boolean =>
+        Math.hypot(event.clientX - press.start.clientX, event.clientY - press.start.clientY) > LINK_CLICK_SLOP_PX;
 
     const modes = (): PaneVtModes => options.modes();
 
@@ -427,7 +446,8 @@ export function createMouseReporter(options: MouseReporterOptions): MouseReporte
         });
         if (report === null) return false;
         lastCell = report.cell;
-        options.write(report.bytes);
+        if (pending !== null && event.button === 'left') pending.bytes.push(report.bytes);
+        else options.write(report.bytes);
         return true;
     };
 
@@ -462,7 +482,7 @@ export function createMouseReporter(options: MouseReporterOptions): MouseReporte
      * (`Surface.zig:4582-4589`: "This only applies if there is a mouse button pressed so that
      * movement reports are not affected"). `scrollCallback` never consults either, so
      * shift+wheel and ⌘+wheel still report, with whatever bits the protocol has, exactly as
-     * ghostty does. A plain click under reporting is untouched by all of this.
+     * ghostty does.
      */
     const bypassed = (event: PointerLike): boolean =>
         event.shiftKey === true || event.metaKey === true;
@@ -474,7 +494,7 @@ export function createMouseReporter(options: MouseReporterOptions): MouseReporte
         get dragging(): boolean {
             return capturing;
         },
-        down(event): boolean {
+        down(event, link): boolean {
             if (modes().mouseTracking === 'none') return false;
             const button = DOM_BUTTONS[event.button ?? 0];
             if (button === undefined) return false;
@@ -484,6 +504,20 @@ export function createMouseReporter(options: MouseReporterOptions): MouseReporte
             const box = surface(event);
             if (box === null) return false;
             capturing = true;
+            if (button === 'left') pending = null;
+            if (button === 'left' && link !== undefined) {
+                const press: LinkPress = { start: event, bytes: [], state: 'probing' };
+                pending = press;
+                void link.then(
+                    (url) => {
+                        if (pending !== press) return;
+                        if (url === null) forward(press);
+                        else if (press.state === 'released') pending = null;
+                        else press.state = 'linked';
+                    },
+                    () => forward(press)
+                );
+            }
             emit(
                 { action: 'press', button, mods: modifiersOf(event), x: box.x, y: box.y },
                 box.metrics
@@ -495,6 +529,10 @@ export function createMouseReporter(options: MouseReporterOptions): MouseReporte
         move(event): boolean {
             const tracking = modes().mouseTracking;
             if (tracking === 'none') return false;
+            if (pending !== null && pending.state !== 'released') {
+                if (!dragged(pending, event)) return true;
+                forward(pending);
+            }
             // Shift + a held button = the user is selecting; hands off.
             if (bypassed(event) && held.size > 0) return false;
             // `drag` (1002) reports motion only while a button is held; `any` (1003) always.
@@ -530,6 +568,13 @@ export function createMouseReporter(options: MouseReporterOptions): MouseReporte
             // A release for a press this pane never saw belongs to whoever did see it.
             if (!held.delete(button)) return false;
             if (held.size === 0) capturing = false;
+            if (button === 'left' && pending !== null) {
+                if (dragged(pending, event)) forward(pending);
+                else if (pending.state === 'linked') {
+                    pending = null;
+                    return true;
+                } else pending.state = 'released';
+            }
             if (bypassed(event)) return false;
             const box = surface(event);
             if (box === null) return true;
@@ -588,6 +633,7 @@ export function createMouseReporter(options: MouseReporterOptions): MouseReporte
             return positionToCell(box.x, box.y, box.metrics);
         },
         reset(): void {
+            pending = null;
             held.clear();
             lastCell = null;
             pendingScrollX = 0;

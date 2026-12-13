@@ -4833,14 +4833,10 @@ function Shell(props: AppProps): ReactElement {
             createLinkClickTracker({
                 // #328: asked of the daemon that owns the pane (a remote workspace's, for its panes).
                 probe: async (paneID, cell) => {
-                    const reply = await (paneHandle(paneID)?.linkCommands?.() ?? commands).probeTerminalTarget({
-                        paneID,
-                        row: cell.row,
-                        col: cell.col,
-                        history: cell.history
-                    });
-                    if (!isOkReply(reply) || replyIgnoredHistory(reply, cell.history)) return null;
-                    return { opened: replyText(reply, 'opened'), url: replyText(reply, 'url') };
+                    const handle = paneHandle(paneID);
+                    const url = await (handle?.takeLinkPress?.(cell.row, cell.col) ??
+                        probeLinkURLVia(handle?.linkCommands?.() ?? commands)(paneID, cell.row, cell.col, cell.history));
+                    return url === null ? null : { opened: 'external', url };
                 },
                 open: (request) => {
                     setLinkMenu({ ...request, remote: paneHandle(request.paneID)?.linkCommands?.() !== undefined });
@@ -4922,8 +4918,8 @@ function Shell(props: AppProps): ReactElement {
             }
             if (cell === null) return;
             if (!event.metaKey) {
-                // #326: observed, never consumed: a mouse-tracking TUI still gets this click. Not
-                // on the phone layout, where a tap is the keyboard's and a split is a card.
+                // #326: TerminalPane reserves a TUI's OSC 8 web clicks for this menu.
+                // On the phone layout a tap belongs to the keyboard.
                 if (arrangementGuards.current.phoneActive) return;
                 linkClicks.click({
                     paneID,
@@ -5141,7 +5137,7 @@ function Shell(props: AppProps): ReactElement {
                             search={search}
                             // #303: the hover underline asks the daemon a ⌘-click here goes to.
                             probeLink={probeTerminalLink}
-                            // A phone's tap on a link asks the same daemon, to offer it.
+                            // OSC 8 presses and phone taps need the URL from the same daemon.
                             probeLinkURL={probeTerminalLinkURL}
                             createRenderer={createRenderer}
                         />

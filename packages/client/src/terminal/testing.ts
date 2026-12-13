@@ -478,6 +478,10 @@ export class FakeRenderer implements TerminalRenderer {
     readonly screenRows = new Map<number, string>();
     private readonly contentListeners = new Set<() => void>();
 
+    hasHyperlinkAt(_row: number, _col: number): boolean {
+        return false;
+    }
+
     screenRowsKey(rows: readonly number[]): string | null {
         return [`${String(this.cols)}x${String(this.rows)}`, ...rows.map((row) => this.screenRows.get(row) ?? '')].join('\n');
     }

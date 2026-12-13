@@ -241,6 +241,67 @@ function reporter(overrides: Partial<PaneVtModes> = {}) {
     };
 }
 
+describe('mouse reporting on OSC 8 links', () => {
+    const point = { clientX: 145, clientY: 111, button: 0 };
+
+    it.each([true, false])('keeps a browser link out of the TUI when the probe settles before release = %s', async (early) => {
+        const h = reporter({ mouseTracking: 'any' });
+        const link = Promise.resolve('https://example.com/docs');
+        expect(h.reporter.down(point, link)).toBe(true);
+        if (early) await link;
+        h.reporter.move({ ...point, clientX: 147 });
+        expect(h.reporter.up(point)).toBe(true);
+        await link;
+        expect(h.written).toEqual([]);
+        expect(h.reporter.dragging).toBe(false);
+        h.reporter.down(point);
+        h.reporter.up(point);
+        expect(h.written).toEqual(['\\e[<0;5;4M', '\\e[<0;5;4m']);
+    });
+
+    it('reports a non-web hyperlink in order even when the release preceded the answer', async () => {
+        const h = reporter();
+        const link = Promise.resolve(null);
+        h.reporter.down(point, link);
+        h.reporter.up(point);
+        expect(h.written).toEqual([]);
+        await link;
+        expect(h.written).toEqual(['\\e[<0;5;4M', '\\e[<0;5;4m']);
+    });
+
+    it('forwards a press as soon as the probe rules out a web link', async () => {
+        const h = reporter();
+        const link = Promise.resolve(null);
+        h.reporter.down(point, link);
+        await link;
+        expect(h.written).toEqual(['\\e[<0;5;4M']);
+        h.reporter.up(point);
+        expect(h.written.at(-1)).toBe('\\e[<0;5;4m');
+    });
+
+    it('hands a drag starting on a link to the application from the original press', async () => {
+        const h = reporter();
+        const link = Promise.resolve('https://example.com/docs');
+        h.reporter.down(point, link);
+        const end = { ...point, clientX: 185, clientY: 131 };
+        h.reporter.move(end);
+        expect(h.written).toEqual(['\\e[<0;5;4M', '\\e[<32;9;5M']);
+        await link;
+        h.reporter.up(end);
+        expect(h.written.at(-1)).toBe('\\e[<0;9;5m');
+    });
+
+    it('drops stale reports when the terminal stops tracking the mouse', async () => {
+        const h = reporter();
+        const link = Promise.resolve(null);
+        h.reporter.down(point, link);
+        h.reporter.up(point);
+        h.reporter.reset();
+        await link;
+        expect(h.written).toEqual([]);
+    });
+});
+
 describe('createMouseReporter — press, drag, release', () => {
     it('encodes a full click-drag-release gesture', () => {
         const h = reporter();

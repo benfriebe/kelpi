@@ -1,7 +1,7 @@
 /**
  * #326: a PLAIN click on a link in a terminal pane asks where to open it.
  *
- * ⌘-click opens a link straight away in the default browser (CONT-122 / TERM-052, unchanged). A
+ * ⌘-click opens a link straight away in the configured destination (CONT-122 / TERM-052). A
  * plain click used to do nothing in a shell and only reach the application in a TUI, so there
  * was no way to send a link to a Kelpi web pane at all. This module decides WHEN a plain click
  * is a click on a link; the app owns the menu it then opens.
@@ -20,10 +20,9 @@
  *  - **the daemon decides what is a link**, through `probe-terminal-target` (the side-effect-free
  *    half of `open-terminal-target`), so the menu offers exactly the links a ⌘-click would open
  *    and nothing it refuses (`link-not-http`, `link-clipped`). Only an `external` answer opens
- *    the menu. The probe is sent AT the click, so it reads the cell the user clicked even when a
- *    TUI redraws in answer to that click; only showing the menu waits.
- *  - **the click is observed, never consumed.** A TUI with mouse tracking on (Claude Code)
- *    still gets its press and release exactly as before.
+ *    the menu. Only showing the menu waits. On an OSC 8 cell in a mouse-tracking TUI,
+ *    TerminalPane starts the probe at press time and reserves web links for this menu,
+ *    since Codex can launch a browser itself as soon as it receives a click.
  *  - **a stale answer is dropped.** Another press, a key, or a scroll between the click and the
  *    daemon's reply means the user has moved on.
  */

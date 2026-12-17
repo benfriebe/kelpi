@@ -161,6 +161,45 @@ describe('kelpi event: Claude hook fields (#387)', () => {
 });
 
 describe('kelpi event: Codex hook fields (#387)', () => {
+    it('matches a Codex Bash approval to its result when only the approval includes the justification', async () => {
+        // Codex CLI 0.177.4 and 0.178.0, trimmed to the fields relevant to the two hooks.
+        const common = { session_id: SESSION, turn_id: 't1', tool_name: 'Bash' };
+        const command = 'echo kelpi_probe_ok';
+        const approval = await run(['notification', '--agent', 'codex'], {
+            ...common,
+            hook_event_name: 'PermissionRequest',
+            tool_input: { command, description: 'Test approval for echo?' }
+        });
+        const result = { ...common, hook_event_name: 'PostToolUse', tool_input: { command }, tool_use_id: 'exec-1' };
+        const resume = await run(['resume', '--agent', 'codex'], result);
+        const key = agentPromptKey({ toolName: 'Bash', toolInput: { command } });
+        expect(approval?.['prompt_key']).toBe(key);
+        expect(resume?.['prompt_key']).toBe(key);
+        expect(JSON.stringify([approval, resume])).not.toContain(command);
+        for (const other of [{ tool_input: { command: 'echo other' } }, { agent_id: 'sibling' }]) {
+            const unrelated = await run(['resume', '--agent', 'codex'], { ...result, ...other });
+            expect(unrelated?.['prompt_key']).toEqual(expect.any(String));
+            expect(unrelated?.['prompt_key']).not.toBe(key);
+        }
+    });
+
+    it.each(['notification', 'resume'])('omits only the Codex Bash description from the %s key', async (verb) => {
+        const input = { command: 'pnpm test', cwd: '/work/app' };
+        const message = await run([verb, '--agent', 'codex'], {
+            tool_name: 'Bash',
+            tool_input: { ...input, description: 'Run tests' }
+        });
+        expect(message?.['prompt_key']).toBe(agentPromptKey({ toolName: 'Bash', toolInput: input }));
+    });
+
+    it('keeps descriptions in Claude Bash and other Codex tool identities', async () => {
+        const input = { command: 'echo test', description: 'Show a message' };
+        for (const [agent, tool] of [['claude', 'Bash'], ['codex', 'Other']] as const) {
+            const result = await run(['resume', '--agent', agent], { tool_name: tool, tool_input: input });
+            expect(result?.['prompt_key']).toBe(agentPromptKey({ toolName: tool, toolInput: input }));
+        }
+    });
+
     it('forwards tool_name and transcript_path from a PermissionRequest', async () => {
         const payload = { session_id: SESSION, transcript_path: TRANSCRIPT, tool_name: 'Bash', tool_input: { command: 'ls' } };
         expect(await run(['notification', '--agent', 'codex'], payload)).toEqual({

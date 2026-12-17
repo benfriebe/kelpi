@@ -170,18 +170,30 @@ export const RESUME_CONNECT_MS = 500;
  * `tool_name` and `tool_input`), or undefined when it names no tool. The daemon computes the same
  * key from Claude's PermissionRequest, so a resume answers exactly the prompt it came from.
  */
-export function hookPromptKey(json: JsonObject | null): string | undefined {
+export function hookPromptKey(json: JsonObject | null, agent: string | null = null): string | undefined {
     if (json === null) return undefined;
     const toolName = asString(json['tool_name']);
     if (toolName === undefined || toolName.length === 0) return undefined;
     const agentID = asString(json['agent_id']);
     // Normalized as `permissionRequestPayload` sends it, so the daemon's key, computed from the
     // wire's `tool_input`, is this one.
-    const toolInput = json['tool_input'];
+    const raw = json['tool_input'];
+    let toolInput = typeof raw === 'object' && raw !== null && !Array.isArray(raw) ? raw : {};
+    // Codex adds the approval justification to Bash's PermissionRequest as description
+    // and omits it from PostToolUse. Keep all other fields so different commands stay distinct.
+    if (
+        agent === 'codex' &&
+        toolName === 'Bash' &&
+        typeof toolInput['command'] === 'string' &&
+        typeof toolInput['description'] === 'string'
+    ) {
+        const { description: _description, ...input } = toolInput;
+        toolInput = input;
+    }
     return agentPromptKey({
         ...(agentID !== undefined && agentID.length > 0 ? { agentID } : {}),
         toolName,
-        toolInput: typeof toolInput === 'object' && toolInput !== null && !Array.isArray(toolInput) ? toolInput : {}
+        toolInput
     });
 }
 
@@ -450,7 +462,7 @@ export async function handleEvent(args: string[]): Promise<void> {
     // #483: the prompt a resume answers, and the one a Codex approval opens (its PermissionRequest
     // is wired to `notification`; Claude's prompts reach the daemon as `permission-request`).
     if (eventType === 'resume' || (eventType === 'notification' && agent === 'codex')) {
-        const promptKey = hookPromptKey(stdinJSON);
+        const promptKey = hookPromptKey(stdinJSON, agent);
         if (promptKey !== undefined) {
             payload['prompt_key'] = promptKey;
             // The agent and tool beside it, for the daemon's fallback when the input changed

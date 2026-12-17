@@ -283,8 +283,10 @@ Codex known limitations (all deliberate):
   line carries no `notification_type`, which the daemon reads as a prompt that arms the
   resume, and its stdin carries `agent_id`, `tool_name` and `tool_input` (0.142 and 0.172
   alike), so the CLI sends the prompt's key (`prompt_key`) on that `notification`, and the
-  PostToolUse, which carries the same three, answers exactly that prompt. The hook is
-  synchronous with a 5 s timeout, not `async` as on Claude: Codex 0.142, the oldest supported,
+  PostToolUse hook sends the matching key on `resume`. Codex 0.177.4 and 0.178.0 include
+  the approval justification in a Bash request's `tool_input.description` and omit it from
+  the result. The CLI excludes that field from both keys and keeps the command and all
+  other inputs. The hook runs synchronously with a 5 s timeout. Codex 0.142, the oldest supported,
   skips an async hook outright ("async hooks are not supported yet"), and later releases honour
   it (`packages/cli/src/install/spec.ts:68-72`). So each tool call waits on one `kelpi`
   process; `resume` keeps that short by failing fast (one dial bounded at 500 ms, no handoff
@@ -851,9 +853,12 @@ and its PostToolUse / PostToolUseFailure both carry: `agent_id` (absent on the m
 `tool_name` and `tool_input`. PermissionRequest has no `tool_use_id`, so that cannot be used.
 `agentPromptKey` (`packages/protocol/src/agent-prompt.ts`) canonicalizes the input (object keys
 sorted) and hashes the three with 64-bit FNV-1a; the CLI and the daemon share it, and only the
-key travels on a `resume` (with the agent and the tool beside it), never the input. Codex's
-PermissionRequest and PostToolUse carry the same three fields (0.142 and 0.172 alike), so one
-key serves both agents. The pairs the key is tested over, and which of them are captured, are in
+key travels on a `resume` (with the agent and the tool beside it), never the input.
+
+Codex uses the same three fields, with the Bash description excluded as described in §2.2.
+Different commands have distinct keys. Two concurrent calls from the same agent with identical
+remaining inputs share a key because the approval lacks a `tool_use_id` to distinguish them.
+The Codex cases are in `packages/cli/src/commands/event.test.ts`. The Claude hook pairs are in
 `packages/cli/tests/fixtures/hook-payloads/prompt-pairs.json`.
 
 **`pendingPrompts`**, the prompts open in this turn, oldest first, at most 32. A Claude prompt

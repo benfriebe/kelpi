@@ -821,6 +821,8 @@ left open, a permission or elicitation `notification` for the same `session_id` 
 the pane, and the pane must not be running already (agent-lifecycle.md §5.11). Anything else is
 dropped silently. `prompt_key` is `agentPromptKey` over the hook's `agent_id`, `tool_name` and
 `tool_input` (`packages/protocol/src/agent-prompt.ts`), so the tool input never travels.
+For Codex Bash commands the CLI omits the approval-only `description` before hashing both
+the notification and the resume (agent-lifecycle.md §2.2).
 `agent_id` (absent on the main thread) and `tool_name` ride beside it, both strings: when the key
 names no open prompt because Claude changed the input between prompt and result (AskUserQuestion
 and ExitPlanMode only), the daemon answers the oldest open prompt of that agent and tool instead.

@@ -206,10 +206,8 @@ import {
     type RefObject
 } from 'react';
 
-import { linkCaption } from '../app/link-click';
 import { readKeyboardViewportMode, watchKeyboardViewportMode } from '../chrome/keyboard-viewport';
 import { tokens } from '../chrome/tokens';
-import { onClipboardOffer } from '../state/clipboard';
 import type { TerminalKeyInit } from './renderer';
 
 /**
@@ -378,23 +376,8 @@ export function classifyKeyGesture(dx: number, dy: number): 'tap' | 'up' | 'none
     return 'none';
 }
 
-/** C4: the OSC 52 Copy pill, and the fallback paste field. Both sit ABOVE the bar. */
-export const COPY_PILL_ATTR = 'data-terminal-copy-pill';
+/** The fallback paste field above the bar. */
 export const PASTE_FIELD_ATTR = 'data-terminal-paste-field';
-
-/**
- * How long the Copy pill stays up before it takes itself away (C4).
- *
- * 15 s, raised from C4's 6 s by the owner's device round 4 (2026-09-07): the pill was missed on
- * the first try on a real phone. 6 s is a reasonable toast, and this is not a toast - it is the
- * only way to get the text a program sent with OSC 52 into the phone's clipboard, because a
- * browser will not write a clipboard without a gesture and the pane's own output is not one. So
- * the countdown is not "long enough to read", it is "long enough to notice, look down at the
- * bottom of the screen, and land a thumb on a 44 px target", and that is a different number:
- * around 5 s of it goes on noticing that anything appeared at all. The upper bound is that the
- * pill sits above the key bar and covers a row of terminal, so it cannot simply stay.
- */
-export const COPY_PILL_TIMEOUT_MS = 15_000;
 
 /**
  * Put `text` into the terminal the way the ENGINE's own paste does (C4).
@@ -1084,10 +1067,7 @@ export function commandKey(command: string): KeyBarKey {
 }
 
 export interface KeyBarProps {
-    /**
-     * The pane the bar is acting on: the focused terminal (C9). It scopes the Copy pill's offers
-     * (`state/clipboard.ts`) and every `data-testid` below.
-     */
+    /** The focused terminal. */
     readonly paneID: string;
     /**
      * B3: which middle to show, from the pane's agent kind ({@link keyBarSetFor}). Defaults to the
@@ -1143,8 +1123,6 @@ export interface KeyBarProps {
      * Null means this page has no clipboard read at all, which is the fallback field's case.
      */
     readonly readClipboard?: (() => Promise<string>) | null | undefined;
-    /** C4 test seam: how the Copy pill WRITES, defaulting to `navigator.clipboard.writeText`. */
-    readonly writeClipboard?: ((text: string) => Promise<void>) | null | undefined;
     /**
      * B3 test seam: the haptic tick, defaulting to `navigator.vibrate` where it exists (Android).
      * Null turns it off.
@@ -1353,13 +1331,6 @@ function defaultClipboardReader(): (() => Promise<string>) | null {
     return () => clipboard.readText();
 }
 
-/** `navigator.clipboard.writeText`, or null. The Copy pill's writer. */
-function defaultClipboardWriter(): ((text: string) => Promise<void>) | null {
-    const clipboard = (globalThis.navigator as Navigator | undefined)?.clipboard;
-    if (clipboard?.writeText === undefined) return null;
-    return (text) => clipboard.writeText(text);
-}
-
 /**
  * The click a browser raises after a touch the bar already answered at the pointer's release
  * arrives within this long (it is the same task on Chrome and a frame or two later on Safari).
@@ -1516,7 +1487,6 @@ export function KeyBar({
     showKeyboard,
     pasteText,
     readClipboard,
-    writeClipboard,
     vibrate,
     panelHistory,
     onDone,
@@ -1885,47 +1855,6 @@ export function KeyBar({
         if (text === '') return;
         pasteTextRef.current(text);
     }, []);
-
-    // ── C4: the Copy pill ───────────────────────────────────────────────────────────
-
-    /**
-     * An OSC 52 copy a program in THIS pane made, waiting for the tap that can put it on the
-     * clipboard (`state/clipboard.ts` `onClipboardOffer`).
-     *
-     * `seq` is what re-arms the timer: two copies of the same text are two offers, and a
-     * value-equal object alone would leave the first one's countdown running.
-     *
-     * `url` is a link a tap landed on (`state/clipboard.ts` `offerLink`): the same pill, with an
-     * Open beside the Copy.
-     */
-    const [offer, setOffer] = useState<{ text: string; bytes: number; seq: number; url: string | undefined } | null>(null);
-    useEffect(() => {
-        let seq = 0;
-        return onClipboardOffer((incoming) => {
-            if (incoming.paneID !== paneID) return;
-            seq += 1;
-            setOffer({ text: incoming.text, bytes: incoming.bytes, seq, url: incoming.url });
-        });
-    }, [paneID]);
-
-    useEffect(() => {
-        if (offer === null) return;
-        const timer = setTimeout(() => setOffer(null), COPY_PILL_TIMEOUT_MS);
-        return () => clearTimeout(timer);
-    }, [offer]);
-
-    const takeOffer = useCallback((): void => {
-        const text = offer?.text ?? '';
-        setOffer(null);
-        if (text === '') return;
-        const write = writeClipboard === undefined ? defaultClipboardWriter() : writeClipboard;
-        // Best-effort, exactly as `state/clipboard.ts` is: the tap supplies the activation the
-        // pane's own output could not, and a browser that still refuses is not worth a modal.
-        void write?.(text).catch(() => undefined);
-    }, [offer, writeClipboard]);
-
-    /** The link pill's Open is a plain link, so the browser opens it; this only takes the pill down. */
-    const dropOffer = useCallback((): void => setOffer(null), []);
 
     // ── the keyboard toggle's state (device rounds 3 and 6) ─────────────────────────
     //
@@ -2500,87 +2429,7 @@ export function KeyBar({
 
     return (
         <>
-            {/*
-             * The two transient surfaces sit ABOVE the bar and OVER the terminal, absolutely
-             * positioned against the content area's own `relative` (the pane root's, until C9 put
-             * one bar at the window's bottom). Deliberately not in flow: the bar's height is a
-             * contract C2 and C3 lay out against, and a pill that changed the grid's height would
-             * resize every PTY for fifteen seconds and then resize them back.
-             */}
-            {offer !== null ? (
-                <div
-                    data-testid={`terminal-copy-pill-${paneID}`}
-                    {...{ [COPY_PILL_ATTR]: '' }}
-                    role="status"
-                    className="absolute right-2 left-2 z-10 flex items-center justify-center gap-2"
-                    style={{ bottom: KEY_BAR_HEIGHT_PX + 8 }}
-                >
-                    {offer.url !== undefined ? (
-                        <>
-                            {/*
-                             * A plain link rather than `window.open` from a handler: the tap on
-                             * it is the gesture a phone browser opens a tab for, and it opens in
-                             * this phone's browser, not on the daemon's machine.
-                             */}
-                            <a
-                                href={offer.url}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                data-testid={`terminal-link-pill-open-${paneID}`}
-                                aria-label={`Open ${offer.url}`}
-                                onPointerDown={suppressFocus}
-                                onMouseDown={suppressFocus}
-                                onClick={dropOffer}
-                                className="flex min-w-0 items-center justify-center overflow-hidden rounded-full px-4 text-sm font-medium text-ellipsis whitespace-nowrap no-underline shadow-lg"
-                                style={{
-                                    height: KEY_BAR_KEY_SIZE_PX,
-                                    border: `1px solid ${tokens.divider}`,
-                                    backgroundColor: tokens.accent,
-                                    color: tokens.windowBackground
-                                }}
-                            >
-                                {`Open ${linkCaption(offer.url, 28)}`}
-                            </a>
-                            <button
-                                type="button"
-                                data-testid={`terminal-copy-pill-button-${paneID}`}
-                                aria-label="Copy the link to the clipboard"
-                                onPointerDown={suppressFocus}
-                                onMouseDown={suppressFocus}
-                                onClick={takeOffer}
-                                className="flex shrink-0 items-center justify-center rounded-full px-4 text-sm font-medium whitespace-nowrap shadow-lg"
-                                style={{
-                                    height: KEY_BAR_KEY_SIZE_PX,
-                                    border: `1px solid ${tokens.divider}`,
-                                    backgroundColor: tokens.headerBackground,
-                                    color: tokens.textPrimary
-                                }}
-                            >
-                                Copy link
-                            </button>
-                        </>
-                    ) : (
-                        <button
-                            type="button"
-                            data-testid={`terminal-copy-pill-button-${paneID}`}
-                            aria-label={`Copy ${String(offer.bytes)} bytes to the clipboard`}
-                            title="A program in this pane copied text; tap to put it on this phone's clipboard"
-                            onPointerDown={suppressFocus}
-                            onMouseDown={suppressFocus}
-                            onClick={takeOffer}
-                            className="flex items-center justify-center rounded-full px-4 text-sm font-medium whitespace-nowrap shadow-lg"
-                            style={{
-                                height: KEY_BAR_KEY_SIZE_PX,
-                                border: `1px solid ${tokens.divider}`,
-                                backgroundColor: tokens.accent,
-                                color: tokens.windowBackground
-                            }}
-                        >
-                            {`Copy ${String(offer.bytes)} bytes`}
-                        </button>
-                    )}
-                </div>
-            ) : null}
+            {/* Keep the paste field out of flow so opening it never resizes the PTY. */}
             {pasteFieldOpen ? (
                 <div
                     data-testid={`terminal-paste-field-${paneID}`}

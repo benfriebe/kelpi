@@ -26,7 +26,7 @@
  * **A touch never reaches the PTY unless an application asked for the mouse.** That is the spike's
  * rule, and it is still the rule. What changed with #123 is WHERE the other half is decided: this
  * machine now recognises the gesture in both modes and tells the caller which bytes it earned
- * (`reportWheel` / `reportClick`), instead of the caller handing every raw touch event to the
+ * (`reportWheel` / `onTap`), instead of the caller handing every raw touch event to the
  * mouse reporter the moment an application asks. Nothing in this file writes a byte itself.
  *
  * ## What a gesture becomes when an application DOES report the mouse (#123)
@@ -260,15 +260,14 @@ export interface TouchScrollHost {
     /**
      * A tap, in both modes, at its ORIGIN: a contact that never passed the slop and lifted before
      * it became a long press, and did not land on a moving tail (the touch that stops a fling is
-     * no tap: see the header). Called after {@link reportClick}, and it decides nothing about the
-     * event: a tap is still the engine's (or the application's) whatever this does with it. The
-     * pane asks the daemon whether a link is under it (`TerminalPane`'s link offer).
+     * no tap: see the header). Pass the latched reporting mode so the pane can check a hyperlink
+     * before sending the application a press and release at this same point.
      */
-    onTap?(point: TouchPointLike): void;
+    onTap?(point: TouchPointLike, reporting: boolean): void;
     /**
      * B3: a second tap within {@link DOUBLE_TAP_MS} and {@link DOUBLE_TAP_SLOP_PX} of the first, at
-     * the FIRST tap's origin. In both modes: the second tap is consumed and neither `reportClick`
-     * nor `onTap` is called for it. Absent, a second tap is a tap like any other.
+     * the FIRST tap's origin. In both modes the second tap is consumed without calling `onTap`.
+     * Absent, a second tap is a tap like any other.
      */
     onDoubleTap?(point: TouchPointLike): void;
     /**
@@ -285,15 +284,6 @@ export interface TouchScrollHost {
      * through history, which is SGR button 64 (wheel up).
      */
     reportWheel?(lines: number, point: TouchPointLike): void;
-    /**
-     * A press and a release at one point: the one gesture an application is told is a click.
-     *
-     * The point is the contact's ORIGIN rather than wherever it lifted. A tap is by definition a
-     * contact that never passed {@link TOUCH_SLOP_PX}, so it is one point; reporting the press
-     * and the release at the same cell is what makes it a click the application cannot read as a
-     * one-cell drag.
-     */
-    reportClick?(point: TouchPointLike): void;
 }
 
 export interface TouchScrollOptions {
@@ -655,8 +645,7 @@ export function createTouchScroll(host: TouchScrollHost, options: TouchScrollOpt
                 // passed the slop is a tap, and an application that turned mouse reporting on
                 // asked to be told about clicks. A drag - the other branch - is told nothing
                 // here, which is the whole fix.
-                if (wasReporting) host.reportClick?.(origin);
-                host.onTap?.(origin);
+                host.onTap?.(origin, wasReporting);
                 // A plain tap is the ENGINE's (it focuses the textarea, which raises the
                 // keyboard); a reported one was consumed from its `touchstart`.
                 return wasReporting;

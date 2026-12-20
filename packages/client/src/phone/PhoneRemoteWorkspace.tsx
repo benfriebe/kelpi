@@ -141,6 +141,8 @@ export function PhoneRemoteWorkspace(props: PhoneRemoteWorkspaceProps): ReactEle
                         // #328: its links resolve on its own daemon (a ⌘-click from an iPad's
                         // keyboard; a phone has no hover and no plain-click link menu).
                         linkCommands={runtime.commands}
+                        // The daemon cannot probe a document's external editor. Keep its taps local to the editor.
+                        probeLinkURL={pane.type === 'shell' ? undefined : async () => null}
                         onFocusRequest={(id) => runtime.focusPane(workspaceID, id)}
                         createRenderer={props.createRenderer}
                     />

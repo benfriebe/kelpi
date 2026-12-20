@@ -195,6 +195,8 @@ export function RemoteWorkspaceView(props: RemoteWorkspaceViewProps): ReactEleme
                 // #328: ⌘-click, the plain-click link menu and the hover underline ask the daemon
                 // that owns the pane, not this window's, where it does not exist.
                 linkCommands={runtime.commands}
+                // Phone layout also uses this grid. Only shell panes support URL probes.
+                probeLinkURL={pane.type === 'shell' ? undefined : async () => null}
                 onFocusRequest={(id) => runtime.focusPane(workspaceID, id)}
             />
         );

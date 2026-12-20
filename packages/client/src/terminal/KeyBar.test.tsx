@@ -26,8 +26,8 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 
 import { bindKeyboardViewport } from '../chrome/keyboard-viewport';
 import { CLIPBOARD_WRITE_MESSAGE, createClipboardWriteHandler, offerLink, resetClipboardOffersForTests } from '../state/clipboard';
+import { ClipboardPill, COPY_PILL_TIMEOUT_MS } from './ClipboardPill';
 import {
-    COPY_PILL_TIMEOUT_MS,
     KEY_BAR_CATALOG,
     KEY_BAR_HEIGHT_PX,
     KEY_BAR_KEYS,
@@ -2055,15 +2055,10 @@ describe('KeyBar in a terminal pane', () => {
 });
 
 // ── C4: the fallback field and the Copy pill ────────────────────────────────────────
-//
-// Driven against the bar on its own rather than through a pane: both surfaces are the bar's, the
-// pane contributes nothing to either, and mounting the bar directly is what lets the clipboard
-// seams be handed in as values instead of patched onto a global.
 
 interface BarHarness {
     root: HTMLElement;
     pasted: string[];
-    written: string[];
     query(attr: string): HTMLElement | null;
     key(id: string): HTMLButtonElement;
     field(): HTMLTextAreaElement;
@@ -2074,7 +2069,6 @@ function mountBar(props: Partial<KeyBarProps> = {}): BarHarness {
     root.className = 'relative';
     document.body.appendChild(root);
     const pasted: string[] = [];
-    const written: string[] = [];
     render(
         <KeyBar
             paneID="pane-1"
@@ -2086,10 +2080,6 @@ function mountBar(props: Partial<KeyBarProps> = {}): BarHarness {
                 pasted.push(text);
                 return true;
             }}
-            writeClipboard={(text) => {
-                written.push(text);
-                return Promise.resolve();
-            }}
             {...props}
         />,
         { container: root }
@@ -2097,7 +2087,6 @@ function mountBar(props: Partial<KeyBarProps> = {}): BarHarness {
     return {
         root,
         pasted,
-        written,
         query: (attr) => root.querySelector(`[${attr}]`),
         key: (id) => root.querySelector(`[data-terminal-key="${id}"]`) as HTMLButtonElement,
         field: () => root.querySelector('[data-terminal-paste-field] textarea') as HTMLTextAreaElement
@@ -2202,7 +2191,16 @@ describe('KeyBar: paste', () => {
     });
 });
 
-describe('KeyBar: the OSC 52 Copy pill', () => {
+function mountPill() {
+    const written: string[] = [];
+    const writeClipboard = async (text: string): Promise<void> => {
+        written.push(text);
+    };
+    const { container: root } = render(<ClipboardPill paneID="pane-1" writeClipboard={writeClipboard} />);
+    return { root, written, query: (attr: string) => root.querySelector(`[${attr}]`) };
+}
+
+describe('the OSC 52 Copy pill', () => {
     afterEach(() => {
         cleanup();
         stubClipboard(null);
@@ -2219,7 +2217,7 @@ describe('KeyBar: the OSC 52 Copy pill', () => {
      */
     it('shows a pill for a copy made in THIS pane, and writes it on tap', () => {
         const handler = createClipboardWriteHandler({ shellWindowID: null, writeText: null, log: () => undefined });
-        const h = mountBar();
+        const h = mountPill();
         expect(h.query('data-terminal-copy-pill')).toBeNull();
 
         act(() => {
@@ -2236,7 +2234,7 @@ describe('KeyBar: the OSC 52 Copy pill', () => {
 
     it('ignores a copy made in another pane', () => {
         const handler = createClipboardWriteHandler({ shellWindowID: null, writeText: null, log: () => undefined });
-        const h = mountBar();
+        const h = mountPill();
         act(() => {
             handler(offerFrame('pane-2', 'not-mine'));
         });
@@ -2254,7 +2252,7 @@ describe('KeyBar: the OSC 52 Copy pill', () => {
     it('takes itself away after a few seconds', () => {
         vi.useFakeTimers();
         const handler = createClipboardWriteHandler({ shellWindowID: null, writeText: null, log: () => undefined });
-        const h = mountBar();
+        const h = mountPill();
         act(() => {
             handler(offerFrame('pane-1', 'copied-text'));
         });
@@ -2269,7 +2267,7 @@ describe('KeyBar: the OSC 52 Copy pill', () => {
     it('re-arms for a second copy of the same text', () => {
         vi.useFakeTimers();
         const handler = createClipboardWriteHandler({ shellWindowID: null, writeText: null, log: () => undefined });
-        const h = mountBar();
+        const h = mountPill();
         act(() => {
             handler(offerFrame('pane-1', 'same'));
         });
@@ -2286,9 +2284,9 @@ describe('KeyBar: the OSC 52 Copy pill', () => {
         expect(h.query('data-terminal-copy-pill')).not.toBeNull();
     });
 
-    it('stops listening when the bar goes away', () => {
+    it('stops listening when the pill unmounts', () => {
         const handler = createClipboardWriteHandler({ shellWindowID: null, writeText: null, log: () => undefined });
-        mountBar();
+        mountPill();
         cleanup();
         // No listener, no throw, and nothing rendered anywhere.
         act(() => {
@@ -2299,7 +2297,7 @@ describe('KeyBar: the OSC 52 Copy pill', () => {
 });
 
 /** The same pill for a link a tap landed on (`offerLink`, 2026-10-18). */
-describe('KeyBar: the link pill', () => {
+describe('the link pill', () => {
     afterEach(() => {
         cleanup();
         stubClipboard(null);
@@ -2307,7 +2305,7 @@ describe('KeyBar: the link pill', () => {
     });
 
     it('opens the link in this browser from a plain link, and copies it on the other button', () => {
-        const h = mountBar();
+        const h = mountPill();
         act(() => {
             offerLink('pane-1', 'https://example.com/a/long/path/to/somewhere/far/away');
         });
@@ -2326,7 +2324,7 @@ describe('KeyBar: the link pill', () => {
     });
 
     it('takes itself down once Open is tapped', () => {
-        const h = mountBar();
+        const h = mountPill();
         act(() => {
             offerLink('pane-1', 'https://example.com/a');
         });
@@ -2339,7 +2337,7 @@ describe('KeyBar: the link pill', () => {
     });
 
     it('ignores a link offered to another pane', () => {
-        const h = mountBar();
+        const h = mountPill();
         act(() => {
             offerLink('pane-2', 'https://example.com/a');
         });

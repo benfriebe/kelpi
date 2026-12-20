@@ -1065,13 +1065,17 @@ scroll or a window blur closes it (or drops a pending one) without consuming the
 still history and Escape still reaches an agent. Not on the phone layout, where a tap belongs to
 the soft keyboard. The logic is `packages/client/src/app/link-click.ts`.
 
-**A tap on a link on a phone** asks the same `probe-terminal-target` at the tapped cell, in both
-mouse modes, after the tap has done what it always did (raised the keyboard, or reached a
-mouse-reporting application as its click). For an `external` answer the key bar's pill offers
-**Open**, a plain `target="_blank"` link, so the phone's browser opens it in answer to that tap
-(it is never sent to the daemon's machine), and **Copy link**. A pill rather than an immediate
-open because the answer arrives after the tap, and a phone browser opens a tab or writes the
-clipboard only inside a gesture. A long press is the word selection and Copy pill in both modes:
+**A tap on a link on a phone** asks `probe-terminal-target` about the tapped cell. When an
+application requests mouse reports, the phone holds each tap until the daemon answers. A
+restored terminal can show the title without its OSC 8 attribute, so only the daemon can
+tell whether tapping it would make Codex launch a browser on the host. Web links stay on the
+phone. Confirmed non-link taps reach the application in order. A failed lookup sends no
+click. Scrolling, typing or replacing the screen cancels pending clicks so they cannot
+land on a different target. With mouse reporting off, a tap still raises the keyboard.
+
+An `external` answer offers **Open** and **Copy link** over the terminal, even with the key
+bar hidden. Open is a `target="_blank"` link. Either action gives the phone browser a fresh
+gesture after the daemon replies. A long press is the word selection and Copy pill in both modes:
 over an application that reports the mouse (Claude Code's fullscreen renderer) it is sent nothing
 for it, which is the phone's counterpart to Shift on a desktop. A double tap (two taps within
 300 ms and 24 px) is the same word and the same pill, at the first tap's cell, and never a paste:

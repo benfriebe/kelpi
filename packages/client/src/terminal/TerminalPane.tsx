@@ -885,6 +885,13 @@ function TerminalPaneImpl(props: TerminalPaneProps): ReactElement {
      */
     const [cellHint, setCellHint] = useState('');
     const mouseRef = useRef<MouseReporter | null>(null);
+    // Only the latest tap may offer a URL. A slow reply must not replace a selection
+    // or send a delayed click into a different screen after typing or a reconnect.
+    const tapSequence = useRef(0);
+    const cancelPhoneTaps = (): void => {
+        tapSequence.current++;
+        mouseRef.current?.cancelTaps();
+    };
     const linkPress = useRef<{ row: number; col: number; url: Promise<string | null> } | null>(null);
     const probeURL = (row: number, col: number): Promise<string | null> | undefined => {
         const { probeLinkURL, linkCommands } = latest.current;
@@ -964,8 +971,13 @@ function TerminalPaneImpl(props: TerminalPaneProps): ReactElement {
             }),
             // §8.2 mirrors only the press that carries the input; a kitty release (`:3u`) is the
             // keyUp the legacy path never produced, so it takes the un-mirrored frame (#51).
-            write: (data, release) =>
-                release ? streamRef.current?.writeDirect(data) : streamRef.current?.write(data)
+            write: (data, release) => {
+                if (release) streamRef.current?.writeDirect(data);
+                else {
+                    cancelPhoneTaps();
+                    streamRef.current?.write(data);
+                }
+            }
         });
     }
 
@@ -1448,6 +1460,7 @@ function TerminalPaneImpl(props: TerminalPaneProps): ReactElement {
                 // The daemon replays the server-side VT snapshot before going live; ingest keeps
                 // that ordering true across engine load, reconnect and flow-control resync.
                 onReplay: (data, grid) => {
+                    if (mouseRef.current?.active) cancelPhoneTaps();
                     // Recorded whoever owns sizing (see `replayGridRef`): it is what tells the
                     // ownership effect that a replay was applied at a grid this engine is not at.
                     if (grid !== undefined && grid.cols > 0 && grid.rows > 0) {
@@ -1457,11 +1470,17 @@ function TerminalPaneImpl(props: TerminalPaneProps): ReactElement {
                     ingest.replay(data);
                 },
                 onData: (data) => ingest.live(data),
-                onResync: () => ingest.expectReplay(),
+                onResync: () => {
+                    if (mouseRef.current?.active) cancelPhoneTaps();
+                    ingest.expectReplay();
+                },
                 // The daemon's VT modes for this pane: sent once behind the replay, then on
                 // every DECSET/DECRST. Kept in a ref (the handlers are installed once and must
                 // not go stale) and mirrored into state only for the `data-` attribute.
                 onModes: (modes) => {
+                    if (modes.mouseTracking !== modesRef.current.mouseTracking || modes.mouseFormat !== modesRef.current.mouseFormat) {
+                        cancelPhoneTaps();
+                    }
                     modesRef.current = modes;
                     setTrackingMode(modes.mouseTracking);
                     setKittyFlags(sanitizeKittyFlags(modes.kittyKeyboardFlags));
@@ -1469,13 +1488,19 @@ function TerminalPaneImpl(props: TerminalPaneProps): ReactElement {
                     // button that will never be released as far as this layer is concerned.
                     if (modes.mouseTracking === 'none') mouseRef.current?.reset();
                 },
-                onExit: (exitCode, signal) => latest.current.onExit?.(paneID, exitCode, signal),
+                onExit: (exitCode, signal) => {
+                    cancelPhoneTaps();
+                    latest.current.onExit?.(paneID, exitCode, signal);
+                },
                 ...(initial !== null ? { cols: initial.cols, rows: initial.rows } : {})
             };
             const stream = ptyApi.subscribe(paneID, subscription);
             streamRef.current = stream;
 
-            const offData = renderer.onData((data) => stream.write(data));
+            const offData = renderer.onData((data) => {
+                cancelPhoneTaps();
+                stream.write(data);
+            });
             const offBell = renderer.onBell(() => latest.current.onBell?.(paneID));
             const offTitle = renderer.onTitleChange((title) => latest.current.onTitleChange?.(paneID, title));
             // §TERM-034: the engine's selection, surfaced. There is no `NSTextInputClient` in a
@@ -1505,6 +1530,7 @@ function TerminalPaneImpl(props: TerminalPaneProps): ReactElement {
                 // #82: the mirrored `input` frame, the same one `renderer.onData` takes above,
                 // because what an action like ⌘Backspace produces IS a keystroke (§8.2).
                 write: (data) => {
+                    cancelPhoneTaps();
                     streamRef.current?.write(data);
                 },
                 // ⌘K reads this at keydown to decide whether the chord is the app's (Ghostty's
@@ -2239,6 +2265,7 @@ function TerminalPaneImpl(props: TerminalPaneProps): ReactElement {
 
         /** The word under a point, offered on the Copy pill: the long press's, and the double tap's. */
         const selectWord = (point: { clientX: number; clientY: number }): void => {
+            tapSequence.current++;
             const renderer = rendererRef.current;
             if (renderer === null) return;
             // `selectWordAt` is optional on the interface: the fallback engine has no
@@ -2277,7 +2304,10 @@ function TerminalPaneImpl(props: TerminalPaneProps): ReactElement {
         };
 
         const scroller = createTouchScroll({
-            scrollLines: (delta) => rendererRef.current?.scrollLines(delta),
+            scrollLines: (delta) => {
+                tapSequence.current++;
+                rendererRef.current?.scrollLines(delta);
+            },
             scrollOffset: () => rendererRef.current?.scrollOffset() ?? 0,
             cellHeight: () => rendererRef.current?.cellSize().height ?? 0,
             // Read once per gesture by the machine, which latches it (#123). `active` is the live
@@ -2296,6 +2326,7 @@ function TerminalPaneImpl(props: TerminalPaneProps): ReactElement {
              * `MAX_WHEEL_REPORTS_PER_EVENT` guard that a real mouse already has.
              */
             reportWheel: (lines, point) => {
+                tapSequence.current++;
                 reporter?.wheel({
                     clientX: point.clientX,
                     clientY: point.clientY,
@@ -2303,20 +2334,6 @@ function TerminalPaneImpl(props: TerminalPaneProps): ReactElement {
                     deltaY: lines,
                     deltaMode: 1
                 });
-            },
-            /*
-             * A tap: the press and the release the application asked for, at one point.
-             *
-             * `down` then `up` rather than two hand-rolled reports, so the click carries the
-             * reporter's own state - the `held` set, the motion dedupe, the "release for a press
-             * this pane never saw" rule - and a phone's click is byte-identical to a mouse's at
-             * the same cell. A `TouchPointLike` has no `button`, which `DOM_BUTTONS[… ?? 0]`
-             * reads as button 0, exactly as the old touch branch did.
-             */
-            reportClick: (point) => {
-                const at = { clientX: point.clientX, clientY: point.clientY };
-                reporter?.down(at);
-                reporter?.up(at);
             },
             onLongPress: selectWord,
             // B3: a double tap is the same word and the same pill, and never a paste (see
@@ -2326,21 +2343,28 @@ function TerminalPaneImpl(props: TerminalPaneProps): ReactElement {
                 undoTapRaise();
                 selectWord(point);
             },
-            /*
-             * A tap on a link offers it: the owner, 2026-10-18, "you also can't click a link to
-             * open it". The question is the plain-click menu's (`probe-terminal-target`, no side
-             * effects), asked of the daemon that owns the pane, about the cell a mouse report at
-             * the same point would name, with the history fields a scrolled-back pane needs
-             * (#327). Asked AT the tap, as the menu does, so a TUI that redraws in answer to the
-             * click cannot change what it reads. A tap that lands on no link offers nothing.
-             */
-            onTap: (point) => {
+            onTap: (point, reporting) => {
                 tapped = true;
-                const cell = mouseRef.current?.cellAt(point) ?? null;
+                const sequence = ++tapSequence.current;
+                const cell = reporter?.cellAt(point) ?? null;
                 if (cell === null) return;
-                void probeURL(cell.y, cell.x)?.then((url) => {
-                    if (url !== null) offerLink(paneID, url);
-                });
+                const probe = probeURL(cell.y, cell.x);
+                if (probe === undefined) {
+                    if (reporting) {
+                        reporter?.down(point);
+                        reporter?.up(point);
+                    }
+                    return;
+                }
+                // A replay can lose OSC 8 attributes on the phone. Let the daemon decide
+                // before Codex sees a click that would open the browser on the host.
+                if (reporting) reporter?.tap(point, probe);
+                void probe.then(
+                    (href) => {
+                        if (sequence === tapSequence.current && href !== null) offerLink(paneID, href, point.clientY);
+                    },
+                    () => undefined
+                );
             }
         });
 
@@ -2360,7 +2384,7 @@ function TerminalPaneImpl(props: TerminalPaneProps): ReactElement {
          * what the gesture was, and a `touchstart` cannot know.
          *
          * Now every contact goes to the gesture machine, which recognises it first and calls back
-         * with the bytes it earned (`reportWheel` / `reportClick` above). The machine's return
+         * with the bytes it earned (`reportWheel` / `onTap` above). The machine's return
          * value is unchanged in meaning - "the engine must not also see this" - and it says yes
          * for every event of a reported gesture, which is what the old branch did too.
          */
@@ -2567,7 +2591,6 @@ function TerminalPaneImpl(props: TerminalPaneProps): ReactElement {
             if (pinch !== null && !pinch.committing) endPinchPreview();
             twoFinger = null;
             scroller.cancel();
-            reporter?.reset();
         };
 
         host.addEventListener('touchstart', onStart, { capture: true, passive: false });
@@ -2585,6 +2608,7 @@ function TerminalPaneImpl(props: TerminalPaneProps): ReactElement {
         });
 
         return () => {
+            cancelPhoneTaps();
             host.removeEventListener('touchstart', onStart, { capture: true });
             host.removeEventListener('touchmove', onMove, { capture: true });
             host.removeEventListener('touchend', onEnd, { capture: true });

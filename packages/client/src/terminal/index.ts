@@ -69,12 +69,12 @@ export {
     writePhoneTerminalFontSize
 } from './phone-font-size';
 
+export { ClipboardPill, COPY_PILL_ATTR, COPY_PILL_TIMEOUT_MS } from './ClipboardPill';
+
 // C1 (docs/MOBILE-PLAN.md §4): the phone key bar itself. Mounted by `PhoneKeyBar` and by nothing
 // else; exported so the sibling phone lanes can lay out against `KEY_BAR_HEIGHT_PX` without
 // guessing it.
 export {
-    COPY_PILL_ATTR,
-    COPY_PILL_TIMEOUT_MS,
     KEY_ATTR,
     KEY_BAR_ATTR,
     KEY_BAR_CATALOG,

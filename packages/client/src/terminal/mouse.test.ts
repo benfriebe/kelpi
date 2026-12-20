@@ -291,6 +291,20 @@ describe('mouse reporting on OSC 8 links', () => {
         expect(h.written.at(-1)).toBe('\\e[<0;9;5m');
     });
 
+    it('does not inject a delayed desktop click into a newer drag', async () => {
+        const h = reporter();
+        const probe = Promise.resolve(null);
+        h.reporter.down(point, probe);
+        h.reporter.up(point);
+        const next = { ...point, clientX: 185 };
+        const end = { ...next, clientY: 131 };
+        h.reporter.down(next);
+        h.reporter.move(end);
+        await probe;
+        h.reporter.up(end);
+        expect(h.written).toEqual(['\\e[<0;9;4M', '\\e[<32;9;5M', '\\e[<0;9;5m']);
+    });
+
     it('drops stale reports when the terminal stops tracking the mouse', async () => {
         const h = reporter();
         const link = Promise.resolve(null);

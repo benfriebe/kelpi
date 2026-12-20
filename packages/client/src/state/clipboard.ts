@@ -77,7 +77,7 @@ export function parseClipboardWrite(message: Record<string, unknown>): Clipboard
  *
  * The write above is best-effort and on a PHONE it is mostly effort: every mobile browser gates
  * `navigator.clipboard.writeText` on transient activation, and a pane's own output is by
- * definition not a tap. So the phone key bar (C4) shows a Copy pill instead, and the pill's tap
+ * definition not a tap. So the phone session shows a Copy pill instead, and the pill's tap
  * IS the gesture. This registry is the seam between the two: the handler knows an OSC 52 write
  * arrived and for which pane, and the pane knows how to show a pill.
  *
@@ -88,7 +88,7 @@ export function parseClipboardWrite(message: Record<string, unknown>): Clipboard
  * is built once inside `connectStore` and the panes that want the offer are mounted far away
  * from it, exactly as `app/pane-focus.ts` holds one caret owner for the whole window and
  * `terminal/fonts.ts` holds one font-ready signal. Listeners are per-page, so a test that
- * subscribes must unsubscribe (every caller returns the unsubscribe and `TerminalPane` calls it
+ * subscribes must unsubscribe (every caller returns the unsubscribe and `ClipboardPill` calls it
  * on unmount).
  */
 export interface ClipboardOffer {
@@ -101,6 +101,8 @@ export interface ClipboardOffer {
      * and `text` is the same URL. Absent for a copy.
      */
     readonly url?: string | undefined;
+    /** Keep the controls away from a possible second tap at this viewport coordinate. */
+    readonly tapY?: number | undefined;
 }
 
 const offerListeners = new Set<(offer: ClipboardOffer) => void>();
@@ -153,9 +155,9 @@ export function offerSelection(paneID: string, text: string): void {
  * **Owner-directed divergence from the shipped Swift app**: there is no Swift phone UI. See
  * `chrome/form-factor.ts` for the program-wide note.
  */
-export function offerLink(paneID: string, url: string): void {
+export function offerLink(paneID: string, url: string, tapY?: number): void {
     if (paneID === '' || url === '') return;
-    publishOffer({ paneID, text: url, bytes: new TextEncoder().encode(url).length, url });
+    publishOffer({ paneID, text: url, bytes: new TextEncoder().encode(url).length, url, tapY });
 }
 
 function publishOffer(offer: ClipboardOffer): void {
@@ -218,7 +220,7 @@ export function createClipboardWriteHandler(
          * a pill that waited for it would appear a beat after the copy that caused it; and a
          * silent success is indistinguishable from a silent failure to the person holding the
          * phone, which is the whole problem a pill solves. Nothing renders unless a surface asked
-         * for the offer, and the only one that does is the phone key bar.
+         * for the offer, and the only one that does is the phone's `ClipboardPill`.
          */
         publishOffer(request);
 

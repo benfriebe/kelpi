@@ -78,6 +78,7 @@ import { pushDevice as defaultPushDevice, readPushOpenHash, readPushOpenMessage,
 import type { SettingsTabID } from '../settings';
 import { selectGroupForWorkspace, type KelpiRuntime, type KelpiState } from '../state';
 import {
+    ClipboardPill,
     DEFAULT_FONT_SIZE,
     PhoneKeyBar,
     keyBarSetFor,
@@ -149,7 +150,7 @@ import { PhoneLayoutHeader, PhoneSessionHeader, type PhonePaneStep, type PhonePa
 import { PhoneSessionToolbar, type PhoneFlipTarget, type PhoneWorkspaceFlip } from './session/PhoneSessionToolbar';
 import { needsYouElsewhere, workspacePaneKind, workspacePanesInOrder, workspacePaneWord } from './session/workspace-panes';
 import { PhoneMirrorScroll, PhoneSizeBanner, usePaneMirror } from './session/PhoneSizeBanner';
-import { copyPaneOutput, copyToast } from './session/copy-output';
+import { copyPaneOutput, copyToast, pageCopy } from './session/copy-output';
 import type { PhoneTextViewOpening } from './session/PhoneTextView';
 import { chatAgentOf, chatMissingTranscript, sessionOffersText, usePhoneAgentPlace, type PhoneSessionPlace } from './session/session-view';
 import { useNoteHostsSeen } from './settings/host-status';
@@ -2063,6 +2064,9 @@ export function PhoneShell(props: PhoneShellProps): ReactElement {
                 <div className="relative min-h-0 w-full flex-1" data-testid="phone-session-content" style={altView === null ? undefined : { visibility: 'hidden' }}>
                     {content}
                     {terminalView && shownPaneKey !== null ? <PhoneMirrorScroll mirror={mirror} paneKey={shownPaneKey} /> : null}
+                    {altView === null && keyBarPaneID !== null && keyBarReserve ? (
+                        <ClipboardPill key={`${onScreenHost?.key}/${keyBarPaneID}`} paneID={keyBarPaneID} writeClipboard={pageCopy} />
+                    ) : null}
                 </div>
                 {altView}
                 {/*

@@ -365,6 +365,9 @@ export interface MouseReporter {
     readonly dragging: boolean;
     /** Returns true when the event was CONSUMED — the engine must not also see it. */
     down(event: PointerLike, link?: Promise<string | null>): boolean;
+    /** A completed touch gesture, with no button held while its link probe runs. */
+    tap(event: PointerLike, link: Promise<string | null>): void;
+    cancelTaps(): void;
     move(event: PointerLike): boolean;
     up(event: PointerLike): boolean;
     wheel(event: WheelLike): boolean;
@@ -425,6 +428,17 @@ export function createMouseReporter(options: MouseReporterOptions): MouseReporte
         state: 'probing' | 'linked' | 'released';
     };
     let pending: LinkPress | null = null;
+    // Touch probes can finish out of order. Keep each tap's original coordinates and
+    // format, and discard outstanding taps when a scroll or a mouse press takes over.
+    type Tap = { bytes: Uint8Array[]; ready: boolean };
+    const taps: Tap[] = [];
+    const finishTap = (tap: Tap, send: boolean): void => {
+        if (!send) tap.bytes.length = 0;
+        tap.ready = true;
+        while (taps[0]?.ready) {
+            for (const bytes of taps.shift()!.bytes) options.write(bytes);
+        }
+    };
     const forward = (press: LinkPress): void => {
         if (pending !== press) return;
         pending = null;
@@ -435,7 +449,7 @@ export function createMouseReporter(options: MouseReporterOptions): MouseReporte
 
     const modes = (): PaneVtModes => options.modes();
 
-    const emit = (event: MouseReportEvent, metrics: MouseGridMetrics): boolean => {
+    const emit = (event: MouseReportEvent, metrics: MouseGridMetrics, tap?: Tap): boolean => {
         const current = modes();
         const report = encodeMouseReport(event, {
             tracking: current.mouseTracking,
@@ -446,7 +460,8 @@ export function createMouseReporter(options: MouseReporterOptions): MouseReporte
         });
         if (report === null) return false;
         lastCell = report.cell;
-        if (pending !== null && event.button === 'left') pending.bytes.push(report.bytes);
+        if (tap !== undefined) tap.bytes.push(report.bytes);
+        else if (pending !== null && event.button === 'left') pending.bytes.push(report.bytes);
         else options.write(report.bytes);
         return true;
     };
@@ -494,7 +509,24 @@ export function createMouseReporter(options: MouseReporterOptions): MouseReporte
         get dragging(): boolean {
             return capturing;
         },
+        cancelTaps(): void {
+            taps.length = 0;
+        },
+        tap(event, link): void {
+            const box = surface(event);
+            if (box === null || modes().mouseTracking === 'none') return;
+            const tap: Tap = { bytes: [], ready: false };
+            taps.push(tap);
+            for (const action of ['press', 'release'] as const) {
+                emit({ action, button: 'left', mods: modifiersOf(event), x: box.x, y: box.y }, box.metrics, tap);
+            }
+            void link.then(
+                (url) => finishTap(tap, url === null),
+                () => finishTap(tap, false)
+            );
+        },
         down(event, link): boolean {
+            taps.length = 0;
             if (modes().mouseTracking === 'none') return false;
             const button = DOM_BUTTONS[event.button ?? 0];
             if (button === undefined) return false;
@@ -588,6 +620,7 @@ export function createMouseReporter(options: MouseReporterOptions): MouseReporte
             if (modes().mouseTracking === 'none') return false;
             const box = surface(event);
             if (box === null) return false;
+            taps.length = 0;
             const metrics = box.metrics;
             const cellHeight = metrics.cellHeight > 0 ? metrics.cellHeight : 1;
             const cellWidth = metrics.cellWidth > 0 ? metrics.cellWidth : 1;
@@ -634,6 +667,7 @@ export function createMouseReporter(options: MouseReporterOptions): MouseReporte
         },
         reset(): void {
             pending = null;
+            taps.length = 0;
             held.clear();
             lastCell = null;
             pendingScrollX = 0;

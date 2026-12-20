@@ -18,6 +18,7 @@ import { flushSync } from 'react-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { onClipboardOffer, resetClipboardOffersForTests, type ClipboardOffer } from '../state/clipboard';
+import { ClipboardPill } from './ClipboardPill';
 import { PhoneKeyBar } from './PhoneKeyBar';
 import { ENGINE_AUTOFOCUS_WINDOW_MS, PINCH_ATTRIBUTE, TerminalPane } from './TerminalPane';
 import {
@@ -62,7 +63,7 @@ async function settle(): Promise<void> {
 interface Harness {
     readonly win: FakePhoneWindow;
     readonly pty: ReturnType<typeof createFakePtyApi>;
-    /** The content row, where C4's Copy pill lives now that the key bar is the window's (C9). */
+    /** The content row, where the session shows link and copy offers. */
     readonly row: HTMLElement;
     readonly root: HTMLElement;
     readonly host: HTMLElement;
@@ -92,11 +93,6 @@ async function mountPane({
     const win = createFakePhoneWindow({ ...PANE, coarse });
     const renderers = createFakeRendererFactory({ cell: CELL, ...(autoFocusOnOpen === undefined ? {} : { autoFocusOnOpen }) });
     const pty = createFakePtyApi();
-    /*
-     * The app's shape: the content row, with the pane in it and the window's one key bar hanging
-     * off its bottom edge (C9). The bar is here because C4's Copy pill is the bar's surface, and a
-     * long press is the gesture that raises it.
-     */
     function Row(): ReactElement {
         const row = useRef<HTMLDivElement | null>(null);
         const [mode, setMode] = useState(typing);
@@ -133,7 +129,8 @@ async function mountPane({
                     formFactorWindow={win}
                     probeLinkURL={probeLinkURL}
                 />
-                <PhoneKeyBar paneID="pane-touch" contentRow={row} formFactorWindow={win} />
+                {coarse ? <ClipboardPill paneID="pane-touch" /> : null}
+                <PhoneKeyBar paneID="pane-touch" contentRow={row} formFactorWindow={win} show={mode === 'compose' ? 'never' : 'always'} />
             </div>
         );
     }
@@ -475,8 +472,8 @@ describe('a phone pane under an application that asked for the mouse (#123)', ()
 
 /**
  * A tap on a link offers it (the owner, 2026-10-18: "you also can't click a link to open it").
- * The pane asks the daemon at the tap and the window's key bar shows the offer; the tap itself
- * is still the engine's, or the application's click.
+ * The pane asks the daemon at the tap. A web link stays on the phone even when a terminal
+ * application is listening for clicks and the local replay has lost the OSC 8 attribute.
  */
 describe('a phone pane offers the link a tap lands on', () => {
     const probing = (answer: string | null) => {
@@ -501,7 +498,7 @@ describe('a phone pane offers the link a tap lands on', () => {
         // The cell a mouse report at that point names: column 5, row 4 (one-based), as below.
         expect(asked).toEqual([{ paneID: 'pane-touch', row: 3, col: 4 }]);
         expect(offers).toEqual([
-            { paneID: 'pane-touch', text: 'https://example.com/abc', bytes: 23, url: 'https://example.com/abc' }
+            { paneID: 'pane-touch', text: 'https://example.com/abc', bytes: 23, url: 'https://example.com/abc', tapY: 61 }
         ]);
         const open = h.row.querySelector('[data-testid="terminal-link-pill-open-pane-touch"]') as HTMLAnchorElement | null;
         expect(open?.getAttribute('href')).toBe('https://example.com/abc');
@@ -511,6 +508,18 @@ describe('a phone pane offers the link a tap lands on', () => {
         // The tap was still the engine's: it is how a phone raises its keyboard.
         expect(h.engineEvents).toEqual(['touchstart', 'touchend']);
         off();
+    });
+
+    it('dismisses the previous link as soon as the next terminal touch starts', async () => {
+        const { probeLinkURL } = probing('https://example.com/abc');
+        const h = await mountPane({ probeLinkURL });
+        touch(h.engine, 'touchstart', [finger(61, 45)]);
+        touch(h.engine, 'touchend', [finger(61, 45)]);
+        await settle();
+        expect(h.row.querySelector('[data-terminal-copy-pill] a')).not.toBeNull();
+        touch(h.engine, 'touchstart', [finger(61, 125)]);
+        expect(h.row.querySelector('[data-terminal-copy-pill]')).toBeNull();
+        touch(h.engine, 'touchcancel', [finger(61, 125)]);
     });
 
     it('offers nothing for a tap on no link', async () => {
@@ -523,18 +532,114 @@ describe('a phone pane offers the link a tap lands on', () => {
         expect(h.row.querySelector('[data-terminal-copy-pill]')).toBeNull();
     });
 
-    it('asks after the click an application that reports the mouse is sent', async () => {
+    it('reserves a web link for the phone even if the renderer sees plain text', async () => {
         const { asked, probeLinkURL } = probing('https://example.com/abc');
-        const h = await mountPane({ probeLinkURL });
+        const h = await mountPane({ probeLinkURL, typing: 'compose' });
         act(() => {
             h.pty.last().modes({ mouseTracking: 'drag', mouseFormat: 'sgr' });
         });
         touch(h.engine, 'touchstart', [finger(61, 45)]);
         touch(h.engine, 'touchend', [finger(61, 45)]);
         await settle();
-        expect(h.pty.last().directInput).toEqual(['\x1b[<0;5;4M', '\x1b[<0;5;4m']);
+        expect(h.pty.last().directInput).toEqual([]);
         expect(asked).toEqual([{ paneID: 'pane-touch', row: 3, col: 4 }]);
+        expect(h.row.querySelector('[data-terminal-key-bar]')).toBeNull();
         expect(h.row.querySelector('[data-testid="terminal-link-pill-open-pane-touch"]')).not.toBeNull();
+    });
+
+    it('delivers ordinary taps in order even if the second probe finishes first', async () => {
+        const answers: ((url: string | null) => void)[] = [];
+        const h = await mountPane({ probeLinkURL: () => new Promise((resolve) => answers.push(resolve)) });
+        act(() => h.pty.last().modes({ mouseTracking: 'any', mouseFormat: 'sgr' }));
+        for (const x of [45, 125]) {
+            touch(h.engine, 'touchstart', [finger(61, x)]);
+            touch(h.engine, 'touchend', [finger(61, x)]);
+        }
+        answers[1]!(null);
+        await settle();
+        expect(h.pty.last().directInput).toEqual([]);
+        answers[0]!(null);
+        await settle();
+        expect(h.pty.last().directInput).toEqual(['\x1b[<0;5;4M', '\x1b[<0;5;4m', '\x1b[<0;13;4M', '\x1b[<0;13;4m']);
+        expect(h.row.querySelector('[data-terminal-copy-pill]')).toBeNull();
+    });
+
+    it.each([null, 'https://example.com/a'])('discards a late tap after a scroll changes the screen (%s)', async (answer) => {
+        const { probeLinkURL } = probing(answer);
+        const h = await mountPane({ probeLinkURL });
+        act(() => h.pty.last().modes({ mouseTracking: 'drag', mouseFormat: 'sgr' }));
+        touch(h.engine, 'touchstart', [finger(61, 45)]);
+        touch(h.engine, 'touchend', [finger(61, 45)]);
+        touch(h.engine, 'touchstart', [finger(81, 85)]);
+        touch(h.engine, 'touchmove', [finger(61, 85)]);
+        touch(h.engine, 'touchend', [finger(61, 85)]);
+        await settle();
+        expect(h.pty.last().directInput).toEqual(['\x1b[<65;9;4M']);
+        expect(h.row.querySelector('[data-terminal-copy-pill]')).toBeNull();
+    });
+
+    it('does not click a clamped edge cell when the tap missed the surface', async () => {
+        const { asked, probeLinkURL } = probing(null);
+        const h = await mountPane({ probeLinkURL });
+        act(() => h.pty.last().modes({ mouseTracking: 'drag', mouseFormat: 'sgr' }));
+        touch(h.engine, 'touchstart', [finger(61, PANE.width + 40)]);
+        touch(h.engine, 'touchend', [finger(61, PANE.width + 40)]);
+        await settle();
+        expect(asked).toEqual([]);
+        expect(h.pty.last().directInput).toEqual([]);
+    });
+
+    it.each(['exit', 'resync', 'typing', 'tracking off'])('forgets pending taps on %s', async (change) => {
+        const { probeLinkURL } = probing(null);
+        const h = await mountPane({ probeLinkURL });
+        const pty = h.pty.last();
+        act(() => pty.modes({ mouseTracking: 'drag', mouseFormat: 'sgr' }));
+        touch(h.engine, 'touchstart', [finger(61, 45)]);
+        touch(h.engine, 'touchend', [finger(61, 45)]);
+        act(() => {
+            if (change === 'exit') pty.exit(0, undefined);
+            else if (change === 'typing') h.renderer().emitData('a');
+            else if (change === 'resync') {
+                pty.resync();
+                pty.replay('new screen');
+            } else pty.modes({ mouseTracking: 'none', mouseFormat: 'sgr' });
+        });
+        await settle();
+        expect(pty.directInput).toEqual([]);
+    });
+
+    it('does not turn a failed lookup into a click on the host', async () => {
+        const h = await mountPane({ probeLinkURL: () => Promise.reject(new Error('timeout')) });
+        act(() => h.pty.last().modes({ mouseTracking: 'drag', mouseFormat: 'sgr' }));
+        touch(h.engine, 'touchstart', [finger(61, 45)]);
+        touch(h.engine, 'touchend', [finger(61, 45)]);
+        await settle();
+        expect(h.pty.last().directInput).toEqual([]);
+        expect(h.row.querySelector('[data-terminal-copy-pill]')).toBeNull();
+    });
+
+    it('keeps a completed tap when a later touch is cancelled', async () => {
+        const { probeLinkURL } = probing(null);
+        const h = await mountPane({ probeLinkURL });
+        act(() => h.pty.last().modes({ mouseTracking: 'drag', mouseFormat: 'sgr' }));
+        touch(h.engine, 'touchstart', [finger(61, 45)]);
+        touch(h.engine, 'touchend', [finger(61, 45)]);
+        touch(h.engine, 'touchstart', [finger(61, 125)]);
+        touch(h.engine, 'touchcancel', [finger(61, 125)]);
+        await settle();
+        expect(h.pty.last().directInput).toEqual(['\x1b[<0;5;4M', '\x1b[<0;5;4m']);
+    });
+
+    it('keeps the double tap selection when the first tap’s link arrives late', async () => {
+        const { probeLinkURL } = probing('https://example.com/abc');
+        const h = await mountPane({ probeLinkURL });
+        h.renderer().wordAtPoint = 'review';
+        for (let tap = 0; tap < 2; tap++) {
+            touch(h.engine, 'touchstart', [finger(61, 45)]);
+            touch(h.engine, 'touchend', [finger(61, 45)]);
+        }
+        await settle();
+        expect(h.row.querySelector('[data-terminal-copy-pill]')?.textContent).toBe('Copy 6 bytes');
     });
 
     it('asks nothing for a drag or a long press', async () => {

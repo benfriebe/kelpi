@@ -7,7 +7,7 @@
  * jsdom test; the first block pins that a desktop window renders the tree it always has.
  */
 
-import { DEFAULT_WS_SETTINGS, type JsonObject } from '@kelpi/protocol';
+import { DEFAULT_WS_SETTINGS, decodePtyFrame, PTY_FRAME_TYPES, type JsonObject } from '@kelpi/protocol';
 import { createStore as createDaemonStore, emptyDaemonState, sidebarWorkspaceOrder } from '@kelpi/daemon/store';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
@@ -2860,6 +2860,41 @@ describe('the session dock, views and banner (B2)', () => {
             });
             return event;
         };
+
+        it('offers a Codex web link on the phone in compose mode without clicking it on the host', async () => {
+            onTestFinished(asPhonePage());
+            const h = setup();
+            agentPane(h, { agentKind: 'codex' });
+            await terminalLive();
+            const host = screen.getByTestId('phone-content').querySelector<HTMLElement>('[data-terminal-host]')!;
+            host.getBoundingClientRect = () => new DOMRect(0, 0, 390, 640);
+            act(() => h.socket().emit({
+                type: 'pane-modes',
+                paneID: PANE_A,
+                modes: { applicationCursorKeys: false, bracketedPaste: false, mouseTracking: 'any', mouseFormat: 'sgr' }
+            }));
+            vi.spyOn(h.renderers.last(), 'hasHyperlinkAt').mockReturnValue(true);
+            const sentClick = () => h.socket().frames.some((frame) => decodePtyFrame(frame)?.type === PTY_FRAME_TYPES.inputDirect);
+            expect(bar()).toBeNull();
+            touchTerminal('touchstart', 100);
+            touchTerminal('touchend', 100);
+            const probes = h.commands().filter((command) => command['command'] === 'probe-terminal-target');
+            expect(probes).toHaveLength(1);
+            expect(probes[0]).toMatchObject({ pane_id: PANE_A });
+            expect(sentClick()).toBe(false);
+
+            const url = 'https://github.com/example/project/pull/123?diff=split#review';
+            h.answer('probe-terminal-target', { ok: true, opened: 'external', source: 'hyperlink', url });
+            const open = await screen.findByRole('link', { name: `Open ${url}` });
+            expect(open.getAttribute('href')).toBe(url);
+            expect(open.getAttribute('target')).toBe('_blank');
+            expect(open.getAttribute('rel')).toBe('noopener noreferrer');
+            expect(screen.getByText('Copy link')).toBeTruthy();
+            expect(typing()).toBe('compose');
+            expect(bar()).toBeNull();
+            expect(sentClick()).toBe(false);
+            expect(h.commands().some((command) => command['command'] === 'open-terminal-target')).toBe(false);
+        });
 
         it('a plain tap on the terminal does what ⌨ does: raw mode, remembered, the engine s caret in the tap (the owner, 2026-12-01)', async () => {
             onTestFinished(asPhonePage());

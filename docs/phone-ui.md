@@ -1192,12 +1192,14 @@ agents and shells, and the terminal takes keys when you ask (`session/typing-mod
   the shell answers it with the same `enterRawMode` ⌨ calls, synchronously, so the mode is committed
   and the caret is on the engine inside the tap's `touchend`. That is the only focus that raises a
   phone's keyboard. A tap is a contact that never moved more than 8 px (the platform's own slop)
-  and lifted before 500 ms; a tapped link is still offered on the pill.
+  and lifted before 500 ms. Tapping a web link offers **Open** and **Copy link** over the terminal
+  even when the key bar is hidden.
 - **What never switches a mode or raises a keyboard**, in either mode: a drag (or wheel reports
   to an application that asked for the mouse), its momentum, **the touch that stops a fling**, a
   long press and its selection, a double tap's word, the pinch, and a tap over a TUI that asked
-  for the mouse (that tap is the application's click). The touch that stops a fling is the one
-  the owner's report found ("after any time you scroll it brings back the keyboard"): it used to
+  for the mouse (the application receives the click only if the daemon confirms a non-link).
+  The touch that stops a fling is the one the owner's report found ("after any time you scroll
+  it brings back the keyboard"): it used to
   end as a tap. It is now the scroll's from its first event, as a platform scroll view's is
   (`terminal/touch-scroll.ts`, "The touch that stops a fling"). The first tap of a double tap
   cannot be told from a tap when it lifts, so it acts; the second, which selects the word, puts
@@ -1992,7 +1994,8 @@ shell passes (`agentKind`). It has three zones:
   a flick is still moving only stops it: lifted without moving it is no tap, held it is no long
   press, dragged it scrolls. A tap types: in the session's compose mode it switches the pane to
   raw keys as ⌨ does, in raw mode and the layout grid it raises the keyboard ([One way to
-  type](#one-way-to-type)). A click to a TUI that asked for the mouse, and a tapped link, still go.
+  type](#one-way-to-type)). When an application requests mouse clicks, web links stay on the
+  phone and other taps go to the application.
 - **A double tap** selects the word under it and offers it the same way. It never pastes: the
   second tap is consumed (`terminal/touch-scroll.ts`).
 - **Two fingers** pan a grid sized by another client, or **pinch** to change this phone's text

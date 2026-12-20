@@ -141,15 +141,21 @@ export function linkURLFromReply(reply: unknown): string | null {
     return typeof url === 'string' && url !== '' ? url : null;
 }
 
-/** {@link probeLinkVia}'s question, answered with the URL rather than the cells to underline. */
+/**
+ * Only a confirmed non-link may become a phone click. Keep a failed lookup distinct
+ * from null so a disconnect cannot queue a click for delivery on reconnect.
+ */
 export function probeLinkURLVia(
     commands: TerminalLinkCommands
 ): (paneID: string, row: number, col: number, history?: TerminalHistoryAt) => Promise<string | null> {
-    return (paneID, row, col, history) =>
-        commands.probeTerminalTarget({ paneID, row, col, history }).then(
-            (reply) => (replyIgnoredHistory(reply, history) ? null : linkURLFromReply(reply)),
-            () => null
-        );
+    return async (paneID, row, col, history) => {
+        const reply = await commands.probeTerminalTarget({ paneID, row, col, history });
+        if (reply['ok'] !== true || typeof reply['opened'] !== 'string') throw new Error('Terminal link probe failed');
+        if (replyIgnoredHistory(reply, history) || reply['reason'] === 'history-moved') throw new Error('Terminal history changed');
+        const url = linkURLFromReply(reply);
+        if (reply['opened'] === 'external' && url === null) throw new Error('Missing terminal link URL');
+        return url;
+    };
 }
 
 const defaultSchedule = (run: () => void, ms: number): (() => void) => {

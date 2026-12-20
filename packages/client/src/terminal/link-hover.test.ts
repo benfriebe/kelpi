@@ -400,18 +400,23 @@ describe('linkURLFromReply and probeLinkURLVia', () => {
         const probe = probeLinkURLVia(commands);
         const history = { scrollOffset: 7 };
         expect(await probe('pane-1', 3, 5, history)).toBe('https://example.com/a');
-        expect(await probe('pane-1', 3, 5, history)).toBeNull();
+        await expect(probe('pane-1', 3, 5, history)).rejects.toThrow('Terminal history changed');
         expect(asked).toEqual([
             { paneID: 'pane-1', row: 3, col: 5, history },
             { paneID: 'pane-1', row: 3, col: 5, history }
         ]);
     });
 
-    it('reads a failed probe as no link', async () => {
+    it('distinguishes a failed probe from a confirmed non-link so a tap can be discarded', async () => {
         const commands = {
             probeTerminalTarget: () => Promise.reject(new Error('socket closed')),
             openTerminalTarget: async () => ({ ok: true })
         } as unknown as TerminalLinkCommands;
-        expect(await probeLinkURLVia(commands)('pane-1', 0, 0)).toBeNull();
+        await expect(probeLinkURLVia(commands)('pane-1', 0, 0)).rejects.toThrow('socket closed');
+        const probe = (reply: object) => probeLinkURLVia({
+            ...commands, probeTerminalTarget: async () => reply
+        } as TerminalLinkCommands)('pane-1', 0, 0);
+        await expect(probe({ ok: false, error: 'pane unavailable' })).rejects.toThrow();
+        await expect(probe({ ok: true, opened: 'none' })).resolves.toBeNull();
     });
 });

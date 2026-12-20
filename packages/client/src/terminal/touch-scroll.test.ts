@@ -47,10 +47,10 @@ interface Harness {
     readonly presses: TouchPointLike[];
     /** #123 - every `reportWheel`, in order: the lines and where the finger was. */
     readonly wheels: { lines: number; point: TouchPointLike }[];
-    /** #123 - every `reportClick`, in order. */
+    /** #123 - every tap under mouse reporting, in order. */
     readonly clicks: TouchPointLike[];
-    /** Every `onTap`, in order, with whether the click had been reported first. */
-    readonly taps: { point: TouchPointLike; afterClicks: number }[];
+    /** Every `onTap`, in order, with its latched mouse mode. */
+    readonly taps: { point: TouchPointLike; reporting: boolean }[];
     /** Every `onDoubleTap`, when the harness was built with `doubleTap`. */
     readonly doubles: TouchPointLike[];
     offset(): number;
@@ -76,7 +76,7 @@ function harness({ cell = CELL, cap = 1_000, offset = 0, reporting = false, doub
     const presses: TouchPointLike[] = [];
     const wheels: { lines: number; point: TouchPointLike }[] = [];
     const clicks: TouchPointLike[] = [];
-    const taps: { point: TouchPointLike; afterClicks: number }[] = [];
+    const taps: { point: TouchPointLike; reporting: boolean }[] = [];
     const doubles: TouchPointLike[] = [];
 
     const scroller = createTouchScroll(
@@ -91,8 +91,10 @@ function harness({ cell = CELL, cap = 1_000, offset = 0, reporting = false, doub
             onLongPress: (point) => presses.push(point),
             reportsMouse: () => reports,
             reportWheel: (lines, point) => wheels.push({ lines, point }),
-            reportClick: (point) => clicks.push(point),
-            onTap: (point) => taps.push({ point, afterClicks: clicks.length }),
+            onTap: (point, reporting) => {
+                taps.push({ point, reporting });
+                if (reporting) clicks.push(point);
+            },
             ...(doubleTap ? { onDoubleTap: (point: TouchPointLike) => void doubles.push(point) } : {})
         },
         {
@@ -469,15 +471,16 @@ describe('the touch gesture: a tap is announced', () => {
         h.scroller.start(one(at(400, 100)));
         h.scroller.move(one(at(400 + TOUCH_SLOP_PX, 100)));
         expect(h.scroller.end(one(at(400 + TOUCH_SLOP_PX, 100), { down: false }))).toBe(false);
-        expect(h.taps).toEqual([{ point: { clientX: 100, clientY: 400 }, afterClicks: 0 }]);
+        expect(h.taps).toEqual([{ point: { clientX: 100, clientY: 400 }, reporting: false }]);
     });
 
-    it('after the click an application that reports the mouse is sent', () => {
+    it('with the mouse reporting mode at the start of the tap', () => {
         const h = harness({ reporting: true });
         h.scroller.start(one(at(400)));
+        h.report(false);
         expect(h.scroller.end(one(at(400), { down: false }))).toBe(true);
         expect(h.clicks).toEqual([{ clientX: 100, clientY: 400 }]);
-        expect(h.taps).toEqual([{ point: { clientX: 100, clientY: 400 }, afterClicks: 1 }]);
+        expect(h.taps).toEqual([{ point: { clientX: 100, clientY: 400 }, reporting: true }]);
     });
 
     it('never for a long press, a drag, a cancel or an end with no start', () => {
@@ -735,8 +738,10 @@ describe('B3: the double tap', () => {
                 scrollOffset: () => 0,
                 cellHeight: () => CELL,
                 reportsMouse: () => reporting,
-                reportClick: (point) => clicks.push(point),
-                onTap: (point) => taps.push(point),
+                onTap: (point, reporting) => {
+                    taps.push(point);
+                    if (reporting) clicks.push(point);
+                },
                 onDoubleTap: (point) => doubles.push(point),
                 onLongPress: () => undefined
             },

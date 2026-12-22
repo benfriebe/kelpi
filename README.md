@@ -441,7 +441,7 @@ beside it. [`packages/cli/README.md`](packages/cli/README.md) covers the command
 
 Agent status, session ids and desktop notifications all come from lifecycle hooks that Claude
 Code and Codex CLI fire; without them a pane never leaves "idle". `kelpi install-hooks` writes
-the five Claude hooks into `~/.claude/settings.json` and, when `~/.codex` exists, the four Codex
+the Claude hooks into `~/.claude/settings.json` and, when `~/.codex` exists, the Codex
 hooks into `~/.codex/hooks.json`:
 
 ```bash
@@ -455,7 +455,7 @@ kelpi install-hooks --link        # …and symlink this CLI into /usr/local/bin 
 again whenever the file changes. Until then Codex panes stay "idle" and record no session id.
 `install-hooks` prints the same reminder.
 
-It **merges**: your own hooks survive, kelpi-managed ones are deduped by their flag-less base
+`kelpi install-hooks` **merges** your own hooks with Kelpi's. It deduplicates managed hooks by their flag-less base
 (so an old absolute-path or `nex`-spelled install is replaced rather than left to double-fire),
 and a stale `"matcher": "startup"` SessionStart group is migrated to a matcher-less one so
 `claude --resume` binds its session id again. An existing file is copied to `<file>.kelpi-backup`
@@ -469,6 +469,15 @@ does not read your `~/.zshrc` and inherits the agent's own `PATH`. `install-hook
 writes the absolute path, so the hooks fire either way. `--install-dir` / `KELPI_INSTALL_DIR`
 move the symlink elsewhere, and an unwritable directory prints the `sudo` command to run by
 hand; it never escalates on its own.
+
+**Resuming Codex after a restart.** In a fresh zsh pane, run `codex` as usual. Kelpi
+adds `--no-daemon` to local interactive launches when the CLI supports it so each pane's
+hooks report its own session. Set `KELPI_CODEX_ISOLATION=0` to opt out. If you use an
+absolute path or another shell that replaces `PATH`, include `--no-daemon` yourself.
+
+To recover a session Kelpi missed, run `codex --no-daemon resume` in its project
+directory and pick the conversation. On older CLIs, use `codex resume`. Codex may
+wait until your next prompt to report the session ID.
 
 ### Running a second daemon
 

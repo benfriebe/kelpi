@@ -55,7 +55,8 @@ Which agent CLI a pane's lifecycle events came from. Rules:
   `"claude"`).
 - **Resume command** (`resumeCommand(sessionID)`):
   - `"claude"` → `claude --resume <sessionID>`
-  - `"codex"` → `codex resume <sessionID>`
+  - `"codex"` → `codex resume <sessionID>`. A leading `-` skips the resume because
+    Codex would interpret the id as an option such as `--last`.
   - Returns **null** (resume is skipped entirely) when the session id fails the
     safety allowlist below. The id arrives over the wire and is later *typed into a
     shell PTY*, so a hostile local sender could otherwise persist
@@ -73,6 +74,7 @@ Which agent CLI a pane's lifecycle events came from. Rules:
 interface PaneAgentFields {
   status: PaneStatus;              // persisted (but reset on load — see §6.1)
   agentSessionID: string | null;   // persisted; cleared on load after resume capture
+  pendingCodexSessionID?: string | null; // persisted retry id until a hook confirms the session
   agentKind: AgentKind | null;     // persisted; NEVER cleared on load (last-known display value)
   agentProfileName: string | null; // persisted; NOT cleared on load — effective KELPI_PROFILE
                                    // the session was launched under (null = unknown/legacy CLI)
@@ -261,8 +263,8 @@ Installed by `kelpi install-hooks` (§2.3). Expected set (the doctor's `expected
 ### 2.2 Codex CLI hooks (`~/.codex/hooks.json`)
 
 Codex CLI ≥ 0.142 supports Claude-style lifecycle hooks — same three-level JSON
-shape, payload on stdin with `session_id`. Codex has **no `SessionEnd` and no
-`Notification` event**; `PermissionRequest` is the "waiting on approval" signal.
+shape, payload on stdin with `session_id`. Kelpi uses `PermissionRequest` for the
+"waiting on approval" signal.
 Expected set (`expectedCodexHooks`):
 
 | Codex hook event    | Command                                |
@@ -273,11 +275,22 @@ Expected set (`expectedCodexHooks`):
 | `SessionStart`      | `kelpi event session-start --agent codex`|
 | `PostToolUse`       | `kelpi event resume --agent codex` (hook `"timeout": 5`) |
 
-Codex known limitations (all deliberate):
+**Which pane owns a session.** The [shared Codex server](https://github.com/openai/codex/issues/48500)
+can run hooks with the first terminal's environment. Two sessions then overwrite the same
+pane's id, even across workspaces. The hook has no reliable client identity, and several
+panes can share a working directory. The shell integration (terminal-surface.md §2)
+therefore launches local interactive `codex`, `codex resume` and `codex fork` with
+[`--no-daemon`](https://developers.openai.com/codex/cli/reference/) when the installed CLI
+advertises it. Each gets its own pane id, socket and profile. This applies both to typed
+commands and to Kelpi's launches that use the pane's shell integration. An absolute path,
+a custom function or a shell that overwrites the launcher's `PATH` can bypass it. Explicit
+remote and cloud sessions, `codex agents` and noninteractive commands pass through.
+Set `KELPI_CODEX_ISOLATION=0` to opt out.
 
-- No SessionEnd → a stale codex session id can persist after codex exits; a later
-  restart may `codex resume` a dead session, and the pane sits in the footer's
-  "inactive" bucket.
+Codex known limitations:
+
+- Kelpi installs no Codex `SessionEnd` hook. A stale id can survive a Codex exit or a
+  failed CLI resume and be retried at the next restart. The pane counts as inactive.
 - After an approval the pane reads "awaiting input" until the approved tool finishes:
   `PostToolUse` → `resume` then puts it back to running (#483, §5.11). The PermissionRequest
   line carries no `notification_type`, which the daemon reads as a prompt that arms the
@@ -599,6 +612,10 @@ Then mutate the pane:
 if status != running: agentStartedAt = now   // fresh run only — repeated start
                                              // pings within one run must not
                                              // reset the elapsed clock
+if agentKind != null and agentKind != agent:
+    agentSessionID = null
+    pendingCodexSessionID = null
+    agentProfileName = null
 status = running
 agentKind = agent
 backgroundTaskCount = 0                      // a fresh turn supersedes any
@@ -685,6 +702,7 @@ Like any `agentError` it disarms a pending resume (§5.11).
 
 ```
 agentSessionID = sessionID
+pendingCodexSessionID = null
 agentKind = agent
 if profileName is present and non-blank: agentProfileName = profileName
                            // absent/blank (older CLI) keeps the last-known value
@@ -699,7 +717,10 @@ Does **not** touch `status` or `agentStartedAt`.
 ### 5.6 `sessionEnded(paneID, sessionID)`
 
 ```
-if agentSessionID == sessionID: agentSessionID = null; agentProfileName = null
+if (agentSessionID ?? pendingCodexSessionID) == sessionID:
+    agentSessionID = null
+    pendingCodexSessionID = null
+    agentProfileName = null
 ```
 
 The match guard is essential: `/clear` and compaction fire SessionEnd(old) alongside
@@ -958,14 +979,14 @@ lets `idle_prompt` remind exactly once about a turn nobody was shown a banner fo
 
 Order matters:
 
-1. **Capture resume tuples first**: for every pane with a non-null
-   `agentSessionID`, record
+1. **Capture resume tuples first**. Use `agentSessionID`, falling back to
+   `pendingCodexSessionID` for Codex. For each session record
    `(paneID, sessionID, kind = agentKind ?? "claude", profile = agentProfileName)`.
    Any pane with a session id is resumable regardless of its current status.
-2. **Clear** every pane's `agentSessionID` (prevents stale resumes on the *next*
-   restart) and reset every non-idle `status` to `idle` (status is tied to a live
-   PTY, which never survives a restart; a persisted `running` would otherwise
-   falsely trigger the quit dialog with no real agents in flight).
+2. **Clear** every pane's `agentSessionID` in memory and reset every non-idle
+   `status` to `idle`. Keep a valid Codex id in `pendingCodexSessionID`. If the terminal host
+   kept the shell alive, adoption restores its state and skips the spawn and
+   resume below (terminal-host.md §7).
    `agentKind` and `agentProfileName` are **deliberately NOT cleared** — they are
    last-known values and the resume tuples above depend on capturing them before
    any clearing.
@@ -987,24 +1008,26 @@ Order matters:
    spawned on the first client geometry report, and still counts it as spawned. The
    gate declines when no client is there to report, and the pane then spawns
    immediately as before.
-4. If there are resume tuples: **sleep 2 seconds** (let shells finish starting),
-   then for each tuple compute `kind.resumeCommand(sessionID)`; skip null (failed
-   the safety allowlist), otherwise type the command into that pane's PTY
-   (command text + Enter). `typeResumeCommands` re-checks `pty.has` before typing
-   (`resume.ts:220-227`; a pending deferred spawn answers for it), so a deferred pane's
-   command goes through the normal path or is skipped, never typed into nothing.
-5. **Persist only after** the resume commands were sent — so if the process crashes
-   before the resume executes, the session ids are still in the DB for the next try.
+4. At spawn, `ShellResumes` schedules each resume after a **2 second** delay.
+   Typing in the pane during this delay cancels its resume and clears its pending
+   id. A replacement terminal supersedes its predecessor's attempt. Only send a
+   valid command and Enter to an idle foreground shell whose agent and session
+   still match. A slow login or a rejected write leaves the Codex id pending.
+5. **Persist after** the attempts finish so a crash during startup leaves the
+   previous ids on disk. Codex 0.179 can wait until the first prompt to send
+   `SessionStart`. The pending id survives another cold start and counts for
+   delete warnings. Only a hook confirms the live session and enables Chat.
+   A failed launch therefore leaves the pane in Terminal.
 
 ### 6.2 Close/reopen ("reopen closed pane")
 
-Closing a pane captures a snapshot including `agentSessionID`, `agentKind`, and
+Closing a pane captures the live or pending session id, `agentKind`, and
 `agentProfileName`. Reopening (`reopen-closed-pane`, `packages/daemon/src/ws/panes.ts`;
 a stack of up to 10, LIFO):
 
-- Recreates the pane (new UUID) carrying over `agentKind` (but the *live* pane's
-  `agentSessionID` starts null — the session is re-bound by the resume below via
-  the dual-fire once the agent starts talking).
+- Recreates the pane (new UUID) carrying over `agentKind`. Its `agentSessionID`
+  starts null. The Codex retry id is available immediately, even if the user
+  closes the pane again before the delay expires. §6.1 steps 4–5 apply.
 - For shell panes only: spawn the surface — with the **snapshot's recorded profile
   env** when a resume command will actually be typed (session id present and passes
   the allowlist) and the snapshot recorded a non-null profile; with the workspace's
@@ -1017,7 +1040,7 @@ a stack of up to 10, LIFO):
 A Claude Code SessionEnd hook clears the pane's tracked session id — and the
 `agentProfileName` recorded beside it (§5.6) — **only when it still matches the
 ending session** and immediately persists — so an exited agent session is not
-`--resume`d on next launch. Codex has no SessionEnd, so codex ids (and their
+`--resume`d on next launch. Kelpi installs no Codex SessionEnd, so Codex ids (and their
 recorded profiles) persist until overwritten (documented limitation: a codex pane
 resumed under a recorded profile keeps it until a new session overwrites it or the
 pane is closed).

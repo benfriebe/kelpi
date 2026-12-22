@@ -158,13 +158,16 @@ class TerminalInputImpl implements TerminalInput {
      * §9.1. Two writes, never one: with bracketed paste on, the Enter must land outside the
      * envelope so a TUI treats it as a real submit.
      */
-    sendText(paneID: string, text: string, opts: { bare: boolean; mirror?: boolean }): void {
+    sendText(paneID: string, text: string, opts: { bare: boolean; mirror?: boolean }): boolean {
         const payload = encodePasteText(text, this.modesFor(paneID));
         // `mirror` is the drag-drop case only (§12.4): the same paste framing, but through the
         // sync-group fan-out, exactly as a Cmd+V paste in the client already is (#51).
-        const write = opts.mirror === true ? this.pty.write : this.pty.writeDirect;
-        if (payload !== '') write.call(this.pty, paneID, payload);
-        if (!opts.bare) write.call(this.pty, paneID, ENTER_BYTES);
+        const write = (data: string) => opts.mirror === true
+            ? this.pty.write(paneID, data)
+            : this.pty.writeDirect(paneID, data);
+        // Do not submit whatever was already on the command line after a rejected paste.
+        if (payload !== '' && write(payload) === false) return false;
+        return opts.bare || write(ENTER_BYTES) !== false;
     }
 
     /** Validation happens before any write; unknown names throw (§9.2, wire §5.6). */

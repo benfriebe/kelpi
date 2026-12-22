@@ -42,8 +42,8 @@ describe('migration ledger', () => {
             expect(MIGRATION_IDENTIFIERS).toContain(identifier);
         }
         expect(MIGRATION_IDENTIFIERS[0]).toBe('v1_initial');
-        expect(MIGRATION_IDENTIFIERS.at(-1)).toBe('v28_workspace_tabs');
-        expect(MIGRATION_IDENTIFIERS).toHaveLength(28);
+        expect(MIGRATION_IDENTIFIERS.at(-1)).toBe('v29_pending_codex_session');
+        expect(MIGRATION_IDENTIFIERS).toHaveLength(29);
     });
 
     it('is a no-op on the second run', () => {
@@ -54,7 +54,7 @@ describe('migration ledger', () => {
         db.close();
     });
 
-    it('produces the post-v28 schema (§8 + the daemon-only tail)', () => {
+    it('produces the post-v29 schema (§8 + the daemon-only tail)', () => {
         const db = freshDatabase();
         migrate(db);
 
@@ -100,7 +100,8 @@ describe('migration ledger', () => {
             'pluginParked',
             'csvHeaderRow',
             'terminalFontSize',
-            'scratchpadWrap'
+            'scratchpadWrap',
+            'pendingCodexSessionID'
         ]);
         expect(columnNames(db, 'workspace_group')).toEqual([
             'id',
@@ -334,6 +335,22 @@ describe('migration ledger', () => {
 
         expect(migrate(db).applied).toEqual(['v24_pane_terminal_font_size']);
         expect(db.all('SELECT "type", "terminalFontSize" FROM "pane"')).toEqual([{ type: 'shell', terminalFontSize: null }]);
+        db.close();
+    });
+
+    it('adds a separate empty retry id without changing existing session bindings (v29)', () => {
+        const db = freshDatabase();
+        migrate(db);
+        db.run(`DELETE FROM ${MIGRATIONS_TABLE} WHERE identifier = 'v29_pending_codex_session'`);
+        db.exec('ALTER TABLE "pane" DROP COLUMN "pendingCodexSessionID"');
+        db.run(`INSERT INTO workspace (id,name,color,layoutJSON,createdAt,lastAccessedAt)
+                VALUES ('W1','kept','blue','{"empty":{}}',1,1)`);
+        db.run(`INSERT INTO pane (id,workspaceID,type,workingDirectory,createdAt,lastActivityAt,status,agentKind,agentSessionID)
+                VALUES ('P1','W1','shell','/tmp',1,1,'idle','codex','existing')`);
+        expect(migrate(db).applied).toEqual(['v29_pending_codex_session']);
+        expect(db.all('SELECT agentSessionID,pendingCodexSessionID FROM pane')).toEqual([
+            { agentSessionID: 'existing', pendingCodexSessionID: null }
+        ]);
         db.close();
     });
 

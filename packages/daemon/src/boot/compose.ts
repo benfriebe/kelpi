@@ -28,10 +28,12 @@ import { pluginObject, type JsonValue } from '@kelpi/protocol';
 
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 
 import { newUUID } from '@kelpi/core/codec';
 import { SYSTEM_STATS_INTERVAL_MS, WS_TRANSPORT_CHANGED_MESSAGE } from '@kelpi/protocol';
-import { agentLaunchCommand, captureResumeTuple, type ResumeTuple } from '@kelpi/core/agent';
+import { agentLaunchCommand, captureResumeTuple, resetPaneAgentStateOnLoad, type ResumeTuple } from '@kelpi/core/agent';
+import { ShellResumes } from '../agent-launch/resume.js';
 
 import {
     PROMPTS_DIRECTORY_NAME,
@@ -508,6 +510,7 @@ function initialState(
             agentBefore.set(pane.id, {
                 status: pane.status,
                 agentSessionID: pane.agentSessionID,
+                pendingCodexSessionID: pane.pendingCodexSessionID ?? null,
                 agentStartedAt: pane.agentStartedAt,
                 backgroundTaskCount: pane.backgroundTaskCount
             });
@@ -604,14 +607,16 @@ export function createDaemon(options: DaemonOptions = {}): Daemon {
      */
     const hostSlot = options.terminalHost !== undefined ? new HostSpawnerSlot(FALLBACK_SHELL) : undefined;
     /**
-     * The zsh integration that reports a pane's directory (`pty/shell-integration.ts`), written
+     * The zsh directory reporter and local Codex launcher (`pty/shell-integration.ts`), written
      * beside the database. A `:memory:` daemon has no data directory to put it in and spawns
      * without it, as does a daemon told `KELPID_SHELL_INTEGRATION=0` or one that cannot write.
      */
     let shellIntegration: ShellIntegration | undefined;
     if (dbPath !== ':memory:' && env[SHELL_INTEGRATION_ENV]?.trim() !== '0') {
         try {
-            shellIntegration = installShellIntegration(join(dirname(dbPath), 'shell-integration'));
+            shellIntegration = installShellIntegration(join(dirname(dbPath), 'shell-integration'), (error) =>
+                report(error, 'Codex launcher')
+            );
         } catch (error) {
             report(error, 'shell integration');
         }
@@ -800,6 +805,19 @@ export function createDaemon(options: DaemonOptions = {}): Daemon {
     });
     promptFiles.sweep();
     const readForeground = createForegroundReader();
+    const resumes = new ShellResumes({ store, pty, input }, async (paneID) => {
+        spawnGate.flush(paneID);
+        // The host reports its pid asynchronously. A deferred spawn may only
+        // just have started, and a login file can briefly own the foreground.
+        const proc = rawPty.processHandle(paneID);
+        for (const wait of [0, 50, 100, 200, 400]) {
+            if (wait) await delay(wait);
+            if (!proc || rawPty.processHandle(paneID) !== proc) return false;
+            const pid = rawPty.pid(paneID);
+            if (pid !== undefined && await readForeground(pid)) return rawPty.processHandle(paneID) === proc;
+        }
+        return false;
+    });
     const agentLauncher: AgentLauncher = createAgentLauncher({
         store,
         pty: gatedPty,
@@ -833,6 +851,7 @@ export function createDaemon(options: DaemonOptions = {}): Daemon {
         onError: (error, context) => report(error, context)
     });
     onPaneInput = (paneID, data) => {
+        resumes.inputWritten(paneID, data);
         agentLauncher.inputWritten(paneID, data);
     };
     onAgentLaunchModes = (paneID) => {
@@ -1970,7 +1989,9 @@ export function createDaemon(options: DaemonOptions = {}): Daemon {
     const resumeDeps = (): ResumeDeps => ({
         pty,
         term,
+        store,
         input,
+        resumes,
         profiles: config.profiles,
         ...(options.sleep !== undefined ? { sleep: options.sleep } : {}),
         ...(options.settleMs !== undefined ? { settleMs: options.settleMs } : {}),
@@ -2235,6 +2256,7 @@ export function createDaemon(options: DaemonOptions = {}): Daemon {
      */
     const forgetShells = (paneIDs: readonly string[]): void => {
         for (const paneID of paneIDs) {
+            resumes.forget(paneID);
             pty.forget(paneID);
             term.dispose(paneID);
             const pane = findPaneAnywhere(store.getState(), paneID)?.pane;
@@ -2250,6 +2272,10 @@ export function createDaemon(options: DaemonOptions = {}): Daemon {
             if (pane === undefined) continue;
             // Its turn went with it: nothing it armed can carry on, and no banner it had counts.
             agentTurns.forget(paneID);
+            if (pane.agentKind === 'codex' && pane.agentSessionID !== null) {
+                store.dispatch({ type: 'pane-agent-state-restored', paneID, agent: resetPaneAgentStateOnLoad(pane) });
+                continue;
+            }
             if (pane.status === 'idle' && pane.agentStartedAt === null && pane.backgroundTaskCount === 0) continue;
             const agent: RestoredAgentState = {
                 status: 'idle',
@@ -2516,7 +2542,10 @@ export function createDaemon(options: DaemonOptions = {}): Daemon {
     /** The resume tuples for panes that get a fresh shell (every pane not adopted, §7). */
     const resumableTuples = (): readonly ResumeTuple[] => loaded.tuples.filter((tuple) => !adopted.has(tuple.paneID));
 
-    const runRestore = (spawned: readonly string[]): void => {
+    /** Register the attempts at spawn, but start their clocks only once boot is ready. */
+    const prepareRestore = (spawned: readonly string[]): (() => void) => {
+        let start!: () => void;
+        const ready = new Promise<void>((resolve) => { start = resolve; });
         void (async () => {
             let resumed: readonly string[] = [];
             let skipped: readonly string[] = [];
@@ -2524,19 +2553,23 @@ export function createDaemon(options: DaemonOptions = {}): Daemon {
             try {
                 // Never into an adopted pane: its agent is still running, and typing
                 // `claude --resume` there would land in the live session.
-                const outcome = await typeResumeCommands(resumableTuples(), resumeDeps());
+                const outcome = await typeResumeCommands(resumableTuples(), {
+                    ...resumeDeps(),
+                    sleep: (ms) => ready.then(() => (options.sleep ?? delay)(ms))
+                });
                 resumed = outcome.resumed;
                 skipped = outcome.skipped;
                 settled = outcome.settled;
             } catch (error) {
                 report(error, 'resume');
             }
-            // Step 9: only now may the cleared session ids reach the DB. The save is
-            // unconditional — the clearing itself is a change nobody else will schedule.
+            // Even with no tuples the first save must include boot migrations.
+            await ready;
             persistReady = true;
             if (!stopping) snapshotNow();
             settleRestore({ spawned: [...spawned], resumed, skipped, settled });
         })();
+        return start;
     };
 
     // ── lifecycle ───────────────────────────────────────────────────────────
@@ -2667,6 +2700,7 @@ export function createDaemon(options: DaemonOptions = {}): Daemon {
         // First, while the WS server can still carry them: every launch still waiting reports
         // (with its prompt), and nothing the kill below does to a pane sends a second frame.
         agentLauncher.abandonAll('daemon-stopping');
+        resumes.stop();
         flushEditors();
         stopping = true;
         running = false;
@@ -2730,7 +2764,10 @@ export function createDaemon(options: DaemonOptions = {}): Daemon {
         }
         flushEditors();
         stopped = (async () => {
-            await Promise.race([restored, new Promise((resolve) => setTimeout(resolve, HANDOFF_RESTORE_WAIT_MS))]);
+            await Promise.race([
+                restored.then(() => resumes.drain()),
+                new Promise((resolve) => setTimeout(resolve, HANDOFF_RESTORE_WAIT_MS))
+            ]);
             // So does a restart of old terminals, to the end, however long: cut short, the
             // successor would adopt its fresh shells and never type their resumes, or find the
             // old host it was shutting down. Every step of it is bounded on its own.
@@ -2739,6 +2776,7 @@ export function createDaemon(options: DaemonOptions = {}): Daemon {
             // The successor knows nothing of it, so an untyped line is never typed and an agent
             // already launched keeps running without its prefill (agent-lifecycle.md §6.5).
             agentLauncher.abandonAll('daemon-stopping');
+            resumes.stop();
             // The run-dir socket stays bound until the state is flushed, so no successor can
             // start (and load a database this daemon has not finished writing) mid-handoff; it
             // refuses commands meanwhile. The pane route closes now: a hook fired from a
@@ -2925,6 +2963,7 @@ export function createDaemon(options: DaemonOptions = {}): Daemon {
                 // which is why they cannot be composed inside `createWsServer`.
                 panes: createPaneLifecycleChannel({
                     ctx,
+                    resumes,
                     // workspace-feature.md §12: what a bare ⌥⌘T opens, and the agent a New
                     // Agent Tab starts (the New Workspace sheet's, else Claude).
                     tabs: {
@@ -3085,6 +3124,9 @@ export function createDaemon(options: DaemonOptions = {}): Daemon {
         }
 
         const spawned = spawnRestoredPanes(store.getState(), restoreDeps(), resumableTuples());
+        // Register before yielding. The run-dir socket is already listening
+        // and a first keystroke must cancel the pending resume immediately.
+        const startRestore = prepareRestore(spawned);
         // Every pane still bound to a session after the restore (an adopted terminal's agent runs
         // on) looks its transcript up: the path itself never survives a restart.
         transcripts.sweep(store);
@@ -3205,9 +3247,8 @@ export function createDaemon(options: DaemonOptions = {}): Daemon {
         statsGateTimer.unref?.();
         refreshStatsGate();
 
-        // Steps 4–5 run in the background: the 2 s settle must not delay the listeners.
-        runRestore(spawned);
-
+        // Run the settle delay and the post-restore save in the background.
+        startRestore();
         running = true;
         installSignals();
 

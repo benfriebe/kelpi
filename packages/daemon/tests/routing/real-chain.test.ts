@@ -25,6 +25,7 @@ import { fileURLToPath } from 'node:url';
 import { afterEach, beforeAll, describe, expect, it } from 'vitest';
 
 import { createDaemon, type Daemon } from '../../src/boot/index.js';
+import { spawnPaneIfShell } from '../../src/handlers/pane/index.js';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..', '..');
 const cliBundle = path.join(repoRoot, 'packages', 'cli', 'dist', 'kelpi.js');
@@ -116,6 +117,58 @@ function settle(ms = 1_500): Promise<void> {
 const SESSION = 'dddddddd-0000-4000-8000-00000000abcd';
 
 describe('real-chain event routing', () => {
+    it('resumes two Codex sessions in their own panes across consecutive cold starts without a new turn', async () => {
+        const box = sandbox();
+        const log = path.join(box.root, 'codex.log');
+        // A shared Codex server runs both hooks with the first pane's environment.
+        // An embedded one gets its own. On resume Codex waits for a prompt before
+        // running SessionStart, so the stub deliberately sends no hook then.
+        fs.writeFileSync(path.join(box.helpers, 'codex'), `#!/bin/sh
+if [ "$1" = --help ]; then echo '  --no-daemon'; exit 0; fi
+echo "$KELPI_PANE_ID $*" >> "${log}"
+if [ "$1" = --no-daemon ]; then
+    shift
+else
+    export KELPI_PANE_ID="$(head -1 "${log}" | cut -d' ' -f1)"
+fi
+if [ "$1" != resume ]; then
+    printf '{"session_id":"%s"}' "$1" | kelpi event session-start --agent codex
+fi
+exec cat >/dev/null
+`, { mode: 0o755 });
+        const first = daemonFor(box);
+        await first.start();
+        await first.restored;
+        const workspace = first.store.getState().workspaces[0]!;
+        const a = firstPane(first).id;
+        const b = 'BBBBBBBB-0000-4000-8000-000000000002';
+        first.store.dispatch({ type: 'split-pane', workspaceID: workspace.id, paneID: b, direction: 'horizontal', now: Date.now() });
+        spawnPaneIfShell(first.ctx, workspace.id, b);
+        const ids = (daemon: Daemon) => daemon.store.getState().workspaces[0]!.panes.map((pane) => pane.agentSessionID);
+        const lines = () => fs.readFileSync(log, 'utf8').trim().split('\n');
+        first.input.sendText(a, 'codex session-a', { bare: false });
+        expect(await until(() => firstPane(first).agentSessionID === 'session-a')).toBe(true);
+        first.input.sendText(b, 'codex session-b', { bare: false });
+        expect(await until(() => ids(first).includes('session-b'))).toBe(true);
+        expect(ids(first)).toEqual(['session-a', 'session-b']);
+        await first.stop();
+
+        for (const restart of [1, 2]) {
+            const daemon = daemonFor(box);
+            await daemon.start();
+            expect((await daemon.restored).resumed).toEqual([a, b]);
+            expect(await until(() => lines().length >= 2 + 2 * restart)).toBe(true);
+            expect(lines().slice(2 * restart).sort()).toEqual([
+                `${a} --no-daemon resume session-a`,
+                `${b} --no-daemon resume session-b`
+            ].sort());
+            expect(ids(daemon)).toEqual([null, null]);
+            expect(daemon.store.getState().workspaces[0]!.panes.map((pane) => pane.pendingCodexSessionID))
+                .toEqual(['session-a', 'session-b']);
+            await daemon.stop();
+        }
+    }, 60_000);
+
     it('a bare in-pane `kelpi event` moves pane status: idle → running → waitingForInput', async () => {
         const box = sandbox();
         const daemon = daemonFor(box);

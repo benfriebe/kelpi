@@ -16,6 +16,7 @@ import { buildHostBundle } from '../host/testing.js';
 import { requestControl } from '../control/probe.js';
 import { ensureToken, isProcessAlive, spawnDetached } from '../lifecycle/index.js';
 import { createDaemon, type Daemon } from './compose.js';
+import { stubArgv, writeAgentStubs } from './testing.js';
 
 const cleanups: (() => void | Promise<void>)[] = [];
 afterEach(async () => {
@@ -139,6 +140,56 @@ describe('a daemon with a terminal host', () => {
         expect(secondHost).not.toBe(firstHost);
         expect(parentOf(secondShell)).toBe(secondHost);
     }, 20_000);
+
+    it('carries an unconfirmed Codex resume through host loss and handoff without activating Chat', async () => {
+        const paths = scratch();
+        const seed = daemonFor(paths);
+        await seed.start();
+        await seed.restored;
+        const paneID = firstShellPane(seed);
+        seed.store.dispatch({
+            type: 'pane-agent-event', paneID, now: Date.now(),
+            event: { type: 'sessionStarted', sessionID: SESSION, agent: 'codex', profileName: 'work' }
+        });
+        await seed.stop();
+        const stubs = writeAgentStubs(paths.root);
+        const options = {
+            terminalHost: { daemonDir: await buildHostBundle() },
+            env: { KELPID_LOGIN_SHELL: '0', KELPID_HELPERS_DIR: stubs.dir },
+            onLog: () => undefined
+        };
+        const delays: (() => void)[] = [];
+        const first = daemonFor(paths, {
+            ...options,
+            sleep: () => new Promise<void>((resolve) => delays.push(resolve))
+        });
+        await first.start();
+        await until(() => first.pty.pid(paneID));
+        expect(delays).toHaveLength(1);
+        process.kill(currentHostPid(paths)!, 'SIGKILL');
+        await until(() => delays.length === 2 || undefined, 8000);
+        // The first timer must not type into the replacement shell.
+        delays[0]!();
+        expect((await first.restored).skipped).toEqual([paneID]);
+        delays[1]!();
+        await until(() => stubArgv(stubs.codexLog).length === 1 || undefined);
+        expect(await first.handoff()).toBe('handed-off');
+
+        const second = daemonFor(paths, options);
+        await second.start();
+        expect((await second.restored).resumed).toEqual([]);
+        expect(stubArgv(stubs.codexLog)).toEqual([`--no-daemon resume ${SESSION}`]);
+        const pane = () => second.store.getState().workspaces[0]!.panes[0]!;
+        expect(pane()).toMatchObject({
+            agentKind: 'codex', pendingCodexSessionID: SESSION, agentSessionID: null,
+            agentProfileName: 'work', agentTranscriptPath: null, status: 'idle'
+        });
+        second.store.dispatch({
+            type: 'pane-agent-event', paneID, now: Date.now(),
+            event: { type: 'sessionStarted', sessionID: SESSION, agent: 'codex' }
+        });
+        expect(pane()).toMatchObject({ agentSessionID: SESSION, pendingCodexSessionID: null });
+    }, 30_000);
 
     it('hands a live shell to the next daemon: same process, same screen, the gap once, no resume typed', async () => {
         const paths = scratch();

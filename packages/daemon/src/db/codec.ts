@@ -121,6 +121,7 @@ export interface PaneRow {
     readonly webIsPrivate: number | null;
     readonly agentKind: string | null;
     readonly agentProfileName: string | null;
+    readonly pendingCodexSessionID: string | null;
     /** #324 (v23): 1 = a csv pane treats its first row as headers. Every pane row carries it. */
     readonly csvHeaderRow: number;
     /** v24: a terminal pane's own text size; NULL = it follows the ghostty `font-size`. */
@@ -416,6 +417,7 @@ export function encodePaneRow(pane: PersistedPane, workspaceID: string): PaneRow
         webIsPrivate: isWeb ? (isPrivate ? 1 : 0) : null,
         agentKind: pane.agentKind,
         agentProfileName: pane.agentProfileName,
+        pendingCodexSessionID: pane.pendingCodexSessionID ?? null,
         csvHeaderRow: pane.csvHeaderRow === false ? 0 : 1,
         terminalFontSize: pane.terminalFontSize ?? null,
         scratchpadWrap: pane.scratchpadWrap === true ? 1 : 0
@@ -656,6 +658,7 @@ export function decodePaneRow(row: SqlRow, options: DecodePaneOptions = {}): Dec
     let plugin = null;
     try { plugin = decodePluginPane(JSON.parse(textColumn(row, 'pluginJSON') ?? 'null')); } catch { /* unavailable pane */ }
     const web = decodeWebColumns(row, type, options.newTabID ?? (() => newUUID()));
+    const pendingCodexSessionID = optionalText(row, 'pendingCodexSessionID');
 
     return {
         workspaceID,
@@ -672,6 +675,7 @@ export function decodePaneRow(row: SqlRow, options: DecodePaneOptions = {}): Dec
             agentSessionID: optionalText(row, 'agentSessionID'),
             agentKind: decodeAgentKind(textColumn(row, 'agentKind')),
             agentProfileName: optionalText(row, 'agentProfileName'),
+            ...(pendingCodexSessionID !== null ? { pendingCodexSessionID } : {}),
             status: decodePaneStatus(textColumn(row, 'status')),
             filePath: optionalText(row, 'filePath'),
             scratchpadContent: textColumn(row, 'content'),

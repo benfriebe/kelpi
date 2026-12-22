@@ -1587,16 +1587,16 @@ State assignment:
 
 Session-resume capture (BEFORE any clearing):
 
-5. `resumables` = for every VISIBLE pane with a non-null `agentSessionID`:
-   `{ paneID, sessionID, kind: pane.agentKind ?? "claude" }`.
+5. Capture `{ paneID, sessionID, kind: pane.agentKind ?? "claude", profileName }`
+   from each pane with an `agentSessionID` or, for Codex, a `pendingCodexSessionID`.
 
 Clearing:
 
 6. For every visible pane: null `agentSessionID`; reset any non-idle `status` to `idle`.
-   Rationale: statuses describe live PTYs, which never survive a restart; a persisted `running`
-   would falsely trigger the quit dialog with no real agents. Session ids are cleared so a FUTURE
-   crash/restart does not re-resume a session that this launch already resumed (the resume below
-   works off the captured tuples).
+   Keep a valid Codex retry id in `pendingCodexSessionID`. A persisted `running`
+   would falsely trigger the quit dialog with no real agents.
+   A terminal adopted from a surviving host gets its live state back and skips steps 7–8
+   (terminal-host.md §7). The other panes resume from the captured tuples.
    `agentKind` is deliberately NOT cleared: it is a last-known display value (badge shows
    "codex" vs "claude") and the resume tuples already captured it.
 
@@ -1619,8 +1619,11 @@ Effects:
    - The session id MUST pass the shell-safety allowlist first: non-empty, length <= 128, every
      char ASCII alphanumeric or `.`/`_`/`-`. A failing id is SKIPPED silently (the id arrived over
      the wire and is typed into a shell; this blocks persisted command injection).
-9. THEN persist (so the cleared session ids are only written after the resume commands went out;
-   a crash before the resume keeps the ids for the next launch).
+   - Skip Codex ids starting with `-`, which Codex would treat as CLI flags.
+   - Skip panes that received user input, lost the foreground shell, became active
+     or switched agents or sessions. Only a hook can confirm a live binding.
+9. Persist the resulting bindings and pending Codex ids (agent-lifecycle.md §6.1).
+   A crash before the resume keeps the ids for the next launch.
 10. Also: `refreshGitStatus`; `startGitStatusTimer` (30 s loop); `runLabelPresetMigration` (6.5,
     after the default-workspace check); graft launch with the deduped set of registry repo paths;
     and the association reconciler starts (7.9), seeding a HEAD watcher for every persisted

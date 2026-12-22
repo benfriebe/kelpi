@@ -12,6 +12,7 @@ import {
     findMenuItem,
     harnessLoadGate,
     harnessQuietNotifications,
+    harnessShowsMenus,
     harnessSocketPath,
     menuClickVerdict,
     messageBoxSpecFrom,
@@ -79,6 +80,8 @@ function fixture(): FakeItem[] {
 
 interface FakeSurfaceState {
     readonly clicked: FakeItem[];
+    /** The held right-click menu's rows, or null when none is up. */
+    contextMenu: FakeItem[] | null;
     window: WindowSnapshot | null;
     focused: boolean;
     /** #75's two window states, tracked the way a real `BrowserWindow` reports them. */
@@ -91,6 +94,7 @@ interface FakeSurfaceState {
 function fakeSurface(items: FakeItem[] = fixture()): { surface: HarnessSurface<FakeItem>; state: FakeSurfaceState } {
     const state: FakeSurfaceState = {
         clicked: [],
+        contextMenu: null,
         window: { focused: true, visible: true, minimized: false, bounds: { x: 10, y: 20, width: 800, height: 600 } },
         focused: true,
         visible: true,
@@ -102,6 +106,10 @@ function fakeSurface(items: FakeItem[] = fixture()): { surface: HarnessSurface<F
         pid: 4242,
         version: () => '0.1.0-test',
         menuItems: () => items,
+        contextMenuItems: () => state.contextMenu,
+        closeContextMenu: () => {
+            state.contextMenu = null;
+        },
         clickItem: (item) => {
             if (item.label === 'Reload Everything') throw new Error('relay is down');
             state.clicked.push(item);
@@ -175,6 +183,14 @@ describe('the harness socket is OFF unless KELPI_HARNESS_SOCKET names a path', (
 
     it('returns the path verbatim when set', () => {
         expect(harnessSocketPath({ KELPI_HARNESS_SOCKET: '/tmp/x y/harness.sock' })).toBe('/tmp/x y/harness.sock');
+    });
+});
+
+describe('a held context menu is shown only when asked', () => {
+    it('reads KELPI_HARNESS_SHOW_MENUS=1 and nothing else', () => {
+        expect(harnessShowsMenus({ KELPI_HARNESS_SOCKET: '/tmp/h.sock' })).toBe(false);
+        expect(harnessShowsMenus({ KELPI_HARNESS_SHOW_MENUS: '0' })).toBe(false);
+        expect(harnessShowsMenus({ KELPI_HARNESS_SHOW_MENUS: '1' })).toBe(true);
     });
 });
 
@@ -1033,6 +1049,28 @@ describe('respond', () => {
             ok: false,
             error: expect.stringContaining('no web pane host')
         });
+    });
+
+    it('reads the context menu that is up, clicks a row of it once, and refuses the rest', () => {
+        const { surface, state } = fakeSurface();
+        expect(respond(request('context-menu'), surface)).toEqual({ id: 1, ok: true, result: { items: null } });
+        expect(respond(request('context-menu-click', { path: ['Copy Link'] }), surface)).toMatchObject({
+            ok: false,
+            error: expect.stringContaining('no context menu is up')
+        });
+
+        state.contextMenu = [{ label: 'Copy Link' }, { label: 'Back', enabled: false }];
+        expect(respond(request('context-menu'), surface)).toMatchObject({
+            ok: true,
+            result: { items: [{ label: 'Copy Link', enabled: true }, { label: 'Back', enabled: false }] }
+        });
+        // A greyed row neither fires nor takes the menu down, as on screen.
+        expect(respond(request('context-menu-click', { path: ['Back'] }), surface)).toMatchObject({ ok: false });
+        expect(state.contextMenu).not.toBeNull();
+
+        expect(respond(request('context-menu-click', { path: ['Copy Link'] }), surface)).toMatchObject({ ok: true });
+        expect(state.clicked.map((item) => item.label)).toEqual(['Copy Link']);
+        expect(state.contextMenu).toBeNull();
     });
 
     /**

@@ -32,7 +32,7 @@
  *
  * The page object is `lib/cdp.mjs`'s: eval / waitFor / click(selector) / clickAt / rightClick /
  * key(code, {modifiers}) / type / drag / box / screenshot. `harness` is the shell channel:
- * menu() / menuClick({id|path}) / press(accelerator) / counters() / armDialog({response}) /
+ * menu() / menuClick({id|path}) / contextMenu() / contextMenuClick({path}) / press(accelerator) / counters() / armDialog({response}) /
  * notificationClick({index, action}) / notificationClose({index}) / window() / focus() /
  * blur() / hide() / minimize() / restore() / crash(paneID) / clipboardRead() /
  * clipboardWrite(text). See ../README.md for the scenario contract.
@@ -151,6 +151,13 @@ export function harnessClient(socketPath, { timeoutMs = 10_000 } = {}) {
         menu: () => request('menu'),
         /** Click a menu item by `id` or by label `path` (['View', 'Toggle Sidebar']). */
         menuClick: (target) => request('menu-click', target),
+        /**
+         * The right-click menu that is up, as the same tree, or `items: null`. The shell keeps the
+         * menu here INSTEAD of showing it: a real popup opens at the machine's own pointer.
+         */
+        contextMenu: () => request('context-menu'),
+        /** Choose a row of it by label `path`, which also takes it down. */
+        contextMenuClick: (target) => request('context-menu-click', target),
         /** Land a native accelerator: clicks the first enabled menu item bound to it. */
         press: (accelerator) => request('press', { accelerator }),
         /**

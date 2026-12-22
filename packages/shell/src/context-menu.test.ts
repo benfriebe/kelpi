@@ -118,6 +118,8 @@ describe('the content-frame context menu', () => {
     it('single-lines and truncates the Look Up label the way WebKit’s row does', () => {
         expect(lookUpLabel('  two   words \n more ')).toBe('Look Up “two words more”');
         expect(lookUpLabel('x'.repeat(60))).toBe(`Look Up “${'x'.repeat(23)}…”`);
+        // A menu label drops a lone `&`, so the row would read “RD”.
+        expect(lookUpLabel('R&D')).toBe('Look Up “R&&D”');
     });
 
     it('logs a line, because a native menu is invisible from outside the process', () => {

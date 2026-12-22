@@ -43,7 +43,7 @@
  * the pane (`resolveView` below) or a verb that needs the page (`./dispatch.ts`) rebuilds it.
  */
 
-import { BaseWindow, screen, type BrowserWindow } from 'electron';
+import { BaseWindow, Menu, screen, type BrowserWindow } from 'electron';
 import { writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -52,6 +52,7 @@ import type { JsonObject } from '@kelpi/protocol';
 
 import type { DaemonLocation } from '../daemon.js';
 import { log, logError, warn } from '../log.js';
+import { presentContextMenu } from '../menu-present.js';
 import { clampInspectPayload, screenshotFileName } from './caps.js';
 import { createWebHostClient, type WebHostClient } from './client.js';
 import { DEFAULT_DISCARD_MINUTES, discardDelay } from './idle-discard.js';
@@ -89,6 +90,8 @@ export interface WebPaneHostOptions {
      * corner layer (`../corner-layer-view.ts`) has to stay above the pages, so it re-raises here.
      */
     readonly onViewAttached?: (() => void) | undefined;
+    /** Hand an http(s) address to the default browser: the page menu's "Open … in Browser" rows. */
+    readonly openExternal?: ((url: string) => void) | undefined;
 }
 
 export interface WebPaneHost {
@@ -445,6 +448,20 @@ export function createWebPaneHost(options: WebPaneHostOptions): WebPaneHost {
          */
         beforeDestroy: (tab) => {
             embed.releaseView(tab, 'view-destroyed');
+        },
+        openExternal: options.openExternal,
+        showMenu: (tab, template, at) => {
+            const window = options.window?.() ?? null;
+            if (window === null || window.isDestroyed()) return;
+            // A right-click leaves a browser's page with the keyboard, and Speech and Services act
+            // on whoever has it. Not from here when another app is in front, because `focus()` would
+            // bring this one forward.
+            if (window.isFocused() && !tab.hasKeyboardFocus()) tab.focusView?.();
+            const view = tab.contentsView.getBounds();
+            presentContextMenu(Menu.buildFromTemplate(template), {
+                window,
+                ...(at === null ? {} : { x: Math.round(view.x + at.x), y: Math.round(view.y + at.y) })
+            });
         },
         events: {
             console: (paneID, tabID, payload) => {

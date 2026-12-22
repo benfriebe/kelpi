@@ -54,7 +54,7 @@ import {
     resolveCliLinkPath,
     type CliInstallResult
 } from './cli-install.js';
-import { harnessLoadGate, harnessQuietNotifications, harnessSocketPath } from './harness-protocol.js';
+import { harnessLoadGate, harnessQuietNotifications, harnessShowsMenus, harnessSocketPath } from './harness-protocol.js';
 import { startHarness, stopHarness } from './harness.js';
 // #67: the seam every notification goes through, so the harness channel can count them.
 import { notificationsSupported, presentNotification } from './notify-present.js';
@@ -116,6 +116,7 @@ import {
     type MenuAccelerators
 } from './menu.js';
 import { contentContextMenuLogLine, contentContextMenuTemplate } from './context-menu.js';
+import { presentContextMenu } from './menu-present.js';
 import { createUnresponsiveWatchdog } from './unresponsive.js';
 import { focusWindowContents, presentWindow, presentWindowLogLine } from './window-present.js';
 import { OPEN_FILE_EXTENSIONS, isForwardableOpenPath, scriptedFolderAnswer } from './shell-actions.js';
@@ -968,7 +969,7 @@ function createWindow(): BrowserWindow {
         });
         if (template.length === 0) return;
         log(contentContextMenuLogLine(template.length, params.selectionText.trim() !== ''));
-        Menu.buildFromTemplate(template).popup({ window });
+        presentContextMenu(Menu.buildFromTemplate(template), { window });
     });
 
     /**
@@ -2225,7 +2226,8 @@ function startWebPaneHost(): void {
             // window is created after this, and can be closed and re-opened under it.
             window: () => mainWindow,
             windowID: shellWindowID,
-            onViewAttached: () => cornerView?.raise()
+            onViewAttached: () => cornerView?.raise(),
+            openExternal: openExternally
         });
         webHost.start();
     } else {
@@ -2337,6 +2339,7 @@ async function boot(): Promise<void> {
             socketPath: harnessSocket,
             loadClient: () => initialClientLoad.release(),
             quietNotifications: harnessQuietNotifications(process.env),
+            showMenus: harnessShowsMenus(process.env),
             mainWindow: () => mainWindow,
             // #76: the `crash` op. Read through the module variable, never captured, because
             // the host is rebuilt on a daemon re-point and stopped on quit.

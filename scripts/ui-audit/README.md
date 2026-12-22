@@ -109,6 +109,7 @@ CDP reaches the client, which is a web page. The application menu, native accele
 |---|---|
 | `harness.menu()` | the application menu as a tree: `{ id, label, accelerator, enabled, visible, type, role, checked, submenu }` |
 | `harness.menuClick({ id })` or `({ path: ['View', 'Toggle Sidebar'] })` | fires that item's click handler as Electron would |
+| `harness.contextMenu()`, `contextMenuClick({ path: ['Copy Link'] })` | the last native right-click menu, as the same tree (`{ items: null }` once a row was chosen, or before there was one), and a click on one of its rows, which takes it down. The shell holds the menu INSTEAD of showing it (`packages/shell/src/menu-present.ts`): a real popup opens at the machine's own pointer and is modal there. `dev-instance.mjs` sets `KELPI_HARNESS_SHOW_MENUS=1`, which shows it as well. `role` rows (Speech, Services) are refused, as for `menuClick` |
 | `harness.press('Cmd+Alt+S')` | lands a native accelerator: clicks the first enabled item bound to it (Electron spellings normalised) |
 | `harness.counters()` | `{ dockBounces, lastBounce, dialogs, lastDialog: { title, message, buttons, response }, notifications, lastNotification, recentNotifications, externalOpens, lastExternalUrl }` |
 | `harness.armDialog({ response: 1 })` | the next native `dialog.showMessageBox` resolves with that instead of showing; one-shot |

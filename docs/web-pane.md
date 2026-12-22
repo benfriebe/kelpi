@@ -940,6 +940,33 @@ The `</>` button toggles a docked web inspector for the active tab. It sends the
 - Bindable actions (config `keybind =` names, `packages/core/src/config/actions.ts`) all default-unbound except `open_web_pane` (⌘⇧O): `web_focus_url_bar`, `web_back`, `web_forward`, `web_reload`, `web_tab_new`, `web_tab_close`, `web_tab_prev`, `web_tab_next`, `web_zoom_in`, `web_zoom_out`, `web_zoom_reset`. Their dispatch requires the focused pane to be a web pane (otherwise the chord falls through). `web_tab_close` does not fall through on a single tab: with 1 tab, or no tab yet, it closes the pane itself via `closePane` (`packages/client/src/App.tsx:2772-2781`), matching the reducer's single-tab close; only the hard-coded ⌘W of the priority layer above declines on a single tab.
 - Menu bar: File → New Web Pane (⌘⇧O) → blank pane split from the focused pane.
 
+### 16.6a Right-click menu
+
+`packages/shell/src/webhost/page-menu.ts` (rows), `tab.ts` ▸ `openPageMenu` (actions). A native macOS menu, so the page stays live behind it. Its rows depend on what is under the pointer, and a click on two things at once (a linked image) gets both groups:
+
+| Under the pointer | Rows |
+|---|---|
+| Link | Open Link in New Tab (background, the `open-tab` event a middle-click sends, HOST_PROTOCOL §4), Open Link in Browser (the default browser), Copy Link |
+| `mailto:` link | Copy Email Address |
+| Image | Open Image in New Tab, Save Image As… (the system's Save dialog, through the pane's own session), Copy Image, Copy Image Address; a `<canvas>` gets Copy Image alone |
+| Video / audio | Play or Pause, Mute or Unmute, Loop, Show Controls, Open Video/Audio in New Tab, Copy Video/Audio Address |
+| Text field | Undo, Redo, Cut, Copy, Paste, Paste and Match Style, Select All |
+| Selected text | Copy |
+| Selected text, in a field or not (never a password) | Look Up "…", Speech, Services |
+| None of the above | Back, Forward, Reload, Copy Page URL, Open Page in Browser, Select All |
+| Anywhere | Inspect Element (dev tools, docked as the `</>` button docks them) |
+
+- A row that applies but cannot run now is greyed. A row for an address that is not `http(s)` (a `data:` image, a `javascript:` link) is left out where it would need a tab or a browser.
+- **Copy Image is greyed in a cross-site iframe**: Electron's `copyImageAt` only asks the main frame's renderer.
+- **The page can navigate while its menu is open.** The rows that act on what is in the page (editing, Copy Image, the player rows, Look Up, Inspect Element) then do nothing, so a Paste never lands in the next site's field. Copy Link, the Open rows and Save Image As… still act on what was clicked.
+- A player row acts only on a player it can identify. Two with the same source in one iframe, or one inside a closed shadow root, cannot be told apart from outside, and nothing happens.
+- Copy Email Address leaves an address that hides a control character (a newline, an escape) percent-encoded, since the clipboard may be going to a terminal.
+- Save Image As… sends the `Referer` the page would have, never more than `strict-origin-when-cross-origin`.
+- A page that handles `contextmenu` itself (`preventDefault()`) keeps its own menu.
+- macOS selects the word, or the whole link, that is right-clicked, so a link's menu usually has the selection rows as well.
+- The right-click also focuses the pane and gives the page the keyboard, like a left click.
+- Not here: spelling suggestions (`spellcheck` is off in web panes), Print, Save Page As, View Source, Translate.
+
 ### 16.7 Empty state
 
 Two surfaces share the page area when there is no page in it, and the chrome (nav row, tab strip) is drawn around both.

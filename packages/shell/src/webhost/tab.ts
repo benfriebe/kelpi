@@ -57,7 +57,16 @@
  * `fetch()`es a sibling file) is a documented limitation, not an accident.
  */
 
-import { WebContentsView, type BaseWindow, type Session, type WebContents } from 'electron';
+import {
+    WebContentsView,
+    clipboard,
+    type BaseWindow,
+    type ContextMenuParams,
+    type MenuItemConstructorOptions,
+    type Session,
+    type WebContents,
+    type WebFrameMain
+} from 'electron';
 
 import { log, warn } from '../log.js';
 import {
@@ -80,6 +89,13 @@ import { createFrameSessions, type FrameSessions } from './frames.js';
 import { createIdleDiscard, type IdleDiscard } from './idle-discard.js';
 import type { CreateTabInput, DestroyReason, DiscardedTab } from './registry.js';
 import { chordLabel, forwardedChord, type ChordInput, type ForwardedChord } from './keys.js';
+import {
+    downloadReferrer,
+    mediaActionScript,
+    pageMenuLogLine,
+    pageMenuTargets,
+    pageMenuTemplate
+} from './page-menu.js';
 import { createParkSleep, parkedTabSleepDelay, type ParkSleep, type ParkWakeReason } from './park-sleep.js';
 import { restorePlan, type RestorePlan, type TabRestore } from './tab-restore.js';
 import {
@@ -246,6 +262,19 @@ export interface TabFactoryOptions {
      * `mayDiscard` must be given for a tab to be discarded at all.
      */
     readonly discarded?: ((tab: HostTab, record: TabDiscardRecord) => void) | undefined;
+    /**
+     * Show a right-click menu for this tab's page (`./page-menu.ts`): at `at`, in the view's own
+     * coordinates, or at the pointer when that is null. Absent means no menu.
+     */
+    readonly showMenu?:
+        | ((
+              tab: HostTab,
+              template: MenuItemConstructorOptions[],
+              at: { readonly x: number; readonly y: number } | null
+          ) => void)
+        | undefined;
+    /** Hand an http(s) address to the person's default browser. */
+    readonly openExternal?: ((url: string) => void) | undefined;
     readonly onError?: ((error: Error, context: string) => void) | undefined;
     readonly viewport?: { readonly width: number; readonly height: number } | undefined;
 }
@@ -312,6 +341,16 @@ function text(value: unknown): string | undefined {
     return typeof value === 'string' && value !== '' ? value : undefined;
 }
 
+/** Whether `frame` and every frame around it run in the main frame's renderer. */
+function sharesMainRenderer(frame: WebFrameMain | null, contents: WebContents): boolean {
+    if (frame === null) return false;
+    const main = contents.mainFrame.processId;
+    for (let at: WebFrameMain | null = frame; at !== null; at = at.parent) {
+        if (at.processId !== main) return false;
+    }
+    return true;
+}
+
 class ElectronTab implements HostTab {
     readonly paneID: string;
     readonly tabID: string;
@@ -322,6 +361,9 @@ class ElectronTab implements HostTab {
     private readonly onError: ((error: Error, context: string) => void) | undefined;
     /** `./keys.ts`: replay a chord the page swallowed into Kelpi's own renderer. */
     private readonly forwardChord: ((chord: ForwardedChord) => void) | undefined;
+    /** `./page-menu.ts`: the right-click menu, and the browser its links can open in. */
+    private readonly showMenu: TabFactoryOptions['showMenu'];
+    private readonly openExternal: TabFactoryOptions['openExternal'];
 
     /** Resolves once the CDP session is enabled and the scripts are installed. */
     private readonly ready: Promise<void>;
@@ -422,6 +464,8 @@ class ElectronTab implements HostTab {
         }
         this.mayDiscard = options.mayDiscard;
         this.onDiscarded = options.discarded;
+        this.showMenu = options.showMenu;
+        this.openExternal = options.openExternal;
 
         const viewport = options.viewport ?? DEFAULT_VIEWPORT;
         this.viewport = viewport;
@@ -792,6 +836,12 @@ class ElectronTab implements HostTab {
             return { action: 'deny' as const };
         });
 
+        contents.on('context-menu', (_event, params) => {
+            // A parked view is on nobody's screen, so nobody right-clicked it.
+            if (this.disposed || contents.isDestroyed() || !this.embedded) return;
+            this.openPageMenu(params);
+        });
+
         // WEB-032/WEB-033. The bracket: `did-start-loading` opens it, `did-stop-loading` closes
         // it, and `did-navigate` re-reports history so back/forward dim at the right moment.
         // The bootstrap `about:blank` load raises the renderer before any URL is asked for; a
@@ -916,6 +966,124 @@ class ElectronTab implements HostTab {
             }
             this.events.tabClosed(this.paneID, this.tabID);
         });
+    }
+
+    /** The page's right-click menu: `./page-menu.ts` picks the rows, this does what they say. */
+    private openPageMenu(params: ContextMenuParams): void {
+        const showMenu = this.showMenu;
+        if (showMenu === undefined) return;
+        const contents = this.contents;
+        const { frame, frameURL, x, y, srcURL } = params;
+        const zoom = contents.getZoomFactor();
+        const point = frame?.parent === null ? { x: x / zoom, y: y / zoom } : null;
+        // The tab can close while the menu is up.
+        const run = (context: string, action: () => void): void => {
+            if (this.disposed || contents.isDestroyed()) return;
+            this.touch();
+            try {
+                action();
+            } catch (error) {
+                this.report(error, `page-menu ${context}`);
+            }
+        };
+        /*
+         * For the rows that act on what is IN the page. The page can also navigate while the menu
+         * is up, and the same `webContents` then holds a different one: Paste would put the
+         * clipboard in whatever field the new site had focused. `params.frame` is read again here,
+         * not kept, because it turns null once the document that was clicked is gone; a frame kept
+         * from the event outlives it.
+         */
+        const onPage = (context: string, action: () => void): void => {
+            run(context, () => {
+                if (params.frame !== null) action();
+                else log(`web pane ${this.paneID}: ${context} dropped (the page changed under its menu)`);
+            });
+        };
+        const template = pageMenuTemplate(
+            params,
+            {
+                platform: process.platform,
+                url: this.url(),
+                canGoBack: contents.navigationHistory.canGoBack(),
+                canGoForward: contents.navigationHistory.canGoForward(),
+                canCopyImage: sharesMainRenderer(frame, contents)
+            },
+            {
+                openInNewTab: (url) => {
+                    run('open-tab', () => {
+                        const request = tabRequestForWindowOpen({ url, disposition: 'background-tab' });
+                        if (request !== null) this.events.openTab(this.paneID, this.tabID, request);
+                    });
+                },
+                openInBrowser: (url) => {
+                    run('open-external', () => this.openExternal?.(url));
+                },
+                copyText: (value) => {
+                    run('copy-text', () => {
+                        clipboard.writeText(value);
+                    });
+                },
+                copyImage: () => {
+                    onPage('copy-image', () => {
+                        contents.copyImageAt(x, y);
+                    });
+                },
+                // Nothing here sets a save path, so Electron asks with the system's Save dialog.
+                save: (url) => {
+                    run('save', () => {
+                        const referrer = downloadReferrer(frameURL, url, params.referrerPolicy.policy);
+                        contents.downloadURL(url, referrer === null ? {} : { headers: { Referer: referrer } });
+                    });
+                },
+                media: (action) => {
+                    onPage('media', () => {
+                        // `true`: the click is the user gesture `play()` asks for. A rejection's
+                        // text can be the page's, so it is not what gets reported.
+                        frame?.executeJavaScript(mediaActionScript(action, srcURL, point), true).catch(() => {
+                            this.report(new Error('the page did not run the media action'), 'page-menu media');
+                        });
+                    });
+                },
+                edit: (command) => {
+                    onPage(command, () => {
+                        contents[command]();
+                    });
+                },
+                lookUp: () => {
+                    onPage('look-up', () => {
+                        contents.showDefinitionForSelection();
+                    });
+                },
+                back: () => {
+                    run('back', () => {
+                        this.back();
+                    });
+                },
+                forward: () => {
+                    run('forward', () => {
+                        this.forward();
+                    });
+                },
+                reload: () => {
+                    run('reload', () => {
+                        this.reload(false);
+                    });
+                },
+                inspect: () => {
+                    onPage('inspect', () => {
+                        // First, so they open docked where the `</>` button docks them.
+                        if (!contents.isDevToolsOpened()) this.setDevTools(true);
+                        contents.inspectElement(x, y);
+                    });
+                }
+            }
+        );
+        log(pageMenuLogLine(this.paneID, pageMenuTargets(params)));
+        // A press in a cross-site iframe or a PDF never reaches this view's `input-event`, so the
+        // focus ring would stay on another pane while the keyboard came here. Repeats are harmless.
+        this.events.viewFocus(this.paneID, this.tabID);
+        // The pointer is not where a menu opened from the keyboard belongs.
+        showMenu(this, template, params.menuSourceType === 'keyboard' ? { x, y } : null);
     }
 
     /**

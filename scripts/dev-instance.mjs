@@ -225,7 +225,9 @@ const sandbox = {
         // Not the KELPI_HARNESS watchdog marker, see below; this socket alone changes nothing
         // about who outlives whom. The daemon does not pass it on to pane programs (#313), so
         // an app launched from one of this instance's panes never opens it.
-        KELPI_HARNESS_SOCKET: path.join(root, 'harness.sock')
+        KELPI_HARNESS_SOCKET: path.join(root, 'harness.sock'),
+        // The channel holds right-click menus instead of showing them; here a person wants them.
+        KELPI_HARNESS_SHOW_MENUS: '1'
         // Deliberately NO KELPI_HARNESS: this instance should outlive a crashed launcher the way
         // the real one outlives its shell — kill it with Ctrl-C here, or `kelpid stop` with the
         // env above.

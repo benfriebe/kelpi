@@ -89,6 +89,17 @@ export function harnessQuietNotifications(env: Readonly<Record<string, string | 
     return env['KELPI_HARNESS_QUIET_NOTIFICATIONS'] === '1';
 }
 
+/**
+ * Whether a right-click menu should also be SHOWN, not only held for the driver to read.
+ *
+ * Off for a scenario run: a popup opens at the machine's own pointer and is modal there.
+ * `scripts/dev-instance.mjs` turns it on, because it opens the channel too and is a build a person
+ * uses by hand. Like the gate above, it does nothing without `KELPI_HARNESS_SOCKET`.
+ */
+export function harnessShowsMenus(env: Readonly<Record<string, string | undefined>>): boolean {
+    return env['KELPI_HARNESS_SHOW_MENUS'] === '1';
+}
+
 // ── requests and responses ──────────────────────────────────────────────────────────
 
 export type RequestId = number | string;
@@ -865,6 +876,9 @@ export const HARNESS_OPS = [
     'load-client',
     'menu',
     'menu-click',
+    // The last right-click menu, which the channel keeps instead of showing (`./menu-present.ts`).
+    'context-menu',
+    'context-menu-click',
     'press',
     'counters',
     'dialog-arm',
@@ -943,6 +957,13 @@ export interface HarnessSurface<T extends MenuEntryLike<T>> {
     readonly version: () => string;
     /** The application menu's top-level rows; empty when there is no menu. */
     readonly menuItems: () => readonly T[];
+    /**
+     * The rows of the context menu that is "up", or null when none is. Under the channel a popup
+     * is held here rather than shown (`harnessShowsMenus` has the exception).
+     */
+    readonly contextMenuItems: () => readonly T[] | null;
+    /** Take the held context menu down, as choosing a row does. */
+    readonly closeContextMenu: () => void;
     /** Call the row's click handler exactly as Electron would for a menu selection. */
     readonly clickItem: (item: T) => void;
     /** The main window, or null when there is none (or it is destroyed). */
@@ -986,6 +1007,13 @@ function clicked<T extends MenuEntryLike<T>>(item: T): { id: string | null; labe
     };
 }
 
+function menuTarget(params: Readonly<Record<string, unknown>>): MenuTarget {
+    return {
+        id: typeof params['id'] === 'string' ? params['id'] : undefined,
+        path: Array.isArray(params['path']) ? (params['path'] as readonly string[]) : undefined
+    };
+}
+
 /**
  * Answer one request. Never throws: a handler that blows up (a click whose relay is down, a
  * window destroyed between two lines) becomes an `ok:false` line, so the socket stays usable
@@ -1002,14 +1030,25 @@ export function respond<T extends MenuEntryLike<T>>(request: HarnessRequest, sur
             case 'menu':
                 return okResponse(id, { items: serialiseMenu(surface.menuItems()) });
             case 'menu-click': {
-                const target: MenuTarget = {
-                    id: typeof params['id'] === 'string' ? params['id'] : undefined,
-                    path: Array.isArray(params['path']) ? (params['path'] as readonly string[]) : undefined
-                };
-                const found = findMenuItem(surface.menuItems(), target);
+                const found = findMenuItem(surface.menuItems(), menuTarget(params));
                 if (!found.ok) return errorResponse(id, found.error);
                 const refusal = menuClickVerdict(found.item);
                 if (refusal !== null) return errorResponse(id, refusal);
+                surface.clickItem(found.item);
+                return okResponse(id, clicked(found.item));
+            }
+            case 'context-menu': {
+                const items = surface.contextMenuItems();
+                return okResponse(id, { items: items === null ? null : serialiseMenu(items) });
+            }
+            case 'context-menu-click': {
+                const items = surface.contextMenuItems();
+                if (items === null) return errorResponse(id, 'context-menu-click: no context menu is up');
+                const found = findMenuItem(items, menuTarget(params));
+                if (!found.ok) return errorResponse(id, found.error);
+                const refusal = menuClickVerdict(found.item);
+                if (refusal !== null) return errorResponse(id, refusal);
+                surface.closeContextMenu();
                 surface.clickItem(found.item);
                 return okResponse(id, clicked(found.item));
             }

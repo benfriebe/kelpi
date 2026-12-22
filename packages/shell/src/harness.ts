@@ -22,7 +22,8 @@
  * press a chord and land where the OS would, count dock bounces, count and pre-answer message
  * boxes, read every notification the shell showed and click or close one as the OS would
  * (agent-lifecycle.md §7), read which URLs the shell handed the OS opener (#83, and under the
- * harness the open is recorded INSTEAD of performed, never as well as), and read, focus or blur
+ * harness the open is recorded INSTEAD of performed, never as well as), read and click the
+ * right-click menu the shell popped up (held, and shown only in a dev instance), and read, focus or blur
  * the main window (the bounce is only reachable while the window is unfocused, so `blur` is the
  * step before "make an agent stop"), and read or seed the system clipboard (#109: the page's own
  * `navigator.clipboard` refuses once the window is not focused, which is the state most of the
@@ -66,6 +67,7 @@ import {
     type HarnessSurface,
     type WindowSnapshot
 } from './harness-protocol.js';
+import { setMenuPresenter, type MenuPresenter } from './menu-present.js';
 import { setNotificationPresenter } from './notify-present.js';
 import type { NotificationPresenter } from './notify.js';
 import { blurWindowContents, focusWindowContents } from './window-present.js';
@@ -96,6 +98,8 @@ export interface HarnessOptions {
      * each and neither is read anywhere a user's shell can reach.
      */
     readonly quietNotifications: boolean;
+    /** `harnessShowsMenus`: pop a right-click menu up as well as holding it. */
+    readonly showMenus: boolean;
     /** The main window, read on every request: it can be replaced or destroyed mid-run. */
     readonly mainWindow: () => BrowserWindow | null;
     /**
@@ -112,7 +116,7 @@ interface Running {
     readonly socketPath: string;
     readonly server: Server;
     readonly sockets: Set<Socket>;
-    /** Put `app.dock.bounce`, `dialog.showMessageBox` and `shell.openExternal` back. */
+    /** Put `app.dock.bounce`, `dialog.showMessageBox`, `shell.openExternal` and the two presenters back. */
     readonly restore: () => void;
     readonly log: (message: string) => void;
 }
@@ -243,7 +247,44 @@ function wrapNotifications(counters: HarnessCounters, quiet: boolean): () => voi
     };
 }
 
-function makeSurface(options: HarnessOptions, counters: HarnessCounters): HarnessSurface<MenuItem> {
+/** The context menu a driver would see on screen, were it shown. */
+interface HeldContextMenu {
+    menu: Menu | null;
+}
+
+/**
+ * Hold every context menu instead of popping it up.
+ *
+ * Swallowed for the reason `wrapExternalOpen` swallows, and more so: a popup opens at the
+ * machine's real pointer and takes its input until somebody dismisses it. The driver reads the
+ * rows with `context-menu` and picks one with `context-menu-click`. `show` is for a dev instance,
+ * where a person is the one right-clicking.
+ */
+function wrapContextMenus(held: HeldContextMenu, show: boolean): () => void {
+    let original: MenuPresenter;
+    const wrapper: MenuPresenter = (menu, popupOptions) => {
+        held.menu = menu;
+        if (!show) return;
+        original(menu, {
+            ...popupOptions,
+            // Dismissed by hand: it is no longer up.
+            callback: () => {
+                if (held.menu === menu) held.menu = null;
+                popupOptions.callback?.();
+            }
+        });
+    };
+    original = setMenuPresenter(wrapper);
+    return () => {
+        setMenuPresenter(original);
+    };
+}
+
+function makeSurface(
+    options: HarnessOptions,
+    counters: HarnessCounters,
+    held: HeldContextMenu
+): HarnessSurface<MenuItem> {
     const { app, BrowserWindow: Windows, Menu: Menus, mainWindow } = options;
     return {
         platform: process.platform,
@@ -251,6 +292,10 @@ function makeSurface(options: HarnessOptions, counters: HarnessCounters): Harnes
         version: () => app.getVersion(),
         loadClient: options.loadClient,
         menuItems: () => Menus.getApplicationMenu()?.items ?? [],
+        contextMenuItems: () => held.menu?.items ?? null,
+        closeContextMenu: () => {
+            held.menu = null;
+        },
         clickItem: (item) => {
             // Exactly the call Electron makes for a menu selection, `menuItem.click(event,
             // focusedWindow, focusedWebContents)`, with the same window a click would get: the
@@ -384,7 +429,9 @@ export function startHarness(options: HarnessOptions): void {
     const restoreDialog = wrapDialog(options.dialog, counters);
     const restoreExternalOpen = wrapExternalOpen(options.shell, counters);
     const restoreNotifications = wrapNotifications(counters, options.quietNotifications);
-    const surface = makeSurface(options, counters);
+    const held: HeldContextMenu = { menu: null };
+    const restoreContextMenus = wrapContextMenus(held, options.showMenus);
+    const surface = makeSurface(options, counters, held);
     const sockets = new Set<Socket>();
 
     const server = createServer((socket) => {
@@ -420,6 +467,7 @@ export function startHarness(options: HarnessOptions): void {
         server,
         sockets,
         restore: () => {
+            restoreContextMenus();
             restoreNotifications();
             restoreExternalOpen();
             restoreDialog();

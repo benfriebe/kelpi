@@ -29,6 +29,7 @@ import { newUUID } from '@kelpi/core/codec';
 import { displayAgentKind, resumeCommand } from '@kelpi/core/agent';
 import type { JsonObject } from '@kelpi/protocol';
 
+import { ShellResumes } from '../agent-launch/resume.js';
 import { refreshSyncGroup, spawnPaneIfShell, type PaneHandlerContext } from '../handlers/pane/index.js';
 import { visiblePane, workspaceByID } from '../store/derived.js';
 import type { WorkspaceState } from '../store/types.js';
@@ -69,6 +70,7 @@ export interface PaneLifecycleChannel {
 
 export interface PaneLifecycleChannelOptions {
     readonly ctx: PaneHandlerContext;
+    readonly resumes?: ShellResumes;
     /** The tab verbs' boot-only seams (`./workspace-tabs.ts`). */
     readonly tabs?: Omit<WorkspaceTabChannelOptions, 'ctx'> | undefined;
     /** Test seam for the 2 s settle before the resume command is typed. */
@@ -95,6 +97,7 @@ export function createPaneLifecycleChannel(
     options: PaneLifecycleChannelOptions
 ): PaneLifecycleChannel {
     const { ctx } = options;
+    const resumes = options.resumes ?? new ShellResumes(ctx);
     const sleep = options.sleep ?? realSleep;
     const now = (): number => (ctx.clock ?? Date.now)();
     const mint = (): string => (ctx.mintPaneID ?? newUUID)();
@@ -133,10 +136,9 @@ export function createPaneLifecycleChannel(
         // spawned with the profile env the session was launched under (the snapshot carries
         // it), not whatever the workspace's assignment is today. A null recorded profile
         // (pre-tracking session) spawns with the workspace profile, as before.
-        let resume: string | null = null;
-        if (snapshot.type === 'shell' && snapshot.agentSessionID !== null) {
-            resume = resumeCommand(displayAgentKind(snapshot.agentKind), snapshot.agentSessionID);
-        }
+        const sessionID = snapshot.type === 'shell' ? snapshot.agentSessionID : null;
+        const kind = displayAgentKind(snapshot.agentKind);
+        const resume = sessionID === null ? null : resumeCommand(kind, sessionID);
         spawnPaneIfShell(
             ctx,
             workspace.id,
@@ -145,23 +147,11 @@ export function createPaneLifecycleChannel(
         );
         refreshSyncGroup(ctx, workspace.id);
 
-        if (resume !== null) {
-            const command = resume;
-            void sleep(REOPEN_RESUME_SETTLE_MS).then(
-                () => {
-                    // The pane may have been closed again while the shell settled.
-                    if (!ctx.pty.has(paneID)) return;
-                    try {
-                        ctx.input.sendText(paneID, command, { bare: false });
-                    } catch (error) {
-                        options.onError?.(
-                            error instanceof Error ? error : new Error(String(error)),
-                            `reopen resume ${paneID}`
-                        );
-                    }
-                },
-                () => undefined
-            );
+        if (resume !== null && sessionID !== null) {
+            const tuple = { paneID, kind, sessionID, profileName: snapshot.agentProfileName };
+            void resumes.schedule(tuple, sleep(REOPEN_RESUME_SETTLE_MS)).catch((error) => {
+                options.onError?.(error instanceof Error ? error : new Error(String(error)), `reopen resume ${paneID}`);
+            });
         }
 
         return {

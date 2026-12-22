@@ -222,6 +222,11 @@ export function reduceAgentEvent(
             // fresh turn memory.
             const next: PaneAgentState = {
                 ...state,
+                // A bare start can precede SessionStart. Never pass another
+                // agent's id or launch profile to the new agent on restart.
+                ...(state.agentKind !== null && state.agentKind !== event.agent
+                    ? { agentSessionID: null, agentProfileName: null, pendingCodexSessionID: null }
+                    : {}),
                 agentStartedAt: now,
                 status: 'running',
                 agentKind: event.agent,
@@ -335,6 +340,7 @@ export function reduceAgentEvent(
             const next: PaneAgentState = {
                 ...state,
                 agentSessionID: event.sessionID,
+                ...(state.pendingCodexSessionID != null ? { pendingCodexSessionID: null } : {}),
                 agentKind: event.agent,
                 // The hook reports the KELPI_PROFILE of the environment the session actually
                 // runs in; an event without one (older CLI) keeps the last-known value.
@@ -365,9 +371,9 @@ export function reduceAgentEvent(
             // nothing left to resume under it, and a survivor would pin the pane to a stale
             // profile after a deliberate workspace switch (an older CLI never reports a new
             // one, so "keep last-known" would hold the stale name forever).
-            const matches = state.agentSessionID === event.sessionID;
+            const matches = (state.agentSessionID ?? state.pendingCodexSessionID) === event.sessionID;
             const next: PaneAgentState = matches
-                ? { ...state, agentSessionID: null, agentProfileName: null }
+                ? { ...state, agentSessionID: null, pendingCodexSessionID: null, agentProfileName: null }
                 : state;
             return {
                 state: next,

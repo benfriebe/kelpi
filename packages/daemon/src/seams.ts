@@ -91,8 +91,8 @@ export interface PtyManager {
   has(paneID: string): boolean;
   /** Raw bytes to the PTY. Sync-group mirroring happens INSIDE the manager. */
   write(paneID: string, data: Uint8Array | string): void;
-  /** Write bypassing sync-group mirroring (replay, resume typing). */
-  writeDirect(paneID: string, data: Uint8Array | string): void;
+  /** Bypass mirroring. A synchronous rejection returns false, including a missing PTY. */
+  writeDirect(paneID: string, data: Uint8Array | string): boolean | void;
   resize(paneID: string, cols: number, rows: number): void;
   /** SIGHUP -> short grace -> SIGKILL; never blocks, never serializes teardowns. */
   kill(paneID: string): void;
@@ -151,7 +151,7 @@ export interface TerminalInput {
    *  sends the bytes through the sync-group fan-out too: text committed outside a keystroke
    *  such as a drag-drop is mirrored (terminal-surface.md §8.2 item 2, §12.4, #51), while
    *  programmatic sends never are. */
-  sendText(paneID: string, text: string, opts: { bare: boolean; mirror?: boolean }): void;
+  sendText(paneID: string, text: string, opts: { bare: boolean; mirror?: boolean }): boolean | void;
   /** Named keys per wire-protocol.md §5.6; arrows consult live DECCKM state. */
   sendNamedKey(paneID: string, key: string): void;
   /** One printable character typed as a keypress: no paste envelope and no Enter, so a TUI menu

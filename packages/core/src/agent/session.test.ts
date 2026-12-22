@@ -6,7 +6,8 @@ import {
     isActiveAgentStatus,
     isSafeSessionID,
     resetPaneAgentStateOnLoad,
-    resumeCommand
+    resumeCommand,
+    summarizeAgentPanes
 } from './session.js';
 import { initialPaneAgentState } from './types.js';
 
@@ -53,6 +54,10 @@ describe('isSafeSessionID - the pinned allowlist cases', () => {
 });
 
 describe('resumeCommand', () => {
+    it('never lets a stored Codex id choose another thread via a CLI flag', () => {
+        expect(resumeCommand('codex', '--last')).toBeNull();
+    });
+
     it('builds the per-agent resume invocation', () => {
         expect(resumeCommand('claude', 'abc-123_x.Y')).toBe('claude --resume abc-123_x.Y');
         expect(resumeCommand('codex', 'abc-123_x.Y')).toBe('codex resume abc-123_x.Y');
@@ -97,11 +102,29 @@ describe('state load sequence', () => {
         expect(resetPaneAgentStateOnLoad(persisted)).toEqual({
             status: 'idle',
             agentSessionID: null,
+            pendingCodexSessionID: 'sess-1',
             agentKind: 'codex',
             agentProfileName: null,
             agentStartedAt: null,
             backgroundTaskCount: 0
         });
+    });
+
+    it('retries a pending Codex session without making it a live binding', () => {
+        const reset = resetPaneAgentStateOnLoad(persisted);
+        expect(captureResumeTuple('pane-1', reset)).toEqual(captureResumeTuple('pane-1', persisted));
+        expect(resetPaneAgentStateOnLoad(reset)).toEqual(reset);
+        expect(summarizeAgentPanes([reset]).inactive).toBe(1);
+    });
+
+    it('discards an invalid or unrelated pending id even on an already idle pane', () => {
+        const reset = resetPaneAgentStateOnLoad(persisted);
+        for (const pane of [
+            { ...reset, pendingCodexSessionID: '--last' },
+            { ...reset, agentKind: 'claude' as const }
+        ]) {
+            expect({ ...pane, ...resetPaneAgentStateOnLoad(pane) }.pendingCodexSessionID).toBeNull();
+        }
     });
 
     it('treats any non-idle status as an active agent for the gates', () => {

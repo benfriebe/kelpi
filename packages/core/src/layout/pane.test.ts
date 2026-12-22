@@ -46,6 +46,7 @@ describe('makePane defaults', () => {
         expect(pane.scratchpadContent).toBeNull();
         expect(pane.csvHeaderRow).toBe(true);
         expect(pane.agentSessionID).toBeNull();
+        expect(pane.pendingCodexSessionID).toBeNull();
         expect(pane.agentKind).toBeNull();
         expect(pane.markdownFontSize).toBe(DEFAULT_MARKDOWN_FONT_SIZE);
         expect(pane.markdownFontSize).toBe(14);

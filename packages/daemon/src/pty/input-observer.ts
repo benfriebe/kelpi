@@ -53,9 +53,9 @@ export function withInputObserver(pty: KelpiPtyManager, observe: PaneInputObserv
             for (const target of pty.syncTargetIDs(paneID)) notify(target, data);
             pty.write(paneID, data);
         },
-        writeDirect(paneID: string, data: Uint8Array | string): void {
+        writeDirect(paneID: string, data: Uint8Array | string) {
             notify(paneID, data);
-            pty.writeDirect(paneID, data);
+            return pty.writeDirect(paneID, data);
         },
         resize(paneID: string, cols: number, rows: number): void {
             pty.resize(paneID, cols, rows);

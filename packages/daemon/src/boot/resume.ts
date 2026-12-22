@@ -11,7 +11,9 @@
  *      shell-safety allowlist, which spawns under the recorded profile instead;
  *   4. if any resume tuples exist, wait ~2 s (shells need to reach a prompt), then type
  *      `claude --resume <id>` / `codex resume <id>` into each pane — session ids that fail the
- *      shell-safety allowlist are skipped silently (`resumeCommand` returns null);
+ *      shell-safety allowlist are skipped silently (`resumeCommand` returns null). Only an
+ *      untouched, idle shell can receive input. Codex keeps its retry id separately
+ *      until a hook confirms the live session.
  *   5. only THEN persist, so a crash before the resume leaves the ids in the DB for the next
  *      launch. That last step is the caller's (`boot/compose.ts` gates saves until this
  *      pipeline resolves).
@@ -32,9 +34,10 @@ import {
 } from '@kelpi/core/env';
 import type { Profile } from '@kelpi/core/config';
 
+import { ShellResumes } from '../agent-launch/resume.js';
 import { DEFAULT_COLS, DEFAULT_ROWS } from '../pty/index.js';
 import type { PtyManager, TerminalInput, TerminalStateService } from '../seams.js';
-import type { DaemonState, WorkspaceState } from '../store/index.js';
+import type { DaemonState, KelpiStore, WorkspaceState } from '../store/index.js';
 import type { PaneSpawnDefaults } from '../handlers/pane/index.js';
 
 export interface RestoreDeps {
@@ -61,6 +64,8 @@ export interface RestoreDeps {
 }
 
 export interface ResumeDeps extends RestoreDeps {
+    readonly store: KelpiStore;
+    readonly resumes?: ShellResumes;
     readonly input: TerminalInput;
     /** Injected clock; production passes a real `setTimeout` sleep. */
     readonly sleep?: ((ms: number) => Promise<void>) | undefined;
@@ -73,7 +78,7 @@ export interface ResumeOutcome {
     readonly spawned: readonly string[];
     /** Pane ids a resume command was typed into. */
     readonly resumed: readonly string[];
-    /** Tuples skipped: unsafe session id, or the pane has no live PTY. */
+    /** Tuples skipped: unsafe id, absent PTY, changed session or failed write. */
     readonly skipped: readonly string[];
     /** True when the settle delay actually ran (i.e. there was something to resume). */
     readonly settled: boolean;
@@ -200,7 +205,7 @@ export function spawnRestoredPanes(
 }
 
 /**
- * Steps 4: settle, then type each resume command. Returns once every command has been
+ * Step 4: settle, then type each resume command. Returns once every command has been
  * written; the caller persists after it resolves (step 5).
  */
 export async function typeResumeCommands(
@@ -211,25 +216,13 @@ export async function typeResumeCommands(
     const skipped: string[] = [];
     if (tuples.length === 0) return { resumed, skipped, settled: false };
 
-    const sleep = deps.sleep ?? realSleep;
-    await sleep(deps.settleMs ?? RESUME_SETTLE_DELAY_MS);
-
-    for (const tuple of tuples) {
-        // `resumeCommand` applies the session-id allowlist; a failing id is skipped silently
-        // because it is about to be typed into a shell (persisted command injection).
-        const command = resumeCommand(tuple.kind, tuple.sessionID);
-        if (command === null || !deps.pty.has(tuple.paneID)) {
-            skipped.push(tuple.paneID);
-            continue;
-        }
-        try {
-            deps.input.sendText(tuple.paneID, command, { bare: false });
-            resumed.push(tuple.paneID);
-        } catch (error) {
-            deps.onError?.(toError(error), `resume ${tuple.paneID}`);
-            skipped.push(tuple.paneID);
-        }
-    }
+    const queue = deps.resumes ?? new ShellResumes(deps);
+    const settled = (deps.sleep ?? realSleep)(deps.settleMs ?? RESUME_SETTLE_DELAY_MS);
+    const sent = await Promise.all(tuples.map((tuple) => queue.schedule(tuple, settled).catch((error) => {
+        deps.onError?.(toError(error), `resume ${tuple.paneID}`);
+        return false;
+    })));
+    tuples.forEach((tuple, index) => (sent[index] ? resumed : skipped).push(tuple.paneID));
     return { resumed, skipped, settled: true };
 }
 

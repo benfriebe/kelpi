@@ -82,7 +82,7 @@ function daemonFor(paths: Scratch, overrides: Parameters<typeof createDaemon>[0]
 const PANE = 'AAAAAAAA-0000-4000-8000-000000000001';
 const WORKSPACE = 'BBBBBBBB-0000-4000-8000-000000000001';
 
-function seedDatabase(dbPath: string, home: string, sessionID: string): void {
+function seedDatabase(dbPath: string, home: string, sessionID: string, agentKind: 'claude' | 'codex' = 'claude'): void {
     const snapshot: PersistedSnapshot = {
         version: 1,
         workspaces: [
@@ -108,7 +108,7 @@ function seedDatabase(dbPath: string, home: string, sessionID: string): void {
                         createdAt: 1_700_000_000,
                         lastActivityAt: 1_700_000_000,
                         agentSessionID: sessionID,
-                        agentKind: 'claude',
+                        agentKind,
                         agentProfileName: null,
                         status: 'running',
                         filePath: null,
@@ -277,6 +277,36 @@ describe('createDaemon', () => {
         // And "the resume commands have gone out" is a claim about a shell, not about the
         // store: the pane's own `claude` really ran, once, with the seeded id.
         expect(await eventuallyLogged(stubs.claudeLog)).toEqual(['--resume sess-keepme']);
+    }, 20_000);
+
+    it.each(['at spawn', 'while settling'])('never appends a resume and Enter to a line the user began %s', async (when) => {
+        const paths = scratch();
+        seedDatabase(paths.dbPath, paths.home, 'old-session', 'codex');
+        const stubs = writeAgentStubs(paths.root);
+        let release!: () => void;
+        const settle = new Promise<void>((resolve) => { release = resolve; });
+        const daemon = daemonFor(paths, {
+            sleep: () => settle,
+            env: { KELPID_HELPERS_DIR: stubs.dir, KELPID_LOGIN_SHELL: '0' }
+        });
+        if (when === 'at spawn') {
+            // A client of the run-dir socket can send on the first tick after
+            // spawn, while the daemon is still binding its other listeners.
+            const spawn = daemon.pty.spawn.bind(daemon.pty);
+            daemon.pty.spawn = (options) => {
+                spawn(options);
+                queueMicrotask(() => daemon.pty.write(PANE, 'echo editing '));
+            };
+        }
+        await daemon.start();
+        if (when === 'while settling') daemon.pty.write(PANE, 'echo editing ');
+        release();
+        const result = await daemon.restored;
+        expect(result.skipped).toEqual([PANE]);
+        expect(result.resumed).toEqual([]);
+        expect(daemon.store.getState().workspaces[0]?.panes[0]?.agentSessionID).toBeNull();
+        expect(daemon.store.getState().workspaces[0]?.panes[0]?.pendingCodexSessionID).toBeNull();
+        expect(stubArgv(stubs.codexLog)).toEqual([]);
     }, 20_000);
 
     it('keeps the session id in the DB when the daemon is stopped mid-restore', async () => {

@@ -200,9 +200,16 @@ with an **ordered** list built as follows (`mergedEnvVars`,
   hooks that report the directory (section 7.2; `chpwd` stays quiet until the first `precmd`). zsh then reads `.zprofile`, `.zshrc` and
   `.zlogin` from the user's `ZDOTDIR` as usual. The daemon writes the file at boot
   (`installShellIntegration`, rewritten only when its content changed); a `:memory:` daemon,
-  a failed write and `KELPID_SHELL_INTEGRATION=0` all spawn without it. Other shells get
-  nothing yet. A nested zsh, including `exec zsh`, reads the restored `ZDOTDIR` and so runs
-  without the integration (Ghostty and Kitty behave the same way).
+  a failed write and `KELPID_SHELL_INTEGRATION=0` all spawn without it. Other shells and
+  nested zsh instances get no directory reporter.
+- **Local Codex sessions** (agent-lifecycle.md §2.2). If `codex` is executable on the pane's
+  `PATH`, the integration prepends its private `codex-bin` directory. zsh checks in
+  `preexec` before a command containing `codex`, after startup files and project loaders
+  have set the search path. Other interactive shells get the launcher on their
+  initial `PATH`, which their startup files can change. The launcher removes itself from
+  `PATH`, checks for `--no-daemon` support at invocation time and executes the user's CLI.
+  Absolute paths, custom functions and startup files that replace `PATH` in other
+  shells can bypass it. `KELPI_CODEX_ISOLATION=0` disables just this part.
 - `PWD` is the pane's resolved cwd: node-pty sets it on every spawn. This is what keeps a
   shell on the logical path it was given (`/var/folders/…`) instead of `getcwd()`'s physical
   one, which its first OSC 7 would otherwise store.

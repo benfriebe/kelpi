@@ -119,6 +119,7 @@ interface Pane {
                                     // in a terminal surface. TRANSIENT (not persisted).
   scratchpadContent: string | null; // scratchpad text; persisted to DB, never to a file
   agentSessionID: string | null;    // last known agent session id (persisted)
+  pendingCodexSessionID?: string | null; // persisted retry id, awaiting SessionStart
   agentKind: AgentKind | null;      // last known agent CLI (persisted; null = never seen;
                                     // display fallback is "claude")
   agentProfileName: string | null;  // effective KELPI_PROFILE the agent session was
@@ -166,7 +167,7 @@ interface ClosedPaneSnapshot {
   type: PaneType;
   filePath: string | null;
   scratchpadContent: string | null;
-  agentSessionID: string | null;   // used ONLY to type the resume command; not restored
+  agentSessionID: string | null;   // live or pending id saved for a later resume
                                    // onto the reopened pane's state
   agentKind: AgentKind | null;     // picks `claude --resume` vs `codex resume`
   agentProfileName: string | null; // the profile the recorded session was launched
@@ -421,10 +422,9 @@ reconciler in 7.11 re-resolves them) and derives `isEditing = (type === "scratch
 `status` is written to the DB and restored verbatim, then the boot load step
 (`applyLoadReset` in `packages/daemon/src/store/snapshot.ts`) forces any non-idle status
 back to `idle` after capturing resume tuples, since a status describes a live PTY.
-`agentSessionID`, `agentKind` and `agentProfileName` persist; the same load step clears
-`agentSessionID` after capturing the resume tuples (see app-state-core.md), while
-`agentKind` and `agentProfileName` are deliberately NOT cleared (they are last-known
-values the tuples already captured).
+The same step clears `agentSessionID` after capturing the resume tuples and preserves
+a valid Codex id in `pendingCodexSessionID`. The last-known `agentKind` and
+`agentProfileName` persist across restarts (see app-state-core.md).
 
 ### 1.10 Computed properties
 
@@ -1353,7 +1353,8 @@ pane = { id, label: snapshot.label, type: snapshot.type,
          agentKind: snapshot.agentKind,                   // display continuity
          agentProfileName: snapshot.agentProfileName,     // same kind of last-known value
          markdownFontSize: snapshot.markdownFontSize }
-// note: agentSessionID is NOT restored onto the pane; title/gitBranch/status reset.
+// Start with a null live id. A shell retains a valid Codex id in
+// pendingCodexSessionID immediately, even if it closes again before resume.
 
 restoreZoomIfNeeded()                          // a split, so it un-zooms (5.1)
 layout = splitting(layout, focusedPaneID, "horizontal", id)
@@ -1384,14 +1385,16 @@ effect:
   spawnSurface(id, pane.workingDirectory, env)
   if (cmd != null):            // null = unsafe session id; skip resume silently
     sleep 2 seconds            // REOPEN_RESUME_SETTLE_MS: let the shell finish starting
-    if the PTY is gone (pane closed again meanwhile): skip
+    if the user typed during the delay: clear pending id and skip
+    if the foreground shell is gone, busy or already bound: skip
     typeIntoPane(id, cmd); pressEnter(id)   // sendText, bare: false = text + Enter
 ```
 
 (The parallel "restart-restore" flow that resumes agents after a DAEMON restart lives in
 the boot restore (`applyLoadReset` in `packages/daemon/src/store/snapshot.ts`, see
 app-state-core.md): it captures resume tuples from persisted panes at state load, clears
-`agentSessionID`s, and types the same `resumeCommand` into respawned panes. This
+`agentSessionID`s, and types the same `resumeCommand` into respawned panes. Both paths
+keep the Codex id pending until a hook confirms the session (agent-lifecycle.md §6.1). This
 workspace reducer contributes `sessionEnded`'s clearing, which is what prevents an
 already-exited session from being resumed, `agentKind`, which picks the command, and
 `agentProfileName`, which picks the env.)
@@ -1463,7 +1466,7 @@ Self-recovery: when background work finishes it re-invokes the agent, producing
 **sessionStarted(paneID, sessionID, agent = "claude", profileName?)**
 (fired by the `session-start` event, i.e. the SessionStart hook; also dual-fired by
 other hooks that carry a session_id)
-- `agentSessionID = sessionID`.
+- Set `agentSessionID = sessionID` and clear `pendingCodexSessionID`.
 - `agentKind = agent`. (This is why untagged dual-fires from codex would flip the kind
   back to claude; the CLI tags every fire.)
 - `agentProfileName = profileName` when the event carries a non-empty one (the hook
@@ -1474,7 +1477,7 @@ other hooks that carry a session_id)
 - Does NOT touch `status` or `agentStartedAt` (status rides `agentStarted`).
 
 **sessionEnded(paneID, sessionID)** (SessionEnd hook; issue #178)
-- If `agentSessionID === sessionID`: set `agentSessionID = null` AND
+- If `(agentSessionID ?? pendingCodexSessionID) === sessionID`, clear both ids and set
   `agentProfileName = null` (a profile with no session to resume must not pin the pane's
   next spawn; an older CLI never reports a new one, so "keep last-known" would hold a
   stale name forever). Otherwise leave both alone.

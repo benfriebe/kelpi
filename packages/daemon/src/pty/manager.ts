@@ -61,8 +61,8 @@ export interface PtyManagerOptions {
      */
     readonly loginShell?: boolean | undefined;
     /**
-     * Where an interactive zsh is pointed so it reports its directory (`shell-integration.ts`).
-     * Absent = no injection, which is also what every other shell gets.
+     * Directory reporting for zsh and a local Codex launcher for interactive panes
+     * (`shell-integration.ts`). Absent = no injection.
      */
     readonly shellIntegration?: ShellIntegration | undefined;
 }
@@ -352,13 +352,15 @@ class PtyManagerImpl implements KelpiPtyManager {
         }
     }
 
-    writeDirect(paneID: string, data: Uint8Array | string): void {
+    writeDirect(paneID: string, data: Uint8Array | string): boolean {
         const entry = this.entries.get(paneID);
-        if (entry === undefined || entry.hasExited) return;
+        if (entry === undefined || entry.hasExited) return false;
         try {
             entry.proc.write(toBytes(data));
+            return true;
         } catch (error) {
             this.onError?.(paneID, error);
+            return false;
         }
     }
 

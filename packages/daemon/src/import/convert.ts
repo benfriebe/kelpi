@@ -21,7 +21,7 @@
  * anyway (`fromSnapshot`), done here so the report can mention it.
  */
 
-import { isSafeSessionID } from '@kelpi/core/agent';
+import { displayAgentKind, resumeCommand } from '@kelpi/core/agent';
 import { workspaceSidebarID, type WebTab } from '@kelpi/core/codec';
 
 import type {
@@ -153,7 +153,7 @@ export function convertLegacySnapshot(legacy: PersistedSnapshot, options: Conver
     for (const workspace of workspaces) {
         for (const pane of workspace.panes) {
             if (pane.agentSessionID === null) continue;
-            if (isSafeSessionID(pane.agentSessionID)) {
+            if (resumeCommand(displayAgentKind(pane.agentKind), pane.agentSessionID) !== null) {
                 resumable.push({ paneID: pane.id, sessionID: pane.agentSessionID });
             } else {
                 unsafeSessions += 1;

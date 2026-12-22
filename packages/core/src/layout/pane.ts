@@ -84,6 +84,8 @@ export interface Pane {
      */
     scratchpadWrap: boolean;
     agentSessionID: string | null;
+    /** Restore-only. A saved id alone cannot route Chat input to this shell. */
+    pendingCodexSessionID?: string | null;
     /**
      * Transient and daemon-only (phase 2 Chat, agent-lifecycle.md §1.5): the file the bound
      * session's agent writes its transcript to, symlinks resolved, kept only once it was checked
@@ -130,6 +132,7 @@ export const PANE_PERSISTED_COLUMNS: Readonly<Record<string, string>> = {
     terminalFontSize: 'terminalFontSize',
     scratchpadWrap: 'scratchpadWrap',
     agentSessionID: 'agentSessionID',
+    pendingCodexSessionID: 'pendingCodexSessionID',
     agentKind: 'agentKind',
     agentProfileName: 'agentProfileName',
     createdAt: 'createdAt',
@@ -148,6 +151,7 @@ export const PANE_PERSISTED_FIELDS: readonly (keyof Pane)[] = [
     'terminalFontSize',
     'scratchpadWrap',
     'agentSessionID',
+    'pendingCodexSessionID',
     'agentKind',
     'agentProfileName',
     'createdAt',
@@ -203,6 +207,7 @@ export function makePane(fields: NewPaneFields): Pane {
         terminalFontSize: fields.terminalFontSize ?? null,
         scratchpadWrap: fields.scratchpadWrap ?? false,
         agentSessionID: fields.agentSessionID ?? null,
+        pendingCodexSessionID: null,
         agentTranscriptPath: null,
         agentKind: fields.agentKind ?? null,
         agentProfileName: fields.agentProfileName ?? null,

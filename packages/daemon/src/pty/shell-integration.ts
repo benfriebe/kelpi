@@ -1,5 +1,6 @@
 /**
- * Shell integration: make an interactive zsh report its working directory (OSC 7).
+ * Shell integration: report zsh's working directory (OSC 7) and keep local Codex
+ * sessions in the environment of the pane that started them (./codex.ts).
  *
  * A pane's `workingDirectory` only moves when the shell reports it (terminal-surface.md §7.2),
  * and a split copies it. Stock zsh reports nothing: Terminal.app's `/etc/zshrc_Apple_Terminal`
@@ -11,15 +12,16 @@
  * the daemon owns, so zsh reads OUR `.zshenv` first. That file puts `ZDOTDIR` back the way it
  * found it (the original travels in `KELPI_ZSH_ZDOTDIR`), sources the user's own `.zshenv`,
  * and in an interactive shell installs the OSC 7 hooks. zsh then reads `.zprofile`, `.zshrc`
- * and `.zlogin` from the user's `ZDOTDIR` exactly as it would have. Nothing the user's files
- * see differs, and the hooks only append to `precmd_functions` / `chpwd_functions`.
+ * and `.zlogin` from the user's `ZDOTDIR` exactly as it would have. Before a Codex
+ * command, preexec puts the launcher on the PATH chosen by the user's startup files.
  *
  * The file is written by the daemon under its data directory rather than shipped in the
  * bundle, so a dev daemon, a packaged one and a sandbox each have it without a packaging
  * step, and a shell kept by the terminal host across an app update never reads a path inside
  * a bundle that was replaced (it only reads the file once, at startup, anyway).
  *
- * Only zsh, the macOS default, for now. bash and fish need different injections.
+ * Only zsh, the macOS default, gets directory reporting. Other shells get the launcher
+ * on their initial PATH when Codex is already there.
  *
  * A second reader: the agent launcher (docs/agent-lifecycle.md §6.5.1) takes the integration's
  * FIRST report as "the rc files are done, the real prompt is next", because `precmd` runs right
@@ -31,6 +33,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
+import { addCodexLauncher, CODEX_LAUNCHER } from './codex.js';
 
 /** Daemon env: `0` stops the injection (the shell then reports nothing unless its rc does). */
 export const SHELL_INTEGRATION_ENV = 'KELPID_SHELL_INTEGRATION';
@@ -41,6 +44,8 @@ export const ZSH_ZDOTDIR_ENV = 'KELPI_ZSH_ZDOTDIR';
 export interface ShellIntegration {
     /** The directory zsh is pointed at with `ZDOTDIR`; holds our `.zshenv`. */
     readonly zshDir: string;
+    /** Contains only the Codex launcher. */
+    readonly codexDir?: string;
 }
 
 /**
@@ -62,8 +67,14 @@ export const ZSHENV = `# Kelpi shell integration for zsh. Written by kelpid; edi
 #
 # Kelpi starts zsh with ZDOTDIR pointing here. This file puts ZDOTDIR back, sources
 # your own .zshenv, and has an interactive shell report its working directory to
-# Kelpi (OSC 7) so a split opens where you are. Set KELPID_SHELL_INTEGRATION=0 in
-# the daemon's environment to turn it off.
+# Kelpi (OSC 7) so a split opens where you are. It also keeps local Codex hooks
+# in this pane. Set KELPI_CODEX_ISOLATION=0 to skip that or set
+# KELPID_SHELL_INTEGRATION=0 in the daemon's environment to turn both off.
+
+if [[ -o interactive && -n "\${KELPI_CODEX_BIN-}" ]]; then
+    'builtin' 'typeset' -g _kelpi_codex_dir="$KELPI_CODEX_BIN"
+fi
+'builtin' 'unset' 'KELPI_CODEX_BIN'
 
 if [[ -n "\${KELPI_ZSH_ZDOTDIR+X}" ]]; then
     'builtin' 'export' ZDOTDIR="$KELPI_ZSH_ZDOTDIR"
@@ -86,6 +97,16 @@ fi
             'builtin' 'local' url_path="\${PWD//(#b)([^A-Za-z0-9\\/._~-])/%\${(l:2::0:)$(( [##16] #match ))}}"
             'builtin' 'print' -rn -- $'\\e]7;file://'"$HOST$url_path"$'\\a'
         }
+        _kelpi_prepare_codex() {
+            # A project loader can change PATH at any prompt, after our precmd.
+            # Check after it runs. Never execute the user's Codex to find it.
+            [[ "$1" == *codex* && -n "\${KELPI_PANE_ID-}" && "\${KELPI_CODEX_ISOLATION-}" != 0 &&
+               "\${PATH-}" != "$_kelpi_codex_dir":* ]] || 'builtin' 'return' 0
+            'builtin' 'emulate' -L zsh
+            if [[ -x "$_kelpi_codex_dir/codex" ]] && 'builtin' 'whence' -p 'codex' >/dev/null; then
+                path=("$_kelpi_codex_dir" "\${(@)path:#\${(b)_kelpi_codex_dir}}")
+            fi
+        }
         _kelpi_precmd_pwd() {
             'builtin' 'typeset' -g _kelpi_prompted=1
             _kelpi_report_pwd
@@ -98,6 +119,9 @@ fi
         'builtin' 'autoload' -Uz -- add-zsh-hook
         add-zsh-hook precmd _kelpi_precmd_pwd
         add-zsh-hook chpwd _kelpi_chpwd_pwd
+        if [[ -n "\${_kelpi_codex_dir-}" && "$_kelpi_codex_dir" != *:* ]]; then
+            add-zsh-hook preexec _kelpi_prepare_codex
+        fi
     fi
 }
 `;
@@ -107,17 +131,23 @@ fi
  * content is left alone). Throws when the directory cannot be written: the caller reports it
  * and spawns without the integration.
  */
-export function installShellIntegration(root: string): ShellIntegration {
-    const zshDir = path.join(root, 'zsh');
+export function installShellIntegration(root: string, onLauncherError?: (error: unknown) => void): ShellIntegration {
+    const zshDir = path.resolve(root, 'zsh');
+    const codexDir = path.resolve(root, 'codex-bin');
     writeIfChanged(path.join(zshDir, '.zshenv'), ZSHENV);
-    return { zshDir };
+    try {
+        writeIfChanged(path.join(codexDir, 'codex'), CODEX_LAUNCHER, 0o755);
+        return { zshDir, codexDir };
+    } catch (error) {
+        // A launcher failure must not cost zsh its directory and readiness reports.
+        onLauncherError?.(error);
+        return { zshDir };
+    }
 }
 
 /**
- * Point an interactive zsh at the integration. Mutates `env`, which is the spawn's own copy.
- * Any other shell, and zsh hosting a command (`-c`), is left alone.
+ * Only zsh reports the first prompt for the agent launcher.
  */
-/** Does a pane running `shellPath` get the integration? zsh, by program name, is all it covers. */
 export function shellGetsIntegration(shellPath: string): boolean {
     return path.basename(shellPath) === 'zsh';
 }
@@ -127,7 +157,12 @@ export function applyShellIntegration(
     env: Record<string, string>,
     integration: ShellIntegration
 ): void {
-    if (!shellGetsIntegration(shellPath)) return;
+    delete env['KELPI_CODEX_BIN'];
+    if (!shellGetsIntegration(shellPath)) {
+        if (integration.codexDir) addCodexLauncher(env, integration.codexDir);
+        return;
+    }
+    if (integration.codexDir) env['KELPI_CODEX_BIN'] = integration.codexDir;
     const original = env['ZDOTDIR'];
     delete env[ZSH_ZDOTDIR_ENV];
     // A daemon started from a shell whose `.zshenv` never ran (zsh -f) can carry our own
@@ -136,17 +171,20 @@ export function applyShellIntegration(
     env['ZDOTDIR'] = integration.zshDir;
 }
 
-function writeIfChanged(file: string, content: string): void {
+function writeIfChanged(file: string, content: string, mode = 0o644): void {
     try {
-        if (fs.readFileSync(file, 'utf8') === content) return;
+        if (fs.readFileSync(file, 'utf8') === content) {
+            if (mode & 0o100) fs.accessSync(file, fs.constants.X_OK);
+            return;
+        }
     } catch {
         // Missing or unreadable: write it.
     }
-    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
     // Rename into place, so a shell starting while another daemon rewrites the file never
     // sources half of it.
     const staging = `${file}.tmp-${String(process.pid)}`;
-    fs.writeFileSync(staging, content, { mode: 0o644 });
+    fs.writeFileSync(staging, content, { mode });
     try {
         fs.renameSync(staging, file);
     } catch (error) {

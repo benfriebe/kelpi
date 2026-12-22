@@ -62,6 +62,7 @@ export interface PersistedPane {
     /** Epoch seconds. */
     readonly lastActivityAt: number;
     readonly agentSessionID: string | null;
+    readonly pendingCodexSessionID?: string | null;
     readonly agentKind: AgentKind | null;
     /** The profile the recorded agent session was launched under; null = unknown. */
     readonly agentProfileName: string | null;
@@ -178,6 +179,7 @@ function persistPane(pane: Pane, sidecar: WebPaneState | undefined): PersistedPa
         createdAt: pane.createdAt,
         lastActivityAt: pane.lastActivityAt,
         agentSessionID: pane.agentSessionID,
+        ...(pane.pendingCodexSessionID != null ? { pendingCodexSessionID: pane.pendingCodexSessionID } : {}),
         agentKind: pane.agentKind,
         agentProfileName: pane.agentProfileName,
         status: pane.status,
@@ -269,6 +271,7 @@ function restorePane(record: PersistedPane): Pane {
         terminalFontSize: record.terminalFontSize ?? null,
         scratchpadWrap: record.scratchpadWrap ?? false,
         agentSessionID: record.agentSessionID,
+        pendingCodexSessionID: record.pendingCodexSessionID ?? null,
         // Transient: a restored pane knows no transcript until a hook names it or the lookup by
         // session id finds it (`transcripts/locator.ts`).
         agentTranscriptPath: null,
@@ -562,10 +565,9 @@ export interface LoadResetResult {
 }
 
 /**
- * Boot step: capture resume tuples from every pane holding a session id, then clear the id and
- * reset any non-idle status to idle (a status describes a live PTY, which never survives a
- * restart — a persisted `running` would falsely trip the quit dialog). `agentKind` is
- * deliberately preserved: it is a last-known display value and the tuples already captured it.
+ * Capture resume tuples before clearing live bindings and statuses. A surviving
+ * terminal gets its state back on adoption. Cold shells keep only the Codex
+ * retry id and the last-known agent kind and profile.
  */
 export function applyLoadReset(state: DaemonState): LoadResetResult {
     const resumeTuples: ResumeTuple[] = [];
@@ -580,6 +582,7 @@ export function applyLoadReset(state: DaemonState): LoadResetResult {
             if (
                 reset.status === pane.status &&
                 reset.agentSessionID === pane.agentSessionID &&
+                (reset.pendingCodexSessionID ?? null) === (pane.pendingCodexSessionID ?? null) &&
                 reset.agentStartedAt === pane.agentStartedAt &&
                 reset.backgroundTaskCount === pane.backgroundTaskCount
             ) {

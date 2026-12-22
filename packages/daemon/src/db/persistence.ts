@@ -184,7 +184,7 @@ function messageOf(error: unknown): string {
 const WORKSPACE_COLUMNS =
     '"id","name","color","layoutJSON","focusedPaneID","createdAt","lastAccessedAt","sortOrder","slug","labelsJSON","icon","profileName","muted","childOrderJSON","childrenCollapsed","status","tabsJSON","activeTabID"';
 const PANE_COLUMNS =
-    '"id","workspaceID","label","type","workingDirectory","createdAt","lastActivityAt","agentSessionID","status","filePath","content","webURL","webTabsJSON","webActiveTabID","webIsPrivate","agentKind","agentProfileName","pluginJSON","pluginParked","csvHeaderRow","terminalFontSize","scratchpadWrap"';
+    '"id","workspaceID","label","type","workingDirectory","createdAt","lastActivityAt","agentSessionID","status","filePath","content","webURL","webTabsJSON","webActiveTabID","webIsPrivate","agentKind","agentProfileName","pluginJSON","pluginParked","csvHeaderRow","terminalFontSize","scratchpadWrap","pendingCodexSessionID"';
 const REPO_COLUMNS = '"id","path","name","remoteURL","lastAccessedAt","isAutoDiscovered"';
 const REPO_ASSOCIATION_COLUMNS = '"id","workspaceID","repoID","worktreePath","branchName","isAutoDetected"';
 const GROUP_COLUMNS =
@@ -195,7 +195,7 @@ function placeholders(count: number): string {
 }
 
 const INSERT_WORKSPACE = `INSERT INTO "workspace" (${WORKSPACE_COLUMNS}) VALUES (${placeholders(18)})`;
-const INSERT_PANE = `INSERT INTO "pane" (${PANE_COLUMNS}) VALUES (${placeholders(22)})`;
+const INSERT_PANE = `INSERT INTO "pane" (${PANE_COLUMNS}) VALUES (${placeholders(23)})`;
 const INSERT_REPO = `INSERT INTO "repo" (${REPO_COLUMNS}) VALUES (${placeholders(6)})`;
 const INSERT_REPO_ASSOCIATION = `INSERT INTO "repoAssociation" (${REPO_ASSOCIATION_COLUMNS}) VALUES (${placeholders(6)})`;
 const INSERT_GROUP = `INSERT INTO "workspace_group" (${GROUP_COLUMNS}) VALUES (${placeholders(10)})`;
@@ -413,7 +413,8 @@ export function createPersistence(options: PersistenceOptions = {}): SqlitePersi
                         row.pluginParked,
                         row.csvHeaderRow,
                         row.terminalFontSize,
-                        row.scratchpadWrap
+                        row.scratchpadWrap,
+                        row.pendingCodexSessionID
                     );
                 }
                 for (const row of rows.repoAssociations) {

@@ -26,7 +26,7 @@
 
 import fs from 'node:fs';
 
-import { isSafeSessionID } from '@kelpi/core/agent';
+import { displayAgentKind, resumeCommand } from '@kelpi/core/agent';
 import {
     parseChildOrderJSON,
     parseIconString,
@@ -386,7 +386,7 @@ function diagnosePanes(rows: readonly SqlRow[], workspaceIDs: ReadonlySet<string
         }
 
         const session = pane.agentSessionID;
-        if (session !== null && !isSafeSessionID(session)) {
+        if (session !== null && resumeCommand(displayAgentKind(pane.agentKind), session) === null) {
             // §9.13: the id is typed into a shell at restore, so the allowlist is a security
             // boundary — the daemon will silently skip it. Say so now, not never.
             out.warnings.push(

@@ -32,6 +32,7 @@ const dirname = (p: string): string => {
     return trimmed.slice(0, idx);
 };
 import { PANE_FONT_SIZE_MAX, PANE_FONT_SIZE_MIN } from '@kelpi/protocol';
+import { resumeCommand } from '@kelpi/core/agent';
 import {
     allPaneIDs,
     isTerminalPane,
@@ -184,7 +185,7 @@ function snapshotForReopen(workspace: WorkspaceState, pane: Pane): WorkspaceStat
             csvHeaderRow: pane.csvHeaderRow,
             terminalFontSize: pane.terminalFontSize,
             scratchpadWrap: pane.scratchpadWrap,
-            agentSessionID: pane.agentSessionID,
+            agentSessionID: pane.agentSessionID ?? (pane.agentKind === 'codex' ? pane.pendingCodexSessionID ?? null : null),
             agentKind: pane.agentKind,
             agentProfileName: pane.agentProfileName,
             markdownFontSize: pane.markdownFontSize,
@@ -366,15 +367,17 @@ function reopenClosedPane(
         scratchpadWrap: snapshot.scratchpadWrap,
         isEditing: snapshot.type === 'scratchpad'
     });
-    // agentSessionID is NOT restored (it only types the resume command); agentKind is, for
-    // display continuity, and agentProfileName as the same kind of last-known value (the
-    // reopen channel also reads it from the snapshot to spawn the PTY with the session's
-    // profile env); markdownFontSize survives via the snapshot.
+    // Only a hook can restore the live binding. Keep Codex's retry id through
+    // another close or a stop while the new shell is still settling.
     const restored: Pane = {
         ...pane,
         ...(snapshot.plugin === undefined ? {} : { plugin: snapshot.plugin }),
         ...(snapshot.unavailable === undefined ? {} : { unavailable: snapshot.unavailable }),
         agentKind: snapshot.agentKind,
+        ...(snapshot.type === 'shell' && snapshot.agentKind === 'codex' && snapshot.agentSessionID !== null &&
+            resumeCommand('codex', snapshot.agentSessionID) !== null
+            ? { pendingCodexSessionID: snapshot.agentSessionID }
+            : {}),
         agentProfileName: snapshot.agentProfileName,
         markdownFontSize: snapshot.markdownFontSize
     };

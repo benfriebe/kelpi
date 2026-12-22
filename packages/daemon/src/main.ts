@@ -229,8 +229,9 @@ Environment:
   KELPID_TERMINAL_HOST 0 = run PTYs in-process; shells then die with the daemon (default: terminal host)
   KELPID_LOGIN_SHELL   0 = start panes as plain shells, not login shells (sandboxes; default: login)
   KELPID_SHELL_INTEGRATION
-                     0 = do not inject the zsh integration that reports a pane's
-                     directory (OSC 7); splits then open where the pane started
+                     0 = disable zsh directory reporting (OSC 7) and the Codex launcher
+  KELPI_CODEX_ISOLATION
+                     0 = let local Codex sessions share a background server across panes
   KELPID_VERSION       Override the reported version (packaging)
   KELPID_BUILD         Override the reported build (packaging)
   KELPID_ENTRY         Executable/script re-spawned by \`kelpid start\` when detaching

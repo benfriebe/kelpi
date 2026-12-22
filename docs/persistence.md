@@ -81,7 +81,7 @@ Read/write tolerances (`packages/daemon/src/db/codec.ts`):
   magnitude (`looksLikeUnixMillis`, at or above 1e11) is converted to seconds instead of
   corrupting the column (`toEpochSecondsColumn`, `codec.ts:246-250`).
 - An empty string in an optional TEXT column reads as NULL (`optionalText`, `codec.ts:198-201`):
-  `label`, `agentSessionID`, `agentProfileName`, `filePath`, `remoteURL`, `branchName`,
+  `label`, `agentSessionID`, `pendingCodexSessionID`, `agentProfileName`, `filePath`, `remoteURL`, `branchName`,
   `profileName` and `webURL`. A stored `profileName` of `"default"` is normalized to NULL on
   load as well as on save (`codec.ts:536`).
 
@@ -128,7 +128,8 @@ boot repair, app-state-core.md §2.9, restores that when the rows disagree).
 | `workingDirectory` | TEXT | no   |           | absolute path; new panes default to the user's home directory |
 | `createdAt`     | DOUBLE  | no   |           | epoch seconds |
 | `lastActivityAt`| DOUBLE  | no   |           | epoch seconds |
-| `agentSessionID`| TEXT    | yes  |           | last reported agent session id (Claude/Codex). Named `claudeSessionID` v4→v14, renamed in v15. Drives auto-resume on next launch (§7.3), then is cleared. |
+| `agentSessionID`| TEXT    | yes  |           | last reported agent session id (Claude/Codex). Named `claudeSessionID` v4→v14, renamed in v15. Drives auto-resume on next launch (§7.3). |
+| `pendingCodexSessionID` | TEXT | yes | | A Codex session to retry until a hook confirms the live session (v29, §7.3). |
 | `status`        | TEXT    | yes  | `'idle'`  | `PaneStatus` raw value: `idle \| running \| waitingForInput`. Unknown → `idle` on load. (Loaded but immediately reset to `idle` for all non-idle panes — see §7.2.) |
 | `filePath`      | TEXT    | yes  |           | for `markdown` and `csv` panes: the file; for `diff` panes: optional path scope of `git diff` |
 | `content`       | TEXT    | yes  |           | scratchpad text body (scratchpad panes only; never written to a file on disk) |
@@ -221,7 +222,7 @@ Kelpi keeps under the same name (`packages/daemon/src/db/schema.ts:22`):
 CREATE TABLE grdb_migrations (identifier TEXT NOT NULL PRIMARY KEY);
 ```
 
-One row per applied migration identifier (`"v1_initial"` … `"v28_workspace_tabs"`). On
+One row per applied migration identifier (`"v1_initial"` … `"v29_pending_codex_session"`). On
 startup, any registered migration whose identifier is not present is run, in registration
 order, each in its own transaction together with its ledger row (`INSERT OR IGNORE`, so a
 failure can never record an unapplied step); identifiers already present are skipped
@@ -374,11 +375,11 @@ tab's tree from `layoutJSON` (§6.2 step 1).
 ## 4. Migration history
 
 Migration identifiers are strings; each runs once, recorded in `grdb_migrations`
-(`MIGRATIONS`, `packages/daemon/src/db/schema.ts`). There are 28 in total: the 18 shared
+(`MIGRATIONS`, `packages/daemon/src/db/schema.ts`). The 29 migrations include the 18 shared
 with the legacy app plus `v19_pane_agent_profile`, `v20_plugin_panes`,
 `v21_workspace_muted`, `v22_workspace_group_repo`, `v23_pane_csv_header_row`,
 `v24_pane_terminal_font_size`, `v25_pane_scratchpad_wrap`, `v26_workspace_nesting`,
-`v27_workspace_status` and `v28_workspace_tabs`. From v3 onward, every
+`v27_workspace_status`, `v28_workspace_tabs` and `v29_pending_codex_session`. From v3 onward, every
 `ALTER TABLE ADD COLUMN` (and the v15 rename) is **guarded**: it first checks the live column
 list and skips if the column already exists (or, for v15, if the target name already exists /
 the source is missing). This guard exists because pre-release builds of the legacy app
@@ -418,6 +419,7 @@ migration idempotent regardless of ledger drift.
 | `v26_workspace_nesting` | `workspace` + `childOrderJSON TEXT` and `childrenCollapsed BOOLEAN NOT NULL DEFAULT 0` (§2.1), guarded per column. Kelpi-only (in `DAEMON_ONLY_MIGRATIONS`). Additive, so no new database generation: every existing workspace reads back with nothing nested, expanded. An older daemon ignores both columns and its sidebar does not show nested workspaces (app-state-core.md §2.9, Downgrade); its save rewrites every row with the defaults, so the nesting is lost once it saves, and a newer daemon's boot repair then places those workspaces at the top level. |
 | `v27_workspace_status` | `workspace` + `status TEXT NOT NULL DEFAULT 'idle'` (§2.1). Kelpi-only (in `DAEMON_ONLY_MIGRATIONS`) and guarded. Additive, so no new database generation: every existing workspace reads back idle; an older daemon's explicit-column INSERT leaves the default, so a downgrade clears every workspace's status the first time it saves. |
 | `v28_workspace_tabs` | `workspace` + `tabsJSON TEXT` and `activeTabID TEXT` (both nullable, §2.1, §3.6), guarded per column. Kelpi-only (in `DAEMON_ONLY_MIGRATIONS`). Additive, so no new database generation: every existing workspace reads back as one tab holding its `layoutJSON`. `layoutJSON` and `focusedPaneID` stay the tab on screen's, so an older daemon opens on what was on screen. It keeps every pane row, so the other tabs' panes are in its workspace but in no tree: invisible, though a shell among them still gets its PTY, and a recorded agent session in one is resumed (`claude --resume` / `codex resume` typed into a terminal nobody can see), since the older daemon's resume walks every pane. Its explicit-column INSERT writes both tab columns NULL, so its first save forgets every tab; a newer daemon's next load puts the panes no tree holds into one unvisited tab at the end (§6.2 step 1). |
+| `v29_pending_codex_session` | Adds nullable `pane.pendingCodexSessionID TEXT` once. Existing rows default to NULL. An older daemon ignores the column and loses any unconfirmed retry on its first save. |
 
 ---
 
@@ -641,16 +643,17 @@ Case B — normal restore:
 3. `topLevelOrder`: if the loaded array is EMPTY (legacy DB from before groups existed),
    synthesize it as `[workspace(id) for each workspace, in loaded order]`; otherwise use it
    verbatim. (No validation that entries reference live workspaces/groups.)
-4. Capture **resumable panes**: every pane (across all workspaces) with a non-null
-   `agentSessionID` yields a tuple `(paneID, sessionID, kind ?? claude, profileName)`, where
-   `profileName` is the pane's `agentProfileName` (null = unknown) (`captureResumeTuple`,
-   `packages/core/src/agent/session.ts:60-68`). Captured BEFORE clearing.
+4. For each **resumable pane**, capture `(paneID, sessionID, kind ?? claude, profileName)`
+   before clearing. `captureResumeTuple` uses `agentSessionID` or, for Codex, a pending
+   id if no live id was recorded. The profile is the pane's `agentProfileName`.
 5. **Clear** every pane's `agentSessionID` (set nil) and reset every non-`idle` pane's
-   `status` to `idle`. Rationale: status is tied to a live PTY, which never survives restart;
-   a stale persisted `running` would otherwise falsely trigger the "agents still running"
+   `status` to `idle`. Preserve a valid Codex id in `pendingCodexSessionID`.
+   A stale persisted `running` would otherwise falsely trigger the "agents still running"
    quit-confirmation dialog (issue #129). `agentKind` is deliberately NOT cleared — it is a
    last-known display value and the resume tuples already captured it. `agentProfileName` is
    preserved for the same reason (`resetPaneAgentStateOnLoad`, `session.ts:75-84`).
+   A terminal adopted from a surviving host gets its live agent state back and skips steps
+   6 and 7 (terminal-host.md §7).
 6. Spawn a PTY for every `shell` pane that does not already have one (a pane created by a CLI
    command racing this pass keeps the PTY it already got), at the pane's remembered geometry
    (§7.4), with the owning workspace's profile env. A pane whose resume tuple recorded a
@@ -668,13 +671,17 @@ Case B — normal restore:
    - SKIPPED (silently) unless the session id passes the shell-safety allowlist:
      non-empty, ≤128 chars, every char ASCII alphanumeric or `.` `_` `-` (`isSafeSessionID`,
      `packages/core/src/agent/session.ts:31`). This is a security gate: the id arrived over the
-     local socket and is being typed into a shell;
-   - also SKIPPED when the pane has no live PTY (its spawn failed or is still deferred on the
-     geometry gate) or when writing to the PTY throws.
+     local socket and is being typed into a shell. Codex ids must also avoid a leading
+     `-` so the CLI cannot interpret the id as a flag.
+   - User input during the wait cancels the resume and discards its pending id.
+     A missing PTY, busy shell, superseded attempt, changed binding or rejected
+     write also skips the command. A slow login leaves the retry id intact.
+   - Codex may defer `SessionStart` until the next prompt (agent-lifecycle.md §6.1).
+     Only a hook reporting the session id can confirm a live binding for Chat.
    The outcome (`spawned` / `resumed` / `skipped` / `settled`) resolves `Daemon.restored`, and
    `DaemonInfo.resumeTuples` reports how many tuples were captured (`compose.ts:275`, `1213`).
-8. AFTER the resume commands are sent, one unconditional save runs: this writes the CLEARED
-   session ids back to the DB. **Every save is gated until then**: `persist()` and
+8. After all attempts finish, one unconditional save records the resulting live and
+   pending session ids. **Every save is gated until then**: `persist()` and
    `persistNow()` return early while `persistReady` is false, and it becomes true only once
    `typeResumeCommands()` has settled or thrown (`compose.ts:850-856`, `872-881`, `1209-1212`).
    So any mutation from a client or CLI during the ~2 s settle window, and the Default
@@ -717,7 +724,7 @@ tree, focused pane, seen) with which one is on screen.
 Per pane: id, owning workspace, label, type, workingDirectory, filePath, scratchpad content,
 the csv header-row choice (`csvHeaderRow`), a terminal pane's own text size (`terminalFontSize`),
 a scratchpad's wrap toggle (`scratchpadWrap`),
-agentSessionID (written, but consumed-and-cleared by the next launch), agentKind,
+agentSessionID (cleared on load), pendingCodexSessionID (retained across cold starts), agentKind,
 agentProfileName, status (written, but reset to idle on load), createdAt, lastActivityAt, web
 tabs + active tab + private flag (tabs/URLs withheld for private panes), plugin descriptor
 and JSON state, and the parked flag for plugin panes.
@@ -751,11 +758,12 @@ not DB), settings (`~/.config/kelpi/config`, not this DB).
 back INTO their agent sessions: boot reads them, clears the ids in memory, spawns PTYs (under
 the recorded `agentProfileName` where one exists, §6.2 step 6), waits 2 s, types
 `claude --resume <id>` / `codex resume <id>` into each affected pane (allowlist permitting),
-and only then persists the cleared state. `kelpi event session-end` clears a pane's session id
+and only then persists the result. The pending Codex id survives a second restart before
+the next prompt. Each agent confirms its live id via its hooks. `kelpi event session-end` clears a pane's session id
 and its `agentProfileName` at runtime when the ending session matches (so an exited session
 isn't resumed) and saves immediately, bypassing the debounce (§5.2;
-`packages/core/src/agent/machine.ts:157-172`); Codex has no session-end hook, so a stale codex
-id may persist and be resumed (known limitation).
+`packages/core/src/agent/machine.ts:157-172`). Kelpi installs no Codex session-end hook, so a
+stale Codex id may persist and be retried.
 
 ### 7.4 Sibling state files beside the database
 
@@ -796,7 +804,7 @@ ordering, failure behavior and limits.
 
 ## 8. Equivalent SQLite DDL for the TS daemon
 
-This is the schema as it exists after v28, expressed as plain DDL. (SQLite's ALTER-produced
+This is the schema as it exists after v29, expressed as plain DDL. (SQLite's ALTER-produced
 schema differs cosmetically — column order and the absence of NOT NULL on late-added columns
 are preserved here.) An adopted legacy database may additionally hold `scheduledTask`,
 `workspaceFolder` and `workspace.folderID` (§2.6); they are not part of this DDL and Kelpi
@@ -850,7 +858,8 @@ CREATE TABLE pane (
   pluginParked     BOOLEAN NOT NULL DEFAULT 0,
   csvHeaderRow     BOOLEAN NOT NULL DEFAULT 1, -- Kelpi-only (v23); csv panes' header row
   terminalFontSize INTEGER,                 -- Kelpi-only (v24); NULL = follows ghostty font-size
-  scratchpadWrap   BOOLEAN NOT NULL DEFAULT 0 -- Kelpi-only (v25); scratchpads' wrap toggle
+  scratchpadWrap   BOOLEAN NOT NULL DEFAULT 0, -- Kelpi-only (v25), scratchpads' wrap toggle
+  pendingCodexSessionID TEXT                 -- Kelpi-only (v29), unconfirmed resume
 );
 
 CREATE TABLE appState (
@@ -911,6 +920,7 @@ interface PaneRow {
   id: string; workspaceID: string; label: string | null; type: string;
   workingDirectory: string; filePath: string | null; content: string | null;
   agentSessionID: string | null; agentKind: string | null; status: string;
+  pendingCodexSessionID: string | null;
   agentProfileName: string | null;
   createdAt: number; lastActivityAt: number;
   webURL: string | null; webTabsJSON: string | null;
@@ -965,8 +975,8 @@ interface WorkspaceGroupRow {
     tabs, URLs, and cookies are dropped by design.
 11. `webTabsJSON` is authoritative; `webURL` is a write-only legacy fallback consumed only
     when `webTabsJSON` is null/empty/undecodable.
-12. `agentSessionID` round-trip: persisted at runtime, consumed for resume at next launch,
-    cleared in memory immediately, cleared on disk only after resume commands are sent.
+12. Capture live and pending ids before clearing live bindings. Keep the previous
+    ids on disk until the attempts finish, then save confirmed and pending ids separately.
 13. Session ids are typed into shells at restore; the ASCII-allowlist gate
     (`[A-Za-z0-9._-]{1,128}`, `isSafeSessionID`, `packages/core/src/agent/session.ts:31`) is a
     security boundary.
@@ -999,7 +1009,7 @@ declined.
 - **DB adoption**: because `kelpid import` and the persistence layer both read databases the
   legacy app wrote, Kelpi (a) runs/verifies the same migration ledger (`grdb_migrations`
   identifiers `v1_initial` … `v18_pane_agent_kind`, plus its own `v19_pane_agent_profile` …
-  `v28_workspace_tabs`),
+  `v29_pending_codex_session`),
   only applying migrations whose identifiers are absent and keeping the per-migration
   column-existence guards (`packages/daemon/src/db/schema.ts`); and (b) parses and writes the
   exact JSON shapes in §3, most notably the Swift-Codable enum encodings with `_0` keys for

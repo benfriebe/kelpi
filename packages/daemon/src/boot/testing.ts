@@ -57,6 +57,7 @@ export function writeAgentStubs(root: string): AgentStubs {
     for (const kind of AGENT_KINDS) {
         const script = [
             '#!/bin/sh',
+            ...(kind === 'codex' ? ['if [ "$1" = --help ]; then echo "  --no-daemon"; exit 0; fi'] : []),
             `printf '%s\\n' "${kind}-stub $*"`,
             `printf '%s\\n' "$*" >> "${logFor(kind)}"`,
             'exec cat > /dev/null',

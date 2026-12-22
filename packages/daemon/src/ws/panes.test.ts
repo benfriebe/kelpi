@@ -142,8 +142,12 @@ describe('reopen-closed-pane', () => {
         expect(reply['resume_command']).toBe('codex resume abc-123');
         expect(f.h.input.texts).toHaveLength(0);
         expect(f.sleeps).toEqual([2000]);
+        expect(visiblePane(workspaceByID(f.h.state(), W1)!, NEW)?.agentSessionID).toBeNull();
         await f.settle();
         expect(f.h.input.texts).toEqual([{ paneID: NEW, text: 'codex resume abc-123', bare: false, mirror: false }]);
+        expect(visiblePane(workspaceByID(f.h.state(), W1)!, NEW)).toMatchObject({
+            pendingCodexSessionID: 'abc-123', agentSessionID: null, agentKind: 'codex', status: 'idle'
+        });
     });
 
     it('spawns the reopened pane under the profile the snapshot session recorded', async () => {
@@ -224,6 +228,27 @@ describe('reopen-closed-pane', () => {
         expect(f.sleeps).toEqual([]);
         await f.settle();
         expect(f.h.input.texts).toHaveLength(0);
+    });
+
+    it('can reopen Codex again if it was closed before the first resume settled', async () => {
+        const again = testID('E', 901);
+        const f = fixture([NEW, again]);
+        const second = testID('E', 1);
+        f.h.store.dispatch({
+            type: 'split-pane', workspaceID: W1, paneID: second, direction: 'horizontal', sourcePaneID: P0, now: 1
+        });
+        f.h.store.dispatch({
+            type: 'pane-agent-event', paneID: second, workspaceID: W1, now: 1,
+            event: { type: 'sessionStarted', sessionID: 'abc-123', agent: 'codex', profileName: 'work' }
+        });
+        for (const paneID of [second, NEW]) {
+            f.h.store.dispatch({ type: 'close-pane', workspaceID: W1, paneID });
+            const reply = f.channel.run('reopen-closed-pane', { workspace_id: W1 });
+            expect(reply['resume_command']).toBe('codex resume abc-123');
+        }
+        await f.settle();
+        expect(f.h.input.texts).toEqual([{ paneID: again, text: 'codex resume abc-123', bare: false, mirror: false }]);
+        expect(visiblePane(workspaceByID(f.h.state(), W1)!, again)?.agentProfileName).toBe('work');
     });
 
     it('does not type a resume into a pane that was closed again while settling', async () => {

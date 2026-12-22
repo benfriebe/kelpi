@@ -237,9 +237,9 @@ export function withSpawnGate(pty: KelpiPtyManager, gate: PaneSpawnGate): KelpiP
             gate.flush(paneID);
             pty.write(paneID, data);
         },
-        writeDirect(paneID: string, data: Uint8Array | string): void {
+        writeDirect(paneID: string, data: Uint8Array | string) {
             gate.flush(paneID);
-            pty.writeDirect(paneID, data);
+            return pty.writeDirect(paneID, data);
         },
         resize(paneID: string, cols: number, rows: number): void {
             pty.resize(paneID, cols, rows);

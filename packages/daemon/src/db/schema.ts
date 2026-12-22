@@ -258,10 +258,16 @@ export const MIGRATIONS: readonly Migration[] = [
             addColumn(db, 'workspace', 'tabsJSON', 'TEXT');
             addColumn(db, 'workspace', 'activeTabID', 'TEXT');
         }
+    },
+    {
+        // An attempted Codex resume survives a second restart but cannot enable
+        // transcript lookup or Chat until a hook supplies the real session id.
+        identifier: 'v29_pending_codex_session',
+        apply: (db) => addColumn(db, 'pane', 'pendingCodexSessionID', 'TEXT')
     }
 ];
 
-/** The ledger identifiers this daemon owns, in registration order (`v1_initial` … `v19_…`). */
+/** The ledger identifiers this daemon owns, in registration order. */
 export const MIGRATION_IDENTIFIERS: readonly string[] = MIGRATIONS.map((m) => m.identifier);
 
 /**
@@ -279,7 +285,8 @@ export const DAEMON_ONLY_MIGRATIONS: readonly string[] = [
     'v25_pane_scratchpad_wrap',
     'v26_workspace_nesting',
     'v27_workspace_status',
-    'v28_workspace_tabs'
+    'v28_workspace_tabs',
+    'v29_pending_codex_session'
 ];
 
 export function ensureMigrationsTable(db: SqlDatabase): void {

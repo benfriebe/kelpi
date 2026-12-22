@@ -382,17 +382,20 @@ describe('import → boot', () => {
             async () => stubArgv(paths.stubs.codexLog),
             (lines) => lines.length > 0
         );
-        expect(logged).toEqual([`resume ${SESSION_ID}`]);
+        expect(logged).toEqual([`--no-daemon resume ${SESSION_ID}`]);
         expect(stubArgv(paths.stubs.claudeLog)).toEqual([]);
 
-        // ── and the session id is cleared on disk only after the resume ──────
-        expect(daemon.store.getState().workspaces[0]?.panes[1]?.agentSessionID).toBeNull();
+        // Codex waits for a turn to report its session. A restart before that still resumes it.
+        expect(daemon.store.getState().workspaces[0]?.panes[1]).toMatchObject({
+            agentSessionID: null, pendingCodexSessionID: SESSION_ID, agentTranscriptPath: null
+        });
         await daemon.stop();
         const reopened = createPersistence({ path: paths.dbPath });
         const snapshot = reopened.load();
         reopened.close();
         const agentPane = snapshot?.workspaces[0]?.panes.find((pane) => pane.id === PANE_A2);
         expect(agentPane?.agentSessionID).toBeNull();
+        expect(agentPane?.pendingCodexSessionID).toBe(SESSION_ID);
         expect(agentPane?.agentKind).toBe('codex');
         expect(snapshot?.workspaces.map((workspace) => workspace.name)).toEqual(['My App!', 'Beta']);
     }, 60_000);

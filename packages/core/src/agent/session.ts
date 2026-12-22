@@ -38,6 +38,9 @@ export function isSafeSessionID(id: string): boolean {
  */
 export function resumeCommand(kind: AgentKind, sessionID: string): string | null {
     if (!isSafeSessionID(sessionID)) return null;
+    // Codex parses a leading dash as a flag. In particular, --last would reopen
+    // whichever conversation was most recent and keep doing so at every boot.
+    if (kind === 'codex' && sessionID.startsWith('-')) return null;
     return kind === 'claude' ? `claude --resume ${sessionID}` : `codex resume ${sessionID}`;
 }
 
@@ -58,24 +61,29 @@ export interface ResumeTuple {
  * is resumable regardless of its status; a null `agentKind` resumes as claude.
  */
 export function captureResumeTuple(paneID: string, state: PaneAgentState): ResumeTuple | null {
-    if (state.agentSessionID === null) return null;
+    const sessionID = state.agentSessionID ?? (state.agentKind === 'codex' ? state.pendingCodexSessionID : null);
+    if (sessionID == null) return null;
     return {
         paneID,
-        sessionID: state.agentSessionID,
+        sessionID,
         kind: displayAgentKind(state.agentKind),
         profileName: state.agentProfileName
     };
 }
 
 /**
- * §6.1 step 2: clear the session id and reset a non-idle status (status is tied to a live
- * PTY). `agentKind` and `agentProfileName` are deliberately preserved - they are last-known
- * values and the resume tuples already captured them.
+ * A new terminal has no live binding. Keep a valid Codex id for the next restart
+ * in case Codex waits for the first prompt before confirming it. The last-known
+ * kind and launch profile still belong to the session we are about to resume.
  */
 export function resetPaneAgentStateOnLoad(state: PaneAgentState): PaneAgentState {
+    const saved = state.agentSessionID ?? state.pendingCodexSessionID;
     return {
         status: 'idle',
         agentSessionID: null,
+        pendingCodexSessionID: state.agentKind === 'codex' && saved != null && resumeCommand('codex', saved) !== null
+            ? saved
+            : null,
         agentKind: state.agentKind,
         agentProfileName: state.agentProfileName,
         agentStartedAt: null,
@@ -100,7 +108,7 @@ export interface WorkspaceAgentSummary {
 }
 
 export function summarizeAgentPanes(
-    panes: readonly Pick<PaneAgentState, 'status' | 'agentSessionID'>[]
+    panes: readonly Pick<PaneAgentState, 'status' | 'agentSessionID' | 'pendingCodexSessionID'>[]
 ): WorkspaceAgentSummary {
     let running = 0;
     let waiting = 0;
@@ -108,7 +116,7 @@ export function summarizeAgentPanes(
     for (const pane of panes) {
         if (pane.status === 'running') running += 1;
         else if (pane.status === 'waitingForInput') waiting += 1;
-        else if (pane.agentSessionID !== null) inactive += 1;
+        else if (pane.agentSessionID !== null || pane.pendingCodexSessionID != null) inactive += 1;
     }
     return { running, waiting, inactive, total: running + waiting + inactive };
 }

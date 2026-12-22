@@ -268,7 +268,7 @@ export type NewWorkspacePlacement = 'end-of-list' | 'near-selection';
  * also keeps the reducers pure and trivially testable.
  */
 /** What `applyLoadReset` clears on a pane, and `pane-agent-state-restored` puts back. */
-export type RestoredAgentState = Pick<Pane, 'status' | 'agentSessionID' | 'agentStartedAt' | 'backgroundTaskCount'>;
+export type RestoredAgentState = Pick<Pane, 'status' | 'agentSessionID' | 'pendingCodexSessionID' | 'agentStartedAt' | 'backgroundTaskCount'>;
 
 export type DomainAction =
     | {
@@ -955,9 +955,8 @@ export type DomainAction =
       }
     | {
           /**
-           * A pane whose shell the terminal host kept across a daemon restart: the agent in it
-           * is still running, so the live state the load reset cleared goes back
-           * (`docs/terminal-host.md` §7).
+           * Restore an adopted terminal's live state, reset a lost host's state,
+           * or discard a pending Codex resume when a user takes the terminal.
            */
           readonly type: 'pane-agent-state-restored';
           readonly paneID: string;

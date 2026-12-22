@@ -15,6 +15,8 @@ export interface PaneAgentState {
     readonly status: PaneStatus;
     /** Persisted; cleared on load after resume tuples are captured. */
     readonly agentSessionID: string | null;
+    /** A Codex restore to retry until a real hook confirms the session. Never a live chat binding. */
+    readonly pendingCodexSessionID?: string | null;
     /** Persisted; NEVER cleared on load - last-known display value. */
     readonly agentKind: AgentKind | null;
     /**

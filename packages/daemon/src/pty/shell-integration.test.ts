@@ -21,7 +21,7 @@ import { ZSHENV, ZSH_ZDOTDIR_ENV, installShellIntegration, type ShellIntegration
 import { nodePtySpawner } from './spawner.js';
 import type { PtyProcessHandle, PtySpawnRequest, PtySpawner } from './types.js';
 
-const INTEGRATION: ShellIntegration = { zshDir: '/data/shell-integration/zsh' };
+const INTEGRATION: ShellIntegration = { zshDir: '/data/shell-integration/zsh', codexDir: '/data/shell-integration/codex-bin' };
 
 function stubSpawner(): { spawner: PtySpawner; requests: PtySpawnRequest[] } {
     const requests: PtySpawnRequest[] = [];
@@ -142,6 +142,35 @@ describe('installShellIntegration', () => {
     it('names the carrier the spawn side sets', () => {
         expect(ZSHENV).toContain(`$${ZSH_ZDOTDIR_ENV}`);
     });
+
+    it('still installs directory reporting if the Codex launcher cannot be written', () => {
+        const root = mkdtempSync(join(tmpdir(), 'kelpi-shell-integration-'));
+        roots.push(root);
+        writeFileSync(join(root, 'codex-bin'), 'conflict');
+        const integration = installShellIntegration(root);
+        expect(integration.codexDir).toBeUndefined();
+        expect(readFileSync(join(integration.zshDir, '.zshenv'), 'utf8')).toBe(ZSHENV);
+    });
+
+    it('only adds the launcher to other interactive shells when a real Codex is executable', () => {
+        const root = mkdtempSync(join(tmpdir(), 'kelpi-shell-integration-'));
+        roots.push(root);
+        const integration = installShellIntegration(join(root, 'shell-integration'));
+        const env = (enabled: string, command?: string) => spawnOne({
+            shell: '/bin/sh',
+            integration,
+            ...(command === undefined ? {} : { command }),
+            env: [['PATH', root], ['KELPI_PANE_ID', 'pane-a'], ['KELPI_CODEX_ISOLATION', enabled]]
+        })['PATH'];
+        expect(env('1')).toBe(root);
+        writeFileSync(join(root, 'codex'), '#!/bin/sh\n', { mode: 0o600 });
+        expect(env('1')).toBe(root);
+        rmSync(join(root, 'codex'));
+        symlinkSync('/bin/sh', join(root, 'codex'));
+        expect(env('1')).toBe(`${integration.codexDir}:${root}`);
+        expect(env('0')).toBe(root);
+        expect(env('1', 'vi file')).toBe(root);
+    });
 });
 
 // ---------------------------------------------------------------------------
@@ -164,7 +193,7 @@ describe.skipIf(!existsSync(ZSH))('a real zsh under the integration', () => {
      * A zsh in its own fake home, whose rc files leave markers, with the PTY's output read by
      * the daemon's terminal service: `reports` is every OSC 7 directory it parsed.
      */
-    function startZsh(options: { userZdotdir?: boolean } = {}) {
+    function startZsh(options: { userZdotdir?: boolean; zshrc?: (home: string) => string } = {}) {
         const root = mkdtempSync(join(tmpdir(), 'kelpi-zsh-'));
         roots.push(root);
         const home = join(root, 'home');
@@ -173,13 +202,13 @@ describe.skipIf(!existsSync(ZSH))('a real zsh under the integration', () => {
         mkdirSync(home, { recursive: true });
         writeFileSync(join(rcDir, '.zshenv'), 'export KELPI_TEST_ZSHENV=read\n');
         // The prompt shows the last status, so a hook that clobbers $? would show up in it.
-        writeFileSync(join(rcDir, '.zshrc'), "KELPI_TEST_ZSHRC=read\nPROMPT='P[%?]> '\n");
+        writeFileSync(join(rcDir, '.zshrc'), "KELPI_TEST_ZSHRC=read\nPROMPT='P[%?]> '\n" + (options.zshrc?.(home) ?? ''));
         // Reached through a symlink, as /var/folders is: the report must keep the path given.
         mkdirSync(join(root, 'real', 'with space', '100%'), { recursive: true });
         symlinkSync(join(root, 'real'), join(root, 'link'));
         const cwd = join(root, 'link');
 
-        const integration = installShellIntegration(join(root, 'data', 'shell-integration'));
+        const integration = installShellIntegration(join(root, 'data with spaces', 'shell-integration'));
         const manager = createPtyManager({ shellIntegration: integration });
         managers.push(manager);
 
@@ -202,6 +231,8 @@ describe.skipIf(!existsSync(ZSH))('a real zsh under the integration', () => {
                 cwd,
                 env: [
                     ['HOME', home],
+                    ['KELPI_PANE_ID', PANE],
+                    ['KELPI_CODEX_ISOLATION', '1'],
                     // Terminal.app's /etc/zshrc hook reports OSC 7 too; keep it out of this.
                     ['TERM_PROGRAM', ''],
                     ...(options.userZdotdir === true ? ([['ZDOTDIR', rcDir]] as const) : [])
@@ -231,6 +262,87 @@ describe.skipIf(!existsSync(ZSH))('a real zsh under the integration', () => {
         }
         throw new Error('waitFor: condition not met within timeout');
     }
+
+    it('keeps local Codex in its pane after the login files replace PATH', { timeout: 30_000 }, async () => {
+        const shell = startZsh({
+            zshrc(home) {
+                // Only our fake executable is on PATH. Even a broken integration cannot
+                // reach the developer's own Codex. Record argv boundaries and the PATH it saw.
+                const bin = join(home, 'user bin');
+                mkdirSync(bin);
+                writeFileSync(join(bin, 'codex'), `#!/bin/sh
+if [ "$arg" != original ] || [ "$value" != original ] || [ "$dir" != original ]; then
+    echo 'overwritten environment' >> "$HOME/args"
+fi
+if [ "$1" = --help ]; then
+    if [ "$LEGACY" != 1 ]; then echo '  --no-daemon'; fi
+    exit 0
+fi
+{
+    printf '%s' "$KELPI_PANE_ID"
+    for arg do printf '<%s>' "$arg"; done
+    printf ' %s\\n' "$PATH"
+} >> "$HOME/args"
+`, { mode: 0o755 });
+                return 'export PATH="$HOME/user bin" arg=original value=original dir=original\n';
+            }
+        });
+        try {
+            await waitFor(() => shell.reports.length > 0);
+            const home = shell.rcDir;
+            const log = join(home, 'args');
+            expect(existsSync(log)).toBe(false);
+            const commands = [
+                ['codex', '<--no-daemon>'],
+                ['codex resume abc-123', '<--no-daemon><resume><abc-123>'],
+                ['codex resume review', '<--no-daemon><resume><review>'],
+                ['codex --profile review resume a', '<--no-daemon><--profile><review><resume><a>'],
+                ['codex -C app -p dev exec task', '<-C><app><-p><dev><exec><task>'],
+                ['codex fork --last', '<--no-daemon><fork><--last>'],
+                [`codex -- '--remote' 'two words' ''`, '<--no-daemon><--><--remote><two words><>'],
+                ['codex --no-daemon resume a', '<--no-daemon><resume><a>'],
+                ['codex resume --remote unix:// a', '<resume><--remote><unix://><a>'],
+                ['codex --remote=unix://', '<--remote=unix://>'],
+                ['codex agents', '<agents>'],
+                ['codex exec task', '<exec><task>'],
+                ['codex </dev/null', ''],
+                ['KELPI_CODEX_ISOLATION=0 codex', ''],
+                ['LEGACY=1 codex resume old', '<resume><old>']
+            ] as const;
+            for (const [line] of commands) shell.run(line);
+            await waitFor(() => existsSync(log) && readFileSync(log, 'utf8').split('\n').length > commands.length);
+            expect(readFileSync(log, 'utf8').trim().split('\n')).toEqual(
+                commands.map(([, args]) => `${PANE}${args} ${join(home, 'user bin')}`)
+            );
+        } finally {
+            shell.dispose();
+        }
+    });
+
+    it('uses the Codex selected by a project loader at the first prompt', async () => {
+        const shell = startZsh({
+            zshrc(home) {
+                mkdirSync(join(home, 'project'));
+                writeFileSync(join(home, 'project', 'codex'), `#!/bin/sh
+if [ "$1" = --help ]; then echo '  --no-daemon'; exit 0; fi
+echo "$*" > "$HOME/launcher-args"
+`, { mode: 0o755 });
+                return `export PATH="$HOME"
+load_project() { export PATH="$HOME/project:$PATH"; }
+add-zsh-hook precmd load_project
+`;
+            }
+        });
+        try {
+            await waitFor(() => shell.reports.length > 0);
+            const log = join(shell.rcDir, 'launcher-args');
+            shell.run('codex resume abc');
+            await waitFor(() => existsSync(log));
+            expect(readFileSync(log, 'utf8').trim()).toBe('--no-daemon resume abc');
+        } finally {
+            shell.dispose();
+        }
+    });
 
     it('reports the logical directory at the first prompt and after each cd', { timeout: 30_000 }, async () => {
         const shell = startZsh();

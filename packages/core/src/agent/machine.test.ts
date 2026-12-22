@@ -20,6 +20,16 @@ function withStatus(status: PaneStatus, extra: Partial<PaneAgentState> = {}): Pa
 }
 
 describe('agentStarted', () => {
+    it('drops a resumed Codex id and profile when a different agent starts without an id', () => {
+        const bound = withStatus('idle', { agentKind: 'codex', agentSessionID: 'old', agentProfileName: 'work' });
+        expect(run(bound, { type: 'agentStarted', agent: 'claude' }).state).toMatchObject({
+            agentKind: 'claude', agentSessionID: null, agentProfileName: null
+        });
+        expect(run(bound, { type: 'agentStarted', agent: 'codex' }).state).toMatchObject({
+            agentKind: 'codex', agentSessionID: 'old', agentProfileName: 'work'
+        });
+    });
+
     it('starts the elapsed clock on a fresh run and records the kind', () => {
         const { state, effects } = run(initialPaneAgentState, {
             type: 'agentStarted',

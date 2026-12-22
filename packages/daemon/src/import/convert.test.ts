@@ -115,13 +115,13 @@ describe('convertLegacySnapshot — transient rules', () => {
         expect(result.snapshot.version).toBe(PERSISTED_SNAPSHOT_VERSION);
     });
 
-    it('carries a shell-unsafe session id over but does not count it as resumable', () => {
+    it.each(['rm -rf /; echo pwned', '--last'])('keeps Codex id %s but excludes it from the resume count', (sessionID) => {
         const unsafe = convertLegacySnapshot(
             snapshot({
                 workspaces: [
                     workspace({
                         id: WS_A,
-                        panes: [pane({ id: PANE_1, agentSessionID: 'rm -rf /; echo pwned' })]
+                        panes: [pane({ id: PANE_1, agentKind: 'codex', agentSessionID: sessionID })]
                     })
                 ]
             })
@@ -130,7 +130,7 @@ describe('convertLegacySnapshot — transient rules', () => {
         expect(unsafe.resumable).toEqual([]);
         expect(unsafe.warnings.some((warning) => warning.includes('shell-safety allowlist'))).toBe(true);
         // …but throwing the id away is not this step's call.
-        expect(unsafe.snapshot.workspaces[0]?.panes[0]?.agentSessionID).toBe('rm -rf /; echo pwned');
+        expect(unsafe.snapshot.workspaces[0]?.panes[0]?.agentSessionID).toBe(sessionID);
     });
 });
 
